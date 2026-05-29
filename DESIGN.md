@@ -26,6 +26,7 @@
 - [D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계](#d13--external-tools-롱러닝-태스크-격리-및-job-proxy-연동-설계) ✅
 - [D14 — 예약 및 자동화 데이터 흐름 설계 (Flow & Scheduling)](#d14--예약-및-자동화-데이터-흐름-설계-flow--scheduling) ✅
 - [D15 — 자동화 판단 엔진 및 타이밍 필터 설계 (Automation Engine)](#d15--자동화-판단-엔진-및-타이밍-필터-설계-automation-engine) ✅
+- [D16 — 기기 제어 및 실시간 상태 동기화 피드백 루프 (Device Control & Event Loop)](#d16--기기-제어-및-실시간-상태-동기화-피드백-루프-device-control--event-loop) ✅
 - **Matter Hub 설계 (gRPC & Redis 이벤트 연동)**
   - [DM1 — Controller 초기화 & Storage](#dm1--controller-초기화--storage) ✅
   - [DM2 — Commissioning 흐름](#dm2--commissioning-흐름) ✅
@@ -138,6 +139,7 @@ graph TD
 *   **[automation-predictive.md](design/automation-predictive.md)**: 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
 *   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계
+*   **[flow-device-event.md](design/flow-device-event.md)** (D16): 엄격한 피드백 루프 및 자가 치유 기기 제어 흐름 설계
 
 ---
 
@@ -747,5 +749,27 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 ### 3. 일관된 LangGraph 추론 제어
 *   `automation_graph` 구동 시 `temperature=0.0`으로 정밀 제어하여 지연을 최소화합니다.
 *   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 3회 이상 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
+
+---
+
+## D16 — 기기 제어 및 실시간 상태 동기화 피드백 루프 (Device Control & Event Loop) ✅
+
+스마트홈의 조작 신뢰성을 극대화하기 위해 엄격한 기기 중심 비동기 피드백 루프와 정밀 시계열 텔레메트리 분류체계를 확립합니다.
+
+상세 시퀀스 및 예외 처리 흐름은 아래 문서를 참조합니다.
+
+*   **상세 설계 및 아키텍처 다이어그램**: [flow-device-event.md](design/flow-device-event.md)
+
+### 1. 엄격한 피드백 루프 및 낙관적 UI 2초 롤백
+*   백엔드(Gateway/Agent)는 기기 제어 gRPC 호출 성공 시에도 캐시를 미리 갱신하지 않고 오직 실제 기기의 동작 완료 이벤트(`attribute_changed`)만을 **진실의 원천(Source of Truth)**으로 삼아 Redis/메모리 캐시를 갱신합니다.
+*   Vite UI는 빠른 사용자 조작성을 위해 낙관적 UI 업데이트를 하되, **2초 이내에 기기 변경 이벤트 비동기 수신 누락 시 원래 상태로 롤백하고 에러 알림**을 수행합니다.
+
+### 2. gRPC Context 전파를 통한 시계열 분석 텔레메트리 추적
+*   Agent가 Matter Service 제어 API를 호출할 때 **gRPC Metadata 헤더에 `caller` 정보(`"user"` | `"rule:{id}"`)를 주입 및 전파**합니다.
+*   Matter Service는 디바이스로부터 비동기 상태 완료 보고 수신 시 해당 `caller` 정보를 `triggered_by` 필드에 동봉하여 이벤트를 발행하고, Agent는 이를 파싱해 DuckDB `device_state_log`에 `source` 필드로 정밀 적재하여 예측 자동화의 정확도를 확보합니다.
+
+### 3. 능동적 스캔 및 온디맨드 자가 치유(Self-Healing)
+*   **기동 리셋**: Matter Service가 켜지거나 재연결 시 전체 디바이스 상태를 쿼리하여 Redis를 완전 동기화하고 카탈로그 이벤트를 발행해 Agent/Gateway의 원자적 캐시 자가 치유(`self_heal()`)를 트리거합니다.
+*   **실시간 예외 복구**: 런타임 제어 에러 감지 시, Agent가 `ScanDeviceState(node, ep)` gRPC 동기 API를 호출하여 특정 기기의 실제 속성을 물리적으로 즉시 리프레시하고 불일치를 복구합니다.
 
 
