@@ -24,6 +24,7 @@
 - [D11 — 아키텍처 제약 조건 및 장기적 개선 방향](#d11--아키텍처-제약-조건-및-장기적-개선-방향) ✅
 - [D12 — 배포 및 프로세스 관리](#d12--배포-및-프로세스-관리) ✅
 - [D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계](#d13--external-tools-롱러닝-태스크-격리-및-job-proxy-연동-설계) ✅
+- [D14 — 예약 및 자동화 데이터 흐름 설계 (Flow & Scheduling)](#d14--예약-및-자동화-데이터-흐름-설계-flow--scheduling) ✅
 - **Matter Hub 설계 (gRPC & Redis 이벤트 연동)**
   - [DM1 — Controller 초기화 & Storage](#dm1--controller-초기화--storage) ✅
   - [DM2 — Commissioning 흐름](#dm2--commissioning-흐름) ✅
@@ -88,6 +89,7 @@ omnihub/
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 경량 SPA (스마트홈 미니 PC의 가벼운 정적 서빙 및 배포 최적화) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
+| **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Scheduler 무상태 최소 힙 타이머 격리** 및 Redis 실시간 동기화 |
 
 ---
 
@@ -608,5 +610,25 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   작업 완료 시 `job-proxy`는 전체 원본 로그를 `POST /internal/api/tools/callback/logs`로 자동 업로드하고 최종 `SUCCESS` 상태 웹훅을 발송합니다.
 *   `external-tools`는 Redis Pub/Sub 채널 `omnihub:event:tools:job_completed`에 완료 데이터(예: 생성된 비디오 파일 경로 `/var/lib/omnihub/media/cctv_processed.mp4` 등)를 담아 `PUBLISH`합니다.
 *   `Messenger` 서비스가 이 완료 이벤트를 구독하여 사용자의 Telegram/Discord 메신저 봇으로 알림 메시지와 함께 **실제 인코딩 완료된 비디오 파일(.mp4) 또는 백업 완료 문서(.zip)를 직접 첨부(S2S API)하여 즉각 모바일 푸시**를 수행합니다. 이를 통해 사용자는 화면을 보고 있지 않아도 모바일에서 원스톱으로 결과를 획득할 수 있습니다.
+
+---
+
+## D14 — 예약 및 자동화 데이터 흐름 설계 (Flow & Scheduling) ✅
+
+스마트홈의 예약 및 시간 기반 자동화(cron, 캘린더)는 데이터 정합성과 신뢰성을 위해 **Agent 서비스(영속 데이터 보관)**와 **Scheduler 서비스(무상태 타이머 실행)**의 물리적 결합으로 수행됩니다.
+
+상세 시퀀스 및 예외 처리 흐름은 아래 문서를 참조합니다.
+
+*   **상세 설계 및 아키텍처 다이어그램**: [flow-scheduling.md](design/flow-scheduling.md)
+
+### 1. 3대 규칙 등록 방식의 통합 관리
+*   **사용자 직접 등록**: 웹 UI $\rightarrow$ Gateway $\rightarrow$ Agent gRPC $\rightarrow$ Agent SQLite (`agent.db`)
+*   **자연어 발화 등록**: 메신저/대화 $\rightarrow$ Agent `chat_graph` LLM 분석 $\rightarrow$ `register_automation_rule` Tool $\rightarrow$ Agent SQLite
+*   **예측 자동화 패턴 등록**: DuckDB 시계열 로그 분석 $\rightarrow$ 제안 $\rightarrow$ 웹/메신저 승인 $\rightarrow$ Agent SQLite (`source='predicted'`)
+*   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:agent:rules_updated`)을 통해 Scheduler의 메모리 타이머 힙을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
+
+### 2. 무소급 타이머 및 자가 치유(Self-Healing)
+*   **시간 발화**: Scheduler가 최소 힙에서 시간이 도래한 Job을 추출하여 Redis로 `trigger_fired` 이벤트를 발행하면, Agent가 SQLite 정본의 규칙 상태를 검증(Graceful Ignore)하고 `automation_graph`를 기동하여 기기를 제어합니다.
+*   **예외 복구**: Scheduler 서비스의 크래시 후 복구(Cold Start) 시, 시간 소급 오작동을 차단하기 위해 **과거 시간대의 일회성 예약(`datetime` 타입 중 `at < now`)은 타이머 힙 적재에서 강제 배제**하고, gRPC 연결을 통해 Agent에서 최신 상태를 원자적으로 즉시 재동기화합니다.
 
 
