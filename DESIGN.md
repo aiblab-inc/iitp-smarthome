@@ -27,6 +27,7 @@
 - [D14 — 예약 및 자동화 데이터 흐름 설계 (Flow & Scheduling)](#d14--예약-및-자동화-데이터-흐름-설계-flow--scheduling) ✅
 - [D15 — 자동화 판단 엔진 및 타이밍 필터 설계 (Automation Engine)](#d15--자동화-판단-엔진-및-타이밍-필터-설계-automation-engine) ✅
 - [D16 — 기기 제어 및 실시간 상태 동기화 피드백 루프 (Device Control & Event Loop)](#d16--기기-제어-및-실시간-상태-동기화-피드백-루프-device-control--event-loop) ✅
+- [D17 — 단계별 구현 로드맵 및 변동성 유연화 전략 (Implementation Plan)](#d17--단계별-구현-로드맵-및-변동성-유연화-전략-implementation-plan) ✅
 - **Matter Hub 설계 (gRPC & Redis 이벤트 연동)**
   - [DM1 — Controller 초기화 & Storage](#dm1--controller-초기화--storage) ✅
   - [DM2 — Commissioning 흐름](#dm2--commissioning-흐름) ✅
@@ -140,6 +141,7 @@ graph TD
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
 *   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계
 *   **[flow-device-event.md](design/flow-device-event.md)** (D16): 엄격한 피드백 루프 및 자가 치유 기기 제어 흐름 설계
+*   **[implementation-plan.md](design/implementation-plan.md)** (D17): 단계별 구현 로드맵 및 개발 단계 모조(Mock) 우회 설계
 
 ---
 
@@ -771,5 +773,27 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 ### 3. 능동적 스캔 및 온디맨드 자가 치유(Self-Healing)
 *   **기동 리셋**: Matter Service가 켜지거나 재연결 시 전체 디바이스 상태를 쿼리하여 Redis를 완전 동기화하고 카탈로그 이벤트를 발행해 Agent/Gateway의 원자적 캐시 자가 치유(`self_heal()`)를 트리거합니다.
 *   **실시간 예외 복구**: 런타임 제어 에러 감지 시, Agent가 `ScanDeviceState(node, ep)` gRPC 동기 API를 호출하여 특정 기기의 실제 속성을 물리적으로 즉시 리프레시하고 불일치를 복구합니다.
+
+---
+
+## D17 — 단계별 구현 로드맵 및 변동성 유연화 전략 (Implementation Plan) ✅
+
+물리 장치 및 외부 연동망의 수시 변경에 민첩하게 대처하기 위해 독립적인 내부 통신 뼈대 우선 구축과 런타임 우회 모드를 골자로 하는 구현 전략입니다.
+
+상세 마일스톤 및 예외 처리 흐름은 아래 문서를 참조합니다.
+
+*   **상세 설계 및 아키텍처 다이어그램**: [implementation-plan.md](design/implementation-plan.md)
+
+### 1. Phase 1: 통신 뼈대 및 Mock 제어망 구성 (최우선 순위)
+*   UDS gRPC 및 Redis UDS 이벤트 버스 등 서비스 간 핵심 IPC 통신 뼈대부터 확보합니다.
+*   물리 기기 연동부에는 Mock 가상 기기를 탑재해 검증하며, 외부 인증 서버 장애에 영향받지 않도록 개발 단계용 **`MOCK_AUTH=true` 바이패스 모드**를 Gateway에 탑재하여 병렬 개발을 보장합니다.
+
+### 2. Phase 2: 스크립트 기반 고유격화 스케줄링 및 동기화 (2순위)
+*   Go 데몬 타이머 힙은 세부 크론/datetime 스펙을 무시하고 오직 `rule_id`와 `next_fire_at` (시간 데이터)만 바라보는 **시간 무관여 힙(Time-only Agnostic Heap)**으로 구성합니다.
+*   복잡한 크론 규칙 계산 및 파싱은 비상주 Python 헬퍼(`cron_helper.py`)가 런타임에 처리하게 설계하여, 크론 규칙 변경 시 Go 바이너리 재컴파일 의존성을 차단합니다.
+
+### 3. Phase 3: 최종 연동 및 수동 S2S 이식 (최종 통합)
+*   가상 바이패스를 해제하고 실제 Tyk 및 인증망을 연결한 뒤, Gateway(Go)와 Agent(Python)에 ETag 60초 캐싱 및 이중 트레이싱 전파 로직을 수동으로 완벽 이식 완료합니다.
+*   Vite 웹 UI 대시보드와 WebSocket 브로드캐스트 릴레이 및 2초 낙관적 UI 업데이트 정책을 최종 적용합니다.
 
 
