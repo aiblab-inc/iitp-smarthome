@@ -25,6 +25,7 @@
 - [D12 — 배포 및 프로세스 관리](#d12--배포-및-프로세스-관리) ✅
 - [D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계](#d13--external-tools-롱러닝-태스크-격리-및-job-proxy-연동-설계) ✅
 - [D14 — 예약 및 자동화 데이터 흐름 설계 (Flow & Scheduling)](#d14--예약-및-자동화-데이터-흐름-설계-flow--scheduling) ✅
+- [D15 — 자동화 판단 엔진 및 타이밍 필터 설계 (Automation Engine)](#d15--자동화-판단-엔진-및-타이밍-필터-설계-automation-engine) ✅
 - **Matter Hub 설계 (gRPC & Redis 이벤트 연동)**
   - [DM1 — Controller 초기화 & Storage](#dm1--controller-초기화--storage) ✅
   - [DM2 — Commissioning 흐름](#dm2--commissioning-흐름) ✅
@@ -43,6 +44,100 @@
 - **사용자:** 가족 (owner + 가족 구성원)
 - **배포 환경:** Linux 서버, GPU 탑재 단일 미니 PC 통합형 (i5/Ryzen 5급 CPU, RTX 3060/4060급 GPU, 32GB RAM, 1TB NVMe SSD 권장)
 - **공간 구조:** 단순 방 목록 (거실, 안방, 주방 등)
+
+---
+
+## 전체 아키텍처 연동 맵
+
+단일 PC(미니 PC) 내에서 구동되는 각 마이크로서비스들의 물리적 IPC 격리 및 통신 방식에 대한 전체 연동 맵입니다.
+
+```mermaid
+graph TD
+    %% 외부 연동 및 클라이언트
+    subgraph External Network
+        WebUI[Vite React App]
+        Telegram[Telegram Bot S2S]
+    end
+
+    %% 보안 게이트웨이 및 외부 어댑터
+    subgraph Edge Layer
+        Tyk[Tyk API Gateway]
+    end
+
+    %% 내부 마이크로서비스
+    subgraph Internal Services
+        GW[Gateway Service]
+        AG[Agent Service]
+        MAT[Matter Service]
+        SCH[Scheduler Service]
+        WEA[Weather Service]
+        EXT[External Tools Service]
+        MSG[Messenger Service]
+        JP[Go job-proxy]
+    end
+
+    %% 공유 데이터베이스 및 캐시
+    subgraph Data Stores
+        Redis[(Redis Server UDS)]
+        DB_GW[(gateway.db SQLite)]
+        DB_AG[(agent.db SQLite)]
+        DB_DDB[(agent.duckdb)]
+    end
+
+    %% 통신 채널 연결 (gRPC over UDS)
+    GW <-.->|gRPC UDS| AG
+    AG <-.->|gRPC UDS| MAT
+    AG <-.->|gRPC UDS| EXT
+    AG -.->|gRPC client| GW
+    SCH -.->|gRPC client| AG
+    MSG -.->|gRPC client| AG
+    EXT <-.->|gRPC UDS| JP
+
+    %% Redis Pub/Sub 및 공유 캐시 연동
+    MAT -->|Pub: attribute_changed| Redis
+    WEA -->|Pub: weather_updated| Redis
+    SCH -->|Pub: trigger_fired| Redis
+    AG -->|Pub: rules_updated| Redis
+    Redis -->|Sub: sync state & triggers| AG
+    Redis -->|Sub: trigger timing| SCH
+    Redis -->|Sub: notify event| MSG
+    
+    %% 데이터 저장소 연결
+    GW <---> DB_GW
+    AG <---> DB_AG
+    AG <---> DB_DDB
+    GW -.->|Share Cache| Redis
+    AG -.->|Share Cache| Redis
+
+    %% 외부 연계망 연결
+    WebUI <--->|WebSocket & REST| Tyk
+    Tyk <---> GW
+    MSG <--->|S2S HTTP API| Telegram
+```
+
+---
+
+## 상세 설계 문서 카테고리 맵
+
+프로젝트의 기능과 아키텍처 이해도를 높이기 위해, `design/` 하위에 위치한 상세 설계 파일들을 성격과 계층에 따라 분류하여 아래와 같이 인덱싱을 매핑합니다.
+
+### 1. 코어 인프라 및 핵심 규약 (Core Infrastructure)
+*   **[ipc-contracts.md](design/ipc-contracts.md)**: gRPC over UDS 인터페이스 및 프로토콜 버퍼 직렬화 규약 정의
+*   **[db-schema.md](design/db-schema.md)**: Gateway/Agent의 SQLite 및 DuckDB 스키마, 데이터 소유권 분리 원칙
+*   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
+
+### 2. 마이크로서비스 개별 설계 (Microservices)
+*   **[svc-gateway.md](design/svc-gateway.md)**: FastAPI 기반 WebSocket 클라이언트 인터페이스 및 API 라우터 설계
+*   **[svc-agent.md](design/svc-agent.md)**: LangGraph 기반 LLM 추론 엔진 및 HomeContext 인메모리 자가 치유(Self-Heal) 설계
+*   **[svc-matter.md](design/svc-matter.md)**: Node.js 기반 Matter 컨트롤러 초기화 및 기기 제어 연동 설계
+*   **[svc-scheduler.md](design/svc-scheduler.md)**: 최소 힙 타이머 루프 감시 및 시간 트리거 이벤트 발행 서비스 설계
+*   **[svc-weather.md](design/svc-weather.md)**: 기상청 API 연동 및 날씨 변경 상태 정보 이벤트 발행 설계
+
+### 3. 지능형 기능 및 제어 흐름 (Intelligent Features & Flows)
+*   **[features.md](design/features.md)**: 스마트홈 특화 자동화 시나리오(에코세이버, 리마인더 등) 카탈로그
+*   **[automation-predictive.md](design/automation-predictive.md)**: 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계
+*   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
+*   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계
 
 ---
 
@@ -630,5 +725,27 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 ### 2. 무소급 타이머 및 자가 치유(Self-Healing)
 *   **시간 발화**: Scheduler가 최소 힙에서 시간이 도래한 Job을 추출하여 Redis로 `trigger_fired` 이벤트를 발행하면, Agent가 SQLite 정본의 규칙 상태를 검증(Graceful Ignore)하고 `automation_graph`를 기동하여 기기를 제어합니다.
 *   **예외 복구**: Scheduler 서비스의 크래시 후 복구(Cold Start) 시, 시간 소급 오작동을 차단하기 위해 **과거 시간대의 일회성 예약(`datetime` 타입 중 `at < now`)은 타이머 힙 적재에서 강제 배제**하고, gRPC 연결을 통해 Agent에서 최신 상태를 원자적으로 즉시 재동기화합니다.
+
+---
+
+## D15 — 자동화 판단 엔진 및 타이밍 필터 설계 (Automation Engine) ✅
+
+스마트홈 내부의 센서 상태 변화에 따른 반응형 제어와 Scheduler 기반 시간 제어가 최종적으로 수렴되어 안전하게 작동하도록 보장하는 자동화 조율 엔진입니다. 
+
+상세 소프트웨어 연동 흐름은 아래 문서를 참조합니다.
+
+*   **상세 설계 및 아키텍처 다이어그램**: [automation-engine.md](design/automation-engine.md)
+
+### 1. 200ms Debounce (반응형 이벤트 대상)
+*   아날로그 센서 데이터의 짧은 연속 튐이나 기상 데이터의 짧은 반복 변경에 따른 중복 LLM 추론 부하를 제거하기 위해 **반응형 이벤트에 한해 200ms Debounce 필터링**을 적용합니다. 
+*   동작 중 추가 이벤트 유입 시 이전 대기 타이머를 즉시 취소하고 최신 값 기준으로 루프를 재설정하여 안정성을 높입니다.
+
+### 2. 60초 Cooldown (모든 규칙 공통 대상)
+*   자동화 액션 실행 결과로 인한 센서 변화가 다시 자기 자신을 트리거하는 **무한 순환 연쇄 루프(Cascading Loop)를 완벽히 격리 및 방지**합니다.
+*   실행 완료 후 60초 이내에 동일한 `rule_id`가 트리거되는 경우, 평가가 일치하더라도 실행을 즉시 스킵하고 SQLite `execution_history`에 `skipped_cooldown` 상태로 이력을 남깁니다.
+
+### 3. 일관된 LangGraph 추론 제어
+*   `automation_graph` 구동 시 `temperature=0.0`으로 정밀 제어하여 지연을 최소화합니다.
+*   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 3회 이상 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
 
 
