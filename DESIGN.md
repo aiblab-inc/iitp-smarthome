@@ -1,0 +1,612 @@
+# OmniHub 스마트홈 LLM Agent 설계 문서 (v3.0)
+
+> 최종 업데이트: 2026-05-25  
+> 상태: Redis UDS + gRPC over UDS 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)
+
+---
+
+## 목차
+
+- [프로젝트 개요](#프로젝트-개요)
+- [모노레포 구조](#모노레포-구조)
+- [확정된 설계 결정 사항](#확정된-설계-결정-사항)
+- [D1 — Redis & gRPC IPC 하이브리드 네트워크 설계](#d1--redis--grpc-ipc-하이브리드-네트워크-설계) ✅
+- [D2 — 메시지 플로우 설계](#d2--메시지-플로우-설계) ✅
+- [공간 / 사용자 / 기기 데이터 및 공유 캐시 설계](#공간--사용자--기기-데이터-및-공유-캐시-설계) ✅
+- [D3 — HomeContext 및 공유 캐시 연동 설계](#d3--homecontext-및-공유-캐시-연동-설계) ✅
+- [D4 — LangGraph 그래프 설계](#d4--langgraph-그래프-설계) ✅
+- [D5 — Tool 설계](#d5--tool-설계) ✅
+- [D6 — DB 및 Redis 스키마 설계](#d6--db-및-redis-스키마-설계) ✅
+- [D7 — Service Manifest 디스커버리 설계](#d7--service-manifest-디스커버리-설계) ✅
+- [D8 — 에러 처리 & 타임아웃 전략](#d8--에러-처리--타임아웃-전략) ✅
+- [D9 — 인증 & 보안](#d9--인증--보안) ✅
+- [D10 — LLM 인프라 및 다중 백엔드 설계](#d10--llm-인프라-및-다중-백엔드-설계) ✅
+- [D11 — 아키텍처 제약 조건 및 장기적 개선 방향](#d11--아키텍처-제약-조건-및-장기적-개선-방향) ✅
+- [D12 — 배포 및 프로세스 관리](#d12--배포-및-프로세스-관리) ✅
+- [D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계](#d13--external-tools-롱러닝-태스크-격리-및-job-proxy-연동-설계) ✅
+- **Matter Hub 설계 (gRPC & Redis 이벤트 연동)**
+  - [DM1 — Controller 초기화 & Storage](#dm1--controller-초기화--storage) ✅
+  - [DM2 — Commissioning 흐름](#dm2--commissioning-흐름) ✅
+  - [DM3 — 지원 클러스터 범위](#dm3--지원-클러스터-범위) ✅
+  - [DM4 — 속성 구독 & 이벤트 발행](#dm4--속성-구독--이벤트-발행) ✅
+  - [DM5 — gRPC 서비스 메서드 정의](#dm5--grpc-서비스-메서드-정의) ✅
+  - [DM6 — 기기 카탈로그 구조](#dm6--기기-카탈로그-구조) ✅
+
+---
+
+## 프로젝트 개요
+
+아파트 한 세대를 위한 스마트홈 LLM Agent 시스템.  
+**Redis UDS (Unix Domain Socket)** 비동기 메시지/공유 캐시와 **gRPC over UDS** 동기식 RPC를 결합한 고신뢰성 다국어 마이크로서비스 아키텍처로 구성.
+
+- **사용자:** 가족 (owner + 가족 구성원)
+- **배포 환경:** Linux 서버, GPU 탑재 단일 미니 PC 통합형 (i5/Ryzen 5급 CPU, RTX 3060/4060급 GPU, 32GB RAM, 1TB NVMe SSD 권장)
+- **공간 구조:** 단순 방 목록 (거실, 안방, 주방 등)
+
+---
+
+## 모노레포 구조
+
+```
+omnihub/
+├── services/
+│   ├── gateway/        # Python · FastAPI · WebSocket 진입점 (gRPC Gateway Server/Client)
+│   ├── matter/         # Node.js · matter.js · 기기 제어 (gRPC Matter Server, Redis Pub)
+│   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
+│   ├── weather/        # Python · 기상청 API 폴링 (Redis Pub)
+│   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
+│   ├── scheduler/      # Python · calendar/cron 트리거 (Redis Pub/Sub)
+│   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
+├── packages/
+│   ├── proto/          # Protobuf 정의 + gRPC 생성 코드 (Python·Node.js 공유)
+│   └── shared-py/      # Python 공통 모듈 (gRPC/Redis 헬퍼, Pydantic 모델 등)
+├── pyproject.toml      # uv workspace 루트
+├── package.json        # npm workspace 루트
+└── docker-compose.yml  # 로컬 개발용 (Redis 전용 컨테이너 포함)
+```
+
+- 패키지 관리: Python → uv, Node.js → npm
+- 통신 인프라: 로컬 `redis-server` 필수화 (UDS 고정)
+
+---
+
+## 확정된 설계 결정 사항
+
+| 항목 | 결정 |
+|---|---|
+| **통신 인프라** | **gRPC over UDS** (동기식 RPC) + **Redis UDS** (비동기 이벤트 및 공유 캐시) |
+| **UDS 경로 규칙** | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
+| **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
+| **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 및 Python S2S Server SDK 백채널 연동 |
+| **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
+| **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
+| **Gateway SQLite** | spaces, device_registrations(label+space_id) (※ users 테이블 전면 제거) |
+| **Agent SQLite** | 자동화 규칙, execution_history, sessions (thread_id) |
+| **Agent DuckDB** | device_state_log(90일), extension_log(retention), sensor_view(View) |
+| **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
+| **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
+| **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 경량 SPA (스마트홈 미니 PC의 가벼운 정적 서빙 및 배포 최적화) |
+| **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
+| **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
+
+---
+
+## D1 — Redis & gRPC IPC 하이브리드 네트워크 설계 ✅
+
+물리 제어 보안 격리 및 분산 상태의 자가 치유를 위해, **gRPC UDS**와 **이중 Redis 격리(TCP/UDS)망**을 결합한 하이브리드 1:N 허브-스포크 토폴로지를 수립합니다.
+
+```
+                      [ 외부망 (클라이언트) ]
+                               │ JWT / Passkey 요청
+                               ▼
+                        Tyk API Gateway (Port 8080)
+                               │
+               ┌───────────────┴───────────────┐
+               ▼ (TCP 루프백)                  ▼ (S2S RPC)
+┌──────────────────────────────┐       ┌──────────────────────────────┐
+│  인증망 Redis (TCP 6379)     │       │    auth-core (Port 3000)     │
+│   - Tyk / auth-core 전용     │       │     - S2S SDK 연동           │
+└──────────────────────────────┘       └──────────────┬───────────────┘
+                                                      │
+ ┌────────────────────────────────────────────────────┘
+ │
+ │                    ┌──────────────────────────────┐
+ │                    │  제어망 Redis (UDS 770)      │
+ │                    │  /var/run/omnihub/redis.sock │
+ │                    └──────────────┬───────────────┘
+ │                                   │ UDS (1:N)
+ │     ┌─────────────────────────────┼──────────────────────────────┐
+ │     │ (Real-time Pub/Sub & Cache) │                              │
+ ▼     ▼                             ▼                              ▼
+Gateway                       Agent                         Matter
+ gRPC Server/Client            gRPC Server/Client            gRPC Server
+   │                             │                              ▲
+   │                             └─────────── gRPC over UDS ────┘
+   │                                     /var/run/omnihub/matter-grpc.sock
+   └───────────────── gRPC over UDS ────────────────────────────┘
+             /var/run/omnihub/agent-grpc.sock
+```
+
+### IPC 소켓 구성 사양
+
+#### 1. gRPC Server 소켓 맵
+모든 RPC(원격 프로시저 호출)는 OS 단일 머신 내 전용 Unix Domain Socket(UDS) 파일을 바인딩하여 1:1로 엄격하게 통신합니다.
+
+*   `GatewayService`: `/var/run/omnihub/gateway-grpc.sock` (Agent 기동 시 Profile 획득 등)
+*   `AgentService`: `/var/run/omnihub/agent-grpc.sock` (Gateway의 채팅 요청 수신 등)
+*   `MatterService`: `/var/run/omnihub/matter-grpc.sock` (Agent의 기기 제어 명령 수신 등)
+*   `ExtToolsService`: `/var/run/omnihub/ext-tools-grpc.sock` (Agent의 외부 툴 호출 수신 등)
+
+#### 2. 이중 Redis 물리 격리 맵
+*   **제어망 Redis (UDS)**: `unix:///var/run/omnihub/redis.sock` (OmniHub 마이크로서비스 간 비동기 이벤트 Pub/Sub 및 HomeContext 공유 캐시 전용. 외부 접근 및 TCP 바인딩 100% 불허)
+*   **인증망 Redis (TCP)**: `localhost:6379` (Tyk Gateway 세션, Rate limiting 및 auth-core 토큰 세션 저장소 전용. 로컬 루프백 한정 TCP 바인딩)
+
+---
+
+## D2 — 메시지 플로우 설계 ✅
+
+### 플로우 1 — 채팅 요청 (Server Streaming)
+gRPC Server Streaming을 통해 Gateway req_id 인메모리 맵 수명 주기와 소멸 처리를 제거하여 구조적으로 가장 단순하고 완벽한 일관성을 확보합니다.
+
+```
+Client             Gateway                   Agent (gRPC)                Matter (gRPC)
+  │ WebSocket 연결    │                           │                           │
+  │ "거실 불 꺼줘"    │                           │                           │
+  ▼                   │                           │                           │
+Gateway ──────────────┼── gRPC Chat(Request) ───► │                           │
+                      │                           │                           │
+                      │                           │                           │
+                      │ ◄── [Stream Token] ──────┤                           │
+                      │     "거실등을"            │                           │
+                      │                           │                           │
+                      │                           │ ── InvokeCommandRequest ─►│
+                      │                           │                            (기기 제어 실행)
+                      │                           │ ◄── InvokeCommandResponse ┤
+                      │                           │                            (ok=true)
+                      │                           │                           │
+                      │ ◄── [Stream Token] ──────┤                           │
+                      │     " 오프합니다."        │                           │
+                      │                           │                           │
+                      │ ◄── [Stream Done Marker] ─┤                           │
+                      │                           │                           │
+```
+
+1.  Gateway가 `agent-grpc.sock`을 통해 `AgentService.Chat(ChatRequest)`을 호출합니다.
+2.  gRPC Server Streaming 채널이 유지되는 상태에서, Agent가 LangGraph 추론 토큰을 수신하는 즉시 `ChatStreamResponse.token`으로 실시간 릴레이합니다.
+3.  추론 중 기기 제어(`control_device`)가 감지되면, Agent가 `matter-grpc.sock`을 통해 `MatterService.InvokeCommand()`를 호출하여 동기식 제어를 수행합니다.
+4.  추론 및 제어가 모두 완료되면, Agent가 스트리밍 채널에 `done = true` 메시지를 반환하고 연결을 정상 종료(Close)합니다.
+
+### 플로우 2 — 기기 이벤트 → Redis 공유 캐시 → 자동화
+ZMQ의 비동기 상태 유실 위험이 완벽히 해결되는 흐름입니다.
+
+```
+Matter Service                 Redis Cache                     Agent (Automation Engine)
+  │                              │                                 │
+  │── (1) Redis HSET ───────────►│                                 │
+  │   (기기 실시간 상태 캐시 갱신) │                                 │
+  │                              │                                 │
+  │── (2) Redis PUBLISH ─────────┼────────────────────────────────►│
+  │   (omnihub:event:matter...)  │                                 │ (HGETALL로 정합상태 보장)
+  │                              │                                 │── AutomationEngine.evaluate()
+  ▼                              ▼                                 ▼
+```
+
+1.  기기 속성 변화 콜백 감지 시, Matter Service는 Redis 공유 캐시 `omnihub:device:(node_id):(ep):state`를 `HSET`으로 즉시 갱신하여 최신 정합 상태를 보장합니다.
+2.  동시에 `omnihub:event:matter:attribute_changed` 채널에 속성 변경 이벤트를 `PUBLISH`합니다.
+3.  Agent 및 Gateway는 이 이벤트를 `SUBSCRIBE`하여 자신의 로컬 `HomeContext` 캐시를 GIL 원자적으로 갱신하고, Agent `AutomationEngine`은 cooldown 검사(60초) 후 자동화 그래프를 stateless하게 트리거합니다.
+
+### 플로우 5 — Home Profile 동기화 (자가 치유 시나리오)
+Gateway가 기기 할당 등 프로필 변경 시 Redis Hash에 `spaces` 및 `device_registrations`를 영속 데이터 기반으로 캐싱합니다.
+*   **시작 시**: Agent는 `GatewayService.GetHomeProfile` RPC를 동기식 호출하거나, Redis Hash 캐시 전체를 `HGETALL`로 동기적으로 읽어와 즉각 `HomeContext` 코어를 자가 치유(Self-Healing)합니다.
+*   **변경 시**: Gateway가 `omnihub:event:gateway:profile_updated` 채널에 PUB하여 갱신합니다.
+
+---
+
+## 공간 / 사용자 / 기기 데이터 및 공유 캐시 설계 ✅
+
+### 데이터 소유 및 캐시 저장소 (Redis)
+
+```
+[ Gateway SQLite (영속 DB) ]
+  spaces:               id, name
+  device_registrations: node_id, ep, label, space_id
+
+              ▼ 동기화 적재
+
+[ Redis Shared Cache (공유 메모리) ]
+  omnihub:spaces ──────► Hash { "space-01": "거실", "space-02": "안방" }
+  omnihub:device_regs ──► Hash { "node-0001:1": "{\"label\":\"거실등\",\"space_id\":\"space-01\"}" }
+  omnihub:device:node-0001:1:state ──► Hash { "cl=6:onOff": "true", "cl=8:currentLevel": "128" }
+```
+
+*   **상태 불일치 방지 원칙**: 데이터 변경의 원천 진입점은 Gateway SQLite이며, 변경 즉시 Redis Shared Cache에 동기적으로 거울(Mirroring) 적재합니다. 모든 마이크로서비스는 Redis 캐시를 통해 O(1)로 일관된 상태를 상시 참조합니다.
+
+### aib-auth 연동에 따른 사용자 및 가족 관리 상세 설계
+
+#### 1. 사용자 신원 처리 및 동기화 소멸 흐름
+OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존하며 로컬 `users` 테이블을 소유하지 않습니다.
+
+```
+사용자: 가입 요청 ──► auth-core (Port 3000) ──► 이메일 OTP 검증 완료 (ACTIVE 상태)
+                                                       │
+                                                       ▼ [JWT 발급 및 클라이언트 전달]
+                                                  Tyk Gateway 최전방 통제 진입
+                                                       │
+                                                       ▼
+                                     Tyk가 JWT 검증 후 X-User-Role 등 헤더 주입
+                                     OmniHub는 로컬 DB 조회 없이 헤더로 즉각 권한 인가
+```
+
+1.  **가입 및 인증**: 사용자가 클라이언트 앱을 통해 `auth-core`에 가입하고 이메일 인증을 통과하면 계정이 `ACTIVE` 상태가 됩니다.
+2.  **동기화 소멸**: OmniHub가 로컬 DB에 사용자를 직접 저장하지 않으므로, 백채널을 통한 번거로운 사용자 데이터 동기화(Sync) 코드 및 API 파이프라인이 존재하지 않으며 원천적으로 데이터 정합성 충돌이 예방됩니다.
+3.  **헤더 신뢰 인가**: Gateway와 Agent는 오직 Tyk Gateway가 주입하는 신뢰 헤더(`X-User-Id`, `X-User-Role`)만을 읽어 도메인 인가를 동기적으로 실시간 처리합니다.
+
+#### 2. 가족 역할(Role) 정의 및 제어 권한 매핑
+세대 내 사용자는 두 가지 보안 역할로 맵핑되어 차등적인 스마트홈 인가를 보장합니다.
+
+*   **소유자 (`owner`)**:
+    *   **권한**: 공간 관리(추가/삭제), 기기 할당(assign), 자동화 규칙 CRUD, 사용자 추가/삭제 및 강제 세션 폐기(킬스위치).
+    *   **매핑**: 세대 최초 생성자(스마트홈 최초 등록자)가 `owner`로 지정되며, auth-core의 `enterprise` 에디션과 연동 시 신규 가족 구성원의 가입 승인 API 제어권을 가집니다.
+*   **구성원 (`member`)**:
+    *   **권한**: 실시간 기기 제어(On/Off 등), 기기 및 자동화 규칙 조회, 실시간 UI 브로드캐스트 수신.
+    *   **제한**: 미할당 기기 할당 및 규칙 수정/삭제 불가, 관리자 승인 권한 없음.
+
+#### 3. 세션 킬스위치 (Session Killswitch) 및 강제 탈퇴
+단말 분실이나 구성원 자격 박탈 등 보안 사고 발생 시 `owner`는 OmniHub UI에서 즉각적인 물리적 제어를 실행할 수 있습니다.
+
+```
+owner: [구성원 강제 로그아웃] ──► Gateway Service ──► auth-core S2S SDK (revokeToken) 호출
+                                                            │
+                                                            ▼
+                                                    Tyk API Gateway
+                                            JWKS 무효화 세션 파기 (즉시 차단)
+```
+
+1.  `owner`가 OmniHub Gateway UI에서 특정 구성원 퇴출 또는 단말 세션 폐기를 명령합니다.
+2.  Gateway는 **`auth-core` S2S SDK의 `revokeToken(X-User-Id)`** API를 내부 백채널로 동기 호출합니다.
+3.  `auth-core`가 즉시 해당 사용자의 RefreshToken과 액티브 세션을 무효화하며, Tyk API Gateway 수준에서 이후의 모든 AccessToken 요청이 즉시 거부(`401 Unauthorized`)되도록 차단막을 동작시킵니다.
+
+---
+
+## D3 — HomeContext 및 공유 캐시 연동 설계 ✅
+
+### HomeContext 2단계 캐시 아키텍처
+
+```python
+class HomeContext:
+    def __init__(self, redis_client):
+        self.redis = redis_client
+        self.spaces: list[dict] = []
+        self.devices: dict[tuple, dict] = {}
+        self.unassigned_devices: list[dict] = []
+        self.extensions: dict[str, Any] = {}
+
+    async def self_heal(self):
+        """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 메모리 캐시를 원자적으로 강제 일치"""
+        # Redis omnihub:spaces, omnihub:device_regs, omnihub:device:*:state 쿼리
+        # spaces 및 devices 2단계 원자적 적재
+```
+
+*   **이점**: ZMQ 비동기 복제에만 의존하던 기존의 구조적 취약점(Split-Brain)이 완전히 소멸하고, Redis 메모리 정합성을 기준으로 원자적 자가 치유가 가능해집니다.
+*   **토큰 절약 필터링**: 제어/센서 클러스터가 전혀 존재하지 않는 Root Node(endpoint 0)는 시스템 프롬프트 주입 대상에서 영구적으로 필터링하여 LLM 토큰 비용을 최소화합니다.
+
+---
+
+## D4 — LangGraph 그래프 설계 ✅
+
+gRPC Server Streaming 연동 및 Tool 무한 루프 폭주를 완벽하게 제어합니다.
+
+### chat_graph 및 automation_graph 분리 규칙
+
+| 그래프 | 진입점 | Checkpointer | 스트리밍 방식 | temperature |
+|---|---|---|---|---|
+| `chat_graph` | gRPC Chat (Streaming RPC) | `SqliteSaver` (세션 유지) | gRPC Server Stream (`yield`) | 0.1 |
+| `automation_graph` | AutomationEngine 내부 기동 | 없음 (Stateless) | 없음 (단발성) | 0.0 |
+
+### Tool Call 에러 피드백 및 무한 루프 차단 (`R12`)
+*   `ToolNode(handle_tool_error=True)`를 적용하여 Tool 예외를 LLM이 `ToolMessage`로 직접 수신하여 보완 추론하게 유도합니다.
+*   `ChatState` 및 `AutomationState`에 `tool_call_count: int` 카운터를 포함합니다. LLM 재시도 횟수 누적이 3회 이상(`tool_call_count >= 3`)일 경우, 예외 없이 추론을 강제 종료하고 사용자에게 정중한 에러 메시지를 반환합니다.
+
+---
+
+## D5 — Tool 설계 ✅
+
+### `control_device` 단일 추상화 및 런타임 검증
+LLM에게는 단일 추상화된 `control_device(node_id, ep, action, value)` 도구 하나만 제공합니다. 
+
+```
+LLM: control_device(node_0001, ep=1, action="turn_off")
+                  │
+                  ▼ [Agent 내부 라우터]
+    HomeContext (Redis 캐시) 조회 및 지원 메타데이터(min, max, enum) 검증
+                  │
+                  ├─► 검증 실패: Reject (gRPC 호출 없이 에러를 ToolMessage로 LLM 반환)
+                  └─► 검증 성공: Matter gRPC Client 기동
+                                     rpc InvokeCommand(InvokeCommandRequest) 호출
+```
+
+---
+
+## D6 — DB 및 Redis 스키마 설계 ✅
+
+### Redis 공유 상태 스키마
+
+#### 1. 공간 프로필 (`omnihub:spaces`)
+*   **구조**: Hash
+*   **필드**: `[space_id] → space_name` (예: `"space-01" → "거실"`)
+
+#### 2. 기기 등록 데이터 (`omnihub:device_regs`)
+*   **구조**: Hash
+*   **필드**: `[node_id:ep] → JSON string` (예: `"node-0001:1" → "{\"label\":\"거실등\",\"space_id\":\"space-01\"}"`)
+
+#### 3. 미할당 기기 (`omnihub:unassigned_devices`)
+*   **구조**: Hash
+*   **필드**: `[node_id] → catalog_json` (커미셔닝 완료 후, assign_device 시 HDEL)
+*   **관리**: Matter 서비스가 HSET/HDEL. Agent self_heal 시 HGETALL로 복구.
+
+#### 4. 실시간 기기 클러스터 상태 (`omnihub:device:(node_id):(ep):state`)
+*   **구조**: Hash
+*   **필드**: `[cl:(attribute)] → raw_value` (예: `"6:onOff" → "true"`, `"1026:measuredValue" → "2250"`)
+
+---
+
+## D7 — Service Manifest 디스커버리 설계 ✅
+
+확장 서비스(Weather, Ext-Tools 등)가 시작 시 자신의 manifest 정보를 등록하는 디커플링 설계입니다.
+
+```
+확장 서비스 시작
+  ├── (1) Redis HSET omnihub:services [service_name] [manifest_json] 적재
+  └── (2) Redis PUBLISH omnihub:event:service:manifest [service_name] 발행
+                                  │
+                                  ▼
+Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UDS Client 생성 및 툴 동적 갱신
+```
+
+*   **ZMQ Slow Joiner 우회 해결**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기식 획득하여 manifest를 완전 복구할 수 있으므로 시퀀스 꼬임이 원천 방어됩니다.
+
+---
+
+## D8 — 에러 처리 & 타임아웃 전략 ✅
+
+### gRPC 네이티브 타임아웃 및 예외 정책
+
+| 호출 경로 | 타임아웃 | 초과 시 gRPC Status Code | 복구 및 사용자 피드백 |
+|---|---|---|---|
+| Gateway → Agent `Chat` | 60초 | `DEADLINE_EXCEEDED` | Gateway가 클라이언트에 스트림 중단 고지 |
+| Agent → Matter `InvokeCommand` | 5초 | `UNAVAILABLE` | LLM에 에러 반환 → 사용자에게 "기기 응답 없음" 안내 |
+| Agent → Ext-Tools | 10초 | `DEADLINE_EXCEEDED` | LLM에 에러 반환 → 대체 지식 추론 |
+| Gateway → Redis (HSET/PUBLISH) | 2초 | Redis ConnectionError | DB 롤백 후 HTTP 500 에러 처리 |
+
+*   **Redis 연결 유실 복구 정책**: 모든 마이크로서비스 내 Redis 클라이언트는 최대 30초 동안 **지수 백오프 재시도**를 수행하며 연결 자동 복구를 시도합니다.
+
+---
+
+## D9 — 인증 & 보안 ✅
+
+### 1. 최전방 API 게이트웨이 (Tyk Gateway) 경계 보안
+모든 외부 클라이언트 요청(HTTPS/WSS)은 최전방의 **Tyk API Gateway**를 거치도록 통제합니다. auth-core 엔진과 OmniHub 내부 서비스들은 외부망에 직접 노출되지 않고 Tyk 가드 내에서 보호됩니다.
+
+*   **RS256 JWT 서명 검증**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증합니다.
+*   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고, JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Role`, `X-User-Email`)를 주입하여 내부망으로 릴레이합니다.
+
+### 2. AIBLab Zero-Trust Auth Platform (`aib-auth`) 및 S2S SDK 연동
+OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-core` 서비스와 백채널로 연동합니다.
+
+*   **S2S (Server-to-Server) 백채널 신원 검증**: 
+    *   웹소켓 최초 핸드셰이크 시 OmniHub Gateway가 전달받은 AccessToken을 **`auth-core` Python S2S Server SDK**의 `verifyUser` API를 백채널로 호출하여 동기식 검증합니다.
+    *   S2S SDK를 `shared-py` 공통 의존성으로 추가해 간결하게 신원을 확보합니다.
+*   **OTT (One Time Token) 기반 페어링 고도화**:
+    *   Telegram/Discord 연동을 위한 OTP 페어링 흐름을 `auth-core` **OTT (One Time Token) 엔진**으로 대체합니다.
+    *   사용자가 웹 UI에서 발급받은 64-bit 엔트로피 OTT 코드를 메신저 봇이 수신하면, `auth-core` S2S SDK의 `verifyOneTimeToken` API를 호출해 단발성으로 즉시 검증 및 소멸(Single-use)시킵니다.
+*   **OmniHub `users` 테이블 완전 제거 및 아키텍처 초단순화**:
+    *   OmniHub Gateway SQLite DB 내에서 `users` 테이블을 완전히 삭제하여 데이터 중복 소유권 및 동기화 오류 리스크를 원천 차단합니다.
+    *   가족 구성원의 스마트홈 기기 제어 및 관리 인가(owner/member)는 Tyk Gateway가 주입하는 `X-User-Role` 헤더를 100% 신뢰하여 동기식으로 즉각 수행합니다.
+    *   알림 전송을 위한 메신저 페어링 정보(`telegramId`, `discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장한다. auth-core 동적 프로필에 저장하지 않으며, Messenger 서비스가 단일 관리 지점이다.
+    *   **메신저 역할(Role) 캐시 실시간 동기화**: 사용자 역할(owner ↔ member) 변경 시, Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 이벤트를 발행한다. Messenger 서비스는 이를 구독하여 `messenger_links` 테이블의 캐시된 `role` 필드를 즉시 실시간으로 갱신한다.
+
+### 3. 이중 Redis 인스턴스 물리적 격리 체계 구축
+Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) 위험을 원천 방어하기 위해, Redis 프로세스를 두 종류로 완벽 격리합니다.
+
+*   **인증망 Redis (TCP)**: 
+    *   Tyk 및 auth-core 전용 세션 보관소로, 로컬 루프백 TCP `127.0.0.1:6379`에 바인딩합니다.
+    *   Tyk 침해 시에도 해당 격리 인스턴스만 오염되며, 제어망 소켓 권한이 없으므로 스마트홈 제어망으로의 침투가 물리적으로 완벽히 차단됩니다.
+*   **제어망 Redis (UDS)**: 
+    *   스마트홈 물리 제어 및 이벤트 전파 전용으로, 오직 UDS 파일 `/var/run/omnihub/redis.sock`에 바인딩하며 TCP 포트를 100% 차단(`port 0`)합니다.
+    *   전용 Unix 그룹 `omnihub` 및 setgid 권한(`chmod 2770`)을 걸어 신뢰된 내부 마이크로서비스만 접근할 수 있게 그룹 보안 빗장을 겁니다.
+
+### 4. UDS 파일 수준의 OS 보안 신뢰 경계 구축
+내부 gRPC 및 Redis UDS 파일은 OS 파일 권한으로 철저하게 격리됩니다.
+
+```
+/var/run/omnihub/
+├── redis.sock           (srwxrwx--- root:omnihub)
+├── gateway-grpc.sock    (srwxrwx--- omnihub:omnihub)
+├── agent-grpc.sock      (srwxrwx--- omnihub:omnihub)
+└── matter-grpc.sock     (srwxrwx--- omnihub:omnihub)
+```
+
+*   **그룹 권한 격리**: 전용 Unix 그룹 `omnihub`을 생성하고 모든 서비스 프로세스를 이 그룹으로 구동합니다.
+*   **디렉토리 권한 설정**: `/var/run/omnihub/`에 **setgid** 권한(`chmod 2770`)을 지정해 생성되는 소켓 파일이 그룹 보안을 상속받도록 보장합니다.
+
+---
+
+## D10 — LLM 인프라 및 다중 백엔드 설계 ✅
+
+*   세부 드라이버 추상화 및 백엔드(Ollama, vLLM, SGLang RadixAttention) 설정 정책은 기존 규격과 동일합니다.
+*   **격리 경계 강화**: 외부 LLM 호환 엔진(HTTP/TCP)과의 통신은 오직 `AgentService` 내부 드라이버 내에서만 로컬 루프백(`127.0.0.1`)으로 제한되며, 타 서비스는 오직 격리된 gRPC UDS(`agent-grpc.sock`)를 통해서만 대화합니다.
+
+---
+
+## D11 — 아키텍처 제약 조건 및 장기적 개선 방향 ✅
+
+### 하이브리드 아키텍처 도입에 따른 신규 제약 조건 및 예방책
+
+1.  **Redis 브로커 SPOF (R25)**
+    *   **제약**: 단일 머신 구조에서 Redis 데몬 중단 시 이벤트 전파 및 공유 캐시 갱신이 전면 마비됩니다.
+    *   **예방책**: systemd unit에 NATS 대비 풋프린트가 현격히 낮고 안정적인 Redis를 최우선 크리티컬 종속성으로 강제 결합합니다 (`Requires=redis-server.service`).
+2.  **gRPC UDS 클라이언트 채널 생명주기 관리**
+    *   **제약**: 서비스 크래시 및 재기동 시 gRPC UDS 채널이 일시 차단(Broken pipe)될 수 있습니다.
+    *   **예방책**: gRPC Client Stub에 커넥션 풀 및 자동 재시도 헬퍼(gRPC retry policy `serviceConfig`)를 바인딩하여 투명하게 복구합니다.
+
+---
+
+## D12 — 배포 및 프로세스 관리 ✅
+
+### 이중 Redis 구동 및 redis.conf 최적화 설정
+
+#### 1. 제어망 Redis 설정 (`/etc/redis/redis-omnihub.conf`)
+스마트홈 물리 제어 및 이벤트망 전용 인스턴스는 로컬 포트 TCP를 완전히 끄고 UDS 소켓만 바인딩합니다.
+
+```ini
+# /etc/redis/redis-omnihub.conf
+port 0                               # TCP 바인딩 전면 비활성화 (보안 극대화)
+unixsocket /var/run/omnihub/redis.sock
+unixsocketperm 770                   # chown root:omnihub 과 결합되어 그룹내 서비스만 접근 허용
+```
+
+#### 2. 인증망 Redis 설정 (`/etc/redis/redis-auth.conf`)
+인증 플랫폼(Tyk Gateway + auth-core)용 인스턴스는 외부 포트를 차단하고 오직 로컬 루프백에만 바인딩합니다.
+
+```ini
+# /etc/redis/redis-auth.conf
+port 6379
+bind 127.0.0.1                       # 외부 네트워크 노출 차단 (루프백 한정)
+protected-mode yes
+```
+
+### systemd unit 구성
+
+#### omnihub-redis.service (제어망 전용)
+```ini
+[Unit]
+Description=OmniHub Core Redis Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/redis-server /etc/redis/redis-omnihub.conf
+RuntimeDirectory=omnihub
+RuntimeDirectoryMode=2770
+Restart=on-failure
+RestartSec=3
+```
+
+#### omnihub-agent.service
+```ini
+[Unit]
+Description=OmniHub Agent Service
+After=network.target omnihub-redis.service
+Requires=omnihub-redis.service
+
+[Service]
+Type=simple
+User=omnihub
+Group=omnihub
+RuntimeDirectory=omnihub
+RuntimeDirectoryMode=2770
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=/opt/omnihub/services/agent
+ExecStart=uv run python -m agent
+Restart=on-failure
+RestartSec=5
+```
+
+---
+
+## Matter Hub 설계 (gRPC & Redis 이벤트 연동)
+
+### DM1 — Controller 초기화 & Storage
+*   SQLite 백엔드 디스크 스토리지(`matter.db`) 사용은 기존과 동일합니다.
+
+### DM2 — Commissioning 흐름
+*   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다.
+*   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:matter:commissioning_result` 채널로 비동기 전파됩니다.
+
+### DM4 — 속성 구독 & 이벤트 발행
+*   Matter Service는 속성값 수신 시 Redis 공유 캐시 Hash `omnihub:device:(node_id):(ep):state`를 원자적으로 `HSET` 갱신합니다.
+*   동시에 Redis Pub/Sub `omnihub:event:matter:attribute_changed` 채널에 직렬화된 `AttributeChangedEvent` 페이로드를 발행합니다.
+
+### DM5 — gRPC 서비스 메서드 정의
+*   상세한 메서드 및 요청/응답 메시지 구조는 [25_PROTOBUF_IPC_SPEC.md](file:///Users/wempi/Documents/nextomnihome/design/25_PROTOBUF_IPC_SPEC.md)의 규격을 100% 충족하여 엄격하게 구동됩니다.
+*   ZMQ ROUTER-DEALER 프레임 매핑 로직은 완전히 소멸하고 gRPC 내부 모듈로 대체되었습니다.
+
+---
+
+## D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계 ✅
+
+LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 시스템 백업 및 아카이빙(`system_backup`) 등 자원 소모가 크고 장시간 실행되는 도구를 트리거할 때, 이를 마이크로서비스 내부에서 동기 실행할 경우 마이크로서비스가 응답 불능에 빠지거나 gRPC 연결이 타임아웃됩니다.
+
+이러한 성능 저하와 런타임 불안정성을 해결하기 위해, `external-tools` 마이크로서비스는 롱러닝 태스크 수신 즉시 Go 컴파일 바이너리인 `aib-jobproxy`를 비차단으로 로컬 프로세스 기동(Local Driver)하여 격리 실행하고, Agent에게는 즉시 Job ID와 함께 접수 완료 응답을 돌려주어 런타임 신뢰성을 보장합니다.
+
+### 1. job-proxy 기동 제어 및 Spec JSON 설계
+
+`external-tools`는 요청받은 롱러닝 도구 파라미터를 기반으로 임시 Spec JSON을 작성하고 프록시를 띄웁니다.
+
+*   **실행 CLI Command**:
+    ```bash
+    job-proxy --job-id "job-ext-cctv-1716898492" --spec-file "/var/run/omnihub/specs/job-ext-cctv-1716898492.json"
+    ```
+*   **Spec JSON 스펙 예시 (`job-ext-cctv-1716898492.json`)**:
+    ```json
+    {
+      "job_id": "job-ext-cctv-1716898492",
+      "created_at": "2026-05-29T11:25:00Z",
+      "callback_url": "http://localhost:8080/internal/api/tools/callback",
+      "driver": {
+        "type": "local",
+        "config": {
+          "working_dir": "/Users/wempi/Documents/nextomnihome/services/external-tools",
+          "user": "omnihub"
+        }
+      },
+      "command": {
+        "entrypoint": "ffmpeg",
+        "args": [
+          "-y",
+          "-i", "/var/lib/omnihub/media/cctv_raw.h264",
+          "-c:v", "libx264",
+          "-preset", "fast",
+          "-progress", "pipe:1",
+          "/var/lib/omnihub/media/cctv_processed.mp4"
+        ]
+      },
+      "environment": {
+        "env_vars": {
+          "PYTHONUNBUFFERED": "1"
+        },
+        "limits": {
+          "timeout_seconds": 300
+        }
+      }
+    }
+    ```
+
+### 2. 하이브리드 진행 상황 피드백 아키텍처 (WebSocket + Messenger)
+
+잡의 기동부터 완료까지, 모바일(외출) 및 대시보드(귀가) 환경 모두 최적의 상태 알림 경험을 지원하도록 하이브리드 중계 채널을 구축합니다.
+
+```
++─────────────+                 +─────────────+               +─────────────+
+|  job-proxy  | ──(1) Webhook ─►|  ext-tools  | ──(2) Redis ─►|   Gateway   | ──(3) WS ─► Vite SPA (Progress)
++─────────────+   (Progress %)  +─────────────+       Pub     +─────────────+
+       │
+ (4) Success & logs
+       ▼
++─────────────+                 +─────────────+
+|  ext-tools  | ──(5) Redis ──► |  Messenger  | ──(6) S2S Push ──► Telegram / Discord (MP4 Clip)
++─────────────+       Pub       +─────────────+
+```
+
+#### ① 실시간 진행률 파싱 및 웹 UI 연동 (WebSocket)
+*   `job-proxy`는 실행 자식 프로세스(ffmpeg, python 백업 스크립트 등)의 stdout 스트림에서 `Progress:\s*(\d+)%` 정규식 패턴을 실시간 캡처합니다.
+*   캡처된 진행률은 콜백 엔드포인트(`POST /internal/api/tools/callback`)를 통해 `external-tools` 서비스로 전송되며, `external-tools`는 Redis Pub/Sub 채널 `omnihub:event:tools:progress`에 상태 변경 정보를 `PUBLISH`합니다.
+*   Gateway가 이 이벤트를 `SUBSCRIBE`하여 웹소켓(WebSocket) 브로드캐스트로 즉시 릴레이하며, 사용자가 켜놓은 Vite SPA 화면 구석에 진행 중인 인코딩/백업 진행률이 실시간 프로그레스 바 및 토스트 알림으로 시각화됩니다.
+
+#### ② 최종 완료 및 모바일 파일 푸시 (Telegram / Discord)
+*   작업 완료 시 `job-proxy`는 전체 원본 로그를 `POST /internal/api/tools/callback/logs`로 자동 업로드하고 최종 `SUCCESS` 상태 웹훅을 발송합니다.
+*   `external-tools`는 Redis Pub/Sub 채널 `omnihub:event:tools:job_completed`에 완료 데이터(예: 생성된 비디오 파일 경로 `/var/lib/omnihub/media/cctv_processed.mp4` 등)를 담아 `PUBLISH`합니다.
+*   `Messenger` 서비스가 이 완료 이벤트를 구독하여 사용자의 Telegram/Discord 메신저 봇으로 알림 메시지와 함께 **실제 인코딩 완료된 비디오 파일(.mp4) 또는 백업 완료 문서(.zip)를 직접 첨부(S2S API)하여 즉각 모바일 푸시**를 수행합니다. 이를 통해 사용자는 화면을 보고 있지 않아도 모바일에서 원스톱으로 결과를 획득할 수 있습니다.
+
+

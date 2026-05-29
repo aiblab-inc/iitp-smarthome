@@ -1,0 +1,86 @@
+{
+  "spaces": [
+    {"id": "space-01", "name": "거실"},
+    {"id": "space-02", "name": "안방"},
+    {"id": "space-03", "name": "주방"},
+    {"id": "space-04", "name": "아이방"},
+    {"id": "space-05", "name": "화장실"}
+  ],
+  "devices": [
+    {
+      "node_id": "node-0001", "ep": 1,
+      "label": "거실등", "space_id": "space-01", "space_name": "거실", "online": true,
+      "clusters": {
+        "6":  {"name": "OnOff",        "commands": ["on", "off", "toggle"], "state": {"onOff": true}},
+        "8":  {"name": "LevelControl", "commands": ["moveToLevel"],
+               "writable": {"currentLevel": {"type": "uint8", "min": 0, "max": 254}},
+               "state": {"currentLevel": 128}}
+      }
+    },
+    {
+      "node_id": "node-0002", "ep": 1,
+      "label": "거실TV", "space_id": "space-01", "space_name": "거실", "online": true,
+      "clusters": {
+        "6": {"name": "OnOff", "commands": ["on", "off", "toggle"], "state": {"onOff": false}}
+      }
+    },
+    {
+      "node_id": "node-0003", "ep": 1,
+      "label": "거실에어컨", "space_id": "space-01", "space_name": "거실", "online": true,
+      "clusters": {
+        "6":   {"name": "OnOff",     "commands": ["on", "off"], "state": {"onOff": false}},
+        "513": {"name": "Thermostat",
+                "writable": {"occupiedCoolingSetpoint": {"type": "int16", "min": 16, "max": 32, "unit": "°C"}},
+                "state": {"occupiedCoolingSetpoint": 26}}
+      }
+    },
+    {
+      "node_id": "node-0004", "ep": 1,
+      "label": "안방등", "space_id": "space-02", "space_name": "안방", "online": true,
+      "clusters": {
+        "6":  {"name": "OnOff",        "commands": ["on", "off", "toggle"], "state": {"onOff": false}},
+        "8":  {"name": "LevelControl", "commands": ["moveToLevel"],
+               "writable": {"currentLevel": {"type": "uint8", "min": 0, "max": 254}},
+               "state": {"currentLevel": 254}}
+      }
+    },
+    {
+      "node_id": "node-0005", "ep": 1,
+      "label": "안방에어컨", "space_id": "space-02", "space_name": "안방", "online": true,
+      "clusters": {
+        "6":   {"name": "OnOff",     "commands": ["on", "off"], "state": {"onOff": false}},
+        "513": {"name": "Thermostat",
+                "writable": {"occupiedCoolingSetpoint": {"type": "int16", "min": 16, "max": 32, "unit": "°C"}},
+                "state": {"occupiedCoolingSetpoint": 25}}
+      }
+    },
+    {
+      "node_id": "node-0006", "ep": 1,
+      "label": "주방등", "space_id": "space-03", "space_name": "주방", "online": true,
+      "clusters": {
+        "6": {"name": "OnOff", "commands": ["on", "off", "toggle"], "state": {"onOff": true}}
+      }
+    },
+    {
+      "node_id": "node-0007", "ep": 1,
+      "label": "아이방등", "space_id": "space-04", "space_name": "아이방", "online": true,
+      "clusters": {
+        "6":  {"name": "OnOff",        "commands": ["on", "off", "toggle"], "state": {"onOff": false}},
+        "8":  {"name": "LevelControl", "commands": ["moveToLevel"],
+               "writable": {"currentLevel": {"type": "uint8", "min": 0, "max": 254}},
+               "state": {"currentLevel": 200}}
+      }
+    }
+  ],
+  "unassigned_devices": [],
+  "extensions": {
+    "weather": {
+      "temp": 18.5, "condition": "구름많음", "wind_mps": 3.2,
+      "forecast": [
+        {"time": "15:00", "temp": 19.0, "condition": "구름많음"},
+        {"time": "18:00", "temp": 17.5, "condition": "흐림"},
+        {"time": "21:00", "temp": 15.0, "condition": "맑음"}
+      ]
+    }
+  }
+}

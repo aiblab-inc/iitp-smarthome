@@ -1,0 +1,420 @@
+# IPC 계약 명세 (Protobuf & gRPC & Redis Pub/Sub)
+
+> 최종 업데이트: 2026-05-26  
+> 아키텍처: Redis UDS (비동기 이벤트/공유 캐시) + gRPC over UDS (동기식 RPC)  
+> 관련 문서: [extension-contract.md](extension-contract.md), [db-schema.md](db-schema.md)
+
+---
+
+## 1. 설계 원칙
+
+1. **gRPC 네이티브 서비스 구현**: 모든 동기 요청-응답은 gRPC 서비스 인터페이스와 Unix Domain Socket(UDS)을 연동하여 타입 안정성을 보장한다.
+2. **gRPC Server Streaming**: Gateway ↔ Agent 간 채팅 토큰 반환은 Server Streaming으로 처리하여 인메모리 req_id 맵 수명 주기 관리를 제거한다.
+3. **Redis Pub/Sub Envelope 배제**: Redis 토픽 구조(`omnihub:event:{service}:{type}`)가 discriminator 역할을 수행하므로 별도 봉투 구조가 불필요하다.
+4. **엄격한 스키마 공유**: `.proto` 생성 파일은 Python과 Node.js 마이크로서비스 간에 완전히 공유되며, 컴파일 타임에 데이터 정합성을 강제한다.
+
+---
+
+## 2. 파일 구조
+
+```
+packages/proto/
+├── types.proto       ← 공통 도메인 타입 (Space, User, NodeEndpoint 등)
+├── matter.proto      ← MatterService gRPC 사양
+├── agent.proto       ← AgentService gRPC 사양 (Chat Server Streaming 포함)
+├── gateway.proto     ← GatewayService gRPC 사양
+├── events.proto      ← Redis Pub/Sub 이벤트 페이로드
+└── ext-tools.proto   ← ExtToolsService gRPC 사양
+```
+
+---
+
+## 3. 공통 도메인 타입 (`types.proto`)
+
+```protobuf
+syntax = "proto3";
+package omnihub.types;
+
+message Space {
+  string id   = 1;
+  string name = 2;
+}
+
+message User {
+  string id   = 1;
+  string name = 2;
+  string role = 3;   // "owner" | "member"
+}
+
+message DeviceRegistration {
+  string node_id     = 1;
+  int32  endpoint_id = 2;
+  string label       = 3;   // 미할당 시 빈 문자열
+  string space_id    = 4;   // 미할당 시 빈 문자열
+}
+
+message NodeCluster {
+  int32           cl                  = 1;
+  repeated string commands            = 2;
+  repeated WritableAttribute writable_attributes = 3;
+}
+
+message WritableAttribute {
+  string          attribute = 1;
+  string          type      = 2;   // "int16" | "uint8" | "bool" | "enum"
+  optional double min       = 3;
+  optional double max       = 4;
+  string          unit      = 5;
+  repeated double values    = 6;   // enum 허용값
+}
+
+message NodeEndpoint {
+  int32               ep          = 1;
+  int32               device_type = 2;
+  repeated NodeCluster clusters   = 3;
+}
+
+message NodeInfo {
+  string vendor_name      = 1;
+  string product_name     = 2;
+  string firmware_version = 3;
+  string serial_number    = 4;
+}
+```
+
+---
+
+## 4. Matter 서비스 규격 (`matter.proto`)
+
+소켓 경로: `/var/run/omnihub/matter-grpc.sock`
+
+```protobuf
+syntax = "proto3";
+package omnihub.matter;
+
+import "types.proto";
+import "google/protobuf/struct.proto";
+
+service MatterService {
+  rpc Commission(CommissionRequest) returns (CommissionResponse);
+  rpc InvokeCommand(InvokeCommandRequest) returns (InvokeCommandResponse);
+  rpc WriteAttribute(WriteAttributeRequest) returns (WriteAttributeResponse);
+  rpc GetNodeState(GetNodeStateRequest) returns (GetNodeStateResponse);
+  rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
+  rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+}
+
+message CommissionRequest  { string pairing_code = 1; }
+message CommissionResponse { bool ok = 1; }  // 결과는 Redis Pub/Sub으로 비동기 수신
+
+message InvokeCommandRequest {
+  string                 node_id = 1;
+  int32                  ep      = 2;
+  int32                  cl      = 3;
+  string                 command = 4;
+  google.protobuf.Struct params  = 5;
+}
+message InvokeCommandResponse { bool ok = 1; string error = 2; }
+
+message WriteAttributeRequest {
+  string node_id   = 1;
+  int32  ep        = 2;
+  int32  cl        = 3;
+  string attribute = 4;
+  oneof value {
+    bool   bool_val   = 5;
+    int32  int32_val  = 6;
+    double double_val = 7;
+  }
+}
+message WriteAttributeResponse { bool ok = 1; string error = 2; }
+
+message GetNodeStateRequest  { string node_id = 1; }
+message GetNodeStateResponse {
+  string                      node_id   = 1;
+  bool                        online    = 2;
+  repeated omnihub.types.NodeEndpoint endpoints = 3;
+}
+
+message GetNodesRequest  {}
+message GetNodesResponse { repeated NodeSummary nodes = 1; }
+message NodeSummary {
+  string                      node_id   = 1;
+  bool                        online    = 2;
+  repeated omnihub.types.NodeEndpoint endpoints = 3;
+}
+
+message RemoveNodeRequest  { string node_id = 1; }
+message RemoveNodeResponse { bool ok = 1; string error = 2; }
+```
+
+---
+
+## 5. Agent 서비스 규격 (`agent.proto`)
+
+소켓 경로: `/var/run/omnihub/agent-grpc.sock`
+
+```protobuf
+syntax = "proto3";
+package omnihub.agent;
+
+import "types.proto";
+
+service AgentService {
+  // 채팅: Server Streaming (60초 전체 deadline)
+  rpc Chat(ChatRequest) returns (stream ChatStreamResponse);
+
+  // Scheduler 기동 시 크론/타이머 규칙 일괄 동기화
+  rpc GetScheduledRules(GetScheduledRulesRequest) returns (ScheduledRulesResponse);
+}
+
+message ChatRequest {
+  string             message    = 1;
+  omnihub.types.User user       = 2;
+  string             session_id = 3;
+}
+
+message ChatStreamResponse {
+  string req_id = 1;
+  oneof payload {
+    string token = 2;  // 실시간 텍스트 토큰
+    bool   done  = 3;  // 스트리밍 정상 종료 마커
+    string error = 4;  // 예외 발생 시 에러 피드백
+  }
+}
+
+message GetScheduledRulesRequest {}
+message ScheduledRule {
+  string rule_id        = 1;
+  string trigger_events = 2;  // JSON 포맷 cron/datetime 규칙 목록
+}
+message ScheduledRulesResponse {
+  repeated ScheduledRule rules = 1;
+}
+```
+
+---
+
+## 6. Gateway 서비스 규격 (`gateway.proto`)
+
+소켓 경로: `/var/run/omnihub/gateway-grpc.sock`
+
+```protobuf
+syntax = "proto3";
+package omnihub.gateway;
+
+import "types.proto";
+
+service GatewayService {
+  // Agent 기동 시 홈 공간 및 기기 레이블 프로필 전체 동기화
+  rpc GetHomeProfile(GetHomeProfileRequest) returns (HomeProfileResponse);
+
+  // 미할당 기기 방 및 레이블 할당
+  rpc AssignDevice(AssignDeviceRequest) returns (AssignDeviceResponse);
+}
+
+message GetHomeProfileRequest {}
+message HomeProfileResponse {
+  repeated omnihub.types.Space              spaces               = 1;
+  repeated omnihub.types.DeviceRegistration device_registrations = 2;
+}
+
+message AssignDeviceRequest {
+  string node_id  = 1;
+  int32  ep       = 2;
+  string label    = 3;
+  string space_id = 4;
+}
+message AssignDeviceResponse { bool ok = 1; string error = 2; }
+```
+
+---
+
+## 7. External Tools 서비스 규격 (`ext-tools.proto`)
+
+소켓 경로: `/var/run/omnihub/ext-tools-grpc.sock`
+
+```protobuf
+syntax = "proto3";
+package omnihub.ext_tools;
+
+import "google/protobuf/struct.proto";
+
+service ExtToolsService {
+  // 어댑터 메서드 단일 추상화 호출 (CallTool 단일 RPC로 모든 외부 호출 처리)
+  rpc CallTool(CallToolRequest) returns (CallToolResponse);
+}
+
+message CallToolRequest {
+  string                 method = 1;  // 어댑터 메서드명 ("call_webhook", "mcp_brave_search" 등)
+  google.protobuf.Struct args   = 2;  // 동적 인자 (Pydantic으로 서버 측 검증)
+}
+
+message CallToolResponse {
+  bool                   ok     = 1;
+  google.protobuf.Struct result = 2;  // 성공 시 결과 데이터
+  string                 error  = 3;  // 실패 시 에러 메시지
+}
+```
+
+어댑터별 동적 Tool 노출은 서비스 Manifest(`tools[]`)로 처리한다. proto는 단일 `CallTool` 추상화이며, Agent는 manifest를 읽어 LangGraph Tool로 동적 등록한다. 상세 규칙은 [extension-contract.md](extension-contract.md)를 따른다.
+
+---
+
+## 8. Redis Pub/Sub 이벤트 명세 (`events.proto`)
+
+Redis Topic 이름 자체가 이벤트 타입 식별자다.
+
+### 8.1 토픽 목록
+
+| 토픽 | 이벤트 메시지 | 발행 주체 |
+|---|---|---|
+| `omnihub:event:matter:attribute_changed` | `AttributeChangedEvent` | Matter Service |
+| `omnihub:event:matter:catalog` | `CatalogEvent` | Matter Service |
+| `omnihub:event:matter:node_removed` | `NodeRemovedEvent` | Matter Service |
+| `omnihub:event:matter:commissioning_result` | `CommissioningResultEvent` | Matter Service |
+| `omnihub:event:gateway:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
+| `omnihub:event:gateway:unassigned_new` | `UnassignedDeviceEvent` | Gateway |
+| `omnihub:event:agent:notification` | `NotificationEvent` | Agent |
+| `omnihub:event:agent:rules_updated` | `RulesUpdatedEvent` | Agent |
+| `omnihub:event:scheduler:trigger_fired` | `TriggerFiredEvent` | Scheduler |
+| `omnihub:event:weather:current_updated` | `WeatherCurrentEvent` | Weather Service |
+| `omnihub:event:service:manifest` | 서비스명 문자열 | 모든 확장 서비스 |
+
+### 8.2 메시지 정의
+
+```protobuf
+syntax = "proto3";
+package omnihub.events;
+
+import "types.proto";
+import "agent.proto";
+
+// omnihub:event:matter:attribute_changed
+message AttributeChangedEvent {
+  string ts        = 1;  // ISO 8601
+  string node_id   = 2;
+  int32  ep        = 3;
+  int32  cl        = 4;
+  string attribute = 5;
+  oneof value {
+    bool   bool_val   = 6;
+    int32  int32_val  = 7;
+    double double_val = 8;
+  }
+}
+
+// omnihub:event:matter:catalog
+message CatalogEvent {
+  string                      node_id   = 1;
+  omnihub.types.NodeInfo      info      = 2;
+  bool                        online    = 3;
+  repeated omnihub.types.NodeEndpoint endpoints = 4;
+}
+
+// omnihub:event:matter:node_removed
+message NodeRemovedEvent { string node_id = 1; }
+
+// omnihub:event:matter:commissioning_result
+message CommissioningResultEvent {
+  bool   success = 1;
+  string node_id = 2;
+  string reason  = 3;
+}
+
+// omnihub:event:gateway:profile_updated
+// → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
+
+// omnihub:event:gateway:unassigned_new
+message UnassignedDeviceEvent {
+  string node_id                      = 1;
+  int32  ep                           = 2;
+  repeated omnihub.types.NodeCluster clusters = 3;
+}
+
+// omnihub:event:agent:notification
+message NotificationEvent {
+  string target_user_id = 1;
+  string message        = 2;
+}
+
+// omnihub:event:agent:rules_updated
+message RulesUpdatedEvent {
+  repeated omnihub.agent.ScheduledRule rules = 1;
+}
+
+// omnihub:event:scheduler:trigger_fired
+message TriggerFiredEvent {
+  string rule_id      = 1;
+  string triggered_by = 2;  // "cron" | "datetime"
+  string expression   = 3;  // cron 표현식 (cron 타입)
+  string at           = 4;  // 단발성 실행 일시 (datetime 타입)
+  string fired_at     = 5;  // 실제 발화 일시 ISO 8601
+}
+
+// omnihub:event:weather:current_updated
+message WeatherCurrentEvent {
+  string   ts        = 1;  // ISO 8601
+  double   temp      = 2;  // °C
+  string   condition = 3;  // "구름많음" | "흐림" 등
+  double   wind_mps  = 4;  // m/s
+  repeated WeatherForecast forecast = 5;
+}
+
+message WeatherForecast {
+  string time      = 1;  // "15:00" 등 당일 시간대 (hourly)
+  double temp      = 2;  // °C
+  string condition = 3;
+}
+```
+
+> **WeatherForecast 주의:** 일별(`date/high/low`) 모델이 아니라 **당일 시간대별 hourly** 모델이다. `"time": "15:00"` 형식.
+
+---
+
+## 9. gRPC 소켓 경로 요약
+
+| 서비스 | 소켓 경로 |
+|---|---|
+| GatewayService | `/var/run/omnihub/gateway-grpc.sock` |
+| AgentService | `/var/run/omnihub/agent-grpc.sock` |
+| MatterService | `/var/run/omnihub/matter-grpc.sock` |
+| ExtToolsService | `/var/run/omnihub/ext-tools-grpc.sock` |
+| Redis (제어망) | `/var/run/omnihub/redis.sock` |
+
+---
+
+## 10. 사용 예시 — 채팅 스트리밍 (D2 플로우 1)
+
+```
+① Gateway → agent-grpc.sock: AgentService.Chat(ChatRequest)
+
+   ChatRequest {
+     message    = "거실 불 꺼줘"
+     user       = User { id: "user-01", name: "아빠", role: "owner" }
+     session_id = "sess-xyz"
+   }
+
+② Agent → Gateway: Server Streaming 토큰 릴레이
+   ChatStreamResponse { req_id="req-123", token="거실등을" }
+   ChatStreamResponse { req_id="req-123", token=" 오프합니다." }
+
+③ Agent → matter-grpc.sock: MatterService.InvokeCommand(...)
+   InvokeCommandRequest { node_id="node-0001", ep=1, cl=6, command="off" }
+   InvokeCommandResponse { ok=true }
+
+④ Agent → Gateway: 스트리밍 완료
+   ChatStreamResponse { req_id="req-123", done=true }
+```
+
+---
+
+## 11. 의사결정 기록
+
+| # | 항목 | 결정 | 이유 |
+|---|---|---|---|
+| 1 | 통신 하이브리드 개편 | Redis UDS + gRPC over UDS | ZMQ 프레임 제어 복잡도 제거 |
+| 2 | 채팅 스트리밍 | gRPC Server Streaming | req_id 맵 메모리 누수 구조적 제거 |
+| 3 | Redis 공유 상태 | Redis Hash 캐시 연동 | 자가 치유(Self-Healing) 용이성 |
+| 4 | Pub/Sub Envelope 제거 | 토픽명 Discriminator 활용 | 이중 직렬화 오버헤드 제거 |
+| 5 | ExtToolsService | 단일 CallTool RPC 추상화 | 어댑터 동적 등록은 manifest로, proto는 단일 진입점 유지 |
