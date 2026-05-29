@@ -42,13 +42,19 @@ Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.j
 
 OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-core` 서비스와 백채널로 연동한다.
 
-### 2.1 S2S SDK 백채널 신원 검증
+### 2.1 S2S 백채널 신원 검증 및 수동 연동 규격
 
-WebSocket 최초 핸드셰이크 시 OmniHub Gateway가 AccessToken을 **auth-core Python S2S Server SDK**의 `verifyUser` API로 백채널 호출하여 검증한다.
+`aib-auth` 플랫폼의 공식 서버 간(S2S) 백채널 SDK는 **Node.js (`@aiblab/auth-backend-sdk-node`)**와 **Java (`com.aiblab:auth-server-sdk-java`)** 진영만 공식 배포 패키지를 제공한다. 
+
+따라서 **Python(Agent)과 Go(Gateway) 환경은 모두 공식 SDK 미지원 타언어 영역**으로 분류된다. 두 서비스는 **[수동 S2S 통합 연동 가이드]** 명세를 바탕으로 다음과 같은 공통 연동 규격을 직접 이식(Custom Implementation)하여 연동한다.
+
+1. **공통 HTTP 보안**: 모든 S2S HTTP 백채널 요청 시 `Content-Type: application/json`과 `X-Service-Key: <마스터_보안키>` 헤더를 반드시 주입한다.
+2. **분산 트레이싱 전파 (Trace ID Relay)**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(Python: `contextvars`, Go: `context.Context` 전파)에 보관하고, 아웃바운드 API 호출 시 릴레이한다.
+3. **인메모리 ETag 기반 캐시 최적화**: 호출 빈도가 가장 높은 단일 사용자 프로필 조회 API(`GET /api/auth/internal/users/{id}/profile`)는 **TTL 60초 및 ETag `If-None-Match` 조건부 캐싱 루프(304 Not Modified 연산)**를 클라이언트 단에 직접 스레드 안전(Thread-safe)하게 이식하여 서버 부하를 최소화한다.
 
 ```
-WebSocket 연결 요청 + AccessToken
-  → Gateway: auth-core S2S SDK.verifyUser(token)
+[WebSocket 연결 요청 + AccessToken]
+  → Gateway: 수동 이식된 S2S Client.verifyUser(token) 호출
   → 검증 성공: WebSocket 연결 허용
   → 검증 실패: 401 Unauthorized
 ```
@@ -61,7 +67,7 @@ Telegram/Discord 연동을 위한 페어링 흐름을 `auth-core` OTT 엔진으�
 ① 사용자 → Gateway 웹 UI: OTT 발급 요청
 ② Gateway → auth-core: OTT 생성 (64-bit 엔트로피, 5분 유효)
 ③ 사용자 → 메신저 봇: OTT 코드 전송
-④ 봇 → auth-core S2S SDK: verifyOneTimeToken(ott)
+④ 봇 → auth-core S2S API: POST /api/auth/ott/internal/verify
    → 검증 성공: 사용자 외부 ID 페어링 + OTT 즉시 소멸 (Single-use)
    → 검증 실패: 거부
 ```
@@ -70,7 +76,7 @@ OTT 소멸 처리: `auth-core` 내부에서 검증 직후 폐기한다. OmniHub�
 
 ### 2.3 메신저 봇 신원 조회 — Messenger 서비스 로컬 SQLite
 
-메신저 봇 경로는 Tyk를 거치지 않으므로, Messenger 서비스가 자체 SQLite `messenger_links` 테이블로 `externalId → user_id` 매핑을 관리한다. auth-core S2S SDK에는 외부 ID 역조회 API가 없다.
+메신저 봇 경로는 Tyk를 거치지 않으므로, Messenger 서비스가 자체 SQLite `messenger_links` 테이블로 `externalId → user_id` 매핑을 관리한다. auth-core S2S API에는 외부 ID 역조회 API가 없다.
 
 #### 인바운드 (메신저 → Agent)
 
@@ -113,7 +119,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 단말 분실이나 구성원 자격 박탈 시 `owner`가 즉각 물리적 제어를 실행할 수 있다.
 
 ```
-owner: [구성원 강제 로그아웃] → Gateway → auth-core S2S SDK: revokeToken(user_id)
+owner: [구성원 강제 로그아웃] → Gateway → auth-core S2S API: POST /api/auth/internal/token/revoke
   → Tyk API Gateway: 해당 사용자 모든 AccessToken 즉시 거부 (401)
 ```
 

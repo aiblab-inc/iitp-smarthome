@@ -1,8 +1,8 @@
 # Scheduler 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
-> 기술 스택: Python · croniter · python-dateutil · redis · grpcio · asyncio · pytz  
-> 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md)
+> 최종 업데이트: 2026-05-29  
+> 기술 스택: Go (Golang - 타이머) & Python (비상주 CLI 헬퍼 - croniter, python-dateutil) · Redis Pub/Sub · gRPC Client  
+> 관련 문서: [ipc-contracts.md](ipc-contracts.md), [flow-scheduling.md](flow-scheduling.md)
 
 ---
 
@@ -16,6 +16,8 @@
 | `cron`, `datetime` (시간 기반) | **Scheduler Service (별도 프로세스)** | 타이머 루프와 rrule 계산을 Agent 이벤트 루프 밖으로 격리 |
 
 Scheduler는 Agent 내부 데이터를 소비하는 라우팅 레이어가 아니라, **시간 이벤트를 생산하는 독립 외부 서비스**다.
+
+특히, Go의 초정밀 하드웨어 클록 타이머와 Python의 유연한 `croniter`/다형성 JSON 분석을 융합한 **하이브리드 아키텍처**로 구동된다.
 
 ---
 
@@ -52,7 +54,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 
 | type | 예시 | 비고 |
 |---|---|---|
-| `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | `croniter`로 파싱, 반복 발화 |
+| `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | `croniter` 헬퍼로 파싱, 반복 발화 |
 | `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00" }` | 1회 발화 후 제거 |
 
 그 외 타입(`attribute_changed`, `weather`, `presence`, `extension_event`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
@@ -80,33 +82,6 @@ trigger_fired 수신 → rule_id로 automation_rules SQLite 조회
 
 ---
 
-## 6. 규칙 동기화 흐름
-
-Scheduler는 Agent SQLite에 직접 접근하지 않는다. 모든 규칙 정보는 gRPC/Redis를 통해 수신한다.
-
-### 6.1 초기 로딩 (서비스 기동 시)
-
-```
-Scheduler 기동
-  → AgentService.GetScheduledRules gRPC 호출 (agent-grpc.sock, 타임아웃 3초)
-  → ScheduledRulesResponse.rules[] 수신
-  → cron/datetime 규칙만 필터링하여 타이머 힙 초기화
-
-datetime 과거 트리거 필터링:
-  at < now 인 경우 등록하지 않고 건너뜀 (소급 실행 방지)
-```
-
-```python
-def load_rules(rules: list[dict], tz) -> None:
-    now = datetime.now(tz=tz)
-    for rule in rules:
-        for trigger in json.loads(rule.trigger_events):
-            if trigger["type"] == "cron":
-                next_fire = croniter(trigger["expression"], now).get_next(datetime)
-                heapq.heappush(scheduled_jobs, (next_fire, Job(rule, trigger)))
-            elif trigger["type"] == "datetime":
-                fire_at = parse_datetime(trigger["at"], tz)
-                if fire_at <= now:
                     logger.warning("rule %s datetime trigger is in the past, skipping",
                                    rule.rule_id)
                     continue
@@ -144,35 +119,70 @@ scheduler:
 
 ---
 
-## 8. 타이머 루프 구조
+## 8. 타이머 루프 구조 (Go Implementation)
 
-```python
-import heapq, pytz
-from datetime import datetime
+Go의 **`container/heap`** 인터페이스와 **`time.Timer`**를 활용하여 초정밀 고성능 타이머 루프를 구동한다. 
 
-async def timer_loop():
-    tz = pytz.timezone(config.scheduler.timezone)
+```go
+package main
 
-    while True:
-        if not scheduled_jobs:
-            await asyncio.sleep(60)
-            continue
+import (
+	"container/heap"
+	"time"
+)
 
-        now = datetime.now(tz=tz)
-        fire_at, job = scheduled_jobs[0]  # 최소 힙: 가장 빠른 발화
-        wait = (fire_at - now).total_seconds()
+type Job struct {
+	RuleID      string    `json:"rule_id"`
+	Type        string    `json:"type"`
+	Expression  string    `json:"expression"`
+	NextFireAt  time.Time `json:"next_fire_at"`
+}
 
-        if wait > 0:
-            await asyncio.sleep(min(wait, 60))  # 최대 60초 단위로 sleep
-            continue
+// container/heap을 위한 PriorityQueue 구현 (최소 힙)
+type PriorityQueue []*Job
+func (pq PriorityQueue) Len() int           { return len(pq) }
+func (pq PriorityQueue) Less(i, j int) bool { return pq[i].NextFireAt.Before(pq[j].NextFireAt) }
+func (pq PriorityQueue) Swap(i, j int)      { pq[i], pq[j] = pq[j], pq[i] }
+func (pq *PriorityQueue) Push(x any)        { *pq = append(*pq, x.(*Job)) }
+func (pq *PriorityQueue) Pop() any {
+	old := *pq
+	n := len(old)
+	item := old[n-1]
+	*pq = old[0 : n-1]
+	return item
+}
 
-        heapq.heappop(scheduled_jobs)
-        await publish_trigger_fired(job)
+func TimerLoop(pq *PriorityQueue, triggerChan chan<- *Job) {
+	for {
+		if pq.Len() == 0 {
+			time.Sleep(1 * time.Second)
+			continue
+		}
 
-        if job.type == "cron":
-            next_fire = croniter(job.expression, now).get_next(datetime)
-            heapq.heappush(scheduled_jobs, (next_fire, job))
-        # datetime 타입: 1회 발화 후 힙에서 제거 (소급 실행 없음)
+		now := time.Now()
+		nextJob := (*pq)[0] // 최소 힙의 최상단 (가장 빠른 발화)
+		duration := nextJob.NextFireAt.Sub(now)
+
+		if duration > 0 {
+			// 다음 발화 시각까지 Timer 대기 (실시간 중단/갱신 채널과 select 결합 권장)
+			timer := time.NewTimer(duration)
+			<-timer.C
+			continue
+		}
+
+		// 시간 도래: 힙에서 꺼내어 발화 이벤트 전송
+		job := heap.Pop(pq).(*Job)
+		triggerChan <- job
+
+		if job.Type == "cron" {
+			// Python 헬퍼를 파이프로 다시 호출하여 '다음 발화 시각' 계산 후 힙에 재등록
+			nextFire := calculateNextCronTime(job)
+			job.NextFireAt = nextFire
+			heap.Push(pq, job)
+		}
+		// datetime 일회성 규칙은 재등록 없이 소멸
+	}
+}
 ```
 
 ---

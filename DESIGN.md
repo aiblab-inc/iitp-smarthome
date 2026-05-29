@@ -148,12 +148,12 @@ graph TD
 ```
 omnihub/
 ├── services/
-│   ├── gateway/        # Python · FastAPI · WebSocket 진입점 (gRPC Gateway Server/Client)
+│   ├── gateway/        # Go (Golang) · UDS gRPC 프록시 및 WebSocket 고동시성 브로드캐스터
 │   ├── matter/         # Node.js · matter.js · 기기 제어 (gRPC Matter Server, Redis Pub)
 │   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
 │   ├── weather/        # Python · 기상청 API 폴링 (Redis Pub)
 │   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
-│   ├── scheduler/      # Python · calendar/cron 트리거 (Redis Pub/Sub)
+│   ├── scheduler/      # Go + Python (하이브리드) · 초정밀 힙 타이머 및 비상주 croniter 헬퍼
 │   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
 ├── packages/
 │   ├── proto/          # Protobuf 정의 + gRPC 생성 코드 (Python·Node.js 공유)
@@ -163,7 +163,7 @@ omnihub/
 └── docker-compose.yml  # 로컬 개발용 (Redis 전용 컨테이너 포함)
 ```
 
-- 패키지 관리: Python → uv, Node.js → npm
+- 패키지 관리: Python → uv, Node.js → npm, Go → go.mod
 - 통신 인프라: 로컬 `redis-server` 필수화 (UDS 고정)
 
 ---
@@ -175,7 +175,7 @@ omnihub/
 | **통신 인프라** | **gRPC over UDS** (동기식 RPC) + **Redis UDS** (비동기 이벤트 및 공유 캐시) |
 | **UDS 경로 규칙** | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
 | **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
-| **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 및 Python S2S Server SDK 백채널 연동 |
+| **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
 | **Gateway SQLite** | spaces, device_registrations(label+space_id) (※ users 테이블 전면 제거) |
@@ -186,7 +186,7 @@ omnihub/
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 경량 SPA (스마트홈 미니 PC의 가벼운 정적 서빙 및 배포 최적화) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
-| **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Scheduler 무상태 최소 힙 타이머 격리** 및 Redis 실시간 동기화 |
+| **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go-Python 하이브리드 스케줄러(상주 Go 최소 힙 + 비상주 Python croniter 헬퍼)**로 격리 및 Redis 실시간 동기화 |
 
 ---
 

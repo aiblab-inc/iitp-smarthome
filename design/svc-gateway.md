@@ -1,7 +1,7 @@
 # Gateway 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
-> 기술 스택: Python · FastAPI · WebSocket · gRPC Server/Client · Redis Client  
+> 최종 업데이트: 2026-05-29  
+> 기술 스택: Go (Golang) · chi / gin · Gorilla WebSocket · gRPC Server/Client · go-redis  
 > 관련 문서: [auth.md](auth.md), [db-schema.md](db-schema.md), [ipc-contracts.md](ipc-contracts.md)
 
 ---
@@ -19,7 +19,8 @@
 | Redis Publisher | 데이터 변경 시 캐시 갱신 + 이벤트 발행 |
 | SQLite 관리 | `spaces`, `device_registrations` 영속 DB 단독 소유 |
 
-**단일 워커 제약 (R21):** Uvicorn은 반드시 `--workers 1`로 구동한다. 멀티 프로세스 구동 시 인메모리 상태 파편화가 발생한다.
+**고동시성 고루틴 처리 및 스레드 안전성 (Thread-safety):**
+Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세스 수준의 복잡한 워커 제약이 필요 없습니다. 대신, 동시 요청에 따른 경쟁 상태(Race Condition)를 예방하기 위해 SQLite의 Write-Ahead Logging(WAL) 동기화 모드를 사용하며, 맵이나 인메모리 캐시 접근 시 `sync.Mutex` 또는 `sync.Map`을 적용해 완전히 스레드 안전하게 코딩합니다.
 
 ---
 
@@ -32,7 +33,7 @@
   Tyk API Gateway (Port 8080)
         │ RS256 JWT 검증 + X-User-* 헤더 주입
         ▼
-  Gateway Service (Python FastAPI)
+  Gateway Service (Go App - Port 8081)
         │ gRPC / Redis UDS
         ├──► Agent (agent-grpc.sock)
         ├──► Matter (matter-grpc.sock)
@@ -88,14 +89,14 @@
 Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Streaming을 릴레이한다.
 
 ```
-WebSocket 연결
-  → auth-core S2S SDK.verifyUser(AccessToken) 검증
-  → 성공: WebSocket 연결 허용
+WebSocket 연결 요청
+  → 수동 이식된 S2S Client를 통해 verifyUser 백채널 API 호출 검증
+  → 성공: WebSocket 연결 허용 (Goroutine 채널 기동)
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출
   → Server Streaming 응답 수신:
-      ChatStreamResponse.token → WebSocket 즉시 릴레이
+      ChatStreamResponse.token → WebSocket 즉시 릴레이 (Goroutine Write)
       ChatStreamResponse.done  → WebSocket 스트림 완료 알림
       ChatStreamResponse.error → WebSocket 에러 전달
 ```
@@ -121,22 +122,13 @@ Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓
 
 Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한다.
 
-### 공간 변경 시
+### 공간 변경 시 (Go Logic)
+*   Redis 해시 `omnihub:spaces`에 `space_id` $\rightarrow$ `space_name`을 쓰기(`HSET`)한다.
+*   이어서 Redis Pub/Sub 채널 `omnihub:event:gateway:profile_updated`에 변경된 홈 프로필 바이너리 스냅샷(`HomeProfileResponse`)을 퍼블리시(`PUBLISH`)하여 동기화시킨다.
 
-```python
-await redis.hset("omnihub:spaces", space_id, space_name)
-await redis.publish("omnihub:event:gateway:profile_updated",
-                    HomeProfileResponse.SerializeToString())
-```
-
-### 기기 할당 시
-
-```python
-reg_json = json.dumps({"label": label, "space_id": space_id})
-await redis.hset("omnihub:device_regs", f"{node_id}:{ep}", reg_json)
-await redis.publish("omnihub:event:gateway:profile_updated",
-                    HomeProfileResponse.SerializeToString())
-```
+### 기기 할당 시 (Go Logic)
+*   등록 정보 `{"label": label, "space_id": space_id}`를 JSON으로 마샬링하여 Redis 해시 `omnihub:device_regs`에 `node_id:ep` 키로 적재(`HSET`)한다.
+*   공간 변경 시와 동일하게 `omnihub:event:gateway:profile_updated` 채널로 전체 프로필 업데이트 이벤트를 발행한다.
 
 **상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초.
 
@@ -169,19 +161,13 @@ POST /devices/commission { pairing_code }
 
 ---
 
-## SQLite 마이그레이션 전략 (R14)
+## SQLite 마이그레이션 & Pure Go 빌드 정책
 
-Alembic을 사용하지 않는다. `schema_migrations` 버전 제어 테이블과 기동 시 실행되는 `apply_migrations(conn)` 멱등성 스크립트로 관리한다.
-
-```python
-def apply_migrations(conn):
-    current = get_schema_version(conn)
-    for version, sql in MIGRATIONS[current:]:
-        conn.execute(sql)
-        conn.execute("INSERT INTO schema_migrations VALUES (?, ?)",
-                     [version, datetime.utcnow().isoformat()])
-    conn.commit()
-```
+1. **Pure Go SQLite 빌드 (`CGO_ENABLED=0`)**:
+   * 크로스 컴파일 호환성과 배포 단일화를 위해 CGO 의존성이 없는 **`modernc.org/sqlite`** 드라이버를 기본 채택하여 정적 빌드한다.
+   * 빌드 명령어: `CGO_ENABLED=0 go build -ldflags="-s -w" -o gateway main.go`
+2. **마이그레이션 멱등성 보장**:
+   * 기동 시 데이터베이스 연결 주입 직후, `schema_migrations` 테이블 유무 및 최종 버전을 판독하여 정렬된 SQL 마이그레이션 스크립트를 순차 적용하는 멱등성 코드를 기동 라이프사이클에 내장한다.
 
 ---
 
@@ -200,7 +186,7 @@ Group=omnihub
 RuntimeDirectory=omnihub
 RuntimeDirectoryPreserve=yes
 WorkingDirectory=/opt/omnihub/services/gateway
-ExecStart=uv run uvicorn gateway.main:app --host 127.0.0.1 --port 8000 --workers 1
+ExecStart=/opt/omnihub/services/gateway/gateway
 Restart=on-failure
 RestartSec=5
 ```
