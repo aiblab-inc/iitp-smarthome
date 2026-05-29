@@ -35,6 +35,7 @@
   - [DM4 — 속성 구독 & 이벤트 발행](#dm4--속성-구독--이벤트-발행) ✅
   - [DM5 — gRPC 서비스 메서드 정의](#dm5--grpc-서비스-메서드-정의) ✅
   - [DM6 — 기기 카탈로그 구조](#dm6--기기-카탈로그-구조) ✅
+  - [DM7 — 향후 기기 추가에 대응하는 동적 카탈로그 디스커버리](#dm7--향후-기기-추가에-대응하는-동적-카탈로그-디스커버리) ✅
 
 ---
 
@@ -625,13 +626,30 @@ RestartSec=5
 *   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다.
 *   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:matter:commissioning_result` 채널로 비동기 전파됩니다.
 
+### DM3 — 지원 클러스터 범위 (21개 클러스터 확장)
+*   기존의 16개 클러스터 외에 **5대 고도화 클러스터**를 새로 수용하여 총 21개 매터 클러스터를 전격 지원합니다.
+*   **신규 추가**:
+    1.  `Electrical Power Measurement` (Active Power 실시간 전력량 계측)
+    2.  `Operational State / Laundry Washer Mode` (세탁기/건조기 가사 완료 알림 연동)
+    3.  `Valve Configuration & Control` (침수 감지 시 급수 밸브 긴급 자동 차단 연계)
+    4.  `PM2.5 / PM10 Concentration Measurement` (정밀 실내 미세먼지 공기질 케어)
+    5.  `Door Lock (User/Credential 스케줄 제어)` (가사도우미/손님용 1회성 임시 현관 비밀번호 발급 연계)
+
 ### DM4 — 속성 구독 & 이벤트 발행
 *   Matter Service는 속성값 수신 시 Redis 공유 캐시 Hash `omnihub:device:(node_id):(ep):state`를 원자적으로 `HSET` 갱신합니다.
 *   동시에 Redis Pub/Sub `omnihub:event:matter:attribute_changed` 채널에 직렬화된 `AttributeChangedEvent` 페이로드를 발행합니다.
 
 ### DM5 — gRPC 서비스 메서드 정의
-*   상세한 메서드 및 요청/응답 메시지 구조는 [25_PROTOBUF_IPC_SPEC.md](file:///Users/wempi/Documents/nextomnihome/design/25_PROTOBUF_IPC_SPEC.md)의 규격을 100% 충족하여 엄격하게 구동됩니다.
-*   ZMQ ROUTER-DEALER 프레임 매핑 로직은 완전히 소멸하고 gRPC 내부 모듈로 대체되었습니다.
+*   상세한 메서드 및 요청/응답 메시지 구조는 [ipc-contracts.md](design/ipc-contracts.md)의 규격을 100% 충족하여 엄격하게 구동됩니다.
+
+### DM6 — 기기 카탈로그 구조
+*   신규 발견되거나 할당 대기 중인 기기 명세를 JSON 규격화하여 Redis 해시 `omnihub:unassigned_devices`에 임시 적재하고 `CatalogEvent`를 Agent로 전송합니다.
+
+### DM7 — 향후 기기 추가에 대응하는 동적 카탈로그 디스커버리
+*   향후 Matter 표준 신규 기기 타입(태양광, 로봇청소기 등) 등장 시 코드의 재컴파일/재배포 없이 기기를 즉시 지원하기 위해 **동적 메타데이터 주입 패턴 (Metadata-driven Dynamic Integration)**을 확립합니다.
+*   **Introspection**: 런타임에 Endpoint가 가진 클러스터 목록과 피처 맵을 탐색하여 메타데이터화합니다.
+*   **Agnostic Cache**: Redis 상태 키를 `cl:(cluster_id):(attribute_id)` 규격으로 범용 릴레이하여 데이터베이스 변경 없이 캐싱합니다.
+*   **Dynamic UI / Prompt**: Agent는 기기가 가진 클러스터 조합 메타데이터를 기반으로 런타임에 기기 역량을 해석해 프롬프트에 주입하고, 프론트엔드는 클러스터 특성별로 컴포넌트를 동적으로 Compose하여 렌더링합니다.
 
 ---
 
