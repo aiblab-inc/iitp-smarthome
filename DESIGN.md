@@ -186,7 +186,7 @@ omnihub/
 | **Agent DuckDB** | device_state_log(90일), extension_log(retention), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
 | **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
-| **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 경량 SPA (스마트홈 미니 PC의 가벼운 정적 서빙 및 배포 최적화) |
+| **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go-Python 하이브리드 스케줄러(상주 Go 최소 힙 + 비상주 Python croniter 헬퍼)**로 격리 및 Redis 실시간 동기화 |
