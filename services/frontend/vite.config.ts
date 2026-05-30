@@ -8,7 +8,7 @@ export default defineConfig({
     port: 3000,
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         devtools: resolve(__dirname, 'index.html'),
         app: resolve(__dirname, 'app.html'),
