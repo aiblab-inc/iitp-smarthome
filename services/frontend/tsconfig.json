@@ -5,7 +5,9 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "lib": ["ES2022", "DOM"],
-    "types": ["vite/client"]
+    "jsx": "react-jsx",
+    "typeRoots": ["../../node_modules/@types", "./node_modules/@types"],
+    "noEmit": true
   },
   "include": ["src", "vite.config.ts"]
 }

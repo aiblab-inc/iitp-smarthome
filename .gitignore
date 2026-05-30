@@ -126,3 +126,4 @@ services/gateway/gateway
 services/gateway/gateway_test_build
 services/scheduler/scheduler
 
+.gstack/

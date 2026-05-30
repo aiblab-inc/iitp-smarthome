@@ -367,22 +367,23 @@ async function publishAttributeChange(nodeId, ep, cl, attribute, value, caller =
   // 2. Build protobuf serializable payload
   const eventPayload = {
     ts: new Date().toISOString(),
-    node_id: nodeId,
+    nodeId: nodeId,
     ep: ep,
     cl: cl,
     attribute: attribute,
   };
 
   if (typeof value === 'boolean') {
-    eventPayload.bool_val = value;
+    // Encode true/false as int32 (1/0) to avoid protobuf default-value omission for false
+    eventPayload.int32Val = value ? 1 : 0;
   } else if (typeof value === 'number') {
     if (Number.isInteger(value)) {
-      eventPayload.int32_val = value;
+      eventPayload.int32Val = value;
     } else {
-      eventPayload.double_val = value;
+      eventPayload.doubleVal = value;
     }
   } else {
-    eventPayload.int32_val = parseInt(value) || 0;
+    eventPayload.int32Val = parseInt(value) || 0;
   }
 
   const errMsg = AttributeChangedEvent.verify(eventPayload);

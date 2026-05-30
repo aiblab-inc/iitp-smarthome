@@ -21,9 +21,11 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
+	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
 	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+	"google.golang.org/protobuf/proto"
 )
 
 var log = logger.New("gateway")
@@ -167,12 +169,23 @@ func main() {
 	}
 
 	// 7. Register REST / WS API Handlers
+	cors := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id,X-Correlation-Id")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			h(w, r)
+		}
+	}
 	http.HandleFunc("/ws", server.handleWebSocket)
-	http.HandleFunc("/api/spaces", server.handleSpaces)
-	http.HandleFunc("/api/devices", server.handleDevices)
-	http.HandleFunc("/api/devices/commission", server.handleCommission)
-	http.HandleFunc("/api/auth/revoke/", server.handleAuthRevoke)
-	http.HandleFunc("/api/auth/ott", server.handleAuthOTT)
+	http.HandleFunc("/api/spaces", cors(server.handleSpaces))
+	http.HandleFunc("/api/devices", cors(server.handleDevices))
+	http.HandleFunc("/api/devices/commission", cors(server.handleCommission))
+	http.HandleFunc("/api/auth/revoke/", cors(server.handleAuthRevoke))
+	http.HandleFunc("/api/auth/ott", cors(server.handleAuthOTT))
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -191,9 +204,28 @@ func main() {
 				if !ok {
 					return
 				}
+				var evt pbEvents.AttributeChangedEvent
+				if err := proto.Unmarshal([]byte(msg.Payload), &evt); err != nil {
+					log.Warn("Failed to decode AttributeChangedEvent, skipping broadcast", "err", err)
+					continue
+				}
+				var value interface{}
+				switch v := evt.Value.(type) {
+				case *pbEvents.AttributeChangedEvent_BoolVal:
+					value = v.BoolVal
+				case *pbEvents.AttributeChangedEvent_Int32Val:
+					value = v.Int32Val
+				case *pbEvents.AttributeChangedEvent_DoubleVal:
+					value = v.DoubleVal
+				}
 				broadcast, _ := json.Marshal(map[string]interface{}{
-					"type": "device_state",
-					"data": msg.Payload,
+					"type":      "device_state",
+					"ts":        evt.Ts,
+					"node_id":   evt.NodeId,
+					"ep":        evt.Ep,
+					"cl":        evt.Cl,
+					"attribute": evt.Attribute,
+					"value":     value,
 				})
 				broadcastToAll(broadcast)
 			}
