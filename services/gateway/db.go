@@ -1,0 +1,437 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	pbGateway "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway"
+	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
+)
+
+func InitDatabase() (*sql.DB, error) {
+	log.Info("Initializing Gateway SQLite database", "path", GlobalConfig.DBPath)
+
+	db, err := sql.Open("sqlite", GlobalConfig.DBPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+
+	_, err = db.Exec("PRAGMA journal_mode=WAL;")
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to set WAL mode: %w", err)
+	}
+
+	_, err = db.Exec("PRAGMA busy_timeout=5000;")
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to set busy timeout: %w", err)
+	}
+
+	if err := applyMigrations(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("database migrations failed: %w", err)
+	}
+
+	log.Info("Gateway database initialized (WAL mode)")
+	return db, nil
+}
+
+func applyMigrations(db *sql.DB) error {
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version INTEGER PRIMARY KEY,
+			applied_at TEXT NOT NULL
+		);
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to create schema_migrations table: %w", err)
+	}
+
+	migrations := []struct {
+		Version int
+		Query   string
+	}{
+		{
+			Version: 1,
+			Query: `
+				CREATE TABLE IF NOT EXISTS spaces (
+					id   TEXT PRIMARY KEY,
+					name TEXT NOT NULL
+				);
+			`,
+		},
+		{
+			Version: 2,
+			Query: `
+				CREATE TABLE IF NOT EXISTS device_registrations (
+					node_id  TEXT NOT NULL,
+					ep       INTEGER NOT NULL,
+					label    TEXT NOT NULL DEFAULT '',
+					space_id TEXT NOT NULL DEFAULT '',
+					PRIMARY KEY (node_id, ep)
+				);
+			`,
+		},
+		{
+			Version: 3,
+			Query: `
+				-- Seed Spaces (spaces)
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-living', '거실');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-balcony-front', '거실 베란다');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-room-main', '안방');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-room-sub1', '침실 1');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-room-sub2', '침실 2');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-bath-public', '공용 욕실');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-bath-main', '안방 욕실');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-utility', '뒷베란다');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-pantry', '팬트리');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-alpha', '알파룸');
+				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-kitchen', '주방');
+
+				-- Seed Device Registrations (device_registrations)
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0001', 1, '거실 메인조명', 'space-living');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0002', 1, '안방 멀티센서', 'space-room-main');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0003', 1, '알파룸 PC콘센트', 'space-alpha');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0004', 1, '세탁실 건조기', 'space-utility');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0005', 1, '세대 현관도어락', 'space-living');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0005', 2, '세탁기 급수밸브', 'space-utility');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0006', 1, '침실1 공부방등', 'space-room-sub1');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0007', 1, '거실베란다등', 'space-balcony-front');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0007', 2, '화단 급수밸브', 'space-balcony-front');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0008', 1, '안방욕실 환풍기', 'space-bath-main');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0008', 2, '안방욕실 센서', 'space-bath-main');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0009', 1, '주방 쿡탑콘센트', 'space-kitchen');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0009', 2, '주방 공기질센서', 'space-kitchen');
+				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0010', 1, '거실 전동블라인드', 'space-living');
+			`,
+		},
+	}
+
+	for _, m := range migrations {
+		var exists int
+		err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = ?", m.Version).Scan(&exists)
+		if err != nil {
+			return fmt.Errorf("failed to check migration version %d: %w", m.Version, err)
+		}
+
+		if exists == 0 {
+			log.Info("Applying database migration", "version", m.Version)
+			tx, err := db.Begin()
+			if err != nil {
+				return err
+			}
+
+			if _, err := tx.Exec(m.Query); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("failed to execute migration %d: %w", m.Version, err)
+			}
+
+			appliedAt := time.Now().Format(time.RFC3339)
+			if _, err := tx.Exec("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", m.Version, appliedAt); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("failed to log migration version %d: %w", m.Version, err)
+			}
+
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			log.Info("Migration applied", "version", m.Version)
+		}
+	}
+
+	return nil
+}
+
+// GetHomeProfileSnapshot retrieves the full state of spaces and device registrations to build a pbGateway.HomeProfileResponse
+func GetHomeProfileSnapshot(ctx context.Context, db *sql.DB) (*pbGateway.HomeProfileResponse, error) {
+	// 1. Fetch spaces
+	spaceRows, err := db.QueryContext(ctx, "SELECT id, name FROM spaces")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query spaces: %w", err)
+	}
+	defer spaceRows.Close()
+
+	var spaces []*pbTypes.Space
+	for spaceRows.Next() {
+		var s pbTypes.Space
+		if err := spaceRows.Scan(&s.Id, &s.Name); err != nil {
+			return nil, fmt.Errorf("failed to scan space: %w", err)
+		}
+		spaces = append(spaces, &s)
+	}
+
+	// 2. Fetch device registrations
+	deviceRows, err := db.QueryContext(ctx, "SELECT node_id, ep, label, space_id FROM device_registrations")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query device registrations: %w", err)
+	}
+	defer deviceRows.Close()
+
+	var regs []*pbTypes.DeviceRegistration
+	for deviceRows.Next() {
+		var dr pbTypes.DeviceRegistration
+		if err := deviceRows.Scan(&dr.NodeId, &dr.EndpointId, &dr.Label, &dr.SpaceId); err != nil {
+			return nil, fmt.Errorf("failed to scan device registration: %w", err)
+		}
+		regs = append(regs, &dr)
+	}
+
+	return &pbGateway.HomeProfileResponse{
+		Spaces:              spaces,
+		DeviceRegistrations: regs,
+	}, nil
+}
+
+// TriggerProfileUpdateEvent broadcasts the updated home profile to the whole system
+func TriggerProfileUpdateEvent(ctx context.Context, db *sql.DB) error {
+	snapshot, err := GetHomeProfileSnapshot(ctx, db)
+	if err != nil {
+		return fmt.Errorf("failed to create snapshot for update: %w", err)
+	}
+	
+	// Timeout 2s for Redis publish
+	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	
+	return GlobalRedis.PublishProfileUpdated(pubCtx, snapshot)
+}
+
+// CreateSpaceTx inserts a space to SQLite and mirrors it to Redis with transactional safety
+func CreateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start tx: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, "INSERT INTO spaces (id, name) VALUES (?, ?)", id, name)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("sqlite insert space failed: %w", err)
+	}
+
+	// Mirroring to Redis with 2s timeout (D8)
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Trigger async broadcast profile updated
+	go func() {
+		if err := TriggerProfileUpdateEvent(context.Background(), db); err != nil {
+			log.Error("Failed to trigger profile update event after CreateSpace", "err", err)
+		}
+	}()
+
+	return nil
+}
+
+// UpdateSpaceTx updates a space in SQLite and mirrors it to Redis with transactional safety
+func UpdateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start tx: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, "UPDATE spaces SET name = ? WHERE id = ?", name, id)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("sqlite update space failed: %w", err)
+	}
+
+	// Mirroring to Redis with 2s timeout
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Trigger async broadcast profile updated
+	go func() {
+		if err := TriggerProfileUpdateEvent(context.Background(), db); err != nil {
+			log.Error("Failed to trigger profile update event after UpdateSpace", "err", err)
+		}
+	}()
+
+	return nil
+}
+
+// DeleteSpaceTx deletes a space from SQLite and mirrors it to Redis with transactional safety
+func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start tx: %w", err)
+	}
+
+	// Delete space
+	_, err = tx.ExecContext(ctx, "DELETE FROM spaces WHERE id = ?", id)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("sqlite delete space failed: %w", err)
+	}
+
+	// Update associated devices in SQLite to default unassigned "" space
+	rows, err := tx.QueryContext(ctx, "SELECT node_id, ep, label FROM device_registrations WHERE space_id = ?", id)
+	if err == nil {
+		type devInfo struct {
+			nodeID string
+			ep     int32
+			label  string
+		}
+		var devicesToReset []devInfo
+		for rows.Next() {
+			var d devInfo
+			if err := rows.Scan(&d.nodeID, &d.ep, &d.label); err == nil {
+				devicesToReset = append(devicesToReset, d)
+			}
+		}
+		rows.Close()
+
+		// Update SQLite
+		_, _ = tx.ExecContext(ctx, "UPDATE device_registrations SET space_id = '' WHERE space_id = ?", id)
+
+		// Mirror space resets in Redis
+		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		for _, dev := range devicesToReset {
+			_ = GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, "")
+		}
+		cancel()
+	}
+
+	// Mirroring to Redis with 2s timeout
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if err := GlobalRedis.HDelSpace(redisCtx, id); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("redis mirror HDEL failed, rolling back sqlite: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Trigger async broadcast profile updated
+	go func() {
+		if err := TriggerProfileUpdateEvent(context.Background(), db); err != nil {
+			log.Error("Failed to trigger profile update event after DeleteSpace", "err", err)
+		}
+	}()
+
+	return nil
+}
+
+// AssignDeviceTx upserts a device registration to SQLite and mirrors it to Redis with transactional safety
+func AssignDeviceTx(ctx context.Context, db *sql.DB, nodeID string, ep int32, label, spaceID string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start tx: %w", err)
+	}
+
+	// Use REPLACE INTO for sqlite upsert representation
+	_, err = tx.ExecContext(ctx, `
+		REPLACE INTO device_registrations (node_id, ep, label, space_id) 
+		VALUES (?, ?, ?, ?)`, nodeID, ep, label, spaceID)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("sqlite replace device failed: %w", err)
+	}
+
+	// Mirroring to Redis with 2s timeout
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if err := GlobalRedis.HSetDeviceReg(redisCtx, nodeID, ep, label, spaceID); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
+	}
+
+	// Since it's assigned, also ensure we HDEL from unassigned_devices if it exists in Redis
+	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Trigger async broadcast profile updated
+	go func() {
+		if err := TriggerProfileUpdateEvent(context.Background(), db); err != nil {
+			log.Error("Failed to trigger profile update event after AssignDevice", "err", err)
+		}
+	}()
+
+	return nil
+}
+
+// DeleteDeviceTx removes a device from SQLite and mirrors it to Redis with transactional safety
+func DeleteDeviceTx(ctx context.Context, db *sql.DB, nodeID string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start tx: %w", err)
+	}
+
+	// Find endpoints first for Redis mirror cleanups
+	rows, err := tx.QueryContext(ctx, "SELECT ep FROM device_registrations WHERE node_id = ?", nodeID)
+	var endpoints []int32
+	if err == nil {
+		for rows.Next() {
+			var ep int32
+			if err := rows.Scan(&ep); err == nil {
+				endpoints = append(endpoints, ep)
+			}
+		}
+		rows.Close()
+	}
+
+	// SQLite Delete
+	_, err = tx.ExecContext(ctx, "DELETE FROM device_registrations WHERE node_id = ?", nodeID)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("sqlite delete device failed: %w", err)
+	}
+
+	// Mirroring to Redis with 2s timeout
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	for _, ep := range endpoints {
+		if err := GlobalRedis.HDelDeviceReg(redisCtx, nodeID, ep); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("redis mirror HDEL failed, rolling back sqlite: %w", err)
+		}
+	}
+
+	// Also ensure we remove from unassigned_devices as well
+	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Trigger async broadcast profile updated
+	go func() {
+		if err := TriggerProfileUpdateEvent(context.Background(), db); err != nil {
+			log.Error("Failed to trigger profile update event after DeleteDevice", "err", err)
+		}
+	}()
+
+	return nil
+}
+

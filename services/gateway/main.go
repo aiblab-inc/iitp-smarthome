@@ -1,0 +1,918 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
+	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
+	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+)
+
+var log = logger.New("gateway")
+
+var upgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool {
+		return true // Allow all origins for local development
+	},
+}
+
+// Native gRPC ServiceConfig for UDS robust resilience retries (D8)
+const grpcRetryConfig = `{
+	"methodConfig": [{
+		"name": [{}],
+		"waitForReady": true,
+		"retryPolicy": {
+			"maxAttempts": 5,
+			"initialBackoff": "0.1s",
+			"maxBackoff": "1.5s",
+			"backoffMultiplier": 2.0,
+			"retryableStatusCodes": ["UNAVAILABLE", "ABORTED"]
+		}
+	}]
+}`
+
+// WSRequest represents incoming payload from client
+type WSRequest struct {
+	Type      string                 `json:"type"`       // "chat" | "control"
+	Message   string                 `json:"message"`
+	SessionID string                 `json:"session_id"`
+	NodeID    string                 `json:"node_id"`
+	EP        int32                  `json:"ep"`
+	CL        int32                  `json:"cl"`
+	Command   string                 `json:"command"`
+	Value     map[string]interface{} `json:"value"`
+}
+
+// wsHub tracks all active WebSocket connections for broadcasting device state events.
+var (
+	wsClients   = make(map[*SafeWebSocket]struct{})
+	wsClientsMu sync.Mutex
+)
+
+func registerWSClient(ws *SafeWebSocket) {
+	wsClientsMu.Lock()
+	wsClients[ws] = struct{}{}
+	wsClientsMu.Unlock()
+}
+
+func unregisterWSClient(ws *SafeWebSocket) {
+	wsClientsMu.Lock()
+	delete(wsClients, ws)
+	wsClientsMu.Unlock()
+}
+
+func broadcastToAll(data []byte) {
+	wsClientsMu.Lock()
+	defer wsClientsMu.Unlock()
+	for ws := range wsClients {
+		_ = ws.WriteMessage(websocket.TextMessage, data)
+	}
+}
+
+// WSResponse represents outbound payload to client
+type WSResponse struct {
+	ReqID string `json:"req_id,omitempty"`
+	Token string `json:"token,omitempty"`
+	Done  bool   `json:"done,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type GatewayServer struct {
+	db           *sql.DB
+	agentClient  pbAgent.AgentServiceClient
+	matterClient pbMatter.MatterServiceClient
+}
+
+func main() {
+	// 1. Initialize configuration with intelligent fallbacks (config.go)
+	LoadConfig()
+
+	// 2. Initialize SQLite Database and apply migrations (db.go)
+	db, err := InitDatabase()
+	if err != nil {
+		log.Error("CRITICAL: Failed to initialize database", "err", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	// 3. Initialize Control Network Redis UDS Connection (redis.go)
+	rdb, err := InitRedis()
+	if err != nil {
+		log.Error("CRITICAL: Failed to initialize Redis", "err", err)
+		os.Exit(1)
+	}
+	defer rdb.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 4. Dial Agent Service over UDS with robust connection retry policy (D8 / grpcRetryConfig)
+	log.Info("Connecting to Agent Service over UDS", "socket", GlobalConfig.AgentSocket)
+	agentConn, err := grpc.NewClient(
+		fmt.Sprintf("unix://%s", GlobalConfig.AgentSocket),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(grpcRetryConfig),
+	)
+	if err != nil {
+		log.Error("CRITICAL: Failed to dial Agent Service", "err", err)
+		os.Exit(1)
+	}
+	defer agentConn.Close()
+	agentClient := pbAgent.NewAgentServiceClient(agentConn)
+
+	// 5. Dial Matter Service over UDS with robust connection retry policy (D8 / grpcRetryConfig)
+	log.Info("Connecting to Matter Service over UDS", "socket", GlobalConfig.MatterSocket)
+	matterConn, err := grpc.NewClient(
+		fmt.Sprintf("unix://%s", GlobalConfig.MatterSocket),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(grpcRetryConfig),
+	)
+	if err != nil {
+		// Log warning but continue, as Matter might be commissioned later or start asynchronously
+		log.Warn("Could not establish immediate dial to Matter Service UDS", "err", err)
+	}
+	defer matterConn.Close()
+	matterClient := pbMatter.NewMatterServiceClient(matterConn)
+
+	// 6. Start UDS gRPC Server (grpc_server.go)
+	grpcServer, err := StartGRPCServer(ctx, db)
+	if err != nil {
+		log.Error("CRITICAL: Failed to start gRPC Server", "err", err)
+		os.Exit(1)
+	}
+	_ = grpcServer // kept in life span via context management inside StartGRPCServer
+
+	server := &GatewayServer{
+		db:           db,
+		agentClient:  agentClient,
+		matterClient: matterClient,
+	}
+
+	// 7. Register REST / WS API Handlers
+	http.HandleFunc("/ws", server.handleWebSocket)
+	http.HandleFunc("/api/spaces", server.handleSpaces)
+	http.HandleFunc("/api/devices", server.handleDevices)
+	http.HandleFunc("/api/devices/commission", server.handleCommission)
+	http.HandleFunc("/api/auth/revoke/", server.handleAuthRevoke)
+	http.HandleFunc("/api/auth/ott", server.handleAuthOTT)
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	})
+
+	// 8. Subscribe to Matter attribute_changed events and broadcast to all WS clients
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:matter:attribute_changed")
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				broadcast, _ := json.Marshal(map[string]interface{}{
+					"type": "device_state",
+					"data": msg.Payload,
+				})
+				broadcastToAll(broadcast)
+			}
+		}
+	}()
+
+	// Graceful OS signal handling
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	httpServer := &http.Server{
+		Addr:    ":" + GlobalConfig.Port,
+		Handler: nil,
+	}
+
+	go func() {
+		log.Info("Gateway HTTP/WS server listening", "port", GlobalConfig.Port)
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Error("Failed to start Gateway HTTP server", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	sig := <-sigChan
+	log.Info("Termination signal received, shutting down gracefully", "signal", sig)
+	cancel() // Cancels UDS gRPC Server and stops goroutines
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Error("HTTP Server graceful shutdown failed", "err", err)
+	}
+
+	log.Info("Gateway Service terminated safely")
+}
+
+// -----------------------------------------------------------------------------
+// Authentication and Authorization Helpers
+// -----------------------------------------------------------------------------
+
+type UserSession struct {
+	ID    string
+	Name  string
+	Role  string // "owner" | "member"
+	Email string
+}
+
+// authenticate extracts and verifies authorization tokens/headers injected by Tyk Gateway (auth.md)
+func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
+	if GlobalConfig.MockAuth {
+		return &UserSession{
+			ID:    "user-mock-001",
+			Name:  "Mock 아빠",
+			Role:  "owner",
+			Email: "owner@omnihub.local",
+		}, nil
+	}
+
+	userID := r.Header.Get("X-User-Id")
+	userRole := r.Header.Get("X-User-Role")
+	userEmail := r.Header.Get("X-User-Email")
+	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
+
+	if userID == "" || userRole == "" {
+		return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers")
+	}
+
+	return &UserSession{
+		ID:    userID,
+		Name:  userName,
+		Role:  userRole,
+		Email: userEmail,
+	}, nil
+}
+
+// authorize verifies if the user meets the minimal role requirement
+func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, minimumRole string) (*UserSession, bool) {
+	session, err := s.authenticate(r)
+	if err != nil {
+		log.Error("Authentication failed", "err", err)
+		http.Error(w, "401 Unauthorized: Identity validation failed", http.StatusUnauthorized)
+		return nil, false
+	}
+
+	// owner role has absolute clearance
+	if session.Role == "owner" {
+		return session, true
+	}
+
+	// If member requested and user is member, allow
+	if minimumRole == "member" && session.Role == "member" {
+		return session, true
+	}
+
+	log.Warn("Authorization denied: role mismatch", "user", session.ID, "role", session.Role, "required", minimumRole)
+	http.Error(w, "403 Forbidden: Insufficient administrative privileges", http.StatusForbidden)
+	return nil, false
+}
+
+// jsonResponse helper to respond with JSON structured payloods
+func jsonResponse(w http.ResponseWriter, statusCode int, data interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+// -----------------------------------------------------------------------------
+// REST API Handlers
+// -----------------------------------------------------------------------------
+
+// handleSpaces processes CRUD requests for home spaces (spaces)
+func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	switch r.Method {
+	case http.MethodGet:
+		// member+ clearance
+		if _, ok := s.authorize(w, r, "member"); !ok {
+			return
+		}
+		
+		snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
+		if err != nil {
+			log.Error("Failed to fetch spaces snapshot", "err", err)
+			http.Error(w, "Failed to retrieve spaces list", http.StatusInternalServerError)
+			return
+		}
+		
+		jsonResponse(w, http.StatusOK, snapshot.Spaces)
+
+	case http.MethodPost:
+		// owner only clearance
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+
+		var body struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" || body.Name == "" {
+			http.Error(w, "Bad Request: id and name are required", http.StatusBadRequest)
+			return
+		}
+
+		err := CreateSpaceTx(ctx, s.db, body.ID, body.Name)
+		if err != nil {
+			log.Error("CreateSpaceTx failed", "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		jsonResponse(w, http.StatusCreated, map[string]string{"status": "space created", "id": body.ID})
+
+	case http.MethodPut:
+		// owner only clearance
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+
+		parts := strings.Split(r.URL.Path, "/")
+		if len(parts) < 4 || parts[3] == "" {
+			http.Error(w, "Bad Request: space_id path variable is required", http.StatusBadRequest)
+			return
+		}
+		spaceID := parts[3]
+
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+			http.Error(w, "Bad Request: name is required", http.StatusBadRequest)
+			return
+		}
+
+		err := UpdateSpaceTx(ctx, s.db, spaceID, body.Name)
+		if err != nil {
+			log.Error("UpdateSpaceTx failed", "space_id", spaceID, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "space updated"})
+
+	case http.MethodDelete:
+		// owner only clearance
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+
+		parts := strings.Split(r.URL.Path, "/")
+		if len(parts) < 4 || parts[3] == "" {
+			http.Error(w, "Bad Request: space_id path variable is required", http.StatusBadRequest)
+			return
+		}
+		spaceID := parts[3]
+
+		err := DeleteSpaceTx(ctx, s.db, spaceID)
+		if err != nil {
+			log.Error("DeleteSpaceTx failed", "space_id", spaceID, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "space deleted"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleDevices retrieves unified list (Assigned SQLite + Unassigned Redis) and performs allocations
+func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	switch r.Method {
+	case http.MethodGet:
+		// member+ clearance
+		if _, ok := s.authorize(w, r, "member"); !ok {
+			return
+		}
+
+		// 1. Fetch assigned registrations from SQLite
+		snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
+		if err != nil {
+			log.Error("Failed to fetch assigned devices", "err", err)
+			http.Error(w, "Failed to retrieve devices", http.StatusInternalServerError)
+			return
+		}
+
+		// 2. Fetch unassigned devices cached in 제어망 Redis (omnihub:unassigned_devices)
+		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		unassignedMap, err := GlobalRedis.client.HGetAll(redisCtx, RedisKeyUnassignedDevice).Result()
+		cancel()
+		if err != nil {
+			log.Warn("Failed to retrieve unassigned devices from Redis cache", "err", err)
+		}
+
+		type UnassignedDeviceDetail struct {
+			NodeID   string      `json:"node_id"`
+			Metadata interface{} `json:"metadata"`
+		}
+
+		var unassignedList []UnassignedDeviceDetail
+		for nodeID, rawJSON := range unassignedMap {
+			var parsed interface{}
+			_ = json.Unmarshal([]byte(rawJSON), &parsed)
+			unassignedList = append(unassignedList, UnassignedDeviceDetail{
+				NodeID:   nodeID,
+				Metadata: parsed,
+			})
+		}
+
+		responsePayload := map[string]interface{}{
+			"assigned":   snapshot.DeviceRegistrations,
+			"unassigned": unassignedList,
+		}
+
+		jsonResponse(w, http.StatusOK, responsePayload)
+
+	case http.MethodPut:
+		// owner only clearance - Allocate space and name (Assign)
+		// Expected path format: /api/devices/{node_id}/{ep}
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+
+		parts := strings.Split(r.URL.Path, "/")
+		if len(parts) < 5 || parts[3] == "" || parts[4] == "" {
+			http.Error(w, "Bad Request: node_id and ep path variables are required", http.StatusBadRequest)
+			return
+		}
+		nodeID := parts[3]
+		var ep int32
+		if _, err := fmt.Sscanf(parts[4], "%d", &ep); err != nil {
+			http.Error(w, "Bad Request: ep must be a numeric integer", http.StatusBadRequest)
+			return
+		}
+
+		var body struct {
+			Label   string `json:"label"`
+			SpaceID string `json:"space_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Label == "" || body.SpaceID == "" {
+			http.Error(w, "Bad Request: label and space_id are required", http.StatusBadRequest)
+			return
+		}
+
+		err := AssignDeviceTx(ctx, s.db, nodeID, ep, body.Label, body.SpaceID)
+		if err != nil {
+			log.Error("AssignDeviceTx failed", "node_id", nodeID, "ep", ep, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
+
+	case http.MethodDelete:
+		// owner only clearance - Delete 기기
+		// Expected path format: /api/devices/{node_id}
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+
+		parts := strings.Split(r.URL.Path, "/")
+		if len(parts) < 4 || parts[3] == "" {
+			http.Error(w, "Bad Request: node_id is required", http.StatusBadRequest)
+			return
+		}
+		nodeID := parts[3]
+
+		err := DeleteDeviceTx(ctx, s.db, nodeID)
+		if err != nil {
+			log.Error("DeleteDeviceTx failed", "node_id", nodeID, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "device registrations removed"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleCommission acts as an edge proxy to trigger Matter commissioning asynchronously (DM2)
+func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// owner only clearance
+	if _, ok := s.authorize(w, r, "owner"); !ok {
+		return
+	}
+
+	var body struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PairingCode == "" {
+		http.Error(w, "Bad Request: pairing_code is required", http.StatusBadRequest)
+		return
+	}
+
+	if s.matterClient == nil {
+		log.Error("Matter gRPC client was not initialized")
+		http.Error(w, "Matter Service unavailable: connection failed during gateway startup", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Call Matter Service gRPC Commission API with 5s timeout (D8)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	resp, err := s.matterClient.Commission(ctx, &pbMatter.CommissionRequest{PairingCode: body.PairingCode})
+	if err != nil {
+		log.Error("MatterService.Commission gRPC call failed", "err", err)
+		http.Error(w, fmt.Sprintf("Matter Commission call failed: %v", err), http.StatusBadGateway)
+		return
+	}
+
+	if !resp.Ok {
+		http.Error(w, "Commission command rejected by Matter Controller", http.StatusInternalServerError)
+		return
+	}
+
+	// Return 202 Accepted (DM2)
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  "commissioning_started",
+		"details": "Commissioning initiated. Results will propagate asynchronously via Redis Pub/Sub events.",
+	})
+}
+
+// handleAuthRevoke invokes auth-core S2S API to enforce emergency session revoking (D9 Session Killswitch)
+func (s *GatewayServer) handleAuthRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// owner only clearance
+	if _, ok := s.authorize(w, r, "owner"); !ok {
+		return
+	}
+
+	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) < 5 || parts[4] == "" {
+		http.Error(w, "Bad Request: user_id path parameter is required", http.StatusBadRequest)
+		return
+	}
+	targetUserID := parts[4]
+
+	log.Info("Emergency Revoke initiated by owner", "target_user", targetUserID)
+
+	// S2S custom S2S SDK API integration stub (auth.md §2.1 & §2.6)
+	// Gateway performs a direct internal Server-to-Server API HTTP request to auth-core
+	authCoreURL := os.Getenv("AUTH_CORE_URL")
+	if authCoreURL == "" {
+		authCoreURL = "http://localhost:3000" // Default fallbacks matching architecture specs
+	}
+
+	masterKey := os.Getenv("OMNIHUB_MASTER_KEY")
+	if masterKey == "" {
+		masterKey = "omnihub-security-master-key-development"
+	}
+
+	// Call POST /api/auth/internal/token/revoke
+	reqBody, _ := json.Marshal(map[string]string{"user_id": targetUserID})
+	apiReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, authCoreURL+"/api/auth/internal/token/revoke", strings.NewReader(string(reqBody)))
+	if err != nil {
+		http.Error(w, "Failed to initialize S2S request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	apiReq.Header.Set("Content-Type", "application/json")
+	apiReq.Header.Set("X-Service-Key", masterKey)
+
+	// Propagate trace headers
+	requestID := r.Header.Get("X-Request-Id")
+	correlationID := r.Header.Get("X-Correlation-Id")
+	if requestID != "" {
+		apiReq.Header.Set("X-Request-Id", requestID)
+		apiReq.Header.Set("X-Correlation-Id", correlationID)
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	apiResp, err := client.Do(apiReq)
+	if err != nil {
+		log.Error("S2S Revoke API call failed", "target_user", targetUserID, "err", err)
+		http.Error(w, "S2S Backchannel Auth Call failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer apiResp.Body.Close()
+
+	if apiResp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(apiResp.Body)
+		log.Error("S2S Revoke API returned non-OK status", "status", apiResp.StatusCode, "body", string(bodyBytes))
+		http.Error(w, fmt.Sprintf("Auth core rejected S2S request: Status %d", apiResp.StatusCode), http.StatusInternalServerError)
+		return
+	}
+
+	log.Info("Successfully revoked all active tokens and sessions", "target_user", targetUserID)
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "session revoked", "user_id": targetUserID})
+}
+
+// handleAuthOTT requests a One-Time Token (OTT) from auth-core for secure messenger bot pairing (auth.md §2.2)
+func (s *GatewayServer) handleAuthOTT(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// member+ clearance
+	session, ok := s.authorize(w, r, "member")
+	if !ok {
+		return
+	}
+
+	log.Info("Generating OTT Pairing Token", "user", session.ID)
+
+	authCoreURL := os.Getenv("AUTH_CORE_URL")
+	if authCoreURL == "" {
+		authCoreURL = "http://localhost:3000"
+	}
+
+	masterKey := os.Getenv("OMNIHUB_MASTER_KEY")
+	if masterKey == "" {
+		masterKey = "omnihub-security-master-key-development"
+	}
+
+	// S2S 백채널 API 호출: POST /api/auth/ott/internal/generate
+	reqBody, _ := json.Marshal(map[string]string{
+		"user_id": session.ID,
+		"role":    session.Role,
+	})
+	apiReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, authCoreURL+"/api/auth/ott/internal/generate", strings.NewReader(string(reqBody)))
+	if err != nil {
+		http.Error(w, "Failed to initialize S2S OTT request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	apiReq.Header.Set("Content-Type", "application/json")
+	apiReq.Header.Set("X-Service-Key", masterKey)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	apiResp, err := client.Do(apiReq)
+	if err != nil {
+		log.Error("S2S OTT API call failed", "user", session.ID, "err", err)
+		http.Error(w, "S2S Backchannel OTT Call failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer apiResp.Body.Close()
+
+	if apiResp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(apiResp.Body)
+		log.Error("S2S OTT API returned non-OK status", "status", apiResp.StatusCode, "body", string(bodyBytes))
+		http.Error(w, fmt.Sprintf("Auth core rejected OTT S2S: Status %d", apiResp.StatusCode), http.StatusInternalServerError)
+		return
+	}
+
+	var authCoreResponse struct {
+		OTT       string `json:"ott"`
+		ExpiresIn int    `json:"expires_in"` // seconds
+	}
+	if err := json.NewDecoder(apiResp.Body).Decode(&authCoreResponse); err != nil {
+		http.Error(w, "Failed to decode auth-core OTT response", http.StatusInternalServerError)
+		return
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"ott":        authCoreResponse.OTT,
+		"expires_in": authCoreResponse.ExpiresIn,
+		"details":    "OTT token created successfully. Send this token to Telegram or Discord bot within 5 minutes to pair.",
+	})
+}
+
+// -----------------------------------------------------------------------------
+// SafeWebSocket wraps a websocket.Conn with a sync.Mutex to guarantee thread-safe writes.
+// This prevents concurrent write panic crashes when multiple goroutines write to the same WebSocket.
+type SafeWebSocket struct {
+	ws *websocket.Conn
+	mu sync.Mutex
+}
+
+func NewSafeWebSocket(ws *websocket.Conn) *SafeWebSocket {
+	return &SafeWebSocket{ws: ws}
+}
+
+func (sw *SafeWebSocket) WriteMessage(messageType int, data []byte) error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	return sw.ws.WriteMessage(messageType, data)
+}
+
+func (sw *SafeWebSocket) Close() error {
+	return sw.ws.Close()
+}
+
+func (sw *SafeWebSocket) RemoteAddr() net.Addr {
+	return sw.ws.RemoteAddr()
+}
+
+// handleWebSocket manages high-concurrency client connection, S2S handshake, and gRPC Chat streaming.
+func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	wsConn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Error("WebSocket upgrade failed", "err", err)
+		return
+	}
+
+	ws := NewSafeWebSocket(wsConn)
+	registerWSClient(ws)
+	defer func() {
+		unregisterWSClient(ws)
+		ws.Close()
+	}()
+
+	// Extract trace IDs from Tyk-injected headers (present only at upgrade handshake)
+	requestID := r.Header.Get("X-Request-Id")
+	correlationID := r.Header.Get("X-Correlation-Id")
+	if correlationID == "" {
+		correlationID = requestID
+	}
+	connLog := logger.WithTrace(log, requestID, correlationID)
+	connLog.Info("WebSocket client connected", "addr", ws.RemoteAddr().String())
+
+	var user *pbTypes.User
+	if GlobalConfig.MockAuth {
+		user = &pbTypes.User{
+			Id:   "user-mock-001",
+			Name: "Mock 아빠",
+			Role: "owner",
+		}
+	} else {
+		userId := r.Header.Get("X-User-Id")
+		userName := r.Header.Get("X-User-Name")
+		userRole := r.Header.Get("X-User-Role")
+		if userId == "" {
+			userId = "anonymous"
+			userName = "Guest"
+			userRole = "member"
+		}
+		user = &pbTypes.User{
+			Id:   userId,
+			Name: userName,
+			Role: userRole,
+		}
+	}
+
+	// Dynamic cancellation helper to terminate previous active LLM stream on next incoming chat message (concurrency guard)
+	var cancelPrevStream context.CancelFunc
+	defer func() {
+		if cancelPrevStream != nil {
+			cancelPrevStream()
+		}
+	}()
+
+	for {
+		_, msgBytes, err := wsConn.ReadMessage()
+		if err != nil {
+			connLog.Info("WebSocket client disconnected", "err", err)
+			break
+		}
+
+		var req WSRequest
+		if err := json.Unmarshal(msgBytes, &req); err != nil {
+			connLog.Error("Invalid WebSocket JSON", "err", err)
+			s.sendWSError(ws, "invalid_json", "Invalid JSON format received")
+			continue
+		}
+
+		if req.SessionID == "" {
+			req.SessionID = "sess-default-ws"
+		}
+
+		connLog.Info("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "message", req.Message)
+
+		// Route control commands directly to Matter, bypassing LLM
+		if req.Type == "control" {
+			params, _ := structpb.NewStruct(req.Value)
+			ctrlReq := &pbMatter.InvokeCommandRequest{
+				NodeId:  req.NodeID,
+				Ep:      req.EP,
+				Cl:      req.CL,
+				Command: req.Command,
+				Params:  params,
+			}
+			ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			resp, err := s.matterClient.InvokeCommand(ctrlCtx, ctrlReq)
+			ctrlCancel()
+			var result map[string]interface{}
+			if err != nil {
+				connLog.Error("Matter InvokeCommand failed", "err", err)
+				result = map[string]interface{}{"ok": false, "error": err.Error()}
+			} else {
+				result = map[string]interface{}{"ok": resp.Ok, "error": resp.Error}
+			}
+			b, _ := json.Marshal(result)
+			_ = ws.WriteMessage(websocket.TextMessage, b)
+			continue
+		}
+
+		// 1. Concurrency control: Safely cancel previous streaming call to prevent memory leak and token overlaps
+		if cancelPrevStream != nil {
+			connLog.Info("Cancelling previous active LLM stream to prevent concurrency collision and resource leaks", "session_id", req.SessionID)
+			cancelPrevStream()
+		}
+
+		// 2. Spawn 60 seconds strict LLM Chat Streaming RPC timeout (D8)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		cancelPrevStream = cancel
+
+		chatReq := &pbAgent.ChatRequest{
+			Message:   req.Message,
+			User:      user,
+			SessionId: req.SessionID,
+		}
+
+		stream, err := s.agentClient.Chat(ctx, chatReq)
+		if err != nil {
+			cancel()
+			connLog.Error("Agent gRPC Chat call failed", "err", err)
+			s.sendWSError(ws, "grpc_error", fmt.Sprintf("Failed to contact Agent: %v", err))
+			continue
+		}
+
+		// Relay downstream gRPC Server Stream responses into safe websocket write channel
+		go func(c context.CancelFunc, activeCtx context.Context) {
+			defer c()
+			for {
+				select {
+				case <-activeCtx.Done():
+					connLog.Info("gRPC Chat stream canceled externally or timed out")
+					return
+				default:
+					resp, err := stream.Recv()
+					if err == io.EOF {
+						connLog.Info("gRPC stream completed")
+						return
+					}
+					if err != nil {
+						// Only log error if not canceled by user
+						if activeCtx.Err() == nil {
+							connLog.Error("gRPC stream reading error", "err", err)
+							s.sendWSError(ws, "stream_error", fmt.Sprintf("Error reading stream: %v", err))
+						}
+						return
+					}
+
+					var wsResp WSResponse
+					wsResp.ReqID = resp.ReqId
+
+					switch p := resp.Payload.(type) {
+					case *pbAgent.ChatStreamResponse_Token:
+						wsResp.Token = p.Token
+					case *pbAgent.ChatStreamResponse_Done:
+						wsResp.Done = p.Done
+					case *pbAgent.ChatStreamResponse_Error:
+						wsResp.Error = p.Error
+					}
+
+					respBytes, _ := json.Marshal(wsResp)
+					if err := ws.WriteMessage(websocket.TextMessage, respBytes); err != nil {
+						connLog.Error("WebSocket write failed", "err", err)
+						return
+					}
+				}
+			}
+		}(cancel, ctx)
+	}
+}
+
+func (s *GatewayServer) sendWSError(ws *SafeWebSocket, code, details string) {
+	errResp := WSResponse{
+		Error: fmt.Sprintf("[%s] %s", code, details),
+	}
+	bytes, _ := json.Marshal(errResp)
+	_ = ws.WriteMessage(websocket.TextMessage, bytes)
+}
+
