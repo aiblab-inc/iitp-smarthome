@@ -137,6 +137,7 @@ graph TD
 *   **[svc-weather.md](design/svc-weather.md)**: 기상청 API 연동 및 날씨 변경 상태 정보 이벤트 발행 설계
 
 ### 3. 지능형 기능 및 제어 흐름 (Intelligent Features & Flows)
+*   **[member-profiles.md](design/member-profiles.md)**: 가족 구성원 프로필 설계 — 레이어별 정보 항목, 저장소 소유권 분리, aib-auth 동적 프로필 연동 방안
 *   **[features.md](design/features.md)**: 스마트홈 특화 자동화 시나리오(에코세이버, 리마인더 등) 카탈로그
 *   **[automation-predictive.md](design/automation-predictive.md)**: 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
