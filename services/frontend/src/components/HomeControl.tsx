@@ -6,25 +6,14 @@ interface Props {
   spaces: Space[];
   devices: Device[];
   states: DeviceStateMap;
-  sendWS: (payload: object) => void;
+  onToggle: (device: Device, on: boolean) => void;
 }
 
-export function HomeControl({ spaces, devices, states, sendWS }: Props) {
+export function HomeControl({ spaces, devices, states, onToggle }: Props) {
   const [activeSpace, setActiveSpace] = useState<string | null>(null);
 
   const currentSpace = activeSpace ?? spaces[0]?.id ?? null;
   const filtered = devices.filter(d => d.space_id === currentSpace);
-
-  function handleToggle(device: Device, on: boolean) {
-    sendWS({
-      type: 'control',
-      node_id: device.node_id,
-      ep: device.endpoint_id,
-      cl: 6,
-      command: on ? 'on' : 'off',
-      value: {},
-    });
-  }
 
   return (
     <section className="col col-control">
@@ -49,7 +38,7 @@ export function HomeControl({ spaces, devices, states, sendWS }: Props) {
               key={`${d.node_id}:${d.endpoint_id}`}
               device={d}
               states={states}
-              onToggle={handleToggle}
+              onToggle={onToggle}
             />
           ))
         )}

@@ -18,6 +18,10 @@ function App() {
 
   const wsRef          = useRef<WebSocket | null>(null);
   const chatHandlerRef = useRef<((msg: WSChatMsg) => void) | null>(null);
+  const statesRef      = useRef<DeviceStateMap>({});
+  statesRef.current    = states;
+  const pendingRef     = useRef(new Map<string, { prev: DeviceStateMap[string] | undefined; timer: ReturnType<typeof setTimeout> }>());
+  const [controlError, setControlError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
@@ -52,6 +56,11 @@ function App() {
         const msg = JSON.parse(e.data as string) as WSIncoming;
         if ('type' in msg && msg.type === 'device_state') {
           const key = `${msg.node_id}:${msg.ep}:${msg.attribute}`;
+          const pending = pendingRef.current.get(key);
+          if (pending) {
+            clearTimeout(pending.timer);
+            pendingRef.current.delete(key);
+          }
           setStates(prev => ({ ...prev, [key]: msg.value }));
         } else {
           chatHandlerRef.current?.(msg as WSChatMsg);
@@ -68,6 +77,25 @@ function App() {
     }
   }, []);
 
+  const handleToggle = useCallback((device: Device, on: boolean) => {
+    const key = `${device.node_id}:${device.endpoint_id}:onOff`;
+    const existing = pendingRef.current.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      pendingRef.current.delete(key);
+    }
+    const prev = statesRef.current[key];
+    setStates(s => ({ ...s, [key]: on ? 1 : 0 }));
+    const timer = setTimeout(() => {
+      setStates(s => ({ ...s, [key]: prev }));
+      setControlError(`${device.label} 응답 없음 — 이전 상태로 복원`);
+      pendingRef.current.delete(key);
+      setTimeout(() => setControlError(null), 3000);
+    }, 2000);
+    pendingRef.current.set(key, { prev, timer });
+    sendWS({ type: 'control', node_id: device.node_id, ep: device.endpoint_id, cl: 6, command: on ? 'on' : 'off', value: {} });
+  }, [sendWS]);
+
   const timeStr = now.toLocaleString('ko-KR', {
     month: 'numeric', day: 'numeric',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -82,9 +110,10 @@ function App() {
           {connected ? '● 연결됨' : '○ 끊김'}
         </span>
       </header>
+      {controlError && <div className="control-toast">{controlError}</div>}
       <main className="canvas">
         <ChatConsole sendWS={sendWS} chatHandlerRef={chatHandlerRef} />
-        <HomeControl spaces={spaces} devices={devices} states={states} sendWS={sendWS} />
+        <HomeControl spaces={spaces} devices={devices} states={states} onToggle={handleToggle} />
         <FamilyState devices={devices} spaces={spaces} />
       </main>
     </div>
