@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -140,10 +141,42 @@ type WSResponse struct {
 	Error string `json:"error,omitempty"`
 }
 
+// responseCache is a simple in-memory cache with ETag and 60-second TTL.
+type responseCache struct {
+	mu        sync.RWMutex
+	data      []byte
+	etag      string
+	expiresAt time.Time
+}
+
+func (c *responseCache) get() (data []byte, etag string, valid bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if time.Now().Before(c.expiresAt) {
+		return c.data, c.etag, true
+	}
+	return nil, "", false
+}
+
+func (c *responseCache) set(data []byte, etag string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = data
+	c.etag = etag
+	c.expiresAt = time.Now().Add(60 * time.Second)
+}
+
+func computeETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf(`"%x"`, sum[:8])
+}
+
 type GatewayServer struct {
 	db           *sql.DB
 	agentClient  pbAgent.AgentServiceClient
 	matterClient pbMatter.MatterServiceClient
+	spacesCache  responseCache
+	devicesCache responseCache
 }
 
 func main() {
@@ -392,15 +425,32 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.authorize(w, r, "member"); !ok {
 			return
 		}
-		
+
+		clientETag := r.Header.Get("If-None-Match")
+		if data, etag, valid := s.spacesCache.get(); valid {
+			w.Header().Set("ETag", etag)
+			if clientETag == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(data)
+			return
+		}
+
 		snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
 		if err != nil {
 			log.Error("Failed to fetch spaces snapshot", "err", err)
 			http.Error(w, "Failed to retrieve spaces list", http.StatusInternalServerError)
 			return
 		}
-		
-		jsonResponse(w, http.StatusOK, snapshot.Spaces)
+
+		data, _ := json.Marshal(snapshot.Spaces)
+		etag := computeETag(data)
+		s.spacesCache.set(data, etag)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(data)
 
 	case http.MethodPost:
 		// owner only clearance
@@ -494,6 +544,18 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		clientETag := r.Header.Get("If-None-Match")
+		if data, etag, valid := s.devicesCache.get(); valid {
+			w.Header().Set("ETag", etag)
+			if clientETag == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(data)
+			return
+		}
+
 		// 1. Fetch assigned registrations from SQLite
 		snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
 		if err != nil {
@@ -511,26 +573,26 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		}
 
 		type UnassignedDeviceDetail struct {
-			NodeID   string      `json:"node_id"`
-			Metadata interface{} `json:"metadata"`
+			NodeID   string `json:"node_id"`
+			Metadata any    `json:"metadata"`
 		}
 
 		var unassignedList []UnassignedDeviceDetail
 		for nodeID, rawJSON := range unassignedMap {
-			var parsed interface{}
+			var parsed any
 			_ = json.Unmarshal([]byte(rawJSON), &parsed)
-			unassignedList = append(unassignedList, UnassignedDeviceDetail{
-				NodeID:   nodeID,
-				Metadata: parsed,
-			})
+			unassignedList = append(unassignedList, UnassignedDeviceDetail{NodeID: nodeID, Metadata: parsed})
 		}
 
-		responsePayload := map[string]interface{}{
+		data, _ := json.Marshal(map[string]any{
 			"assigned":   snapshot.DeviceRegistrations,
 			"unassigned": unassignedList,
-		}
-
-		jsonResponse(w, http.StatusOK, responsePayload)
+		})
+		etag := computeETag(data)
+		s.devicesCache.set(data, etag)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(data)
 
 	case http.MethodPut:
 		// owner only clearance - Allocate space and name (Assign)
