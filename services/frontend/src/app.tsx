@@ -42,7 +42,10 @@ function App() {
       if (cancelled) return;
       const ws = new WebSocket(GW_WS);
       wsRef.current = ws;
-      ws.onopen  = () => setConnected(true);
+      ws.onopen  = () => {
+        setConnected(true);
+        ws.send(JSON.stringify({ type: 'sync' }));
+      };
       ws.onclose = () => { setConnected(false); if (!cancelled) setTimeout(connect, 3000); };
       ws.onerror = () => ws.close();
       ws.onmessage = (e: MessageEvent) => {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -87,6 +88,48 @@ func broadcastToAll(data []byte) {
 	for ws := range wsClients {
 		_ = ws.WriteMessage(websocket.TextMessage, data)
 	}
+}
+
+// DeviceStateMsg is the canonical wire format for device state events (real-time and sync).
+type DeviceStateMsg struct {
+	Type      string `json:"type"`
+	Ts        string `json:"ts,omitempty"`
+	NodeID    string `json:"node_id"`
+	EP        int32  `json:"ep"`
+	CL        int32  `json:"cl"`
+	Attribute string `json:"attribute"`
+	Value     any    `json:"value"`
+}
+
+// parseRedisValue converts a Redis hash field string value to a typed Go value.
+// Used in the sync path where values are stored as plain strings.
+func parseRedisValue(raw string) any {
+	if raw == "true" {
+		return int32(1)
+	}
+	if raw == "false" {
+		return int32(0)
+	}
+	if i, err := strconv.ParseInt(raw, 10, 32); err == nil {
+		return int32(i)
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil {
+		return f
+	}
+	return nil
+}
+
+func marshalDeviceState(msg DeviceStateMsg) []byte {
+	b, _ := json.Marshal(msg)
+	return b
+}
+
+func broadcastDeviceState(msg DeviceStateMsg) {
+	broadcastToAll(marshalDeviceState(msg))
+}
+
+func sendDeviceState(ws *SafeWebSocket, msg DeviceStateMsg) {
+	_ = ws.WriteMessage(websocket.TextMessage, marshalDeviceState(msg))
 }
 
 // WSResponse represents outbound payload to client
@@ -209,25 +252,28 @@ func main() {
 					log.Warn("Failed to decode AttributeChangedEvent, skipping broadcast", "err", err)
 					continue
 				}
-				var value interface{}
+				var value any
 				switch v := evt.Value.(type) {
 				case *pbEvents.AttributeChangedEvent_BoolVal:
-					value = v.BoolVal
+					if v.BoolVal {
+						value = int32(1)
+					} else {
+						value = int32(0)
+					}
 				case *pbEvents.AttributeChangedEvent_Int32Val:
 					value = v.Int32Val
 				case *pbEvents.AttributeChangedEvent_DoubleVal:
 					value = v.DoubleVal
 				}
-				broadcast, _ := json.Marshal(map[string]interface{}{
-					"type":      "device_state",
-					"ts":        evt.Ts,
-					"node_id":   evt.NodeId,
-					"ep":        evt.Ep,
-					"cl":        evt.Cl,
-					"attribute": evt.Attribute,
-					"value":     value,
+				broadcastDeviceState(DeviceStateMsg{
+					Type:      "device_state",
+					Ts:        evt.Ts,
+					NodeID:    evt.NodeId,
+					EP:        evt.Ep,
+					CL:        evt.Cl,
+					Attribute: evt.Attribute,
+					Value:     value,
 				})
-				broadcastToAll(broadcast)
 			}
 		}
 	}()
@@ -845,6 +891,12 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 
 		connLog.Info("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "message", req.Message)
 
+		// Sync: send current device state snapshot to this client only
+		if req.Type == "sync" {
+			go s.handleSync(ws)
+			continue
+		}
+
 		// Route control commands directly to Matter, bypassing LLM
 		if req.Type == "control" {
 			params, _ := structpb.NewStruct(req.Value)
@@ -937,6 +989,61 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}(cancel, ctx)
+	}
+}
+
+// handleSync scans all device state keys in Redis and sends the current snapshot to a single client.
+// Key format: omnihub:device:{node_id}:{ep}:state  Field format: cl:{cl}:{attribute}
+func (s *GatewayServer) handleSync(ws *SafeWebSocket) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var cursor uint64
+	for {
+		keys, nextCursor, err := GlobalRedis.client.Scan(ctx, cursor, "omnihub:device:*:state", 100).Result()
+		if err != nil {
+			log.Warn("Redis SCAN failed during sync", "err", err)
+			return
+		}
+		for _, key := range keys {
+			// omnihub:device:{node_id}:{ep}:state
+			parts := strings.SplitN(key, ":", 5)
+			if len(parts) != 5 {
+				continue
+			}
+			nodeID := parts[2]
+			var ep int32
+			if _, err := fmt.Sscanf(parts[3], "%d", &ep); err != nil {
+				continue
+			}
+			fields, err := GlobalRedis.client.HGetAll(ctx, key).Result()
+			if err != nil {
+				continue
+			}
+			for field, raw := range fields {
+				// cl:{cl}:{attribute}
+				fparts := strings.SplitN(field, ":", 3)
+				if len(fparts) != 3 || fparts[0] != "cl" {
+					continue
+				}
+				var cl int32
+				if _, err := fmt.Sscanf(fparts[1], "%d", &cl); err != nil {
+					continue
+				}
+				sendDeviceState(ws, DeviceStateMsg{
+					Type:      "device_state",
+					NodeID:    nodeID,
+					EP:        ep,
+					CL:        cl,
+					Attribute: fparts[2],
+					Value:     parseRedisValue(raw),
+				})
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
 	}
 }
 
