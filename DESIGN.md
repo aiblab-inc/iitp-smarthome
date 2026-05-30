@@ -187,6 +187,7 @@ omnihub/
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
 | **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
+| **프론트엔드 레이아웃** | **싱글 캔버스 와이드 그리드** (월패드/태블릿 특화 올인원 뷰 - 좌측 채팅, 중앙 기기제어, 우측 가족상태 + 모바일 1열 스택 반응형 지원) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go-Python 하이브리드 스케줄러(상주 Go 최소 힙 + 비상주 Python croniter 헬퍼)**로 격리 및 Redis 실시간 동기화 |
@@ -481,6 +482,10 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UD
 | Gateway → Redis (HSET/PUBLISH) | 2초 | Redis ConnectionError | DB 롤백 후 HTTP 500 에러 처리 |
 
 *   **Redis 연결 유실 복구 정책**: 모든 마이크로서비스 내 Redis 클라이언트는 최대 30초 동안 **지수 백오프 재시도**를 수행하며 연결 자동 복구를 시도합니다.
+*   **gRPC UDS 연결 유실 및 크래시 복구 정책 (ServiceConfig Retry)**:
+    *   UDS 소켓 채널은 마이크로서비스 재기동이나 프로세스 크래시 시 일시적인 연결 끊김(`UNAVAILABLE`, `Broken Pipe` 등)이 발생할 수 있습니다.
+    *   이를 코드 단의 번거로운 예외 래핑 없이 투명하고 무중단으로 복구하기 위해, **Go 및 Python gRPC 클라이언트 다이얼 시 네이티브 `ServiceConfig` 재시도 정책(Retry Policy JSON)**을 강제 바인딩합니다.
+    *   *재시도 설정*: 최대 5회 시도, `UNAVAILABLE` 및 `ABORTED` 에러 코드 대상, 지수 백오프(초기 100ms, 최대 1.5s, 곱하기 2.0). 이를 통해 선언적이고 완벽한 UDS IPC 탄력성(Resilience)을 확보합니다.
 
 ---
 
@@ -620,7 +625,9 @@ RestartSec=5
 ## Matter Hub 설계 (gRPC & Redis 이벤트 연동)
 
 ### DM1 — Controller 초기화 & Storage
-*   SQLite 백엔드 디스크 스토리지(`matter.db`) 사용은 기존과 동일합니다.
+*   **자체 SQLite 스토리지 연동**: `matter.js` v0.17.0 패키지가 기본 제공하는 `SqliteStorageDriver`를 활용하며, 설정 시 `storageDriver: "sqlite"` 값을 주입하여 드라이버 컴파일 없이 자동으로 기동되도록 셋업합니다. (Node.js v22+ 의 내장 `sqlite` 모듈을 우선 탐색 및 연동)
+*   **지능형 디렉토리 폴백**: `storageDirectory` 경로는 기본 `/var/run/omnihub`으로 구성하되, 일반 권한 로컬 개발 환경일 경우 `/tmp/omnihub`으로 자동 폴백하도록 환경 변수 및 동적 체크 코드를 내장합니다.
+*   **DB 백업**: 매일 03:00 `sqlite3 matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09)
 
 ### DM2 — Commissioning 흐름
 *   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다.

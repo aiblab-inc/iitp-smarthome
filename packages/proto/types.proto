@@ -1,0 +1,51 @@
+syntax = "proto3";
+package omnihub.types;
+
+// Go package option for strict compilation
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types;types";
+
+message Space {
+  string id   = 1;
+  string name = 2;
+}
+
+message User {
+  string id   = 1;
+  string name = 2;
+  string role = 3;   // "owner" | "member"
+}
+
+message DeviceRegistration {
+  string node_id     = 1;
+  int32  endpoint_id = 2;
+  string label       = 3;   // 미할당 시 빈 문자열
+  string space_id    = 4;   // 미할당 시 빈 문자열
+}
+
+message NodeCluster {
+  int32           cl                  = 1;
+  repeated string commands            = 2;
+  repeated WritableAttribute writable_attributes = 3;
+}
+
+message WritableAttribute {
+  string          attribute = 1;
+  string          type      = 2;   // "int16" | "uint8" | "bool" | "enum"
+  optional double min       = 3;
+  optional double max       = 4;
+  string          unit      = 5;
+  repeated double values    = 6;   // enum 허용값
+}
+
+message NodeEndpoint {
+  int32               ep          = 1;
+  int32               device_type = 2;
+  repeated NodeCluster clusters   = 3;
+}
+
+message NodeInfo {
+  string vendor_name      = 1;
+  string product_name     = 2;
+  string firmware_version = 3;
+  string serial_number    = 4;
+}

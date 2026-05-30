@@ -1,0 +1,38 @@
+syntax = "proto3";
+package omnihub.agent;
+
+import "types.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent;agent";
+
+service AgentService {
+  // 채팅: Server Streaming (60초 전체 deadline)
+  rpc Chat(ChatRequest) returns (stream ChatStreamResponse);
+
+  // Scheduler 기동 시 크론/타이머 규칙 일괄 동기화
+  rpc GetScheduledRules(GetScheduledRulesRequest) returns (ScheduledRulesResponse);
+}
+
+message ChatRequest {
+  string             message    = 1;
+  omnihub.types.User user       = 2;
+  string             session_id = 3;
+}
+
+message ChatStreamResponse {
+  string req_id = 1;
+  oneof payload {
+    string token = 2;  // 실시간 텍스트 토큰
+    bool   done  = 3;  // 스트리밍 정상 종료 마커
+    string error = 4;  // 예외 발생 시 에러 피드백
+  }
+}
+
+message GetScheduledRulesRequest {}
+message ScheduledRule {
+  string rule_id        = 1;
+  string trigger_events = 2;  // JSON 포맷 cron/datetime 규칙 목록
+}
+message ScheduledRulesResponse {
+  repeated ScheduledRule rules = 1;
+}

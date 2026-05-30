@@ -1,0 +1,84 @@
+syntax = "proto3";
+package omnihub.events;
+
+import "types.proto";
+import "agent.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events;events";
+
+// omnihub:event:matter:attribute_changed
+message AttributeChangedEvent {
+  string ts        = 1;  // ISO 8601
+  string node_id   = 2;
+  int32  ep        = 3;
+  int32  cl        = 4;
+  string attribute = 5;
+  oneof value {
+    bool   bool_val   = 6;
+    int32  int32_val  = 7;
+    double double_val = 8;
+  }
+}
+
+// omnihub:event:matter:catalog
+message CatalogEvent {
+  string                      node_id   = 1;
+  omnihub.types.NodeInfo      info      = 2;
+  bool                        online    = 3;
+  repeated omnihub.types.NodeEndpoint endpoints = 4;
+}
+
+// omnihub:event:matter:node_removed
+message NodeRemovedEvent { string node_id = 1; }
+
+// omnihub:event:matter:commissioning_result
+message CommissioningResultEvent {
+  bool   success = 1;
+  string node_id = 2;
+  string reason  = 3;
+}
+
+// omnihub:event:gateway:profile_updated
+// → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
+
+// omnihub:event:gateway:unassigned_new
+message UnassignedDeviceEvent {
+  string node_id                      = 1;
+  int32  ep                           = 2;
+  repeated omnihub.types.NodeCluster clusters = 3;
+}
+
+// omnihub:event:agent:notification
+message NotificationEvent {
+  string target_user_id = 1;
+  string message        = 2;
+}
+
+// omnihub:event:agent:rules_updated
+message RulesUpdatedEvent {
+  repeated omnihub.agent.ScheduledRule rules = 1;
+}
+
+// omnihub:event:scheduler:trigger_fired
+message TriggerFiredEvent {
+  string rule_id      = 1;
+  string triggered_by = 2;  // "cron" | "datetime"
+  string expression   = 3;  // cron 표현식 (cron 타입)
+  string at           = 4;  // 단발성 실행 일시 (datetime 타입)
+  string fired_at     = 5;  // 실제 발화 일시 ISO 8601
+}
+
+// omnihub:event:weather:current_updated
+message WeatherCurrentEvent {
+  string   ts        = 1;  // ISO 8601
+  double   temp      = 2;  // °C
+  string   condition = 3;  // "구름많음" | "흐림" 등
+  double   wind_mps  = 4;  // m/s
+  repeated WeatherForecast forecast = 5;
+}
+
+message WeatherForecast {
+  string time      = 1;  // "15:00" 등 당일 시간대 (hourly)
+  double temp      = 2;  // °C
+  string condition = 3;
+}

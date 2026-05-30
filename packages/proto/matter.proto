@@ -1,0 +1,59 @@
+syntax = "proto3";
+package omnihub.matter;
+
+import "types.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter;matter";
+
+service MatterService {
+  rpc Commission(CommissionRequest) returns (CommissionResponse);
+  rpc InvokeCommand(InvokeCommandRequest) returns (InvokeCommandResponse);
+  rpc WriteAttribute(WriteAttributeRequest) returns (WriteAttributeResponse);
+  rpc GetNodeState(GetNodeStateRequest) returns (GetNodeStateResponse);
+  rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
+  rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+}
+
+message CommissionRequest  { string pairing_code = 1; }
+message CommissionResponse { bool ok = 1; }  // 결과는 Redis Pub/Sub으로 비동기 수신
+
+message InvokeCommandRequest {
+  string                 node_id = 1;
+  int32                  ep      = 2;
+  int32                  cl      = 3;
+  string                 command = 4;
+  google.protobuf.Struct params  = 5;
+}
+message InvokeCommandResponse { bool ok = 1; string error = 2; }
+
+message WriteAttributeRequest {
+  string node_id   = 1;
+  int32  ep        = 2;
+  int32  cl        = 3;
+  string attribute = 4;
+  oneof value {
+    bool   bool_val   = 5;
+    int32  int32_val  = 6;
+    double double_val = 7;
+  }
+}
+message WriteAttributeResponse { bool ok = 1; string error = 2; }
+
+message GetNodeStateRequest  { string node_id = 1; }
+message GetNodeStateResponse {
+  string                      node_id   = 1;
+  bool                        online    = 2;
+  repeated omnihub.types.NodeEndpoint endpoints = 3;
+}
+
+message GetNodesRequest  {}
+message GetNodesResponse { repeated NodeSummary nodes = 1; }
+message NodeSummary {
+  string                      node_id   = 1;
+  bool                        online    = 2;
+  repeated omnihub.types.NodeEndpoint endpoints = 3;
+}
+
+message RemoveNodeRequest  { string node_id = 1; }
+message RemoveNodeResponse { bool ok = 1; string error = 2; }

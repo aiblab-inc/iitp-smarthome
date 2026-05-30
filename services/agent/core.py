@@ -1,0 +1,752 @@
+import os
+import json
+import time
+import asyncio
+import sqlite3
+import duckdb
+import grpc
+from datetime import datetime, timedelta
+from typing import Dict, List, Tuple, Any, Optional
+from google.protobuf.struct_pb2 import Struct
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import HumanMessage, SystemMessage, AIMessage, ToolMessage
+from langchain_core.tools import tool
+from langgraph.graph import StateGraph, END
+from typing_extensions import TypedDict
+
+import sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/shared-py")))
+
+from omnihub_shared.proto import gateway_pb2, gateway_pb2_grpc
+from omnihub_shared.proto import matter_pb2, matter_pb2_grpc
+from omnihub_shared.logger import get_logger
+
+log = get_logger("agent-core")
+
+SQLITE_DB_PATH = "/tmp/omnihub/agent.db"
+DUCKDB_PATH = "/tmp/omnihub/agent.duckdb"
+
+def get_runtime_dir() -> str:
+    runtime_dir = "/var/run/omnihub"
+    if os.path.exists(runtime_dir) and os.access(runtime_dir, os.W_OK):
+        return runtime_dir
+    fallback_dir = "/tmp/omnihub"
+    os.makedirs(fallback_dir, exist_ok=True)
+    return fallback_dir
+
+RUNTIME_DIR = get_runtime_dir()
+GATEWAY_SOCKET = os.path.join(RUNTIME_DIR, "gateway-grpc.sock")
+MATTER_SOCKET = os.path.join(RUNTIME_DIR, "matter-grpc.sock")
+REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+
+class HomeContext:
+    def __init__(self, redis_client):
+        self.redis = redis_client
+        self.spaces: List[Dict[str, str]] = []
+        # key: (node_id, ep) -> value: {label, space_id, online, clusters: {cl_id: {attr: val}}}
+        self.devices: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        self.unassigned_devices: List[Dict[str, Any]] = []
+        self.extensions: Dict[str, Any] = {}
+
+        # gRPC stubs
+        self.gateway_stub: Optional[gateway_pb2_grpc.GatewayServiceStub] = None
+        self.matter_stub: Optional[matter_pb2_grpc.MatterServiceStub] = None
+
+    async def init_grpc_stubs(self):
+        # Configure gRPC serviceConfig for resilient retries
+        retry_policy = {
+            "methodConfig": [{
+                "name": [{}],
+                "retryPolicy": {
+                    "maxAttempts": 5,
+                    "initialBackoff": "0.1s",
+                    "maxBackoff": "1.5s",
+                    "backoffMultiplier": 2.0,
+                    "retryableStatusCodes": ["UNAVAILABLE", "ABORTED"]
+                }
+            }]
+        }
+        options = [("grpc.service_config", json.dumps(retry_policy))]
+        
+        log.info("Connecting to Gateway Service UDS", socket=GATEWAY_SOCKET)
+        gw_channel = grpc.insecure_channel(f"unix:{GATEWAY_SOCKET}", options=options)
+        self.gateway_stub = gateway_pb2_grpc.GatewayServiceStub(gw_channel)
+
+        log.info("Connecting to Matter Service UDS", socket=MATTER_SOCKET)
+        mat_channel = grpc.insecure_channel(f"unix:{MATTER_SOCKET}", options=options)
+        self.matter_stub = matter_pb2_grpc.MatterServiceStub(mat_channel)
+
+    async def self_heal(self):
+        """자가 치유: Gateway gRPC 또는 Redis Shared Cache로부터 최신 집 구조와 기기 상태 복구"""
+        log.info("Starting HomeContext self-heal...")
+        
+        # 1. Fetch Home Profile (Spaces and Registrations)
+        profile_loaded = False
+        if self.gateway_stub:
+            try:
+                log.info("Fetching home profile from Gateway via gRPC...")
+                response = self.gateway_stub.GetHomeProfile(
+                    gateway_pb2.GetHomeProfileRequest(),
+                    timeout=5.0
+                )
+                self.spaces = [{"id": s.id, "name": s.name} for s in response.spaces]
+                
+                # 원자적 재구축을 위한 임시 맵
+                temp_devices = {}
+                for reg in response.device_registrations:
+                    temp_devices[(reg.node_id, reg.endpoint_id)] = {
+                        "label": reg.label,
+                        "space_id": reg.space_id,
+                        "online": True,
+                        "clusters": {}
+                    }
+                self.devices = temp_devices
+                profile_loaded = True
+                log.info("Successfully fetched profile via gRPC", spaces_count=len(self.spaces), devices_count=len(self.devices))
+            except Exception as e:
+                log.warn("Failed to fetch home profile via Gateway gRPC, falling back to Redis", err=str(e))
+
+        if not profile_loaded:
+            try:
+                # Fallback: Redis Cache (omnihub:spaces & omnihub:device_regs)
+                spaces_raw = await self.redis.hgetall("omnihub:spaces")
+                self.spaces = [{"id": k, "name": v} for k, v in spaces_raw.items()]
+
+                regs_raw = await self.redis.hgetall("omnihub:device_regs")
+                temp_devices = {}
+                for k, v in regs_raw.items():
+                    # k format: "node_id:ep"
+                    try:
+                        node_id, ep_str = k.split(":")
+                        ep = int(ep_str)
+                        info = json.loads(v)
+                        temp_devices[(node_id, ep)] = {
+                            "label": info.get("label", ""),
+                            "space_id": info.get("space_id", ""),
+                            "online": True,
+                            "clusters": {}
+                        }
+                    except Exception as ex:
+                        log.error("Failed to parse device registration from Redis", key=k, val=v, err=str(ex))
+                self.devices = temp_devices
+                log.info("Successfully loaded profile from Redis cache", spaces_count=len(self.spaces), devices_count=len(self.devices))
+            except Exception as e:
+                log.error("Critically failed to load home profile from Redis cache", err=str(e))
+
+        # 2. Fetch Unassigned Devices
+        try:
+            unassigned_raw = await self.redis.hgetall("omnihub:unassigned_devices")
+            self.unassigned_devices = []
+            for node_id, catalog_str in unassigned_raw.items():
+                try:
+                    self.unassigned_devices.append(json.loads(catalog_str))
+                except Exception as ex:
+                    log.error("Failed to parse unassigned device catalog", node_id=node_id, err=str(ex))
+        except Exception as e:
+            log.error("Failed to fetch unassigned devices from Redis", err=str(e))
+
+        # 3. Scan & Populates Devices' Real-Time Clusters State from Redis
+        try:
+            # key 패턴: omnihub:device:*:*:state
+            keys = await self.redis.keys("omnihub:device:*:*:state")
+            for key in keys:
+                # key format: omnihub:device:(node_id):(ep):state
+                key_str = key.decode("utf-8") if isinstance(key, bytes) else key
+                parts = key_str.split(":")
+                if len(parts) >= 5:
+                    node_id = parts[2]
+                    try:
+                        ep = int(parts[3])
+                    except ValueError:
+                        continue
+                    
+                    if (node_id, ep) in self.devices:
+                        state_raw = await self.redis.hgetall(key)
+                        clusters = {}
+                        for cl_attr, val in state_raw.items():
+                            # cl_attr format: cl:(cluster_id):(attribute)
+                            cl_attr_str = cl_attr.decode("utf-8") if isinstance(cl_attr, bytes) else cl_attr
+                            val_str = val.decode("utf-8") if isinstance(val, bytes) else val
+                            subparts = cl_attr_str.split(":")
+                            if len(subparts) >= 3:
+                                try:
+                                    cl_id = int(subparts[1])
+                                except ValueError:
+                                    continue
+                                attr = subparts[2]
+                                if cl_id not in clusters:
+                                    clusters[cl_id] = {}
+                                clusters[cl_id][attr] = val_str
+                        self.devices[(node_id, ep)]["clusters"] = clusters
+            log.info("Successfully populated real-time device states from Redis Cache")
+        except Exception as e:
+            log.error("Failed to scan real-time device states from Redis", err=str(e))
+
+        # 4. Mirror to DuckDB device_registrations_cache
+        try:
+            conn = duckdb.connect(DUCKDB_PATH)
+            conn.execute("DELETE FROM device_registrations_cache;")
+            for (node_id, ep), dev in self.devices.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO device_registrations_cache (node_id, endpoint_id, label, space_id) VALUES (?, ?, ?, ?);",
+                    (node_id, ep, dev["label"], dev["space_id"])
+                )
+            conn.commit()
+            conn.close()
+            log.info("Successfully mirrored device registrations to DuckDB Cache")
+        except Exception as e:
+            log.error("Failed to mirror device registrations to DuckDB", err=str(e))
+
+        # 5. Startup Cleanup
+        try:
+            await self.startup_cleanup()
+        except Exception as e:
+            log.error("Startup cleanup failed", err=str(e))
+
+    async def startup_cleanup(self):
+        log.info("Executing startup database cleanup...")
+        now = datetime.utcnow()
+
+        # 1. sessions: 30일 미활동 세션 및 LangGraph 체크포인트 제거
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "DELETE FROM sessions WHERE updated_at < ?;",
+                ((now - timedelta(days=30)).isoformat(),)
+            )
+            conn.commit()
+            conn.close()
+            log.info("Cleaned up expired SQLite sessions")
+        except Exception as e:
+            log.warn("Failed to clean up SQLite sessions", err=str(e))
+
+        # 2. device_state_log: 90일 초과 레코드 제거
+        try:
+            conn = duckdb.connect(DUCKDB_PATH)
+            conn.execute("DELETE FROM device_state_log WHERE ts < now() - INTERVAL '90 days';")
+            conn.commit()
+            conn.close()
+            log.info("Cleaned up expired DuckDB device state logs")
+        except Exception as e:
+            log.warn("Failed to clean up DuckDB device state logs", err=str(e))
+
+        # 3. extension_log: 서비스별 retention_days 적용
+        # 확장 서비스 manifest 기반 정리
+        try:
+            conn = duckdb.connect(DUCKDB_PATH)
+            # manifest 정보 수집 후 루프
+            for service_name, ext in self.extensions.items():
+                retention_days = ext.get("logging", {}).get("retention_days", 30)
+                conn.execute(
+                    "DELETE FROM extension_log WHERE service = ? AND ts < now() - INTERVAL ? DAY;",
+                    (service_name, retention_days)
+                )
+            conn.commit()
+            conn.close()
+            log.info("Cleaned up expired DuckDB extension logs")
+        except Exception as e:
+            log.warn("Failed to clean up DuckDB extension logs", err=str(e))
+
+    def update_device_state(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
+        """GIL 원자적으로 인메모리 상태 갱신 및 DuckDB 영속화"""
+        key = (node_id, ep)
+        if key not in self.devices:
+            # 프로필에 없는 경우 자가 치유 예약 또는 임시 등록
+            self.devices[key] = {
+                "label": f"Unknown {node_id}:{ep}",
+                "space_id": "",
+                "online": True,
+                "clusters": {}
+            }
+        
+        clusters = self.devices[key]["clusters"]
+        if cl not in clusters:
+            clusters[cl] = {}
+        
+        # 1. 인메모리 상태 동기 갱신 (no await)
+        clusters[cl][attribute] = value
+
+        # 2. DuckDB 비동기 영속화 (별도 Task 기동하여 메인 이벤트 루프 차단 최소화)
+        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value))
+
+    async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
+        try:
+            # DuckDB는 동시성 이슈를 최소화하기 위해 짧은 커넥션으로 수행
+            conn = duckdb.connect(DUCKDB_PATH)
+            conn.execute(
+                "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value) VALUES (?, ?, ?, ?, ?, ?);",
+                (datetime.utcnow(), node_id, ep, cl, attribute, str(value))
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("Failed to write state log to DuckDB", node_id=node_id, ep=ep, cl=cl, err=str(e))
+
+    def get_prompt_context(self) -> str:
+        """LLM 시스템 프롬프트에 주입하기 위해 HomeContext 구조를 예쁘게 직렬화"""
+        lines = []
+
+        # Weather Extension Context
+        weather = self.extensions.get("weather", {})
+        if weather:
+            lines.append("=== 현재 날씨 ===")
+            lines.append(f"날씨: {weather.get('current', {}).get('sky', '알수없음')}, 온도: {weather.get('current', {}).get('temp', '20.0')}°C, 습도: {weather.get('current', {}).get('humidity', '50')}%")
+            lines.append("")
+
+        lines.append("=== 아파트 공간 목록 ===")
+        space_map = {}
+        for sp in self.spaces:
+            space_map[sp["id"]] = sp["name"]
+            lines.append(f"- {sp['name']} (ID: {sp['id']})")
+        lines.append("")
+
+        lines.append("=== 기기 및 센서 현황 ===")
+        # Endpoint 0 (Root Node)는 프롬프트 주입 대상에서 영구 제외 (R08)
+        for (node_id, ep), dev in self.devices.items():
+            if ep == 0:
+                continue
+            
+            space_name = space_map.get(dev["space_id"], "미할당")
+            status = "온라인" if dev["online"] else "오프라인"
+            lines.append(f"• {dev['label']} (위치: {space_name}, 상태: {status}, ID: node={node_id} ep={ep})")
+            
+            clusters_desc = []
+            for cl_id, attrs in dev.get("clusters", {}).items():
+                attr_desc = ", ".join([f"{k}: {v}" for k, v in attrs.items()])
+                # 매터 클러스터별 의미 변환
+                cl_name = f"cl={cl_id}"
+                if cl_id == 6:
+                    cl_name = "전원 제어(on/off)"
+                elif cl_id == 8:
+                    cl_name = "밝기 제어(level)"
+                elif cl_id == 768:
+                    cl_name = "조명 색상 제어(color)"
+                elif cl_id == 1026:
+                    cl_name = "온도 측정"
+                elif cl_id == 1029:
+                    cl_name = "습도 측정"
+                elif cl_id == 1024:
+                    cl_name = "재실 감지"
+                elif cl_id == 144:
+                    cl_name = "실시간 전력량(electrical power)"
+                elif cl_id == 96:
+                    cl_name = "세탁/건조 상태"
+                elif cl_id == 257:
+                    cl_name = "도어락 제어(door lock)"
+                elif cl_id == 129:
+                    cl_name = "급수 밸브 제어"
+                elif cl_id == 681:
+                    cl_name = "PM2.5 미세먼지"
+                elif cl_id == 259:
+                    cl_name = "블라인드 리프트 percentage(0=닫힘, 100=열림)"
+                
+                clusters_desc.append(f"  - {cl_name}: {attr_desc}")
+            
+            if clusters_desc:
+                lines.extend(clusters_desc)
+            else:
+                lines.append("  - (속성 데이터 없음)")
+
+        if self.unassigned_devices:
+            lines.append("")
+            lines.append("=== 미할당 대기 중인 새 기기 ===")
+            for udev in self.unassigned_devices:
+                lines.append(f"- 기기명: {udev.get('product_name', '알수없는 기기')}, ID: {udev.get('node_id')}")
+
+        return "\n".join(lines)
+
+
+class AutomationEngine:
+    def __init__(self, home_context: HomeContext, run_automation_callback):
+        self.home = home_context
+        self.run_automation = run_automation_callback
+        self._cooldown_map: Dict[str, float] = {}  # rule_id -> last_fired_ts
+        self._debounce_map: Dict[Tuple[str, int, int, str], float] = {} # (node_id, ep, cl, attr) -> last_event_ts
+
+    def check_debounce(self, node_id: str, ep: int, cl: int, attribute: str) -> bool:
+        """200ms Debounce: 동일 기기/속성에 대해 200ms 내 폭주 방지 (R20)"""
+        key = (node_id, ep, cl, attribute)
+        now = time.time()
+        last = self._debounce_map.get(key, 0.0)
+        self._debounce_map[key] = now
+        return (now - last) >= 0.2
+
+    async def evaluate(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
+        """속성 변경 이벤트 발생 시 트리거 평가"""
+        if not self.check_debounce(node_id, ep, cl, attribute):
+            return
+
+        # SQLite에서 활성화된 자동화 규칙 조회
+        rules = []
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("SELECT id, name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
+            rows = cursor.fetchall()
+            for r in rows:
+                rules.append({
+                    "id": r[0],
+                    "name": r[1],
+                    "trigger_events": json.loads(r[2]),
+                    "action": r[3]
+                })
+            conn.close()
+        except Exception as e:
+            log.error("Failed to load automation rules from SQLite", err=str(e))
+            return
+
+        for rule in rules:
+            for trigger in rule["trigger_events"]:
+                # trigger_events structure: [{"type": "attribute_changed", "node_id": "node-0002", "ep": 1, "cl": 1026, "attribute": "measuredValue", "operator": ">", "value": 2500}]
+                if trigger.get("type") == "attribute_changed":
+                    if (trigger.get("node_id") == node_id and 
+                        trigger.get("ep") == ep and 
+                        trigger.get("cl") == cl and 
+                        trigger.get("attribute") == attribute):
+                        
+                        # 비교 연산 수행
+                        if self._check_condition(value, trigger.get("operator"), trigger.get("value")):
+                            # Cooldown check: 60s 고정 Cooldown (R06)
+                            if self._is_cooldown(rule["id"]):
+                                log.info("Automation rule matched but skipped due to 60s cooldown", rule_id=rule["id"])
+                                continue
+                            
+                            self._update_cooldown(rule["id"])
+                            log.info("Triggering automation rule!", rule_id=rule["id"], rule_name=rule["name"])
+                            # 백그라운드 태스크로 자동화 수행
+                            asyncio.create_task(self.run_automation(rule, trigger))
+
+    def _check_condition(self, current_val_str: str, operator: str, target_val: Any) -> bool:
+        try:
+            curr_val = float(current_val_str)
+            t_val = float(target_val)
+        except ValueError:
+            # 문자열 비교 또는 불리언 비교
+            curr_str = str(current_val_str).lower()
+            t_str = str(target_val).lower()
+            if curr_str in ("true", "1", "on"): curr_val = True
+            elif curr_str in ("false", "0", "off"): curr_val = False
+            else: curr_val = curr_str
+
+            if t_str in ("true", "1", "on"): t_val = True
+            elif t_str in ("false", "0", "off"): t_val = False
+            else: t_val = t_str
+
+        try:
+            if operator == "==" or operator == "=":
+                return curr_val == t_val
+            elif operator == "!=":
+                return curr_val != t_val
+            elif operator == ">":
+                return curr_val > t_val
+            elif operator == "<":
+                return curr_val < t_val
+            elif operator == ">=":
+                return curr_val >= t_val
+            elif operator == "<=":
+                return curr_val <= t_val
+        except Exception:
+            return False
+        return False
+
+    def _is_cooldown(self, rule_id: str) -> bool:
+        last = self._cooldown_map.get(rule_id, 0.0)
+        return (time.time() - last) < 60.0
+
+    def _update_cooldown(self, rule_id: str):
+        self._cooldown_map[rule_id] = time.time()
+
+
+# LangGraph state & logic
+
+class ChatState(TypedDict):
+    messages: List[Any]
+    tool_call_count: int  # 3회 초과 시 강제 종료
+
+class AgentCore:
+    def __init__(self, home_context: HomeContext):
+        self.home = home_context
+        
+        # Configure LLM Client
+        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        model = os.getenv("LLM_MODEL", "llama3")
+        log.info("Initializing LangChain ChatOpenAI client", base_url=base_url, model=model)
+        self.llm = ChatOpenAI(
+            base_url=base_url,
+            api_key="none",
+            model=model,
+            temperature=0.1
+        )
+        
+        # Build LangGraph graph
+        self.chat_graph = self._build_chat_graph()
+
+    def _build_chat_graph(self):
+        from langgraph.checkpoint.memory import MemorySaver
+        self.checkpointer = MemorySaver()
+
+        builder = StateGraph(ChatState)
+        
+        # Define nodes
+        builder.add_node("llm", self._llm_node)
+        builder.add_node("action", self._action_node)
+        
+        # Define transitions
+        builder.set_entry_point("llm")
+        builder.add_conditional_edges(
+            "llm",
+            self._should_continue,
+            {
+                "continue": "action",
+                "end": END
+            }
+        )
+        builder.add_edge("action", "llm")
+        
+        return builder.compile(checkpointer=self.checkpointer)
+
+    def _llm_node(self, state: ChatState):
+        messages = state["messages"]
+        tool_call_count = state.get("tool_call_count", 0)
+
+        # 시스템 프롬프트 구성에 실시간 HomeContext를 정밀 투사
+        system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
+사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
+사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
+만약 집의 현재 센서 상태나 이력이 궁금하다고 한다면 `query_sensor_history` 도구를 활용하여 설명해 주세요.
+
+현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
+{self.home.get_prompt_context()}
+
+[도구 사용 제약 사항]
+동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
+최대 도구 호출 횟수는 3회입니다.
+"""
+        # Inject system instructions as the very first message
+        full_messages = [SystemMessage(content=system_instruction)] + messages
+        
+        # Bind tools to LLM
+        tools_list = [self.control_device, self.query_sensor_history]
+        llm_with_tools = self.llm.bind_tools(tools_list)
+        
+        # Run LLM
+        response = llm_with_tools.invoke(full_messages)
+        
+        # API Message를 state에 바인딩
+        return {
+            "messages": [response],
+            "tool_call_count": tool_call_count
+        }
+
+    def _action_node(self, state: ChatState):
+        messages = state["messages"]
+        last_message = messages[-1]
+        tool_call_count = state.get("tool_call_count", 0)
+
+        tool_messages = []
+        for tool_call in last_message.tool_calls:
+            # 툴 호출 횟수 누적
+            tool_call_count += 1
+            tool_name = tool_call["name"]
+            tool_args = tool_call["args"]
+            
+            log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
+            
+            # Execute tools
+            if tool_name == "control_device":
+                res = self.control_device.invoke(tool_args)
+            elif tool_name == "query_sensor_history":
+                res = self.query_sensor_history.invoke(tool_args)
+            else:
+                res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
+            
+            tool_messages.append(
+                ToolMessage(
+                    content=str(res),
+                    tool_call_id=tool_call["id"],
+                    name=tool_name
+                )
+            )
+
+        return {
+            "messages": tool_messages,
+            "tool_call_count": tool_call_count
+        }
+
+    def _should_continue(self, state: ChatState):
+        messages = state["messages"]
+        last_message = messages[-1]
+        tool_call_count = state.get("tool_call_count", 0)
+
+        # 3회 초과 폭주 방지 강제 종료 (R12)
+        if tool_call_count >= 3:
+            log.warn("Force-terminating tool loop due to too many tool calls (R12)")
+            # 강제로 어시스턴트 종료 메시지 삽입
+            last_message.content = "[폭주 방지 강제 차단] 죄송합니다. 내부 제어 명령이 반복되어 작업을 중단했습니다."
+            return "end"
+
+        if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+            return "continue"
+        
+        return "end"
+
+    # Define tool functions
+
+    @tool
+    def control_device(node_id: str, ep: int, action: str, value: Optional[Any] = None) -> str:
+        """스마트홈 기기를 제어하는 유일한 제어 도구입니다.
+        인수:
+        - node_id: 제어 대상 기기의 노드 ID (예: 'node-0001')
+        - ep: 엔드포인트 번호 (예: 1)
+        - action: 수행할 명령 (예: 'on', 'off', 'toggle', 'moveToLevel', 'lock', 'unlock', 'open', 'close', 'upOrOpen', 'downOrClose', 'stop')
+        - value: (선택사항) level이나 percentage 값 등 추가 파라미터 (예: moveToLevel 시 0~254 사이 숫자)
+        """
+        # 1. 런타임 HomeContext 유효성 검증
+        key = (node_id, ep)
+        # singleton이나 글로벌 context 참조를 위해 에이전트 전역에 보관된 home context 조회
+        # tool은 static 함수 혹은 context scope를 벗어나므로, core 인스턴스를 통해 유효성 접근
+        core = _get_global_agent_core()
+        if not core or key not in core.home.devices:
+            return f"에러: 등록된 기기 목록에 노드 {node_id} 엔드포인트 {ep}가 존재하지 않습니다."
+        
+        dev = core.home.devices[key]
+        if not dev["online"]:
+            return f"에러: '{dev['label']}' 기기가 현재 오프라인 상태입니다."
+
+        log.info("control_device tool validated", node_id=node_id, ep=ep, action=action, value=value)
+
+        # 2. Invoke Matter UDS gRPC command
+        if not core.home.matter_stub:
+            return "에러: Matter Service 제어 채널이 작동하지 않습니다."
+
+        try:
+            params = Struct()
+            if value is not None:
+                # 밸류 매핑
+                if action == "moveToLevel":
+                    params.update({"currentLevel": int(value)})
+                elif action == "moveToColorTemperature":
+                    params.update({"colorTemperatureMireds": int(value)})
+                elif action == "currentPositionLiftPercentage":
+                    params.update({"currentPositionLiftPercentage": int(value)})
+
+            req = matter_pb2.InvokeCommandRequest(
+                node_id=node_id,
+                ep=ep,
+                cl=_find_cluster_for_action(action, dev),
+                command=action,
+                params=params
+            )
+            response = core.home.matter_stub.InvokeCommand(req, timeout=5.0)
+            if response.ok:
+                return f"성공적으로 '{dev['label']}' 기기에 '{action}' 명령을 수행했습니다."
+            else:
+                return f"제어 실패: {response.error}"
+        except Exception as e:
+            log.error("Matter Service RPC error in control_device tool", err=str(e))
+            return f"에러: Matter 제어 서버 통신 중 오류가 발생했습니다: {e}"
+
+    @tool
+    def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> str:
+        """아파트 특정 방(공간)의 센서(온도, 습도 등)의 최근 측정 이력(히스토리)을 조회합니다.
+        인수:
+        - space_id: 공간 ID (예: 'space-living' 등)
+        - metric: 측정 지표 ('temperature' 또는 'humidity')
+        - hours: 조회할 시간 범위 (기본 24시간)
+        """
+        log.info("query_sensor_history invoked", space_id=space_id, metric=metric, hours=hours)
+        try:
+            conn = duckdb.connect(DUCKDB_PATH)
+            # Virtual sensor_view 활용
+            # ts, space_id, metric, value
+            query = """
+                SELECT ts, value 
+                FROM sensor_view 
+                WHERE space_id = ? 
+                  AND metric = ? 
+                  AND ts >= now() - ? * INTERVAL '1 hour'
+                ORDER BY ts DESC 
+                LIMIT 50;
+            """
+            cursor = conn.execute(query, (space_id, metric, hours))
+            rows = cursor.fetchall()
+            conn.close()
+
+            if not rows:
+                return f"최근 {hours}시간 동안 {space_id}의 {metric} 센서 이력이 기록되어 있지 않습니다."
+            
+            # 평균, 최고, 최저 분석
+            values = [r[1] for r in rows if r[1] is not None]
+            if not values:
+                return f"{space_id}의 {metric} 유효 센서 측정 데이터가 없습니다."
+                
+            avg_val = sum(values) / len(values)
+            max_val = max(values)
+            min_val = min(values)
+
+            # 온도나 습도 포맷 복원 (온습도는 매터 스펙상 100배 곱해져 있을 수 있음)
+            # cl 1026(온도): 2250 -> 22.50 C / cl 1029(습도): 4500 -> 45.00 %
+            unit = "°C" if metric == "temperature" else "%"
+            div = 100.0 if metric in ("temperature", "humidity") else 1.0
+            
+            # raw value가 이미 simulator에 의해 2250 등으로 저장되었을 것
+            # float 변환 후 예쁘게 변환
+            avg_display = avg_val / div
+            max_display = max_val / div
+            min_display = min_val / div
+
+            recent_display = []
+            for r in rows[:5]:
+                # r[0]은 datetime
+                ts_str = r[0].strftime("%H:%M:%S")
+                recent_display.append(f"[{ts_str}] {r[1]/div:.1f}{unit}")
+
+            recent_str = ", ".join(recent_display)
+
+            return (f"=== {space_id} {metric} 센서 이력 (최근 {hours}시간) ===\n"
+                    f"평균: {avg_display:.1f}{unit}, 최고: {max_display:.1f}{unit}, 최저: {min_display:.1f}{unit}\n"
+                    f"최근 5개 측정값: {recent_str}")
+
+        except Exception as e:
+            log.error("Failed to query sensor history from DuckDB", err=str(e))
+            return f"에러: 센서 이력을 조회하지 못했습니다: {str(e)}"
+
+
+def _find_cluster_for_action(action: str, dev: Dict[str, Any]) -> int:
+    """기기가 지원하는 클러스터 목록에서 액션에 매핑되는 클러스터 ID 반환"""
+    onoff_actions = ("on", "off", "toggle")
+    level_actions = ("moveToLevel",)
+    color_actions = ("moveToHue", "moveToSaturation", "moveToColorTemperature")
+    lock_actions = ("lock", "unlock")
+    valve_actions = ("open", "close")
+    blind_actions = ("upOrOpen", "downOrClose", "stop")
+
+    # endpoints 탐색
+    for ep_info in dev.get("endpoints", []):
+        for cl_info in ep_info.get("clusters", []):
+            cl_id = cl_info["cl"]
+            if cl_id == 6 and action in onoff_actions: return 6
+            if cl_id == 8 and action in level_actions: return 8
+            if cl_id == 768 and action in color_actions: return 768
+            if cl_id == 257 and action in lock_actions: return 257
+            if cl_id == 129 and action in valve_actions: return 129
+            if cl_id == 259 and action in blind_actions: return 259
+    
+    # 디폴트 폴백
+    if action in onoff_actions: return 6
+    if action in level_actions: return 8
+    if action in lock_actions: return 257
+    if action in valve_actions: return 129
+    if action in blind_actions: return 259
+    return 6
+
+
+# Global Agent Core Singleton reference for Tools static call
+_global_agent_core = None
+
+def _get_global_agent_core() -> Optional[AgentCore]:
+    return _global_agent_core
+
+def set_global_agent_core(core: AgentCore):
+    global _global_agent_core
+    _global_agent_core = core

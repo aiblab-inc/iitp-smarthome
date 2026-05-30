@@ -101,3 +101,80 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
 
+---
+
+## 버전 정책 (확정)
+
+개발 소스의 모든 패키지 버전은 `0.0.0-dev`로 고정한다. 릴리스 시에만 실제 버전으로 교체한다.
+
+대상 파일: `pyproject.toml`, `package.json` (자동 생성 파일인 `package-lock.json` 제외)
+
+## 로깅 규격 (확정)
+
+모든 서비스는 공유 logger 패키지를 사용한다. `log.Printf` / `print()` / `console.log` 직접 사용 금지.
+
+### JSON 출력 포맷
+
+```json
+{
+  "ts":      "2026-05-30T12:00:00.000Z",
+  "level":   "INFO",
+  "service": "<서비스명>",
+  "trace": {
+    "request_id":     "Tyk 발급 구간 ID (WebSocket upgrade 헤더 x-request-id)",
+    "correlation_id": "브라우저 SDK 세션 ID (x-correlation-id, pass-through)"
+  },
+  "msg": "로그 메시지"
+}
+```
+
+### 공유 패키지 위치
+
+| 언어 | 패키지 | 라이브러리 |
+|---|---|---|
+| Go | `packages/shared-go/logger/` | `log/slog` (stdlib) |
+| Python | `packages/shared-py/omnihub_shared/logger.py` | `structlog>=24.0` |
+| Node.js | `packages/shared-js/logger.js` | `pino^9` |
+
+### 언어별 사용 패턴
+
+**Go** (`gateway`, `scheduler`):
+```go
+import "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+
+log := logger.New("gateway")                              // 서비스 시작 시
+log = logger.WithTrace(log, requestID, correlationID)     // 요청 수신 시
+log.Info("WebSocket connected", "addr", r.RemoteAddr)
+```
+
+**Python** (`agent`):
+```python
+from omnihub_shared.logger import configure, get_logger, bind_trace, clear_trace
+
+configure()                          # serve() 최상단에서 1회
+log = get_logger("agent")
+
+# gRPC 핸들러 시작/종료
+bind_trace(req_id, correlation_id)
+log.info("Chat started")
+clear_trace()                        # 핸들러 종료 시 (스레드 재사용 오염 방지)
+```
+
+**Node.js** (`matter`):
+```javascript
+const { createLogger, withTrace } = require('../../packages/shared-js/logger');
+
+const log = createLogger('matter');
+const reqLog = withTrace(log, requestId, correlationId);  // gRPC 핸들러 시작 시
+reqLog.info('Command received');
+```
+
+### gRPC Metadata 전파 키
+
+Gateway가 WebSocket upgrade 헤더에서 읽어 downstream gRPC 호출에 실어 보낸다.
+
+| gRPC metadata 키 | 출처 |
+|---|---|
+| `x-request-id` | `X-Request-Id` HTTP 헤더 (Tyk 발급) |
+| `x-correlation-id` | `X-Correlation-Id` HTTP 헤더 (브라우저 SDK, pass-through) |
+

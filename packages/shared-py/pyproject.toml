@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "omnihub-shared"
+version = "0.0.0-dev"
+description = "OmniHub Shared Python Library"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "grpcio>=1.60.0",
+    "protobuf>=4.25.0",
+    "redis>=5.0.0",
+    "pydantic>=2.5.0",
+    "structlog>=24.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["omnihub_shared"]

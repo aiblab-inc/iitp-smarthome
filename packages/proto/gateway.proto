@@ -1,0 +1,28 @@
+syntax = "proto3";
+package omnihub.gateway;
+
+import "types.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway;gateway";
+
+service GatewayService {
+  // Agent 기동 시 홈 공간 및 기기 레이블 프로필 전체 동기화
+  rpc GetHomeProfile(GetHomeProfileRequest) returns (HomeProfileResponse);
+
+  // 미할당 기기 방 및 레이블 할당
+  rpc AssignDevice(AssignDeviceRequest) returns (AssignDeviceResponse);
+}
+
+message GetHomeProfileRequest {}
+message HomeProfileResponse {
+  repeated omnihub.types.Space              spaces               = 1;
+  repeated omnihub.types.DeviceRegistration device_registrations = 2;
+}
+
+message AssignDeviceRequest {
+  string node_id  = 1;
+  int32  ep       = 2;
+  string label    = 3;
+  string space_id = 4;
+}
+message AssignDeviceResponse { bool ok = 1; string error = 2; }

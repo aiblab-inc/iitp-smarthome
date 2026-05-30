@@ -1,0 +1,9 @@
+{
+  "name": "omnihub-shared-js",
+  "version": "0.0.0-dev",
+  "private": true,
+  "main": "logger.js",
+  "dependencies": {
+    "pino": "^9.0.0"
+  }
+}

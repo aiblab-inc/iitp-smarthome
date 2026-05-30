@@ -1,0 +1,26 @@
+{
+  "name": "nextomnihome",
+  "version": "0.0.0-dev",
+  "private": true,
+  "workspaces": [
+    "services/matter",
+    "services/frontend"
+  ],
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitlab.com/aiblab/govproject/iitp-smarthome/nextomnihome.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://gitlab.com/aiblab/govproject/iitp-smarthome/nextomnihome/issues"
+  },
+  "homepage": "https://gitlab.com/aiblab/govproject/iitp-smarthome/nextomnihome#readme"
+}
