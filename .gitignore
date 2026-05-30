@@ -120,6 +120,8 @@ packages/shared-py/omnihub_shared/proto/*_pb2_grpc.py
 # =============================================================================
 # Go 빌드 바이너리 (Go)
 # =============================================================================
+/gateway
+/scheduler
 services/gateway/gateway
 services/gateway/gateway_test_build
 services/scheduler/scheduler
