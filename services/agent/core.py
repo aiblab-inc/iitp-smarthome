@@ -477,9 +477,16 @@ class AgentCore:
             model=model,
             temperature=0.1
         )
-        
-        # Build LangGraph graph
-        self.chat_graph = self._build_chat_graph()
+        self.llm_auto = ChatOpenAI(
+            base_url=base_url,
+            api_key="none",
+            model=model,
+            temperature=0.0
+        )
+
+        # Build LangGraph graphs
+        self.chat_graph       = self._build_chat_graph()
+        self.automation_graph = self._build_automation_graph()
 
     def _build_chat_graph(self):
         from langgraph.checkpoint.memory import MemorySaver
@@ -504,6 +511,31 @@ class AgentCore:
         builder.add_edge("action", "llm")
         
         return builder.compile(checkpointer=self.checkpointer)
+
+    def _build_automation_graph(self):
+        builder = StateGraph(ChatState)
+        builder.add_node("llm", self._automation_llm_node)
+        builder.add_node("action", self._action_node)
+        builder.set_entry_point("llm")
+        builder.add_conditional_edges("llm", self._should_continue, {"continue": "action", "end": END})
+        builder.add_edge("action", "llm")
+        return builder.compile()  # MemorySaver 없음 — Stateless
+
+    def _automation_llm_node(self, state: ChatState):
+        messages = state["messages"]
+        tool_call_count = state.get("tool_call_count", 0)
+        system_instruction = f"""당신은 스마트홈 자동화 실행 에이전트입니다.
+주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
+불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
+
+현재 집안 기기 상태(HomeContext):
+{self.home.get_prompt_context()}
+
+[제약 사항] 최대 도구 호출 횟수는 3회입니다."""
+        full_messages = [SystemMessage(content=system_instruction)] + messages
+        tools_list = [self.control_device, self.query_sensor_history]
+        response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
+        return {"messages": [response], "tool_call_count": tool_call_count}
 
     def _llm_node(self, state: ChatState):
         messages = state["messages"]

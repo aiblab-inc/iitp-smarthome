@@ -262,6 +262,8 @@ func main() {
 	http.HandleFunc("/api/devices/commission", cors(server.handleCommission))
 	http.HandleFunc("/api/auth/revoke/", cors(server.handleAuthRevoke))
 	http.HandleFunc("/api/auth/ott", cors(server.handleAuthOTT))
+	http.HandleFunc("/api/automation/rules", cors(server.handleAutomationRules))
+	http.HandleFunc("/api/automation/rules/", cors(server.handleAutomationRules))
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -1115,5 +1117,103 @@ func (s *GatewayServer) sendWSError(ws *SafeWebSocket, code, details string) {
 	}
 	bytes, _ := json.Marshal(errResp)
 	_ = ws.WriteMessage(websocket.TextMessage, bytes)
+}
+
+// handleAutomationRules proxies CRUD for automation rules to Agent gRPC.
+// Routes: GET/POST /api/automation/rules, PATCH/DELETE /api/automation/rules/{id}
+func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// Extract optional rule_id from path (/api/automation/rules/{id})
+	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+	var ruleID string
+	if len(parts) >= 5 && parts[4] != "" {
+		ruleID = parts[4]
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := s.authorize(w, r, "member"); !ok {
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		resp, err := s.agentClient.ListAutomationRules(rpcCtx, &pbAgent.ListAutomationRulesRequest{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, resp.Rules)
+
+	case http.MethodPost:
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+		var body struct {
+			Name          string `json:"name"`
+			TriggerEvents string `json:"trigger_events"`
+			Action        string `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" || body.Action == "" {
+			http.Error(w, "Bad Request: name and action are required", http.StatusBadRequest)
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rule, err := s.agentClient.CreateAutomationRule(rpcCtx, &pbAgent.CreateAutomationRuleRequest{
+			Name: body.Name, TriggerEvents: body.TriggerEvents, Action: body.Action,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusCreated, rule)
+
+	case http.MethodPatch:
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+		if ruleID == "" {
+			http.Error(w, "Bad Request: rule_id required", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rule, err := s.agentClient.ToggleAutomationRule(rpcCtx, &pbAgent.ToggleAutomationRuleRequest{
+			RuleId: ruleID, Enabled: body.Enabled,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, rule)
+
+	case http.MethodDelete:
+		if _, ok := s.authorize(w, r, "owner"); !ok {
+			return
+		}
+		if ruleID == "" {
+			http.Error(w, "Bad Request: rule_id required", http.StatusBadRequest)
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := s.agentClient.DeleteAutomationRule(rpcCtx, &pbAgent.DeleteAutomationRuleRequest{RuleId: ruleID})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
 }
 

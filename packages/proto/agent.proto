@@ -11,6 +11,12 @@ service AgentService {
 
   // Scheduler 기동 시 크론/타이머 규칙 일괄 동기화
   rpc GetScheduledRules(GetScheduledRulesRequest) returns (ScheduledRulesResponse);
+
+  // 자동화 규칙 CRUD (Gateway REST → Agent gRPC 프록시)
+  rpc ListAutomationRules(ListAutomationRulesRequest) returns (ListAutomationRulesResponse);
+  rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
 }
 
 message ChatRequest {
@@ -35,4 +41,40 @@ message ScheduledRule {
 }
 message ScheduledRulesResponse {
   repeated ScheduledRule rules = 1;
+}
+
+// Automation Rules CRUD
+message AutomationRuleMsg {
+  string rule_id        = 1;
+  string name           = 2;
+  string trigger_events = 3;
+  string action         = 4;
+  bool   enabled        = 5;
+  string source         = 6;
+  string created_at     = 7;
+  string updated_at     = 8;
+}
+
+message ListAutomationRulesRequest {}
+message ListAutomationRulesResponse {
+  repeated AutomationRuleMsg rules = 1;
+}
+
+message CreateAutomationRuleRequest {
+  string name           = 1;
+  string trigger_events = 2;
+  string action         = 3;
+}
+
+message ToggleAutomationRuleRequest {
+  string rule_id = 1;
+  bool   enabled = 2;
+}
+
+message DeleteAutomationRuleRequest {
+  string rule_id = 1;
+}
+
+message DeleteAutomationRuleResponse {
+  bool ok = 1;
 }

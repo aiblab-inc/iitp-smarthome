@@ -4,6 +4,7 @@ import time
 import json
 import sqlite3
 import asyncio
+import uuid
 import grpc
 from datetime import datetime
 import redis.asyncio as aioredis
@@ -148,6 +149,97 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         finally:
             clear_trace()
 
+    async def ListAutomationRules(self, request, context):
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
+                "FROM automation_rules ORDER BY created_at DESC;"
+            )
+            rows = cursor.fetchall()
+            conn.close()
+            rules = [
+                agent_pb2.AutomationRuleMsg(
+                    rule_id=r[0], name=r[1], trigger_events=r[2], action=r[3],
+                    enabled=bool(r[4]), source=r[5], created_at=r[6], updated_at=r[7]
+                ) for r in rows
+            ]
+            return agent_pb2.ListAutomationRulesResponse(rules=rules)
+        except Exception as e:
+            log.error("ListAutomationRules failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+
+    async def CreateAutomationRule(self, request, context):
+        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
+        now = datetime.utcnow().isoformat()
+        trigger_events = request.trigger_events or "[]"
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, 'user', ?, ?);",
+                (rule_id, request.name, trigger_events, request.action, now, now)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("CreateAutomationRule failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        try:
+            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+        except Exception as e:
+            log.warn("Failed to publish rules_updated", err=str(e))
+        return agent_pb2.AutomationRuleMsg(
+            rule_id=rule_id, name=request.name, trigger_events=trigger_events,
+            action=request.action, enabled=True, source="user", created_at=now, updated_at=now
+        )
+
+    async def ToggleAutomationRule(self, request, context):
+        now = datetime.utcnow().isoformat()
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
+                (1 if request.enabled else 0, now, request.rule_id)
+            )
+            conn.commit()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
+                "FROM automation_rules WHERE id = ?;", (request.rule_id,)
+            )
+            row = cursor.fetchone()
+            conn.close()
+        except Exception as e:
+            log.error("ToggleAutomationRule failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        if not row:
+            await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
+        try:
+            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+        except Exception as e:
+            log.warn("Failed to publish rules_updated", err=str(e))
+        return agent_pb2.AutomationRuleMsg(
+            rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3],
+            enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7]
+        )
+
+    async def DeleteAutomationRule(self, request, context):
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute("DELETE FROM automation_rules WHERE id = ?;", (request.rule_id,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("DeleteAutomationRule failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        try:
+            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+        except Exception as e:
+            log.warn("Failed to publish rules_updated", err=str(e))
+        return agent_pb2.DeleteAutomationRuleResponse(ok=True)
+
 
 async def run_automation_rule(rule: dict, trigger: dict):
     """지정된 자동화 룰의 액션을 stateless하게 LangGraph LLM을 통해 기동 (temperature=0.0) (R06)"""
@@ -164,16 +256,10 @@ async def run_automation_rule(rule: dict, trigger: dict):
     result_status = "success"
 
     try:
-        # LLM에게 룰의 action 텍스트를 던져 즉각 제어 도구를 실행하도록 유도 (temperature 0.0)
-        # stateless graph invoke
         from langchain_core.messages import HumanMessage
-        config = {"configurable": {"thread_id": f"auto-{rule['id']}"}}
-        
-        # automation graph는 stateless이므로, memory saver 없이 LLM + Tools 1회 즉시 실행
-        # chat_graph의 컴파일된 구조에서 thread_id를 난수로 줘서 stateless하게 기동
-        response = await core.chat_graph.ainvoke(
-            {"messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하고 결과를 보고하세요: {rule['action']}")], "tool_call_count": 0},
-            config
+        # automation_graph: Stateless (MemorySaver 없음), temperature=0.0
+        response = await core.automation_graph.ainvoke(
+            {"messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")], "tool_call_count": 0},
         )
         
         # AI 응답 파싱

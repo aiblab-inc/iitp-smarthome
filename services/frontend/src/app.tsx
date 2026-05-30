@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { ChatConsole } from './components/ChatConsole';
 import { HomeControl } from './components/HomeControl';
 import { FamilyState } from './components/FamilyState';
-import type { DeviceStateMap, Space, Device, WSIncoming, WSChatMsg } from './types';
+import type { DeviceStateMap, Space, Device, WSIncoming, WSChatMsg, AutomationRule } from './types';
 import './app.css';
 
 const GW_HTTP = (import.meta.env.VITE_GATEWAY_HTTP as string | undefined) ?? 'http://localhost:8080';
@@ -13,6 +13,7 @@ function App() {
   const [spaces, setSpaces]       = useState<Space[]>([]);
   const [devices, setDevices]     = useState<Device[]>([]);
   const [states, setStates]       = useState<DeviceStateMap>({});
+  const [rules, setRules]         = useState<AutomationRule[]>([]);
   const [connected, setConnected] = useState(false);
   const [now, setNow]             = useState(() => new Date());
 
@@ -37,6 +38,11 @@ function App() {
     fetch(`${GW_HTTP}/api/devices`)
       .then(r => r.json())
       .then((data: { assigned: Device[] }) => setDevices(data.assigned ?? []))
+      .catch(console.error);
+
+    fetch(`${GW_HTTP}/api/automation/rules`)
+      .then(r => r.json())
+      .then((data: AutomationRule[]) => setRules(data ?? []))
       .catch(console.error);
   }, []);
 
@@ -96,6 +102,35 @@ function App() {
     sendWS({ type: 'control', node_id: device.node_id, ep: device.endpoint_id, cl: 6, command: on ? 'on' : 'off', value: {} });
   }, [sendWS]);
 
+  const handleToggleRule = useCallback(async (ruleId: string, enabled: boolean) => {
+    const res = await fetch(`${GW_HTTP}/api/automation/rules/${ruleId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (res.ok) {
+      const updated = await res.json() as AutomationRule;
+      setRules(prev => prev.map(r => r.rule_id === ruleId ? updated : r));
+    }
+  }, []);
+
+  const handleDeleteRule = useCallback(async (ruleId: string) => {
+    const res = await fetch(`${GW_HTTP}/api/automation/rules/${ruleId}`, { method: 'DELETE' });
+    if (res.ok) setRules(prev => prev.filter(r => r.rule_id !== ruleId));
+  }, []);
+
+  const handleCreateRule = useCallback(async (name: string, action: string, triggerEvents: string) => {
+    const res = await fetch(`${GW_HTTP}/api/automation/rules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, action, trigger_events: triggerEvents }),
+    });
+    if (res.ok) {
+      const created = await res.json() as AutomationRule;
+      setRules(prev => [created, ...prev]);
+    }
+  }, []);
+
   const timeStr = now.toLocaleString('ko-KR', {
     month: 'numeric', day: 'numeric',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -114,7 +149,14 @@ function App() {
       <main className="canvas">
         <ChatConsole sendWS={sendWS} chatHandlerRef={chatHandlerRef} />
         <HomeControl spaces={spaces} devices={devices} states={states} onToggle={handleToggle} />
-        <FamilyState devices={devices} spaces={spaces} />
+        <FamilyState
+          devices={devices}
+          spaces={spaces}
+          rules={rules}
+          onToggleRule={handleToggleRule}
+          onDeleteRule={handleDeleteRule}
+          onCreateRule={handleCreateRule}
+        />
       </main>
     </div>
   );

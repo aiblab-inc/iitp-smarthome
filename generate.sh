@@ -3,7 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 PROTO_DIR="$REPO_ROOT/packages/proto"
-GO_OUT_DIR="$PROTO_DIR"
+GO_OUT_DIR="$REPO_ROOT"
+GO_MODULE="github.com/aiblab/govproject/iitp-smarthome/nextomnihome"
 PY_OUT_DIR="$REPO_ROOT/packages/shared-py/omnihub_shared/proto"
 
 # ── 의존 도구 확인 ─────────────────────────────────────────────────────────────
@@ -36,16 +37,16 @@ PROTOS=(agent.proto events.proto ext-tools.proto gateway.proto matter.proto type
 
 # 출력 서브디렉토리 사전 생성
 for dir in agent events exttools gateway matter types; do
-  mkdir -p "$GO_OUT_DIR/$dir"
+  mkdir -p "$PROTO_DIR/$dir"
 done
 
 echo "[go]  protoc 실행 중..."
 protoc \
   --proto_path="$PROTO_DIR" \
   --go_out="$GO_OUT_DIR" \
-  --go_opt=paths=source_relative \
+  --go_opt=module="$GO_MODULE" \
   --go-grpc_out="$GO_OUT_DIR" \
-  --go-grpc_opt=paths=source_relative \
+  --go-grpc_opt=module="$GO_MODULE" \
   "${PROTOS[@]/#/$PROTO_DIR/}"
 echo "[go]  완료"
 

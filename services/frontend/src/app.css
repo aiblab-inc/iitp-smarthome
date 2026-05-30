@@ -178,6 +178,58 @@ body { background: var(--bg); color: var(--text); font-family: var(--font); font
 .space-name { color: var(--text); }
 .space-cnt  { color: var(--text-dim); font-size: 12px; }
 
+/* ── Automation Rules ────────────────────────────────────────────────────── */
+.rule-add-btn {
+  background: transparent; border: 1px solid var(--border); color: var(--accent);
+  border-radius: 4px; padding: 0 6px; font-size: 14px; cursor: pointer; line-height: 1.4;
+}
+.rule-add-btn:hover { border-color: var(--accent); }
+
+.rule-list { padding: 4px 12px 0; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 160px; }
+.rule-list::-webkit-scrollbar { width: 3px; }
+.rule-list::-webkit-scrollbar-thumb { background: var(--border); }
+
+.rule-item {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 5px 6px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); gap: 4px;
+}
+.rule-item.enabled { border-color: var(--accent); }
+.rule-name { font-size: 11px; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.rule-toggle {
+  font-size: 10px; border: none; border-radius: 4px; padding: 2px 6px; cursor: pointer;
+  background: var(--border); color: var(--text-dim);
+}
+.rule-toggle.on { background: var(--accent); color: #fff; }
+.rule-del {
+  font-size: 12px; border: none; border-radius: 4px; padding: 0 5px; cursor: pointer;
+  background: transparent; color: var(--muted);
+}
+.rule-del:hover { color: #e53e3e; }
+
+.rule-form {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 8px 12px; border-top: 1px solid var(--border);
+}
+.rule-input {
+  background: #1a1f2e; border: 1px solid var(--border); color: var(--text);
+  border-radius: 5px; padding: 5px 8px; font-size: 12px;
+  font-family: var(--font); outline: none; resize: none; width: 100%; box-sizing: border-box;
+}
+.rule-input:focus { border-color: var(--accent); }
+.rule-input::placeholder { color: var(--muted); }
+.rule-input-mono { font-family: monospace; font-size: 11px; }
+.rule-form-btns { display: flex; gap: 6px; }
+.rule-save-btn {
+  flex: 1; background: var(--accent); color: #fff; border: none;
+  border-radius: 5px; padding: 4px 0; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.rule-cancel-btn {
+  flex: 1; background: var(--border); color: var(--text-dim); border: none;
+  border-radius: 5px; padding: 4px 0; font-size: 12px; cursor: pointer;
+}
+
 /* ── Control Toast ───────────────────────────────────────────────────────── */
 .control-toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
