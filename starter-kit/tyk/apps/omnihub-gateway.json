@@ -15,7 +15,8 @@
   "proxy": {
     "listen_path": "/",
     "target_url": "http://host.docker.internal:8083/",
-    "strip_listen_path": false
+    "strip_listen_path": false,
+    "enable_websocket": true
   },
   "CORS": {
     "enable": true,
