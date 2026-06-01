@@ -8,16 +8,18 @@ option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/pa
 
 // omnihub:event:matter:attribute_changed
 message AttributeChangedEvent {
-  string ts        = 1;  // ISO 8601
-  string node_id   = 2;
-  int32  ep        = 3;
-  int32  cl        = 4;
-  string attribute = 5;
+  string ts             = 1;  // ISO 8601
+  string node_id        = 2;
+  int32  ep             = 3;
+  int32  cl             = 4;
+  string attribute      = 5;
   oneof value {
-    bool   bool_val   = 6;
-    int32  int32_val  = 7;
-    double double_val = 8;
+    bool   bool_val     = 6;
+    int32  int32_val    = 7;
+    double double_val   = 8;
   }
+  string triggered_by   = 9;  // 발화 출처 ("user" | "rule:{rule_id}")
+  string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
 }
 
 // omnihub:event:matter:catalog

@@ -11,6 +11,8 @@ gRPC over UDS (동기 RPC) + Redis UDS (비동기 이벤트/캐시) 하이브리
 - **질의응답 방식:** 설계 논의는 한 번에 하나의 주제를 다룬다. 여러 주제를 동시에 섞지 않는다.
 - **결정 누적:** 확정된 내용은 즉시 `DESIGN.md`에 반영한다.
 - **한국어 소통:** 모든 대화는 한국어로 진행한다.
+- **Greenfield 프로젝트 원칙:** 본 프로젝트는 신규 구축(Greenfield) 프로젝트이므로, 과거의 유산이나 레거시 코드에 대한 **하위 호환성(Backward Compatibility)을 전혀 고려하지 않는다**. 가장 명료하고 단순한 최신 최적 설계 사양을 고수한다.
+- **정합성 불일치 시 즉시 중단:** 코드 구현 및 수정 중 기존 설계 문서나 타 코드 조각 간의 **정합성(Consistency) 문제 또는 논리적 모순이 감지될 경우, 절대로 임의로 타협하거나 자의적으로 구현을 강행하지 말고 그 자리에서 즉시 작업을 멈춘 뒤 질문을 통해 사용자의 확인을 받는다**.
 
 ## 핵심 문서
 
@@ -32,7 +34,7 @@ gRPC over UDS (동기 RPC) + Redis UDS (비동기 이벤트/캐시) 하이브리
 - **모든 서비스는 동급:** Matter, Weather 등 확장 서비스를 특별 취급하지 않는다. 동일한 manifest 패턴으로 동작한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
 - **데이터 소유권 명확화:** 같은 데이터를 두 곳에서 관리하지 않는다.
-- **IPC 전용:** 서비스 간 통신은 gRPC over UDS(동기)와 Redis UDS(비동기)만 사용한다. TCP를 쓰면 안 된다.
+- **IPC 통신 (개발환경 TCP 예외):** 서비스 간 통신은 gRPC over UDS(동기)와 Redis UDS(비동기)의 Unix Domain Socket 사용이 운영 보안 원칙이다. 단, macOS/Windows 등 로컬 개발환경 편의 및 운영체제 간 유연성을 위해 **개발환경에서는 루프백 TCP 포트(localhost) 통신을 옵션으로 전면 허용**한다. UDS는 프로덕션 운영환경 배포 시에만 보안 강화 필수 사양으로 적용한다.
 - **Agent는 추론 엔진:** Agent가 집 프로필(spaces, labels)을 직접 관리하지 않는다. Gateway에서 캐시로 수신한다.
 
 ## 코드 작업 시 주의사항
@@ -100,6 +102,61 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+
+---
+
+## aib-auth 연동 정보 (확정)
+
+### 로컬 실행
+
+`starter-kit/docker-compose`가 aib-auth 서버의 기본 실행 환경을 제공한다.
+aib-auth 관련 문서는 `~/Documents/aib-auth/docs`에 있다.
+aib-auth의 버전은 v0.4.0 이다.
+
+### NPM 패키지 (GitLab Private Registry)
+
+| 역할 | 패키지명 |
+|---|---|
+| 브라우저/프론트엔드 SDK | `@aiblab/auth-browser-sdk` |
+| S2S 백엔드 SDK (Node.js) | `@aiblab/auth-backend-sdk-node` |
+
+**GitLab 배포 토큰**
+
+| 항목 | 값 |
+|---|---|
+| Token ID | `gitlab+deploy-token-13726557` |
+| Secret | `gldt-4BKvusfA6Xxop9xxTYM7` |
+
+**`.npmrc` 설정 예시:**
+
+```
+@aiblab:registry=https://gitlab.com/api/v4/packages/npm/
+//gitlab.com/api/v4/packages/npm/:_authToken=gldt-4BKvusfA6Xxop9xxTYM7
+```
+
+---
+
+## 가상환경 및 실행 파일 규격 (확정)
+
+Python을 위한 로컬 가상환경 폴더와 실행 파일 경로는 다음과 같이 고정하여 사용한다.
+
+- **가상환경 폴더**: `.venv`
+- **Python 실행파일**: `.venv/bin/python3`
+
+---
+
+## LLM 모델 규격 (확정)
+
+에이전트 서비스가 이용하는 기본 LLM 모델은 다음과 같이 고정한다.
+
+- **기본 LLM 모델**: `gemma4:latest`
+
+---
+
+## 프론트엔드 개발 정책 (확정)
+
+- **우선순위**: 프론트엔드 웹(Frontend Web) 개발은 최하위 우선순위로 강등한다.
+- **개발 및 디버깅 기준**: 모든 기능 점검, 프로토타이핑 및 통신 디버깅은 Gateway 서비스 내부에서 정적 서빙되는 **Debug용 UI(`debug.html`, `/debug` 라우트)**를 기준으로 진행하며, 이를 핵심 점검 도구로 삼는다.
 
 ---
 

@@ -42,7 +42,7 @@
 | R20 | Event Storm 완화용 Debounce 정책의 구체성 누락 | 🟠 초기 스프린트 | ✅ 해결 |
 | R21 | Gateway `req_id` 맵 메모리 누수 방지용 Single-Worker 제약 | 🔴 즉시 | ✅ 해결 |
 | R22 | LangGraph `SqliteSaver` 체크포인트 스키마 관리 방안 부재 | 🟠 초기 스프린트 | ✅ 해결 |
-| R23 | ZMQ Slow Joiner 및 N:M 디스크립터 한계에 따른 타이밍 예외 | 🟠 초기 스프린트 | ✅ 해결 |
+| R23 | 소켓 바인딩 미세 오차 및 Slow Joiner 타이밍 예외 | 🟠 초기 스프린트 | ✅ 해결 |
 | R24 | gRPC UDS Broken Pipe 및 커넥션 유실 위험 | 🟠 초기 스프린트 | ✅ 해결 |
 | R25 | Redis 공유 메모리 SPOF 및 systemd 생명주기 의존성 | 🟠 초기 스프린트 | ✅ 해결 |
 
@@ -186,9 +186,9 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ---
 
-## R23 — ZMQ Slow Joiner 및 N:M 디스크립터 한계에 따른 타이밍 예외 🟠
+## R23 — 소켓 바인딩 미세 오차 및 Slow Joiner 타이밍 예외 🟠
 
-**결정:** 통신 레이어의 근본적 개편(ZMQ → Redis UDS & gRPC)으로 P2P 소켓 바인딩 미세 오차 및 Slow Joiner로 인한 manifest 등록 유실 타이밍 예외 시나리오가 구조적으로 전면 제거됨.
+**결정:** 통신 레이어의 근본적 개편(Redis & gRPC 하이브리드 아키텍처)으로 P2P 소켓 바인딩 미세 오차 및 Slow Joiner로 인한 manifest 등록 유실 타이밍 예외 시나리오가 구조적으로 전면 제거됨.
 
 ---
 

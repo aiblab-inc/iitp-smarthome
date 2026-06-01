@@ -72,16 +72,14 @@ Agent가 활용하는 방식에 따라 두 경로로 나뉜다:
 **원칙**: 같은 데이터를 두 곳에서 관리하지 않는다.
 
 ```
-aib-auth 동적 프로필 (profileData)
-├── 이름, 나이, 성별
-├── 가족 역할 (role_in_family, age_group)
-└── 언어 설정
+aib-auth 동적 프로필 (profileData) [S2S 영속 저장소]
+├── 신원 정보 (이름, 생년월일, 성별, 가족 역할, 연령대)
+├── 민감 건강 정보 (만성 질환 목록, 복약 스케줄, 의존도 수준, 신체 이동성, 인지 수준)
+├── 선호 온도/조도 및 취침/기상 시각
+└── 비상 연락처, 주거 공간 ID
 
-Agent SQLite: member_profiles 테이블
-├── 건강 상태 (chronic_conditions, medications)
-├── 개인 선호도 (temp, illuminance, noise)
-├── 긴급 연락처
-└── 의존도 수준 (dependency_level, mobility)
+Agent SQLite
+└── (세대원 프로필 스키마 없음 — 완전 제거)
 
 DuckDB: behavioral_patterns (자동 학습)
 ├── 실제 기상/취침 패턴 (device_state_log 분석)
@@ -93,88 +91,244 @@ Redis: omnihub:presence:{user_id}
 
 ### 민감도 등급별 처리 원칙
 
-| 등급 | 정보 | 처리 |
-|---|---|---|
-| 🔴 매우 민감 | 건강 상태, 복약 정보, 인지 수준 | Agent SQLite 로컬 암호화, LLM 추론에만 활용, 외부 API 전송 금지 |
-| 🟠 민감 | 나이, 생활 패턴, 비상 연락처 | Agent SQLite 일반 저장, LLM 프롬프트 주입 시 익명 태그 처리 가능 |
-| 🟡 보통 | 선호 온도·조명, 알림 시간대 | aib-auth 또는 Agent SQLite |
-| 🟢 낮음 | 재실 여부, 현재 공간 | Redis 일반 저장 |
+| 등급 | 정보 | 저장소 | 처리 및 보안 장치 |
+|---|---|---|---|
+| 🔴 매우 민감 | 건강 상태, 복약 정보, 인지 수준 | **aib-auth** | S2S Client Credentials 보안 호출, 외부 유출 전면 차단, 세션 킬스위치 즉각 대응 |
+| 🟠 민감 | 생년월일, 비상 연락처 | **aib-auth** | S2S Client Credentials 보안 호출, LLM 익명 태그 적용 가능 |
+| 🟡 보통 | 선호 온도·조명, 알림 시간대 | **aib-auth** | aib-auth 동적 프로필 (UI 폼 검증 지원) |
+| 🟢 낮음 | 재실 여부, 현재 공간 | **Redis** | 실시간 인메모리 처리, 비영속 |
 
 ---
 
-## 4. aib-auth 동적 프로필 연동 설계
+## 4. aib-auth 동적 프로필 연동 설계 (확정)
 
-### 연동 가능성
+OmniHub는 `aib-auth` v0.4.0의 **동적 프로필 맞춤화(Dynamic Profile)** 기능을 전면 연동하여 세대원 프로필 데이터를 통합 관리한다. 
+서버 기동 중에 소스 코드 수정 없이도 신규 데이터 수집 스키마 확장이 가능한 실시간 핫리로드 특징을 활용한다.
 
-`verifyUser({ id })` → `UserProfile.profileData` 반환 확인.
-aib-auth가 임의 키-값 동적 프로필 저장을 지원할 경우 기본 프로필 항목을 저장하고 Agent가 S2S로 조회한다.
+### 4.1 aib-auth 프로필 템플릿 스펙 (`config/profile-definitions.json`)
 
-**전제 조건** (P3-D 연동 시 실검증 필요):
-- `profileData` 필드에 커스텀 키-값 저장 지원 여부
-- 동적 프로필 UPDATE S2S API 존재 여부
+가입 및 신원 식별 프로세스 단계에서 사전 검증할 모든 스마트홈 프로필 템플릿을 다음과 같이 설계하여 반영한다.
 
-### Agent 세션 시작 시 프로필 조합 흐름
-
-```python
-async def build_member_profile(self, user_id: str) -> dict:
-    # 1. aib-auth 기본 프로필 (60s 인메모리 캐시)
-    auth_profile = await s2s_client.verifyUser(id=user_id)
-    base = auth_profile.profileData  # name, age, gender, role_in_family 등
-
-    # 2. Agent SQLite 스마트홈 고유 프로필
-    local = self.db.get_member_profile(user_id)  # health, preferences 등
-
-    # 3. 조합 후 HomeContext.members 갱신
-    return {**base, **local}
+```json
+[
+  {
+    "key": "birthdate",
+    "label": "생년월일",
+    "fieldType": "DATE",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+  },
+  {
+    "key": "gender",
+    "label": "성별",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(male|female|other)$"
+  },
+  {
+    "key": "role_in_family",
+    "label": "가족 역할",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(parent|child|grandparent|other)$"
+  },
+  {
+    "key": "age_group",
+    "label": "연령대",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(infant|child|teen|adult|senior)$"
+  },
+  {
+    "key": "dependency_level",
+    "label": "의존도 수준",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(independent|assisted|dependent)$"
+  },
+  {
+    "key": "mobility",
+    "label": "신체 이동성",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(normal|limited|wheelchair)$"
+  },
+  {
+    "key": "cognitive_level",
+    "label": "인지 수준",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(normal|mild|moderate)$"
+  },
+  {
+    "key": "chronic_conditions",
+    "label": "만성 질환 목록",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "medications",
+    "label": "복약 스케줄",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_temp_min",
+    "label": "최소 선호 온도",
+    "fieldType": "NUMBER",
+    "isRequired": true,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_temp_max",
+    "label": "최대 선호 온도",
+    "fieldType": "NUMBER",
+    "isRequired": true,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_lux",
+    "label": "선호 작업 조도",
+    "fieldType": "NUMBER",
+    "isRequired": true,
+    "isEnabled": true
+  },
+  {
+    "key": "wake_time",
+    "label": "기상 시각",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "sleep_time",
+    "label": "취침 시각",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "notification_quiet_start",
+    "label": "방해금지 시작 시각",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "notification_quiet_end",
+    "label": "방해금지 종료 시각",
+    "fieldType": "STRING",
+    "isRequired": true,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "emergency_contacts",
+    "label": "비상 연락처 목록",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "primary_space",
+    "label": "주거 공간 ID",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  }
+]
 ```
 
-### 역할 분리 확정
+### 4.2 S2S 캐시 및 연동 메커니즘
+- **인메모리 캐시 및 ETag**: `GET /api/auth/internal/users/{id}/profile` API는 DB 인덱스가 없는 JSON 컬럼 구조이므로, 60초 TTL 인메모리 스레드-세이프 캐싱을 구현한다. 아웃바운드 시 `If-None-Match: <ETag>` 헤더를 삽입하여 변경이 없을 경우 `304 Not Modified` 처리를 통해 네트워크 대역폭과 DB 트랜잭션 부담을 제로화한다.
+- **핫 리로드 활용**: `profile-definitions.json` 파일의 수정 시각(mtime)을 5초 단위로 감시하는 aib-auth 핫리로드 기능을 이용해, 서비스 무중단으로 신규 프로필 필드를 수집/정비할 수 있는 확장성을 확보한다.
+
+### 4.3 Agent 세션 시작 시 프로필 단일 조회 및 동적 나이 연산 흐름
+
+Agent 코어는 생년월일(`birthdate`)로부터 실시간 만 나이를 자동 계산하여 HomeContext 메모리에 주입한다.
+
+```python
+from datetime import datetime
+import json
+
+def calculate_age(birthdate_str: str) -> int:
+    try:
+        birthdate = datetime.strptime(birthdate_str, "%Y-%m-%d")
+        today = datetime.today()
+        return today.year - birthdate.year - ((today.month, today.day) < (birthdate.month, birthdate.day))
+    except Exception:
+        return 0
+
+async def build_member_profile(self, user_id: str) -> dict:
+    # 1. aib-auth 단일 S2S 쿼리 (60s 인메모리 캐시 및 ETag 루프 적용)
+    auth_profile = await s2s_client.getUserProfile(id=user_id)
+    profile_data = auth_profile.profileData  # 민감 건강 및 선호 조도/온도 포함
+
+    # 2. 생년월일 기반 실시간 만 나이 동적 도출
+    birthdate_str = profile_data.get("birthdate", "2000-01-01")
+    dynamic_age = calculate_age(birthdate_str)
+
+    # 3. 직렬화된 JSON 문자열 안전 파싱
+    chronic_conditions = json.loads(profile_data.get("chronic_conditions", "[]"))
+    medications = json.loads(profile_data.get("medications", "[]"))
+    emergency_contacts = json.loads(profile_data.get("emergency_contacts", "[]"))
+
+    # 4. 조합 후 HomeContext.members 즉각 갱신
+    return {
+        "id": user_id,
+        "name": auth_profile.name,
+        "role": auth_profile.role,
+        **profile_data,
+        "age": dynamic_age,  # 실시간 역산된 만 나이 주입
+        "chronic_conditions": chronic_conditions,
+        "medications": medications,
+        "emergency_contacts": emergency_contacts
+    }
+```
+
+### 4.4 역할 분리 확정
 
 | 항목 | 저장소 | 이유 |
 |---|---|---|
-| 이름, 나이, 성별, 가족 역할 | **aib-auth profileData** | 신원에 가까운 정보, 인증 흐름과 동일 관리 |
-| 건강 상태, 복약, 인지 수준 | **Agent SQLite** | 의료 수준 민감 데이터 → auth 시스템 침해 시 노출 방지 |
-| 선호도 (온도, 조명) | **Agent SQLite** | 스마트홈 고유 데이터, aib-auth와 무관 |
-| 생활 패턴 (학습) | **Agent DuckDB** | 행동 로그 시계열 분석 결과 |
-| 재실/위치 | **Redis** | 실시간 상태, 영속 불필요 |
+| 이름, 생년월일, 성별, 가족 역할, 연령대 | **aib-auth profileData** | 신원에 가까운 정보, 가입/수정 및 공통 인증 프로세스와 통합 관리 |
+| 만성 질환, 복약, 인지 수준, 의존도 | **aib-auth profileData** | 100% 신뢰 가능한 aib-auth의 Zero-Trust 보호 아래 통합 보관 |
+| 선호도 (온도, 조명, 시간대) | **aib-auth profileData** | 통합 관리를 통한 로컬 스토리지의 물리 복잡성 해소 |
+| 생활 패턴 (학습) | **Agent DuckDB** | 공간 행동 시계열 로그 분석 학습 결과 |
+| 재실/위치 | **Redis** | 실시간 변동이 심한 인메모리성 상태 값 |
 
 ---
 
-## 5. Agent SQLite 스키마 (확정 예정)
+## 5. Agent SQLite 스키마 (프로필 테이블 완전 배제)
 
-```sql
-CREATE TABLE IF NOT EXISTS member_profiles (
-    user_id          TEXT    PRIMARY KEY,
-    dependency_level TEXT    NOT NULL DEFAULT 'independent', -- independent/assisted/dependent
-    mobility         TEXT    NOT NULL DEFAULT 'normal',      -- normal/limited/wheelchair
-    health_conditions TEXT   NOT NULL DEFAULT '[]',          -- JSON 배열
-    medications      TEXT    NOT NULL DEFAULT '[]',          -- JSON [{time, alert}]
-    preferred_temp_min REAL  DEFAULT 20.0,
-    preferred_temp_max REAL  DEFAULT 26.0,
-    preferred_lux    INTEGER DEFAULT 300,
-    wake_time        TEXT    DEFAULT '07:00',
-    sleep_time       TEXT    DEFAULT '23:00',
-    notification_quiet_start TEXT DEFAULT '22:00',
-    notification_quiet_end   TEXT DEFAULT '08:00',
-    emergency_contacts TEXT  NOT NULL DEFAULT '[]',          -- JSON 배열
-    primary_space    TEXT    DEFAULT NULL REFERENCES spaces(id),
-    updated_at       TEXT    NOT NULL
-);
-```
+OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 **전면 삭제**한다. 
+모든 영구 세대원 상태는 `aib-auth`의 `profileData`를 실질적 영속 저장소(Single Source of Truth)로 활용하며, 로컬에는 공간(`spaces`) 및 기기(`devices`)에 대한 관계 정보만 보관한다.
 
 ---
 
 ## 6. HomeContext 프롬프트 주입 구조
 
 ```python
-# HomeContext.get_prompt_context() 에서 members 섹션 예시
+# HomeContext.get_prompt_context() 에서 members 섹션 예시 (생년월일 기준 만 나이 실시간 역산)
 {
   "members": [
     {
       "id": "user-001",
       "name": "아빠",
-      "role": "owner",
-      "age": 45,
+      "role": "SYSTEM_ADMIN",
+      "birthdate": "1981-06-01",
+      "age": 45,  # 1981-06-01 기준 실시간 연산됨
       "present": true,
       "location": "space-living",
       "health": ["고혈압"],
@@ -186,7 +340,8 @@ CREATE TABLE IF NOT EXISTS member_profiles (
       "id": "user-003",
       "name": "할머니",
       "role": "member",
-      "age": 72,
+      "birthdate": "1954-06-01",
+      "age": 72,  # 1954-06-01 기준 실시간 연산됨
       "present": true,
       "location": "space-room-main",
       "health": ["관절염", "고혈압"],
@@ -205,7 +360,7 @@ CREATE TABLE IF NOT EXISTS member_profiles (
 | 단계 | 항목 | 전제 조건 |
 |---|---|---|
 | 1 | Redis `presence` 재실/위치 구현 | 없음 — 즉시 가능 |
-| 2 | Agent SQLite `member_profiles` 테이블 + CRUD API | 없음 |
-| 3 | HomeContext `members` 섹션 구성 및 프롬프트 주입 | 2 완료 |
-| 4 | aib-auth `profileData` 조합 레이어 | P3-D (aib-auth 실연동) |
-| 5 | DuckDB 행동 패턴 학습 파이프라인 | 3 완료 + 충분한 데이터 축적 |
+| 2 | aib-auth `profile-definitions.json` 템플릿 적용 배포 | aib-auth 기동 환경 구성 |
+| 3 | Agent `getUserProfile()` 단일 API 연동 및 JSON 역직렬화 구축 | 2 완료 |
+| 4 | HomeContext `members` 섹션 구성 및 프롬프트 주입 | 3 완료 |
+| 5 | DuckDB 행동 패턴 학습 파이프라인 | 4 완료 + 충분한 데이터 축적 |

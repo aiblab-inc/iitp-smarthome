@@ -87,11 +87,11 @@ func TestAuthSpace_MemberForbidden(t *testing.T) {
 	t.Log("Successfully verified: Member role blocked with 403 Forbidden when attempting CRUD action.")
 }
 
-// TestAuthSpace_OwnerPassesAuthorization verifies that an 'owner' role successfully 
+// TestAuthSpace_SystemAdminPassesAuthorization verifies that a 'SYSTEM_ADMIN' role successfully 
 // passes through the Tyk header security authorization middleware and reaches the execution loop.
 // Note: Since Redis is offline during this test, it will eventually fail at the Redis HSET level and return a 500 error,
 // but returning 500 (Redis mirror failed) instead of 403/401 proves that it successfully passed the authorization barrier!
-func TestAuthSpace_OwnerPassesAuthorization(t *testing.T) {
+func TestAuthSpace_SystemAdminPassesAuthorization(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
 	if err != nil {
 		t.Fatalf("failed to create temp directory: %v", err)
@@ -114,11 +114,11 @@ func TestAuthSpace_OwnerPassesAuthorization(t *testing.T) {
 
 	server := &GatewayServer{db: db}
 
-	// Simulated request with 'owner' role
+	// Simulated request with 'SYSTEM_ADMIN' role
 	req := httptest.NewRequest(http.MethodPost, "/api/spaces", strings.NewReader(`{"id":"space-kitchen","name":"주방"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-Id", "user-uuid-owner-01")
-	req.Header.Set("X-User-Role", "owner")
+	req.Header.Set("X-User-Id", "user-uuid-admin-01")
+	req.Header.Set("X-User-Role", "SYSTEM_ADMIN")
 	
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -131,7 +131,7 @@ func TestAuthSpace_OwnerPassesAuthorization(t *testing.T) {
 	if res.StatusCode != http.StatusInternalServerError {
 		t.Errorf("expected status 500 InternalServerError (due to Redis offline), but got %d", res.StatusCode)
 	}
-	t.Log("Successfully verified: Owner role passed security clearance and reached DB/Redis transactional layer.")
+	t.Log("Successfully verified: SYSTEM_ADMIN role passed security clearance and reached DB/Redis transactional layer.")
 }
 
 // TestAuthSpace_MemberAllowsRead verifies that a 'member' role is allowed to perform 
@@ -227,10 +227,10 @@ func TestTraceIdRelayPropagation(t *testing.T) {
 	defer db.Close()
 
 	// Overwrite environment variables for S2S target URL pointing to our local mock HTTP server
-	os.Setenv("AUTH_CORE_URL", mockAuthCore.URL)
+	os.Setenv("AUTH_SERVER_URL", mockAuthCore.URL)
 	os.Setenv("OMNIHUB_MASTER_KEY", "test-secret-key")
 	defer func() {
-		os.Unsetenv("AUTH_CORE_URL")
+		os.Unsetenv("AUTH_SERVER_URL")
 		os.Unsetenv("OMNIHUB_MASTER_KEY")
 	}()
 
@@ -238,8 +238,8 @@ func TestTraceIdRelayPropagation(t *testing.T) {
 
 	// 3. Simulated Emergency Session Revocation Request WITH distributed trace headers injected by Tyk
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/revoke/"+targetUserID, nil)
-	req.Header.Set("X-User-Id", "admin-owner-01")
-	req.Header.Set("X-User-Role", "owner")
+	req.Header.Set("X-User-Id", "admin-system-admin-01")
+	req.Header.Set("X-User-Role", "SYSTEM_ADMIN")
 	
 	// Inject Distributed Trace IDs
 	req.Header.Set("X-Request-Id", expectedRequestID)

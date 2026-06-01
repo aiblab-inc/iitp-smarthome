@@ -54,6 +54,41 @@ const eventsProto = protoRoot.loadSync(path.resolve(__dirname, '../../packages/p
 const AttributeChangedEvent = eventsProto.lookupType('omnihub.events.AttributeChangedEvent');
 const CommissioningResultEvent = eventsProto.lookupType('omnihub.events.CommissioningResultEvent');
 
+// FIFO Transaction Queue for command tracking and correlation (flow-device-event.md §3.1)
+// key: node_id:ep:cl:attribute -> value: Array of { transaction_id, caller, timestamp }
+const transactionQueue = new Map();
+
+function pushTransaction(nodeId, ep, cl, attribute, caller, transactionId) {
+  if (!transactionId) return;
+  const queueKey = `${nodeId}:${ep}:${cl}:${attribute}`;
+  if (!transactionQueue.has(queueKey)) {
+    transactionQueue.set(queueKey, []);
+  }
+  const txItem = { transaction_id: transactionId, caller, timestamp: Date.now() };
+  transactionQueue.get(queueKey).push(txItem);
+
+  // 5 seconds timeout cleanup to prevent memory leaks
+  setTimeout(() => {
+    const q = transactionQueue.get(queueKey);
+    if (q) {
+      const idx = q.indexOf(txItem);
+      if (idx > -1) {
+        q.splice(idx, 1);
+        log.info('Transaction item expired and removed', { queueKey, transaction_id: transactionId });
+      }
+    }
+  }, 5000);
+}
+
+function popTransaction(nodeId, ep, cl, attribute) {
+  const queueKey = `${nodeId}:${ep}:${cl}:${attribute}`;
+  const q = transactionQueue.get(queueKey);
+  if (q && q.length > 0) {
+    return q.shift(); // FIFO Pop
+  }
+  return null;
+}
+
 // 4. Mock 10 Smart Devices conforming to the 21 Matter Cluster Standard & 11 Apartment Spaces (DM3)
 const mockDevices = {
   'node-0001': {
@@ -357,7 +392,7 @@ setInterval(async () => {
 }, 10000);
 
 // Helper: atomic cache updater and protobuf pub/sub broadcaster (DM4)
-async function publishAttributeChange(nodeId, ep, cl, attribute, value, caller = 'user') {
+async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'user', transactionId = '') {
   const cacheKey = `omnihub:device:${nodeId}:${ep}:state`;
   const fieldKey = `cl:${cl}:${attribute}`;
   
@@ -367,23 +402,25 @@ async function publishAttributeChange(nodeId, ep, cl, attribute, value, caller =
   // 2. Build protobuf serializable payload
   const eventPayload = {
     ts: new Date().toISOString(),
-    nodeId: nodeId,
+    node_id: nodeId,
     ep: ep,
     cl: cl,
     attribute: attribute,
+    triggered_by: triggeredBy,
+    transaction_id: transactionId
   };
 
   if (typeof value === 'boolean') {
     // Encode true/false as int32 (1/0) to avoid protobuf default-value omission for false
-    eventPayload.int32Val = value ? 1 : 0;
+    eventPayload.int32_val = value ? 1 : 0;
   } else if (typeof value === 'number') {
     if (Number.isInteger(value)) {
-      eventPayload.int32Val = value;
+      eventPayload.int32_val = value;
     } else {
-      eventPayload.doubleVal = value;
+      eventPayload.double_val = value;
     }
   } else {
-    eventPayload.int32Val = parseInt(value) || 0;
+    eventPayload.int32_val = parseInt(value) || 0;
   }
 
   const errMsg = AttributeChangedEvent.verify(eventPayload);
@@ -453,8 +490,9 @@ const matterServiceHandlers = {
 
   InvokeCommand: async (call, callback) => {
     const reqLog = traceLog(call);
-    const { node_id, ep, cl, command, params } = call.request;
-    reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command });
+    const { node_id, ep, cl, command, params, transaction_id } = call.request;
+    const txId = transaction_id || '';
+    reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id: txId });
 
     const callerArr = call.metadata ? call.metadata.get('caller') : [];
     const caller = (callerArr && callerArr.length > 0) ? callerArr[0] : 'user';
@@ -472,7 +510,11 @@ const matterServiceHandlers = {
       else if (command === 'toggle') newValue = !newValue;
 
       dev.state[String(ep)]['6:onOff'] = newValue;
-      await publishAttributeChange(node_id, ep, cl, 'onOff', newValue, caller);
+
+      pushTransaction(node_id, ep, cl, 'onOff', caller, txId);
+      const tx = popTransaction(node_id, ep, cl, 'onOff') || { caller: 'user', transaction_id: '' };
+
+      await publishAttributeChange(node_id, ep, cl, 'onOff', newValue, tx.caller, tx.transaction_id);
       reqLog.info('Switch state updated', { node_id, ep, newValue });
       return callback(null, { ok: true });
     }
@@ -481,7 +523,11 @@ const matterServiceHandlers = {
     if (cl === 8 && command === 'moveToLevel' && params) {
       const levelVal = params.fields.level ? params.fields.level.numberValue : 128;
       dev.state[String(ep)]['8:currentLevel'] = levelVal;
-      await publishAttributeChange(node_id, ep, cl, 'currentLevel', levelVal, caller);
+
+      pushTransaction(node_id, ep, cl, 'currentLevel', caller, txId);
+      const tx = popTransaction(node_id, ep, cl, 'currentLevel') || { caller: 'user', transaction_id: '' };
+
+      await publishAttributeChange(node_id, ep, cl, 'currentLevel', levelVal, tx.caller, tx.transaction_id);
       return callback(null, { ok: true });
     }
 
@@ -490,14 +536,28 @@ const matterServiceHandlers = {
       if (command === 'start') {
         dev.state['1']['96:operationalState'] = 1; // Running
         dev.state['1']['96:countdownTime'] = 30;    // 30s simulation
-        await publishAttributeChange(node_id, ep, cl, 'operationalState', 1, caller);
-        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 30, caller);
+
+        pushTransaction(node_id, ep, cl, 'operationalState', caller, txId);
+        const txOp = popTransaction(node_id, ep, cl, 'operationalState') || { caller: 'user', transaction_id: '' };
+        await publishAttributeChange(node_id, ep, cl, 'operationalState', 1, txOp.caller, txOp.transaction_id);
+
+        pushTransaction(node_id, ep, cl, 'countdownTime', caller, txId);
+        const txCd = popTransaction(node_id, ep, cl, 'countdownTime') || { caller: 'user', transaction_id: '' };
+        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 30, txCd.caller, txCd.transaction_id);
+
         return callback(null, { ok: true });
       } else if (command === 'stop') {
         dev.state['1']['96:operationalState'] = 0; // Stopped
         dev.state['1']['96:countdownTime'] = 0;
-        await publishAttributeChange(node_id, ep, cl, 'operationalState', 0, caller);
-        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 0, caller);
+
+        pushTransaction(node_id, ep, cl, 'operationalState', caller, txId);
+        const txOp = popTransaction(node_id, ep, cl, 'operationalState') || { caller: 'user', transaction_id: '' };
+        await publishAttributeChange(node_id, ep, cl, 'operationalState', 0, txOp.caller, txOp.transaction_id);
+
+        pushTransaction(node_id, ep, cl, 'countdownTime', caller, txId);
+        const txCd = popTransaction(node_id, ep, cl, 'countdownTime') || { caller: 'user', transaction_id: '' };
+        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 0, txCd.caller, txCd.transaction_id);
+
         return callback(null, { ok: true });
       }
     }
@@ -506,7 +566,11 @@ const matterServiceHandlers = {
     if (cl === 257 && ep === 1 && (command === 'lock' || command === 'unlock')) {
       const lockState = command === 'lock' ? 1 : 2;
       dev.state['1']['257:lockState'] = lockState;
-      await publishAttributeChange(node_id, ep, cl, 'lockState', lockState, caller);
+
+      pushTransaction(node_id, ep, cl, 'lockState', caller, txId);
+      const tx = popTransaction(node_id, ep, cl, 'lockState') || { caller: 'user', transaction_id: '' };
+
+      await publishAttributeChange(node_id, ep, cl, 'lockState', lockState, tx.caller, tx.transaction_id);
       return callback(null, { ok: true });
     }
 
@@ -514,7 +578,11 @@ const matterServiceHandlers = {
     if (cl === 129 && (command === 'open' || command === 'close')) {
       const valveState = command === 'open' ? 1 : 0;
       dev.state[String(ep)]['129:valveState'] = valveState;
-      await publishAttributeChange(node_id, ep, cl, 'valveState', valveState, caller);
+
+      pushTransaction(node_id, ep, cl, 'valveState', caller, txId);
+      const tx = popTransaction(node_id, ep, cl, 'valveState') || { caller: 'user', transaction_id: '' };
+
+      await publishAttributeChange(node_id, ep, cl, 'valveState', valveState, tx.caller, tx.transaction_id);
       return callback(null, { ok: true });
     }
 
@@ -525,7 +593,11 @@ const matterServiceHandlers = {
       else if (command === 'downOrClose') liftPercent = 0;
       
       dev.state[String(ep)]['259:currentPositionLiftPercentage'] = liftPercent;
-      await publishAttributeChange(node_id, ep, cl, 'currentPositionLiftPercentage', liftPercent, caller);
+
+      pushTransaction(node_id, ep, cl, 'currentPositionLiftPercentage', caller, txId);
+      const tx = popTransaction(node_id, ep, cl, 'currentPositionLiftPercentage') || { caller: 'user', transaction_id: '' };
+
+      await publishAttributeChange(node_id, ep, cl, 'currentPositionLiftPercentage', liftPercent, tx.caller, tx.transaction_id);
       return callback(null, { ok: true });
     }
 

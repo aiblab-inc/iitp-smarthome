@@ -1,0 +1,23 @@
+{
+  "default-policy": {
+    "org_id": "1",
+    "rate": 1000,
+    "per": 1,
+    "quota_max": -1,
+    "quota_renew_rate": -1,
+    "access_rights": {
+      "auth-service-api": {
+        "api_name": "Auth Service API",
+        "api_id": "auth-service-api",
+        "versions": ["Default"]
+      },
+      "my-service-api": {
+        "api_name": "My Local Service API",
+        "api_id": "my-service-api",
+        "versions": ["Default"]
+      }
+    },
+    "active": true,
+    "name": "Default Policy"
+  }
+}

@@ -19,11 +19,12 @@ message CommissionRequest  { string pairing_code = 1; }
 message CommissionResponse { bool ok = 1; }  // 결과는 Redis Pub/Sub으로 비동기 수신
 
 message InvokeCommandRequest {
-  string                 node_id = 1;
-  int32                  ep      = 2;
-  int32                  cl      = 3;
-  string                 command = 4;
-  google.protobuf.Struct params  = 5;
+  string                 node_id        = 1;
+  int32                  ep             = 2;
+  int32                  cl             = 3;
+  string                 command        = 4;
+  google.protobuf.Struct params         = 5;
+  string                 transaction_id = 6; // 트랜잭션 추적 및 순서 보장을 위한 UUID
 }
 message InvokeCommandResponse { bool ok = 1; string error = 2; }
 

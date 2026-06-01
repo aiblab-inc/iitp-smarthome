@@ -43,7 +43,7 @@ message Space {
 message User {
   string id   = 1;
   string name = 2;
-  string role = 3;   // "owner" | "member"
+  string role = 3;   // "SYSTEM_ADMIN" | "member"
 }
 
 message DeviceRegistration {
@@ -108,11 +108,12 @@ message CommissionRequest  { string pairing_code = 1; }
 message CommissionResponse { bool ok = 1; }  // 결과는 Redis Pub/Sub으로 비동기 수신
 
 message InvokeCommandRequest {
-  string                 node_id = 1;
-  int32                  ep      = 2;
-  int32                  cl      = 3;
-  string                 command = 4;
-  google.protobuf.Struct params  = 5;
+  string                 node_id        = 1;
+  int32                  ep             = 2;
+  int32                  cl             = 3;
+  string                 command        = 4;
+  google.protobuf.Struct params         = 5;
+  string                 transaction_id = 6; // 트랜잭션 추적 및 순서 보장을 위한 UUID
 }
 message InvokeCommandResponse { bool ok = 1; string error = 2; }
 
@@ -166,6 +167,12 @@ service AgentService {
 
   // Scheduler 기동 시 크론/타이머 규칙 일괄 동기화
   rpc GetScheduledRules(GetScheduledRulesRequest) returns (ScheduledRulesResponse);
+
+  // 자동화 규칙 CRUD (Gateway REST → Agent gRPC 프록시)
+  rpc ListAutomationRules(ListAutomationRulesRequest) returns (ListAutomationRulesResponse);
+  rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
 }
 
 message ChatRequest {
@@ -190,6 +197,42 @@ message ScheduledRule {
 }
 message ScheduledRulesResponse {
   repeated ScheduledRule rules = 1;
+}
+
+// Automation Rules CRUD
+message AutomationRuleMsg {
+  string rule_id        = 1;
+  string name           = 2;
+  string trigger_events = 3;
+  string action         = 4;
+  bool   enabled        = 5;
+  string source         = 6;
+  string created_at     = 7;
+  string updated_at     = 8;
+}
+
+message ListAutomationRulesRequest {}
+message ListAutomationRulesResponse {
+  repeated AutomationRuleMsg rules = 1;
+}
+
+message CreateAutomationRuleRequest {
+  string name           = 1;
+  string trigger_events = 2;
+  string action         = 3;
+}
+
+message ToggleAutomationRuleRequest {
+  string rule_id = 1;
+  bool   enabled = 2;
+}
+
+message DeleteAutomationRuleRequest {
+  string rule_id = 1;
+}
+
+message DeleteAutomationRuleResponse {
+  bool ok = 1;
 }
 ```
 
@@ -292,16 +335,18 @@ import "agent.proto";
 
 // omnihub:event:matter:attribute_changed
 message AttributeChangedEvent {
-  string ts        = 1;  // ISO 8601
-  string node_id   = 2;
-  int32  ep        = 3;
-  int32  cl        = 4;
-  string attribute = 5;
+  string ts             = 1;  // ISO 8601
+  string node_id        = 2;
+  int32  ep             = 3;
+  int32  cl             = 4;
+  string attribute      = 5;
   oneof value {
-    bool   bool_val   = 6;
-    int32  int32_val  = 7;
-    double double_val = 8;
+    bool   bool_val     = 6;
+    int32  int32_val    = 7;
+    double double_val   = 8;
   }
+  string triggered_by   = 9;  // 발화 출처 ("user" | "rule:{rule_id}")
+  string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
 }
 
 // omnihub:event:matter:catalog
@@ -391,7 +436,7 @@ message WeatherForecast {
 
    ChatRequest {
      message    = "거실 불 꺼줘"
-     user       = User { id: "user-01", name: "아빠", role: "owner" }
+     user       = User { id: "user-01", name: "아빠", role: "SYSTEM_ADMIN" }
      session_id = "sess-xyz"
    }
 
@@ -413,7 +458,7 @@ message WeatherForecast {
 
 | # | 항목 | 결정 | 이유 |
 |---|---|---|---|
-| 1 | 통신 하이브리드 개편 | Redis UDS + gRPC over UDS | ZMQ 프레임 제어 복잡도 제거 |
+| 1 | 통신 하이브리드 개편 | Redis UDS + gRPC over UDS | 비동기 상태 복잡도 제거 |
 | 2 | 채팅 스트리밍 | gRPC Server Streaming | req_id 맵 메모리 누수 구조적 제거 |
 | 3 | Redis 공유 상태 | Redis Hash 캐시 연동 | 자가 치유(Self-Healing) 용이성 |
 | 4 | Pub/Sub Envelope 제거 | 토픽명 Discriminator 활용 | 이중 직렬화 오버헤드 제거 |

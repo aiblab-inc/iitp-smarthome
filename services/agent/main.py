@@ -342,13 +342,14 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
                         else:
                             val = ""
 
-                        # HomeContext 인메모리 캐시 갱신 및 DuckDB 영속 기록
+                        # HomeContext 인메모리 캐시 갱신 및 DuckDB 영속 기록 (triggered_by 전파)
                         home.update_device_state(
                             event.node_id,
                             event.ep,
                             event.cl,
                             event.attribute,
-                            val
+                            val,
+                            event.triggered_by
                         )
 
                         # AutomationEngine 자동화 판단 실행

@@ -53,34 +53,37 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 | 메서드 | 경로 | 권한 | 설명 |
 |---|---|---|---|
 | `GET` | `/spaces` | member+ | 공간 목록 조회 |
-| `POST` | `/spaces` | owner | 공간 추가 |
-| `PUT` | `/spaces/{space_id}` | owner | 공간 이름 변경 |
-| `DELETE` | `/spaces/{space_id}` | owner | 공간 삭제 |
+| `POST` | `/spaces` | SYSTEM_ADMIN | 공간 추가 |
+| `PUT` | `/spaces/{space_id}` | SYSTEM_ADMIN | 공간 이름 변경 |
+| `DELETE` | `/spaces/{space_id}` | SYSTEM_ADMIN | 공간 삭제 |
 
 ### 기기 관리
 
 | 메서드 | 경로 | 권한 | 설명 |
 |---|---|---|---|
 | `GET` | `/devices` | member+ | 전체 기기 목록 (할당 + 미할당) |
-| `POST` | `/devices/commission` | owner | 신규 기기 커미셔닝 시작 |
-| `PUT` | `/devices/{node_id}/{ep}` | owner | 기기 레이블/공간 할당 |
-| `DELETE` | `/devices/{node_id}` | owner | 기기 삭제 |
+| `POST` | `/devices/commission` | SYSTEM_ADMIN | 신규 기기 커미셔닝 시작 |
+| `PUT` | `/devices/{node_id}/{ep}` | SYSTEM_ADMIN | 기기 레이블/공간 할당 |
+| `DELETE` | `/devices/{node_id}` | SYSTEM_ADMIN | 기기 삭제 |
 
 ### 자동화 규칙
 
 | 메서드 | 경로 | 권한 | 설명 |
 |---|---|---|---|
 | `GET` | `/automation/rules` | member+ | 규칙 목록 조회 |
-| `POST` | `/automation/rules` | owner | 규칙 생성 |
-| `PUT` | `/automation/rules/{rule_id}` | owner | 규칙 수정 |
-| `DELETE` | `/automation/rules/{rule_id}` | owner | 규칙 삭제 |
+| `POST` | `/automation/rules` | SYSTEM_ADMIN¹ | 규칙 생성 |
+| `PUT` | `/automation/rules/{rule_id}` | SYSTEM_ADMIN¹ | 규칙 수정 |
+| `DELETE` | `/automation/rules/{rule_id}` | SYSTEM_ADMIN¹ | 규칙 삭제 |
+
+> ¹ **위임 가능 (미구현):** `automation_editors` Group 도입 시 해당 그룹 구성원도 허용. 상세 근거는 [auth.md §2.6](auth.md) 참조.
 
 ### 인증 관련
 
 | 메서드 | 경로 | 권한 | 설명 |
 |---|---|---|---|
-| `POST` | `/auth/ott` | member+ | 메신저 페어링용 OTT 발급 |
-| `POST` | `/auth/revoke/{user_id}` | owner | 특정 사용자 세션 강제 폐기 |
+| `POST` | `/auth/ott` | member+ | 메신저 페어링용 OTT 발급 (`device_pairing` scope) |
+| `POST` | `/auth/ws-ticket` | member+ | WebSocket 연결용 단기 OTT 발급 (`websocket_handshake` scope, TTL 60초) |
+| `POST` | `/auth/revoke/{user_id}` | SYSTEM_ADMIN | 특정 사용자 세션 강제 폐기 |
 
 ---
 
@@ -89,9 +92,14 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Streaming을 릴레이한다.
 
 ```
-WebSocket 연결 요청
-  → 수동 이식된 S2S Client를 통해 verifyUser 백채널 API 호출 검증
-  → 성공: WebSocket 연결 허용 (Goroutine 채널 기동)
+WebSocket 연결 요청 (OTT ticket)
+  ① 클라이언트: POST /auth/ws-ticket → { "ticket": "<OTT>" } 수신
+  ② 클라이언트: wss://gateway/ws?ticket=<OTT> 요청
+  ③ Gateway → auth-server S2S: POST /api/auth/ott/internal/verify
+            { "token": "<OTT>", "expectedScope": "websocket_handshake" }
+            → 200: user { id, role }  + OTT 즉시 소멸
+            → 실패(410/403): 401 반환 후 연결 종료
+  ④ 성공: user 정보를 WebSocket 세션 컨텍스트에 바인딩 (Goroutine 시작)
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출
@@ -157,7 +165,7 @@ POST /devices/commission { pairing_code }
 |---|---|---|
 | Gateway → Agent Chat | 60초 | 클라이언트에 스트림 중단 고지 |
 | Gateway → Redis HSET/PUBLISH | 2초 | DB 롤백 후 HTTP 500 |
-| WebSocket 핸드셰이크 verifyUser | 5초 | 401 Unauthorized |
+| WebSocket OTT 검증 (auth-server S2S) | 2초 | 401 Unauthorized 후 연결 종료 |
 
 ---
 

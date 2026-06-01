@@ -46,6 +46,7 @@ class HomeContext:
         # key: (node_id, ep) -> value: {label, space_id, online, clusters: {cl_id: {attr: val}}}
         self.devices: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.unassigned_devices: List[Dict[str, Any]] = []
+        self.user_profiles: Dict[str, Dict[str, Any]] = {}
         self.extensions: Dict[str, Any] = {}
 
         # gRPC stubs
@@ -197,6 +198,22 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to mirror device registrations to DuckDB", err=str(e))
 
+        # 4.5. Fetch User Profiles from Redis Shared Cache (omnihub:profiles)
+        try:
+            profiles_raw = await self.redis.hgetall("omnihub:profiles")
+            temp_profiles = {}
+            for user_id, profile_json in profiles_raw.items():
+                user_id_str = user_id.decode("utf-8") if isinstance(user_id, bytes) else user_id
+                profile_json_str = profile_json.decode("utf-8") if isinstance(profile_json, bytes) else profile_json
+                try:
+                    temp_profiles[user_id_str] = json.loads(profile_json_str)
+                except Exception as ex:
+                    log.error("Failed to parse user profile from Redis cache", user_id=user_id_str, err=str(ex))
+            self.user_profiles = temp_profiles
+            log.info("Successfully loaded user profiles from Redis cache", profiles_count=len(self.user_profiles))
+        except Exception as e:
+            log.error("Failed to fetch user profiles from Redis Shared Cache", err=str(e))
+
         # 5. Startup Cleanup
         try:
             await self.startup_cleanup()
@@ -247,7 +264,7 @@ class HomeContext:
         except Exception as e:
             log.warn("Failed to clean up DuckDB extension logs", err=str(e))
 
-    def update_device_state(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
+    def update_device_state(self, node_id: str, ep: int, cl: int, attribute: str, value: str, triggered_by: str = "user"):
         """GIL 원자적으로 인메모리 상태 갱신 및 DuckDB 영속화"""
         key = (node_id, ep)
         if key not in self.devices:
@@ -266,16 +283,19 @@ class HomeContext:
         # 1. 인메모리 상태 동기 갱신 (no await)
         clusters[cl][attribute] = value
 
-        # 2. DuckDB 비동기 영속화 (별도 Task 기동하여 메인 이벤트 루프 차단 최소화)
-        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value))
+        # 2. DuckDB 비동기 영속화 (triggered_by 전달)
+        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value, triggered_by))
 
-    async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
+    async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str, triggered_by: str = "user"):
         try:
+            # triggered_by 정보가 rule로 시작하면 source='rule', 그 외엔 'user'
+            source = "rule" if triggered_by.startswith("rule") else "user"
+            
             # DuckDB는 동시성 이슈를 최소화하기 위해 짧은 커넥션으로 수행
             conn = duckdb.connect(DUCKDB_PATH)
             conn.execute(
-                "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value) VALUES (?, ?, ?, ?, ?, ?);",
-                (datetime.utcnow(), node_id, ep, cl, attribute, str(value))
+                "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                (datetime.utcnow(), node_id, ep, cl, attribute, str(value), source)
             )
             conn.commit()
             conn.close()
@@ -352,6 +372,27 @@ class HomeContext:
             lines.append("=== 미할당 대기 중인 새 기기 ===")
             for udev in self.unassigned_devices:
                 lines.append(f"- 기기명: {udev.get('product_name', '알수없는 기기')}, ID: {udev.get('node_id')}")
+
+        if hasattr(self, "user_profiles") and self.user_profiles:
+            lines.append("")
+            lines.append("=== 가족 구성원 상세 프로필 (신체 제약, 극비 민감 정보 및 선호도) ===")
+            for user_id, p in self.user_profiles.items():
+                p_lines = []
+                if "role_in_family" in p: p_lines.append(f"가족역할: {p['role_in_family']}")
+                if "age_group" in p: p_lines.append(f"연령: {p['age_group']}")
+                if "dependency_level" in p: p_lines.append(f"의존도: {p['dependency_level']}")
+                if "mobility" in p: p_lines.append(f"이동성: {p['mobility']}")
+                if "cognitive_level" in p: p_lines.append(f"인지수준: {p['cognitive_level']}")
+                if "chronic_conditions" in p and p["chronic_conditions"]: p_lines.append(f"만성질환: {p['chronic_conditions']}")
+                if "medications" in p and p["medications"]: p_lines.append(f"복약스케줄: {p['medications']}")
+                if "preferred_temp_min" in p or "preferred_temp_max" in p:
+                    p_lines.append(f"선호온도: {p.get('preferred_temp_min', 'N/A')}°C ~ {p.get('preferred_temp_max', 'N/A')}°C")
+                if "preferred_lux" in p: p_lines.append(f"선호조도: {p['preferred_lux']} lux")
+                if "wake_time" in p: p_lines.append(f"기상시각: {p['wake_time']}")
+                if "sleep_time" in p: p_lines.append(f"취침시각: {p['sleep_time']}")
+                
+                desc = ", ".join(p_lines)
+                lines.append(f"• ID: {user_id} ({desc})")
 
         return "\n".join(lines)
 
@@ -469,7 +510,7 @@ class AgentCore:
         
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-        model = os.getenv("LLM_MODEL", "llama3")
+        model = os.getenv("LLM_MODEL", "gemma4:latest")
         log.info("Initializing LangChain ChatOpenAI client", base_url=base_url, model=model)
         self.llm = ChatOpenAI(
             base_url=base_url,
@@ -662,12 +703,14 @@ class AgentCore:
                 elif action == "currentPositionLiftPercentage":
                     params.update({"currentPositionLiftPercentage": int(value)})
 
+            import uuid
             req = matter_pb2.InvokeCommandRequest(
                 node_id=node_id,
                 ep=ep,
                 cl=_find_cluster_for_action(action, dev),
                 command=action,
-                params=params
+                params=params,
+                transaction_id=str(uuid.uuid4())
             )
             response = core.home.matter_stub.InvokeCommand(req, timeout=5.0)
             if response.ok:

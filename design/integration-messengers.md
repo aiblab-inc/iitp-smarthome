@@ -79,14 +79,14 @@ s2s_client = AuthS2sClient(base_url="http://localhost:3000")  # auth-core TCP �
 
 ### 2.5 역할(Role) 실시간 동기화
 
-사용자 역할(owner ↔ member) 변경 시, Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 아래의 직렬화된 이벤트를 발행한다. Messenger 서비스는 이를 실시간으로 구독(SUBSCRIBE)하여 캐시된 `role` 정보를 갱신한다.
+사용자 역할(SYSTEM_ADMIN ↔ member) 변경 시, Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 아래의 직렬화된 이벤트를 발행한다. Messenger 서비스는 이를 실시간으로 구독(SUBSCRIBE)하여 캐시된 `role` 정보를 갱신한다.
 
 * **발행 토픽**: `omnihub:event:gateway:user_role_updated`
 * **페이로드**:
   ```json
   {
     "user_id": "auth-core-user-uuid",
-    "role": "owner" or "member",
+    "role": "SYSTEM_ADMIN" or "member",
     "updated_at": "ISO-8601-timestamp"
   }
   ```

@@ -78,10 +78,11 @@ Matter Service는 비동기식 Thread 네트워크 특성상 명령 요청 시�
      caller: "user"                 # 사용자가 직접 UI/메신저로 명령을 내린 경우
      caller: "rule:{rule_id}"       # 특정 자동화 규칙에 의해 실행된 경우
      ```
-2. **Matter Service의 추적 상태 맵 관리**:
-   * Matter Service는 하드웨어 명령을 전송할 때, `(node_id, endpoint_id, cluster_id, attribute)` 키 조합에 대해 수신한 `caller` 정보를 메모리상에 5초 동안 임시로 보관합니다.
-3. **Redis Event 메타데이터 결합**:
-   * 기기 상태 변화(`attributeReport`)가 전달되면, Matter Service는 임시 보관 맵을 확인하여 매칭되는 호출자 정보를 Redis `attribute_changed` 패킷 내의 `triggered_by` 필드에 함께 실어 발행합니다.
+2. **트랜잭션 ID (UUID) 및 FIFO 제어 큐 관리**:
+   * 동시 제어 명령이 빠르게 연속 유입될 때 식별이 꼬이는 것을 완벽히 방지하기 위해, Agent가 명령 시 랜덤 UUID 형태의 `transaction_id`를 생성하여 gRPC 헤더 또는 요청 파라미터에 탑재합니다.
+   * Matter Service는 명령 수신 시 `(node_id, endpoint_id, cluster_id, attribute)` 단위로 FIFO(선입선출) 성격의 **제어 트랜잭션 큐**를 운용하여, `[transaction_id, caller, timestamp]` 정보를 푸시합니다. 큐 내의 아이템은 5초 타임아웃 적용 후 자동 소멸(누수 방지)됩니다.
+3. **비동기 텔레메트리 피드백 결합 (Redis Event)**:
+   * Thread 디바이스로부터 실제 상태 변화 알림(`attributeReport`)이 도달하면, 해당 기기/속성의 FIFO 큐 최상단에서 트랜잭션 정보를 Pop하여 호출자 식별값(`triggered_by`)을 Redis `attribute_changed` 채널에 함께 실어 퍼블리시합니다. 이를 통해 동시 요청 상황에서도 Race Condition 없이 정합성을 유지합니다.
 4. **DuckDB 정합 적재**:
    * Agent가 이 이벤트를 수신하여 DuckDB에 쌓을 때 `triggered_by` 정보를 기반으로 `source` 필드를 다음과 같이 분류하여 적재합니다.
      * `"user"` $\rightarrow$ `source="user"`

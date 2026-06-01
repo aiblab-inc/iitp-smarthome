@@ -1,7 +1,7 @@
 # Scheduler 서비스 설계
 
-> 최종 업데이트: 2026-05-29  
-> 기술 스택: Go (Golang - 타이머) & Python (비상주 CLI 헬퍼 - croniter, python-dateutil) · Redis Pub/Sub · gRPC Client  
+> 최종 업데이트: 2026-06-01  
+> 기술 스택: Go (Golang) 단일 데몬 아키텍처 (`github.com/robfig/cron/v3` 패키지 사용) · Redis Pub/Sub · gRPC Client  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [flow-scheduling.md](flow-scheduling.md)
 
 ---
@@ -17,7 +17,7 @@
 
 Scheduler는 Agent 내부 데이터를 소비하는 라우팅 레이어가 아니라, **시간 이벤트를 생산하는 독립 외부 서비스**다.
 
-특히, Go의 초정밀 하드웨어 클록 타이머와 Python의 유연한 `croniter`/다형성 JSON 분석을 융합한 **하이브리드 아키텍처**로 구동된다.
+특히, Go의 초정밀 하드웨어 클록 타이머와 `github.com/robfig/cron/v3` 기반의 네이티브 크론 파싱을 단일 Go 프로세스에서 온전히 통합 수행하는 **초경량 데몬 아키텍처**로 구동된다.
 
 ---
 
@@ -54,8 +54,8 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 
 | type | 예시 | 비고 |
 |---|---|---|
-| `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | `croniter` 헬퍼로 파싱, 반복 발화 |
-| `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00" }` | 1회 발화 후 제거 |
+| `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | Go 네이티브 `robfig/cron` v3 라이브러리로 파싱, 반복 발화 |
+| `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 }` | 1회 발화 후 제거. 스케줄러 재시작 시 유예 시간 내 소급 가능 |
 
 그 외 타입(`attribute_changed`, `weather`, `presence`, `extension_event`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
 
@@ -82,11 +82,15 @@ trigger_fired 수신 → rule_id로 automation_rules SQLite 조회
 
 ---
 
-                    logger.warning("rule %s datetime trigger is in the past, skipping",
-                                   rule.rule_id)
-                    continue
-                heapq.heappush(scheduled_jobs, (fire_at, Job(rule, trigger)))
-```
+## 6. 스케줄러 라이프사이클 및 실시간 동기화
+
+### 6.1 Cold Start 시 타이머 힙 빌드 및 과거 예약 소급 처리
+Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 호출해 최신 규칙 목록을 일괄 가져온 후 다음과 같이 Go 네이티브 힙을 생성합니다.
+
+1. **cron 트리거**: `github.com/robfig/cron/v3` 파서를 이용하여 설정된 시간대(`config.yaml`) 기준의 최초 발화 시각을 계산하여 최소 힙에 추가합니다.
+2. **datetime 트리거 (Grace Period 적용)**:
+   * 예약 시각(`at`)이 현재 시각 이전(`at < now`)이더라도, 예약에 지정된 `grace_period_minutes` 내에 존재한다면(즉, `at + grace_period_minutes >= now`), 유효한 소급 예약으로 판단하여 1회 소급 발화시킵니다.
+   * `grace_period_minutes` 설정이 없거나, 유예 시간을 초과한 과거의 단발성 예약은 힙에 등록하지 않고 무시 및 경고 로그 처리합니다.
 
 ### 6.2 실시간 갱신 (규칙 CRUD 시)
 
@@ -110,11 +114,11 @@ delta 계산 없이 전체 교체한다.
 ```yaml
 # services/scheduler/config.yaml
 scheduler:
-  timezone: "Asia/Seoul"   # pytz.timezone()으로 로드
+  timezone: "Asia/Seoul"
 ```
 
-- `cron` 표현식: `croniter(expression, now)` — `now = datetime.now(tz=configured_tz)` 주입
-- `datetime.at` 필드: offset 없는 값은 configured_tz 기준으로 해석
+- `cron` 표현식: `robfig/cron` v3 표준 스펙 준수 (5필드 또는 옵션에 따라 초 단위 지원). 파싱 시 설정된 시간대(`configured_tz`)를 주입하여 동작.
+- `datetime.at` 필드: offset이 없는 값은 `configured_tz` 기준으로 로컬 타임 해석.
 - 서버 timezone 변경 시에도 Scheduler 동작에 영향 없음
 
 ---
@@ -175,7 +179,7 @@ func TimerLoop(pq *PriorityQueue, triggerChan chan<- *Job) {
 		triggerChan <- job
 
 		if job.Type == "cron" {
-			// Python 헬퍼를 파이프로 다시 호출하여 '다음 발화 시각' 계산 후 힙에 재등록
+			// Go 네이티브 robfig/cron 라이브러리를 사용해 '다음 발화 시각' 계산 후 힙에 재등록
 			nextFire := calculateNextCronTime(job)
 			job.NextFireAt = nextFire
 			heap.Push(pq, job)

@@ -543,6 +543,7 @@ Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) �
 
 *   세부 드라이버 추상화 및 백엔드(Ollama, vLLM, SGLang RadixAttention) 설정 정책은 기존 규격과 동일합니다.
 *   **격리 경계 강화**: 외부 LLM 호환 엔진(HTTP/TCP)과의 통신은 오직 `AgentService` 내부 드라이버 내에서만 로컬 루프백(`127.0.0.1`)으로 제한되며, 타 서비스는 오직 격리된 gRPC UDS(`agent-grpc.sock`)를 통해서만 대화합니다.
+*   **기본 LLM 모델 락인(Lock-in)**: 에이전트 서비스가 이용하는 기본 LLM 모델은 `gemma4:latest`로 고정하며, `LLM_MODEL` 환경 변수가 누락되었을 때의 Fallback 값으로 지정합니다.
 
 ---
 

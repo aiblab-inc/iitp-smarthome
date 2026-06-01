@@ -12,7 +12,7 @@ message Space {
 message User {
   string id   = 1;
   string name = 2;
-  string role = 3;   // "owner" | "member"
+  string role = 3;   // "SYSTEM_ADMIN" | "member"
 }
 
 message DeviceRegistration {

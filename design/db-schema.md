@@ -79,6 +79,7 @@ CREATE TABLE automation_rules (
 ```json
 [
   { "type": "cron", "expression": "0 18 * * 1-5" },
+  { "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 },
   { "type": "attribute_changed", "node_id": "node-0001", "ep": 1, "cl": 6, "attribute": "onOff" }
 ]
 ```
@@ -234,7 +235,7 @@ CREATE TABLE messenger_links (
   provider    TEXT NOT NULL,   -- 'telegram' | 'discord'
   external_id TEXT NOT NULL,   -- telegramId 또는 discordId (문자열)
   user_id     TEXT NOT NULL,   -- auth-core user UUID
-  role        TEXT NOT NULL,   -- 'owner' | 'member' (페어링 시점 캐시)
+  role        TEXT NOT NULL,   -- 'SYSTEM_ADMIN' | 'member' (페어링 시점 캐시)
   linked_at   TEXT NOT NULL,
   UNIQUE(provider, external_id),
   UNIQUE(provider, user_id)    -- 사용자당 provider별 1개 계정

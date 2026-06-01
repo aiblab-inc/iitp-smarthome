@@ -191,4 +191,4 @@ Scheduler 서비스가 예기치 않게 종료된 후 Docker Compose 또는 프�
 1. **이벤트 유실 방지 선-구독**: Scheduler가 기동되는 즉시 Redis의 `omnihub:event:agent:rules_updated` 채널을 먼저 `SUBSCRIBE` 하여 초기화 진행 중에 발생하는 갱신 이벤트의 누락을 방지합니다.
 2. **Agent gRPC 동기화**: `AgentService.GetScheduledRules` gRPC 인터페이스를 호출하여 Agent SQLite에 보관된 최신 예약 목록을 동기식으로 일시에 가져옵니다.
 3. **타이머 힙 빌드**: 수신한 규칙 목록 중 `cron` 및 `datetime` 트리거만 필터링하여 최소 힙을 즉시 빌드하고 루프를 시작합니다.
-4. **시간 소급 방지**: `datetime` 형태의 일회성 캘린더 규칙 중 예약 시각(`at`)이 현재 시각 이전(`at < now`)인 과거 데이터는 힙에 등록하지 않고 경고 로그 처리 후 스킵하여 시스템 재부팅 시 과거 명령이 오작동으로 중복 실행되는 것을 예방합니다.
+4. **과거 예약 소급 유예 처리 (Grace Period)**: `datetime` 형태의 일회성 캘린더 규칙 중 예약 시각(`at`)이 현재 시각 이전(`at < now`)인 과거 데이터가 존재하더라도, 규칙의 `grace_period_minutes`로 지정된 유예 시간 범위 내(즉, `at + grace_period_minutes >= now`)에 있는 경우라면 1회 소급 발화하여 실행되도록 힙에 등록합니다. 만약 유예 시간을 초과한 오래된 과거 데이터라면 시스템 오작동 방지를 위해 경고 로그 처리 후 영구 스킵합니다.

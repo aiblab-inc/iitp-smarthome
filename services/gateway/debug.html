@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OmniHub - Developer Communications Sandbox</title>
+  <!-- Google Fonts: Inter & Outfit -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            outfit: ['Outfit', 'sans-serif'],
+          },
+          colors: {
+            brandDark: '#0b0819',
+            brandGlass: 'rgba(25, 18, 46, 0.45)',
+            brandBorder: 'rgba(255, 255, 255, 0.08)',
+            brandPurple: '#9333ea',
+            brandCyan: '#06b6d4',
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    body {
+      background: linear-gradient(135deg, #070510 0%, #0d0922 50%, #03010a 100%);
+      min-height: 100vh;
+    }
+    .glass-card {
+      background: var(--glass-bg, rgba(20, 15, 38, 0.5));
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      backdrop-filter: blur(16px);
+    }
+    .neon-shadow-purple {
+      box-shadow: 0 0 15px rgba(147, 51, 234, 0.25);
+    }
+    .neon-shadow-cyan {
+      box-shadow: 0 0 15px rgba(6, 182, 212, 0.25);
+    }
+    /* Scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(0, 0, 0, 0.2);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.2);
+    }
+  </style>
+</head>
+<body class="text-gray-100 flex flex-col h-screen overflow-hidden p-6 gap-6">
+
+  <!-- Top Bar -->
+  <header class="flex items-center justify-between border-b border-white/10 pb-4 shrink-0">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 bg-gradient-to-tr from-brandPurple to-brandCyan rounded-lg flex items-center justify-center font-outfit font-extrabold text-xl shadow-lg neon-shadow-purple text-white">O</div>
+      <div>
+        <h1 class="text-xl font-outfit font-bold tracking-tight bg-gradient-to-r from-white to-purple-400 bg-clip-text text-transparent">OmniHub 통신 디버깅 샌드박스</h1>
+        <p class="text-xs text-gray-400 font-medium">Developer Debugging & Protocol Sandbox Client</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-4 text-xs font-semibold">
+      <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+        Gateway Online (Port: <span id="gateway-port">8083</span>)
+      </span>
+    </div>
+  </header>
+
+  <!-- Main Grid Area -->
+  <main class="grid grid-cols-12 gap-6 min-h-0 flex-grow">
+    
+    <!-- Left Column: S2S / REST API / OTT Control Panel (4 Columns) -->
+    <section class="col-span-4 flex flex-col gap-6 overflow-y-auto min-h-0 pr-1">
+      
+      <!-- 1. OAuth / OTT Ticket Section -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+        <h2 class="font-outfit font-bold text-sm tracking-wide text-brandCyan uppercase flex items-center gap-2">
+          🔑 1. AUTH & OTT TICKET 제어
+        </h2>
+        <div class="flex flex-col gap-3 text-xs">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">인증 서버 URL (Tyk Gateway 포트)</label>
+            <input id="auth-url" type="text" class="w-100 w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="http://localhost:8080">
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">USER 이메일 (가입계정)</label>
+              <input id="login-email" type="text" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="admin@example.com">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">USER 패스워드</label>
+              <input id="login-password" type="password" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="admin1234">
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="loginUser()" class="flex-1 bg-brandPurple hover:bg-purple-600 active:scale-[0.98] text-white py-2 rounded-lg font-bold transition flex items-center justify-center gap-1.5">
+              사용자 로그인 (JWT 발급)
+            </button>
+          </div>
+          <div class="border-t border-white/5 my-1"></div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">획득한 JWT ACCESS TOKEN</label>
+            <textarea id="jwt-token" class="w-full h-12 bg-white/5 border border-white/10 rounded-lg p-2 text-white font-mono text-[10px] focus:outline-none focus:border-brandPurple transition overflow-y-auto" placeholder="로그인 성공 시 JWT가 여기에 로드됩니다..."></textarea>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="issueOTTTicket()" class="flex-1 bg-brandCyan hover:opacity-90 active:scale-[0.98] text-brandDark py-2 rounded-lg font-extrabold transition flex items-center justify-center gap-1.5 neon-shadow-cyan">
+              WebSocket OTT 티켓 발급
+            </button>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">발급된 OTT TICKET (1회용)</label>
+            <input id="ott-ticket" type="text" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-emerald-400 font-mono focus:outline-none focus:border-brandPurple transition text-center" readonly placeholder="OTT 티켓 발급 대기 중...">
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. REST API Sandbox -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+        <h2 class="font-outfit font-bold text-sm tracking-wide text-purple-400 uppercase flex items-center gap-2">
+          ⚡ 2. REST API 샌드박스
+        </h2>
+        <div class="flex flex-col gap-3 text-xs">
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="fetchSpaces()" class="bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg py-2.5 font-bold transition">
+              공간 목록 (GET)
+            </button>
+            <button onclick="fetchDevices()" class="bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg py-2.5 font-bold transition">
+              기기 목록 (GET)
+            </button>
+          </div>
+          <div class="flex items-center justify-between bg-white/5 p-2 rounded-lg border border-white/10 font-mono text-[10px]">
+            <span>ETAG 캐시 상태:</span>
+            <span id="etag-status" class="text-amber-400 font-bold">N/A (No cache)</span>
+          </div>
+          
+          <div class="border-t border-white/5 my-1"></div>
+          
+          <!-- Matter Commission Form -->
+          <div class="bg-white/5 rounded-xl p-3 border border-white/10 flex flex-col gap-2">
+            <span class="block text-[10px] font-bold text-brandCyan uppercase">Matter Commissioning (기기 추가)</span>
+            <div class="flex gap-2">
+              <input id="commission-code" type="text" class="flex-1 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono placeholder-gray-500" placeholder="11자리 페어링 코드 입력 (ex. 34905738901)">
+              <button onclick="commissionDevice()" class="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-brandDark font-extrabold px-3 rounded-lg transition">
+                추가 요청
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Center Column: WebSocket Raw Logger Terminal (5 Columns) -->
+    <section class="col-span-5 flex flex-col gap-4 min-h-0 h-full">
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-3 h-full min-h-0 shadow-2xl relative">
+        <div class="flex items-center justify-between border-b border-white/10 pb-3 shrink-0">
+          <h2 class="font-outfit font-bold text-sm tracking-wide text-emerald-400 uppercase flex items-center gap-2">
+            🖥️ WebSocket 실시간 로거 터미널
+          </h2>
+          <div class="flex items-center gap-2">
+            <button onclick="clearTerminal()" class="text-[10px] bg-white/5 hover:bg-white/10 border border-white/10 text-gray-400 hover:text-white px-2 py-1 rounded transition">Clear</button>
+            <div id="ws-status-dot" class="w-2.5 h-2.5 rounded-full bg-red-500"></div>
+          </div>
+        </div>
+
+        <!-- WS Connection Box -->
+        <div class="flex gap-2 shrink-0">
+          <input id="ws-url" type="text" class="flex-1 bg-black/40 border border-white/10 rounded-lg p-2.5 text-xs text-emerald-400 font-mono focus:outline-none focus:border-brandPurple" value="ws://localhost:8083/ws">
+          <button id="ws-connect-btn" onclick="toggleWS()" class="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-brandDark font-extrabold px-4 py-2.5 rounded-lg text-xs transition">
+            연결(CONNECT)
+          </button>
+        </div>
+
+        <!-- Terminal Console -->
+        <div id="ws-terminal" class="flex-grow min-h-0 bg-black/80 border border-white/5 rounded-xl p-4 font-mono text-[11px] overflow-y-auto text-emerald-300 flex flex-col gap-2 shadow-inner select-text">
+          <div class="text-gray-500">// WebSocket 통신 실시간 패킷 로그 터미널입니다...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Interactive Sender & REST JSON Tree (3 Columns) -->
+    <section class="col-span-3 flex flex-col gap-6 overflow-y-auto min-h-0 pl-1">
+      
+      <!-- 3. LLM Agent & Control Message Injector -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+        <h2 class="font-outfit font-bold text-sm tracking-wide text-brandPurple uppercase flex items-center gap-2">
+          🚀 3. 실시간 패킷 송신 (INJECT)
+        </h2>
+        
+        <!-- LLM Chat Tab -->
+        <div class="flex flex-col gap-3 text-xs bg-white/5 p-3.5 rounded-xl border border-white/10">
+          <span class="block text-[10px] font-bold text-brandPurple uppercase">Chat Request (LLM 대화)</span>
+          <textarea id="chat-msg" class="w-full h-14 bg-black/30 border border-white/10 rounded-lg p-2 text-white focus:outline-none focus:border-brandPurple" placeholder="에이전트에게 내릴 명령 입력..."></textarea>
+          <div class="flex gap-2 shrink-0">
+            <input id="chat-session" type="text" class="w-20 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono text-center" value="debug-sess">
+            <button onclick="sendWSChat()" class="flex-grow bg-brandPurple hover:bg-purple-600 active:scale-[0.98] text-white py-2 rounded-lg font-bold transition">
+              대화 송신
+            </button>
+          </div>
+        </div>
+
+        <!-- Device Control Tab -->
+        <div class="flex flex-col gap-3 text-xs bg-white/5 p-3.5 rounded-xl border border-white/10">
+          <span class="block text-[10px] font-bold text-brandCyan uppercase">Control Request (기기 직접 제어)</span>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block text-[9px] text-gray-400 mb-0.5">NodeID</label>
+              <input id="ctrl-node" type="text" class="w-full bg-black/30 border border-white/10 rounded-lg p-1.5 text-center font-mono" value="node-0001">
+            </div>
+            <div>
+              <label class="block text-[9px] text-gray-400 mb-0.5">EP (숫자)</label>
+              <input id="ctrl-ep" type="number" class="w-full bg-black/30 border border-white/10 rounded-lg p-1.5 text-center font-mono" value="1">
+            </div>
+            <div>
+              <label class="block text-[9px] text-gray-400 mb-0.5">CL (숫자)</label>
+              <input id="ctrl-cl" type="number" class="w-full bg-black/30 border border-white/10 rounded-lg p-1.5 text-center font-mono" value="6">
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[9px] text-gray-400 mb-0.5">Command</label>
+              <input id="ctrl-cmd" type="text" class="w-full bg-black/30 border border-white/10 rounded-lg p-1.5 text-center font-mono" value="turn_off">
+            </div>
+            <div>
+              <label class="block text-[9px] text-gray-400 mb-0.5">Value (JSON)</label>
+              <input id="ctrl-val" type="text" class="w-full bg-black/30 border border-white/10 rounded-lg p-1.5 text-center font-mono" value="{}">
+            </div>
+          </div>
+          <button onclick="sendWSDeviceControl()" class="bg-brandCyan hover:opacity-90 active:scale-[0.98] text-brandDark py-2 rounded-lg font-extrabold transition">
+            제어 명령 송신
+          </button>
+        </div>
+      </div>
+
+      <!-- 4. REST Response Preview -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-3 shadow-xl flex-grow min-h-0">
+        <span class="block text-[10px] font-bold text-gray-400 uppercase border-b border-white/10 pb-2">
+          📄 REST API 응답 원본 (RAW JSON)
+        </span>
+        <pre id="rest-response" class="w-full h-44 bg-black/40 border border-white/5 rounded-xl p-3 text-[10px] font-mono text-pink-300 overflow-y-auto select-all">{ "status": "No requests triggered yet." }</pre>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Action Log/Notifications Toast Container -->
+  <div id="toast-container" class="fixed top-6 right-6 z-[2000] flex flex-col gap-2"></div>
+
+  <!-- Debug Scripts -->
+  <script>
+    let ws = null;
+    let cachedETag = "";
+
+    // Load port dynamically
+    document.getElementById("gateway-port").innerText = window.location.port || "8083";
+    document.getElementById("ws-url").value = `ws://${window.location.hostname}:${window.location.port || "8083"}/ws`;
+
+    // Logging helper
+    function logToTerminal(direction, message) {
+      const terminal = document.getElementById("ws-terminal");
+      const block = document.createElement("div");
+      block.className = `p-2 rounded-lg border text-left ${
+        direction === 'SYS' ? 'bg-zinc-900 border-zinc-700 text-gray-400' :
+        direction === 'OUT' ? 'bg-purple-950/40 border-purple-800/40 text-purple-300' :
+        'bg-emerald-950/40 border-emerald-800/40 text-emerald-300'
+      }`;
+      
+      const ts = new Date().toLocaleTimeString();
+      block.innerHTML = `<span class="opacity-50">[${ts}] [${direction}]</span> ${message}`;
+      terminal.appendChild(block);
+      terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    function clearTerminal() {
+      const terminal = document.getElementById("ws-terminal");
+      terminal.innerHTML = '<div class="text-gray-500">// WebSocket 통신 실시간 패킷 로그 터미널입니다...</div>';
+    }
+
+    // Toast Notification helper
+    function showToast(message, type = 'info') {
+      const container = document.getElementById("toast-container");
+      const toast = document.createElement("div");
+      toast.className = `p-3.5 rounded-xl border backdrop-filter backdrop-blur-md text-xs font-semibold shadow-xl transition-all duration-300 flex items-center gap-2 select-none min-w-[240px] ${
+        type === 'success' ? 'bg-emerald-950/90 border-emerald-500/30 text-emerald-400' :
+        type === 'error' ? 'bg-rose-950/90 border-rose-500/30 text-rose-400' :
+        'bg-zinc-950/90 border-zinc-500/30 text-gray-300'
+      }`;
+      
+      toast.innerHTML = `<span>${type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️'}</span> ${message}`;
+      container.appendChild(toast);
+      
+      setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-[-10px]');
+        setTimeout(() => toast.remove(), 300);
+      }, 3500);
+    }
+
+    // REST API - Login S2S
+    async function loginUser() {
+      const email = document.getElementById("login-email").value;
+      const password = document.getElementById("login-password").value;
+      const authUrl = document.getElementById("auth-url").value;
+
+      showToast("인증망에 사용자 로그인 요청 중...", "info");
+      try {
+        const resp = await fetch(`${authUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        
+        if (resp.status === 202) {
+          showToast("MFA 인증 요구됨 (Enterprise 에디션). TOTP 추가검증 스킵 모사 필요.", "warn");
+          const body = await resp.json();
+          // Fallback manually if MFA flow is required but bypassed in test config
+          document.getElementById("jwt-token").value = body.mfaToken || "MFA_TOKEN_REQUIRED";
+          return;
+        }
+
+        if (!resp.ok) {
+          throw new Error(`Login rejected: Status ${resp.status}`);
+        }
+
+        const body = await resp.json();
+        document.getElementById("jwt-token").value = body.accessToken;
+        showToast("인증망 JWT 획득 성공!", "success");
+      } catch (err) {
+        logToTerminal("SYS", `Login API failed: ${err.message}`);
+        showToast("사용자 로그인 실패", "error");
+      }
+    }
+
+    // Issue OTT WebSocket Ticket
+    async function issueOTTTicket() {
+      const jwt = document.getElementById("jwt-token").value;
+      if (!jwt) {
+        showToast("먼저 로그인하여 JWT를 획득하세요.", "error");
+        return;
+      }
+
+      showToast("OTT 티켓 발급 S2S 릴레이 요청 중...", "info");
+      try {
+        const port = window.location.port || "8083";
+        const resp = await fetch(`http://${window.location.hostname}:${port}/api/auth/ott`, {
+          method: 'POST',
+          headers: { 
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${jwt}`
+          },
+          body: JSON.stringify({
+            scope: "websocket_handshake",
+            tokenType: "UUID",
+            ttlSeconds: 60
+          })
+        });
+
+        if (!resp.ok) {
+          throw new Error(`OTT Ticket S2S failed: Status ${resp.status}`);
+        }
+
+        const body = await resp.json();
+        document.getElementById("ott-ticket").value = body.ott;
+        
+        // Build WS URL automatically
+        const wsBase = `ws://${window.location.hostname}:${port}/ws?ticket=${body.ott}`;
+        document.getElementById("ws-url").value = wsBase;
+        
+        showToast("WebSocket OTT 티켓 발급 성공!", "success");
+      } catch (err) {
+        logToTerminal("SYS", `OTT Issue failed: ${err.message}`);
+        showToast("OTT 발급 실패", "error");
+      }
+    }
+
+    // Toggle WebSocket
+    function toggleWS() {
+      if (ws) {
+        // Disconnect
+        ws.close();
+        return;
+      }
+
+      const url = document.getElementById("ws-url").value;
+      logToTerminal("SYS", `WebSocket 연결 시도 중: ${url}`);
+      document.getElementById("ws-connect-btn").innerText = "연결 해제";
+      document.getElementById("ws-connect-btn").className = "bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white font-extrabold px-4 py-2.5 rounded-lg text-xs transition";
+
+      try {
+        ws = new WebSocket(url);
+        
+        ws.onopen = () => {
+          logToTerminal("SYS", "WebSocket 채널이 성공적으로 오픈되었습니다!");
+          document.getElementById("ws-status-dot").className = "w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]";
+          showToast("WebSocket 연결 성공", "success");
+        };
+
+        ws.onmessage = (evt) => {
+          logToTerminal("IN", evt.data);
+        };
+
+        ws.onclose = (evt) => {
+          ws = null;
+          logToTerminal("SYS", `WebSocket 연결이 닫혔습니다. (Code: ${evt.code}, Reason: ${evt.reason || 'None'})`);
+          document.getElementById("ws-status-dot").className = "w-2.5 h-2.5 rounded-full bg-red-500";
+          document.getElementById("ws-connect-btn").innerText = "연결(CONNECT)";
+          document.getElementById("ws-connect-btn").className = "bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-brandDark font-extrabold px-4 py-2.5 rounded-lg text-xs transition";
+          showToast("WebSocket 연결 해제됨", "warn");
+        };
+
+        ws.onerror = (err) => {
+          logToTerminal("SYS", "WebSocket 에러가 감지되었습니다.");
+        };
+
+      } catch (err) {
+        logToTerminal("SYS", `WebSocket Connection exception: ${err.message}`);
+        ws = null;
+      }
+    }
+
+    // WebSocket - Send Chat Message
+    function sendWSChat() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        showToast("WebSocket이 연결되어 있지 않습니다.", "error");
+        return;
+      }
+
+      const message = document.getElementById("chat-msg").value;
+      const session_id = document.getElementById("chat-session").value;
+
+      if (!message) {
+        showToast("채팅 메시지를 입력하세요.", "error");
+        return;
+      }
+
+      const packet = {
+        type: "chat",
+        message: message,
+        session_id: session_id
+      };
+
+      const raw = JSON.stringify(packet);
+      ws.send(raw);
+      logToTerminal("OUT", raw);
+      document.getElementById("chat-msg").value = "";
+    }
+
+    // WebSocket - Send Device Control command
+    function sendWSDeviceControl() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        showToast("WebSocket이 연결되어 있지 않습니다.", "error");
+        return;
+      }
+
+      const node_id = document.getElementById("ctrl-node").value;
+      const ep = parseInt(document.getElementById("ctrl-ep").value);
+      const cl = parseInt(document.getElementById("ctrl-cl").value);
+      const command = document.getElementById("ctrl-cmd").value;
+      const valStr = document.getElementById("ctrl-val").value;
+
+      let value = {};
+      try {
+        value = JSON.parse(valStr);
+      } catch (err) {
+        showToast("Value는 올바른 JSON 형태여야 합니다.", "error");
+        return;
+      }
+
+      const packet = {
+        type: "control",
+        node_id: node_id,
+        ep: ep,
+        cl: cl,
+        command: command,
+        value: value
+      };
+
+      const raw = JSON.stringify(packet);
+      ws.send(raw);
+      logToTerminal("OUT", raw);
+    }
+
+    // REST API - Fetch Spaces
+    async function fetchSpaces() {
+      showToast("공간 목록 조회 중...", "info");
+      try {
+        const port = window.location.port || "8083";
+        const headers = { 'Content-Type': 'application/json' };
+        
+        // Read ETag for conditional cache matching
+        if (cachedETag) {
+          headers['If-None-Match'] = cachedETag;
+        }
+
+        const resp = await fetch(`http://${window.location.hostname}:${port}/api/spaces`, {
+          method: 'GET',
+          headers: headers
+        });
+
+        if (resp.status === 304) {
+          showToast("HTTP 304 Not Modified! 캐시 재사용 중", "success");
+          document.getElementById("etag-status").innerText = `304 Reused [${cachedETag}]`;
+          return;
+        }
+
+        if (!resp.ok) throw new Error(`HTTP Error Status: ${resp.status}`);
+
+        const body = await resp.json();
+        document.getElementById("rest-response").innerText = JSON.stringify(body, null, 2);
+        
+        // Capture ETag
+        const etag = resp.header ? resp.headers.get("ETag") : ""; // Fetch standard etag
+        if (etag) {
+          cachedETag = etag;
+          document.getElementById("etag-status").innerText = `Cached [${etag}]`;
+        }
+        
+        showToast("공간 목록 로드 성공!", "success");
+      } catch (err) {
+        showToast("공간 목록 조회 실패", "error");
+        document.getElementById("rest-response").innerText = `{ "error": "${err.message}" }`;
+      }
+    }
+
+    // REST API - Fetch Devices
+    async function fetchDevices() {
+      showToast("기기 목록 조회 중...", "info");
+      try {
+        const port = window.location.port || "8083";
+        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices`);
+        if (!resp.ok) throw new Error(`HTTP Error Status: ${resp.status}`);
+
+        const body = await resp.json();
+        document.getElementById("rest-response").innerText = JSON.stringify(body, null, 2);
+        showToast("기기 목록 로드 성공!", "success");
+      } catch (err) {
+        showToast("기기 목록 조회 실패", "error");
+        document.getElementById("rest-response").innerText = `{ "error": "${err.message}" }`;
+      }
+    }
+
+    // REST API - Commission Device
+    async function commissionDevice() {
+      const code = document.getElementById("commission-code").value;
+      if (!code) {
+        showToast("페어링 코드를 입력하세요.", "error");
+        return;
+      }
+
+      showToast("기기 커미셔닝 비동기 요청 시작...", "info");
+      try {
+        const port = window.location.port || "8083";
+        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices/commission`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pairing_code: code })
+        });
+
+        if (!resp.ok) throw new Error(`Commission API rejected: ${resp.status}`);
+
+        const body = await resp.json();
+        document.getElementById("rest-response").innerText = JSON.stringify(body, null, 2);
+        showToast("커미셔닝 비동기 접수 성공 (202)", "success");
+      } catch (err) {
+        showToast("커미셔닝 실패", "error");
+        document.getElementById("rest-response").innerText = `{ "error": "${err.message}" }`;
+      }
+    }
+  </script>
+</body>
+</html>

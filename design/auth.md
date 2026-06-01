@@ -21,7 +21,7 @@
 
 ### 1.1 RS256 JWT 서명 검증
 
-Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증한다.
+Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증한다.
 
 ### 1.2 위조 헤더 제거 및 신뢰 헤더 주입
 
@@ -30,9 +30,13 @@ Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.j
 
 | 헤더 | 값 |
 |---|---|
-| `X-User-Id` | 사용자 고유 ID |
-| `X-User-Role` | `owner` \| `member` |
-| `X-User-Email` | 사용자 이메일 |
+| `X-User-Id` | 사용자 고유 ID (JWT `sub` 클레임) |
+| `X-User-Role` | `SYSTEM_ADMIN` \| `USER` (JWT `role` 클레임) |
+| `X-User-Email` | 사용자 이메일 (JWT `email` 클레임) |
+| `X-User-Groups` | 사용자 소속 그룹 목록 (JWT `groups` 클레임, JSON 배열) |
+| `X-Request-Id` | Tyk 발급 물리 Trace ID |
+
+> **role 매핑:** auth-server JWT의 `role` 값은 `SYSTEM_ADMIN` 또는 `USER`이다. OmniHub는 `SYSTEM_ADMIN` 그대로를 관리자로 인식하고, `USER`를 `member`로 취급한다. 헤더에서 `SYSTEM_ADMIN` / 그 외 모두를 이분법으로 처리한다.
 
 > **중요:** Tyk 헤더 주입은 **Tyk를 경유하는 웹/모바일 클라이언트 경로에 한정**된다. Telegram/Discord 메신저 봇은 Tyk를 거치지 않으므로 인바운드 경로에 `X-User-*` 헤더가 존재하지 않는다. 메신저 봇 신원 확인은 §2.3을 참조한다.
 
@@ -40,39 +44,95 @@ Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.j
 
 ## 2. AIBLab Zero-Trust Auth Platform (`aib-auth`) 연동
 
-OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-core` 서비스와 백채널로 연동한다.
+OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-server` 서비스와 백채널로 연동한다.
 
-### 2.1 S2S 백채널 신원 검증 및 수동 연동 규격
+### 2.1 S2S 백채널 수동 연동 규격
 
-`aib-auth` 플랫폼의 공식 서버 간(S2S) 백채널 SDK는 **Node.js (`@aiblab/auth-backend-sdk-node`)**와 **Java (`com.aiblab:auth-server-sdk-java`)** 진영만 공식 배포 패키지를 제공한다. 
+`aib-auth` 플랫폼의 공식 서버 간(S2S) 백채널 SDK는 **Node.js (`@aiblab/auth-backend-sdk-node`)**와 **Java (`com.aiblab:auth-server-sdk-java`)** 진영만 공식 배포 패키지를 제공한다.
 
-따라서 **Python(Agent)과 Go(Gateway) 환경은 모두 공식 SDK 미지원 타언어 영역**으로 분류된다. 두 서비스는 **[수동 S2S 통합 연동 가이드]** 명세를 바탕으로 다음과 같은 공통 연동 규격을 직접 이식(Custom Implementation)하여 연동한다.
+**Go(Gateway) 환경은 공식 SDK 미지원 타언어 영역**으로 분류된다. **Gateway(Go)에만 단일하게 수동 S2S 연동을 직접 이식(Custom Implementation)**하여, 외부 `auth-server` 연동 채널을 단일화하고 획득한 프로필 데이터를 제어망 Redis 공유 캐시에 미러링한다. **Python(Agent)은 S2S Client 구현 대상에서 완전 배제**되어 외부망 연결 종속성을 배방한다.
 
-1. **공통 HTTP 보안**: 모든 S2S HTTP 백채널 요청 시 `Content-Type: application/json`과 `X-Service-Key: <마스터_보안키>` 헤더를 반드시 주입한다.
-2. **분산 트레이싱 전파 (Trace ID Relay)**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(Python: `contextvars`, Go: `context.Context` 전파)에 보관하고, 아웃바운드 API 호출 시 릴레이한다.
-3. **인메모리 ETag 기반 캐시 최적화**: 호출 빈도가 가장 높은 단일 사용자 프로필 조회 API(`GET /api/auth/internal/users/{id}/profile`)는 **TTL 60초 및 ETag `If-None-Match` 조건부 캐싱 루프(304 Not Modified 연산)**를 클라이언트 단에 직접 스레드 안전(Thread-safe)하게 이식하여 서버 부하를 최소화한다.
+#### S2S 인증: Client Credentials Flow
+
+모든 S2S 백채널 호출은 `X-Service-Key` 마스터 키 방식이 **보안 청산되어 제거**됐다. 반드시 OAuth 2.0 Client Credentials Flow로 Bearer 토큰을 발급받아 사용해야 한다.
 
 ```
-[WebSocket 연결 요청 + AccessToken]
-  → Gateway: 수동 이식된 S2S Client.verifyUser(token) 호출
-  → 검증 성공: WebSocket 연결 허용
-  → 검증 실패: 401 Unauthorized
+POST /api/auth/token
+Content-Type: application/json
+
+{ "grant_type": "client_credentials", "client_id": "<S2S_CLIENT_ID>", "client_secret": "<S2S_CLIENT_SECRET>" }
+
+→ 200 OK: { "access_token": "eyJ...", "token_type": "Bearer", "expires_in": 3600 }
 ```
 
-### 2.2 OTT (One Time Token) 기반 메신저 페어링
+이후 Gateway가 수행하는 모든 S2S 내부 API 요청에 `Authorization: Bearer <access_token>` 헤더를 주입한다. Gateway(Go)는 토큰을 Thread-safe하게 캐싱하며, 만료 10초 전 동기식으로 재발급한다.
 
-Telegram/Discord 연동을 위한 페어링 흐름을 `auth-core` OTT 엔진으로 처리한다.
+#### Gateway S2S 구현 요구사항
+
+1. **Trace ID Relay**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(`context.Context`)에 보관하고, 아웃바운드 S2S 호출 시 두 헤더를 릴레이 주입한다. `X-Correlation-Id` 누락 시 `X-Request-Id` 값으로 폴백.
+2. **인메모리 ETag 캐시**: 단일 사용자 프로필 조회 API(`GET /api/auth/internal/users/{id}/profile`) 호출 시 TTL 60초 + `If-None-Match` / `304 Not Modified` 조건부 캐싱을 Go Gateway에 Thread-safe하게 구현한다.
+3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profileData`) 데이터를 제어망 Redis Hash `omnihub:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 Redis UDS 캐시를 조회하여 사용자 프로필 상태를 획득한다.
+
+#### WebSocket 핸드셰이크 흐름
+
+브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다.  
+JWT를 Query Parameter에 그대로 실으면 서버 액세스 로그·프록시 로그·브라우저 히스토리에 마스터 토큰이 영구 노출된다.  
+따라서 **OTT `websocket_handshake` scope**를 사용하여 마스터 JWT를 URL에서 분리한다.
+
+```
+① [Browser] → Gateway REST API
+   POST /auth/ws-ticket
+   Authorization: Bearer <JWT>        ← 일반 REST 헤더 경로 (안전)
+   → Gateway → auth-server:
+     POST /api/auth/ott/issue
+     { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
+   → 201: { "ticket": "<OTT UUID>" }
+
+② [Browser] → Tyk Gateway
+   wss://gateway/ws?ticket=<OTT>      ← 마스터 JWT URL 비노출
+
+③ [OmniHub Gateway] → auth-server S2S
+   POST /api/auth/ott/internal/verify
+   { "token": "<OTT>", "expectedScope": "websocket_handshake" }
+   → 200: { "active": true, "user": { "id": ..., "role": ... } }  + OTT 즉시 소멸
+   → 실패: 410 Gone / 403 Forbidden → WebSocket 연결 거부
+
+④ 검증 성공 → user 정보를 세션 컨텍스트에 바인딩
+   → 이후 프레임은 바인딩 정보로 처리
+```
+
+> **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
+
+### 2.2 OTT (One Time Token) 기반 운용 Scope
+
+`auth-server` OTT 엔진은 **토큰 단위로 용도를 격리**한다. scope 불일치 시 `403 Forbidden`, 이미 소모된 토큰은 `410 Gone`을 반환하여 Replay Attack을 원천 차단한다.
+
+#### ① `websocket_handshake` — WebSocket 연결 티켓
+
+```
+발급: POST /api/auth/ott/issue
+      { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
+검증: POST /api/auth/ott/internal/verify
+      { "token": "<OTT>", "expectedScope": "websocket_handshake" }
+```
+
+#### ② `device_pairing` — 메신저 봇 페어링
+
+Telegram/Discord 연동을 위한 페어링 흐름을 처리한다.
 
 ```
 ① 사용자 → Gateway 웹 UI: OTT 발급 요청
-② Gateway → auth-core: OTT 생성 (64-bit 엔트로피, 5분 유효)
+② Gateway → auth-server: POST /api/auth/ott/issue
+   { "scope": "device_pairing", "tokenType": "UUID", "ttlSeconds": 300 }
+   → 201: { "token": "<UUID>", "expiresAt": "..." }
 ③ 사용자 → 메신저 봇: OTT 코드 전송
-④ 봇 → auth-core S2S API: POST /api/auth/ott/internal/verify
-   → 검증 성공: 사용자 외부 ID 페어링 + OTT 즉시 소멸 (Single-use)
-   → 검증 실패: 거부
+④ 봇 → auth-server S2S API: POST /api/auth/ott/internal/verify
+   { "token": "<UUID>", "expectedScope": "device_pairing" }
+   → 검증 성공: { "active": true, "user": { "id": ..., "role": "USER" } } + OTT 즉시 소멸
+   → 검증 실패: 410 Gone (이미 소모) / 403 Forbidden (scope 불일치)
 ```
 
-OTT 소멸 처리: `auth-core` 내부에서 검증 직후 폐기한다. OmniHub는 별도 OTP 생성/관리 로직을 갖지 않는다.
+OTT 소멸 처리: `auth-server` 내부 원자적 트랜잭션으로 검증 직후 `isUsed=true` 마킹. OmniHub는 별도 OTP 생성/관리 로직을 갖지 않는다.
 
 ### 2.3 메신저 봇 신원 조회 — Messenger 서비스 로컬 SQLite
 
@@ -111,17 +171,88 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
 | 역할 | 권한 |
 |---|---|
-| `owner` | 공간 관리, 기기 할당, 자동화 규칙 CRUD, 사용자 추가/삭제, 강제 세션 폐기 |
+| `SYSTEM_ADMIN` | 공간 관리, 기기 할당, 자동화 규칙 CRUD, 사용자 추가/삭제, 강제 세션 폐기, 가족 프로필 관리 |
 | `member` | 실시간 기기 제어, 기기/자동화 조회, UI 브로드캐스트 수신 |
 
-### 2.6 세션 킬스위치 (Session Killswitch)
+### 2.6 Groups 기반 권한 세분화 — 확장 포인트 (미구현)
 
-단말 분실이나 구성원 자격 박탈 시 `owner`가 즉각 물리적 제어를 실행할 수 있다.
+Groups는 `role`과 직교하는 수평적 권한 그룹이다. Tyk가 JWT `groups` 클레임을 `X-User-Groups` 헤더로 주입하면 Gateway Go 코드에서 직접 파싱하여 활용한다. OPA 불필요.
+
+```go
+// Gateway 미들웨어 예시
+groups := parseGroups(r.Header.Get("X-User-Groups"))
+if role == "SYSTEM_ADMIN" || slices.Contains(groups, "automation_editors") {
+    // 허용
+}
+```
+
+#### Gateway 명령 위험도 분류
+
+현재 SYSTEM_ADMIN 전용 명령들의 실제 위험도는 동일하지 않다.  
+이 분류가 Groups 도입 우선순위의 근거가 된다.
+
+| 분류 | 해당 명령 | 위험도 | 현재 권한 | Group 위임 |
+|---|---|---|---|---|
+| **읽기** | GET /spaces, /devices, /automation/rules | 없음 | member+ | 불필요 |
+| **기기 제어** | WebSocket → Agent → Matter | 없음 | member+ | 불필요 |
+| **자동화 편집** | POST/PUT/DELETE /automation/rules | **낮음** — 실수해도 삭제로 복구 | SYSTEM_ADMIN | ✅ `automation_editors` |
+| **기기 할당** | PUT /devices/{node_id}/{ep} | **낮음** — 레이블/위치 변경 | SYSTEM_ADMIN | 보류 — 발생 빈도 낮음 |
+| **기기 추가** | POST /devices/commission | **중간** — 네트워크에 기기 추가 | SYSTEM_ADMIN | ❌ 유지 |
+| **파괴적 작업** | DELETE /devices, DELETE /spaces, POST /auth/revoke | **높음** — 되돌리기 어려움 | SYSTEM_ADMIN | ❌ 유지 |
+
+#### 도입 후보 Groups
+
+| Group 이름 | 위임 명령 | 도입 근거 | 도입 조건 |
+|---|---|---|---|
+| `automation_editors` | POST/PUT/DELETE `/automation/rules` | 자녀/구성원이 자기 방 자동화를 자율 관리. 복구 가능하여 위임 리스크 낮음 | 관리 UI 완성 시 |
+| `guest` | GET 전체, WebSocket 제한 | 게스트 모드의 유일한 구현 수단 | 게스트 모드 기능 구현 시 |
+
+> **`device_managers`는 현재 목록에서 제외한다.** 기기 할당은 신규 기기 추가 시점에만 필요한 드문 작업이며,  
+> 세대주가 직접 처리하는 것이 자연스럽다. 별도 Group을 운영할 만큼 빈도가 높지 않다.
+
+> 현재 단계에서 Groups는 구현하지 않는다. 이진법 Role(SYSTEM_ADMIN / member)이 단일 세대 규모에 충분하다.  
+> 관리 UI 설계 시 그룹 배정 화면을 확장 포인트로 예약해둔다.
+
+### 2.7 세션 킬스위치 (Session Killswitch)
+
+단말 분실이나 구성원 자격 박탈 시 `SYSTEM_ADMIN`이 즉각 물리적 제어를 실행할 수 있다.
 
 ```
-owner: [구성원 강제 로그아웃] → Gateway → auth-core S2S API: POST /api/auth/internal/token/revoke
+SYSTEM_ADMIN: [구성원 강제 로그아웃] → Gateway → auth-server S2S API:
+  POST /api/auth/internal/token/revoke
+  Authorization: Bearer <S2S_ACCESS_TOKEN>
+  { "userId": "<target_user_id>" }
+  → 200: { "success": true }
   → Tyk API Gateway: 해당 사용자 모든 AccessToken 즉시 거부 (401)
 ```
+
+### 2.8 동적 프로필 (Dynamic Profile) 연동 규격
+
+가족 구성원의 신원 정보뿐만 아니라 **스마트홈 전용 정보, 극비 민감 정보(건강 상태, 복약 정보, 인지/의존 수준) 및 자동화 선호도 설정(선호 온/습도, 조도, 시간 주기)**까지 모두 `aib-auth` v0.4.0의 동적 프로필(`profileData`)로 전면 이관하여 일원화 관리한다.
+
+#### ① 동적 프로필 정의 스펙 (`config/profile-definitions.json`)
+가입 및 개인정보 수정 단계의 사전 유효성 검증(Validation) 및 동적 UI 렌더링에 사용된다. 5초 주기로 파일 mtime을 대조하여 무중단(Hot-Reload)으로 투영된다.
+- **수집 필드 (총 18개 핵심 속성)**:
+  - **신원 및 역할**: 생년월일(`birthdate`), 성별(`gender`), 가족 역할(`role_in_family`), 연령대(`age_group`)
+  - **신체 제약 및 극비 민감**: 의존도 수준(`dependency_level`), 신체 이동성(`mobility`), 인지 수준(`cognitive_level`), 만성 질환 목록(`chronic_conditions`), 복약 스케줄(`medications`)
+  - **선호도 및 스케줄**: 최소 선호 온도(`preferred_temp_min`), 최대 선호 온도(`preferred_temp_max`), 선호 작업 조도(`preferred_lux`), 기상 시각(`wake_time`), 취침 시각(`sleep_time`), 방해금지 시작 시각(`notification_quiet_start`), 방해금지 종료 시각(`notification_quiet_end`), 비상 연락처 목록(`emergency_contacts`), 주거 공간 ID(`primary_space`)
+- **주요 검증 및 정규식 제약**:
+  - `birthdate`: 정규식 `^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$` (YYYY-MM-DD 포맷) 및 `DATE` 형식 검증
+  - `role_in_family`: 정규식 `^(parent|child|grandparent|other)$` 검증
+  - `age_group`: 정규식 `^(infant|child|teen|adult|senior)$` 검증
+  - `gender`: 정규식 `^(male|female|other)$` 검증
+  - `dependency_level`: 정규식 `^(independent|assisted|dependent)$` 검증
+  - `mobility`: 정규식 `^(normal|limited|wheelchair)$` 검증
+  - `cognitive_level`: 정규식 `^(normal|mild|moderate)$` 검증
+  - `wake_time` / `sleep_time` / `notification_quiet_start` / `notification_quiet_end`: 정규식 `^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$` (24시간제 HH:MM 형식 제한)
+  - `chronic_conditions` / `medications` / `emergency_contacts` (복합 JSON 배열/객체): `STRING` 데이터타입으로 지정하되, 클라이언트와 Agent 단에서 안전하게 JSON 직렬화/역직렬화하여 연동한다.
+
+#### ② S2S 프로필 연동 및 Redis 공유 캐싱
+- **API Endpoints**: `GET /api/auth/internal/users/{id}/profile` (S2S 전용, Client Credentials Bearer 토큰 인증 필수, Go Gateway 주도로만 호출)
+- **ETag 조건부 캐시**:
+  - 동적 프로필 데이터는 DB JSON 타입으로 인덱스가 생성되지 않으므로 잦은 조회 시 성능 저하 방지를 위해 Go Gateway 단에서 **60초 TTL 인메모리 캐싱**과 서버가 내려주는 **ETag 값 기반의 `If-None-Match` 조건부 304 Not Modified** 처리를 강제한다.
+  - S2S 사용자 검색(`/api/auth/internal/users/search`) 사용 시 인덱스 부재 리스크가 있으므로 단일 세대 규모에 충분한 **`take` 최대 50 이하 제한**을 준수한다.
+- **SQLite 로컬 캐시 제거 및 Redis 단일 정합**: 모든 영구 프로필 데이터가 aib-auth에 존재하므로, OmniHub Agent는 별도의 SQLite `member_profiles` 영속 테이블을 운용하지 않는다. 대신 Gateway가 S2S 쿼리로 가져온 데이터를 제어망 Redis Hash `omnihub:profiles`로 Mirroring 적재해 줌으로써, Agent 및 기타 마이크로서비스는 세션 구동 시 단일 Redis Hash 쿼리로 즉시 전체 홈 컨텍스트를 로딩한다.
 
 ---
 
@@ -157,14 +288,25 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 
 ## 5. 가입 및 인증 플로우
 
+### 5.1 일반 에디션 가입 (`AUTH_EDITION=general`)
+
 ```
-사용자: 가입 요청 → auth-core (Port 3000) → 이메일 OTP 검증 → ACTIVE 상태
-                                                   │
-                                                   ▼ JWT 발급 및 클라이언트 전달
-                                             Tyk Gateway 최전방 통제
-                                                   │
-                                                   ▼ JWT 검증 + X-User-* 헤더 주입
-                                             OmniHub Gateway (헤더로 즉각 권한 인가)
+사용자: POST /api/auth/register → auth-server → 이메일 OTP 발송
+사용자: POST /api/auth/verify-email { code } → PENDING → ACTIVE
+                                        │
+                                        ▼ JWT(accessToken + refreshToken) 발급
+                                  Tyk Gateway (8080): JWT RS256 검증 + X-User-* 주입
+                                        │
+                                        ▼
+                                  OmniHub Gateway: X-User-Role 헤더로 즉각 인가
 ```
+
+### 5.2 기업 에디션 가입 (`AUTH_EDITION=enterprise`)
+
+이메일 인증 후 상태가 `PENDING_ADMIN`으로 전환되며, `SYSTEM_ADMIN`이 `/api/admin/users/:id/approve`로 승인해야 `ACTIVE`가 된다. OmniHub 신규 가족 구성원 추가 시 이 흐름을 따른다.
+
+### 5.3 MFA / 패스키
+
+`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfaToken`(3분 유효)이 반환되며, `/api/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
 
 OmniHub는 자체 가입 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존한다.

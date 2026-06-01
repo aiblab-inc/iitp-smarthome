@@ -1,16 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"container/heap"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/robfig/cron/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -59,8 +58,15 @@ type Scheduler struct {
 	rebuildChan chan []*pbAgent.ScheduledRule
 }
 
+type TriggerEvent struct {
+	Type               string `json:"type"`
+	Expression         string `json:"expression,omitempty"`
+	At                 string `json:"at,omitempty"`
+	GracePeriodMinutes int    `json:"grace_period_minutes,omitempty"`
+}
+
 func main() {
-	log.Info("Starting Hybrid Scheduler Service")
+	log.Info("Starting Go Native Scheduler Service")
 
 	// 1. Connect to Redis (제어망 Redis UDS → TCP fallback)
 	var rdb *redis.Client
@@ -181,6 +187,9 @@ func (s *Scheduler) runTimerLoop() {
 
 		select {
 		case <-timerChan:
+			if timer != nil {
+				timer.Stop()
+			}
 			job := heap.Pop(s.pq).(*Job)
 			s.fireTrigger(job)
 
@@ -194,70 +203,82 @@ func (s *Scheduler) runTimerLoop() {
 }
 
 func (s *Scheduler) rebuildHeap(rules []*pbAgent.ScheduledRule) {
-	log.Info("Rebuilding agnostic timer heap")
-
-	type RuleInput struct {
-		RuleID        string `json:"rule_id"`
-		TriggerEvents string `json:"trigger_events"`
-	}
-	type STDINPayload struct {
-		Action   string      `json:"action"`
-		Timezone string      `json:"timezone"`
-		Rules    []RuleInput `json:"rules"`
-	}
-
-	inputRules := make([]RuleInput, 0, len(rules))
-	for _, r := range rules {
-		inputRules = append(inputRules, RuleInput{
-			RuleID:        r.RuleId,
-			TriggerEvents: r.TriggerEvents,
-		})
-	}
-
-	payloadBytes, err := json.Marshal(STDINPayload{
-		Action:   "parse_rules",
-		Timezone: timezone,
-		Rules:    inputRules,
-	})
-	if err != nil {
-		log.Error("Failed to marshal payload for cron_helper", "err", err)
-		return
-	}
-
-	respBytes, err := s.callCronHelper(payloadBytes)
-	if err != nil {
-		log.Error("Failed to execute cron_helper.py", "err", err)
-		return
-	}
-
-	var parsedJobs []struct {
-		RuleID     string `json:"rule_id"`
-		Type       string `json:"type"`
-		Expression string `json:"expression"`
-		NextFireAt string `json:"next_fire_at"`
-	}
-	if err := json.Unmarshal(respBytes, &parsedJobs); err != nil {
-		log.Error("Failed to unmarshal cron_helper response", "err", err, "raw", string(respBytes))
-		return
-	}
+	log.Info("Rebuilding agnostic timer heap using Go Native engine")
 
 	newPQ := make(PriorityQueue, 0)
 	heap.Init(&newPQ)
 
-	for _, j := range parsedJobs {
-		parsedTime, err := time.Parse(time.RFC3339, j.NextFireAt)
-		if err != nil {
-			log.Error("Failed to parse fire time", "time", j.NextFireAt, "err", err)
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		log.Warn("Failed to load configured timezone, falling back to Local", "timezone", timezone, "err", err)
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
+
+	cronParser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+	for _, r := range rules {
+		var events []TriggerEvent
+		if err := json.Unmarshal([]byte(r.TriggerEvents), &events); err != nil {
+			log.Error("Failed to unmarshal trigger events JSON", "rule_id", r.RuleId, "err", err, "raw", r.TriggerEvents)
 			continue
 		}
-		job := &Job{
-			RuleID:     j.RuleID,
-			Type:       j.Type,
-			Expression: j.Expression,
-			NextFireAt: parsedTime,
+
+		for _, ev := range events {
+			if ev.Type == "cron" {
+				sched, err := cronParser.Parse(ev.Expression)
+				if err != nil {
+					log.Error("Failed to parse native cron expression", "rule_id", r.RuleId, "expr", ev.Expression, "err", err)
+					continue
+				}
+				nextFire := sched.Next(now)
+				job := &Job{
+					RuleID:     r.RuleId,
+					Type:       "cron",
+					Expression: ev.Expression,
+					NextFireAt: nextFire,
+				}
+				heap.Push(&newPQ, job)
+				log.Info("Scheduled cron trigger", "rule_id", job.RuleID, "next_fire", job.NextFireAt.Format(time.RFC3339))
+
+			} else if ev.Type == "datetime" {
+				parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05", ev.At, loc)
+				if err != nil {
+					// Fallback to RFC3339
+					parsedTime, err = time.Parse(time.RFC3339, ev.At)
+					if err != nil {
+						log.Error("Failed to parse datetime at", "rule_id", r.RuleId, "at", ev.At, "err", err)
+						continue
+					}
+				}
+				parsedTime = parsedTime.In(loc)
+
+				gracePeriod := time.Duration(ev.GracePeriodMinutes) * time.Minute
+				if parsedTime.Before(now) {
+					if ev.GracePeriodMinutes > 0 && parsedTime.Add(gracePeriod).After(now) {
+						log.Info("Datetime trigger is in the past but within grace period. Executing immediately.", "rule_id", r.RuleId, "at", parsedTime, "now", now)
+						job := &Job{
+							RuleID:     r.RuleId,
+							Type:       "datetime",
+							Expression: "",
+							NextFireAt: now, // Fired immediately
+						}
+						heap.Push(&newPQ, job)
+					} else {
+						log.Warn("Datetime trigger is in the past and exceeds grace period, skipping", "rule_id", r.RuleId, "at", parsedTime, "now", now)
+					}
+				} else {
+					job := &Job{
+						RuleID:     r.RuleId,
+						Type:       "datetime",
+						Expression: "",
+						NextFireAt: parsedTime,
+					}
+					heap.Push(&newPQ, job)
+					log.Info("Scheduled datetime trigger", "rule_id", job.RuleID, "fire_at", job.NextFireAt.Format(time.RFC3339))
+				}
+			}
 		}
-		heap.Push(&newPQ, job)
-		log.Info("Scheduled trigger", "rule_id", job.RuleID, "type", job.Type, "next_fire_at", job.NextFireAt.Format(time.RFC3339))
 	}
 
 	s.pq = &newPQ
@@ -287,72 +308,22 @@ func (s *Scheduler) fireTrigger(job *Job) {
 	}
 
 	if job.Type == "cron" {
-		type STDINPayload struct {
-			Action         string `json:"action"`
-			Timezone       string `json:"timezone"`
-			CronExpression string `json:"cron_expression"`
-			CurrentTime    string `json:"current_time"`
-		}
-
-		payloadBytes, _ := json.Marshal(STDINPayload{
-			Action:         "next_fire",
-			Timezone:       timezone,
-			CronExpression: job.Expression,
-			CurrentTime:    job.NextFireAt.Format(time.RFC3339),
-		})
-
-		respBytes, err := s.callCronHelper(payloadBytes)
+		cronParser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+		sched, err := cronParser.Parse(job.Expression)
 		if err != nil {
-			log.Error("Failed to call next_fire helper", "err", err)
+			log.Error("Failed to parse cron expression on refire", "expr", job.Expression, "err", err)
 			return
 		}
 
-		var parsedResp struct {
-			NextFireAt string `json:"next_fire_at"`
-			Error      string `json:"error"`
-		}
-		if err := json.Unmarshal(respBytes, &parsedResp); err != nil || parsedResp.Error != "" {
-			log.Error("Failed to parse next_fire response", "err", err, "payload_error", parsedResp.Error)
-			return
-		}
-
-		nextTime, err := time.Parse(time.RFC3339, parsedResp.NextFireAt)
+		loc, err := time.LoadLocation(timezone)
 		if err != nil {
-			log.Error("Failed to parse next fire time", "err", err)
-			return
+			loc = time.Local
 		}
 
+		// Calculate next fire time based on the scheduled trigger time
+		nextTime := sched.Next(job.NextFireAt.In(loc))
 		job.NextFireAt = nextTime
 		heap.Push(s.pq, job)
 		log.Info("Re-scheduled recurring rule", "rule_id", job.RuleID, "next_fire_at", job.NextFireAt.Format(time.RFC3339))
 	}
-}
-
-func (s *Scheduler) callCronHelper(payload []byte) ([]byte, error) {
-	cmd := exec.Command("uv", "run", "python", "cron_helper.py")
-	cmd.Dir = "services/scheduler"
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdin pipe failed: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("cmd start failed: %w", err)
-	}
-
-	if _, err := stdin.Write(payload); err != nil {
-		return nil, fmt.Errorf("stdin write failed: %w", err)
-	}
-	stdin.Close()
-
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("cron_helper exited with error: %w, stderr: %s", err, stderr.String())
-	}
-
-	return stdout.Bytes(), nil
 }

@@ -1,0 +1,139 @@
+[
+  {
+    "key": "birthdate",
+    "label": "생년월일",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+  },
+  {
+    "key": "gender",
+    "label": "성별",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(male|female|other)$"
+  },
+  {
+    "key": "role_in_family",
+    "label": "가족 역할",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(parent|child|grandparent|other)$"
+  },
+  {
+    "key": "age_group",
+    "label": "연령대",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(infant|child|teen|adult|senior)$"
+  },
+  {
+    "key": "dependency_level",
+    "label": "의존도 수준",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(independent|assisted|dependent)$"
+  },
+  {
+    "key": "mobility",
+    "label": "신체 이동성",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(normal|limited|wheelchair)$"
+  },
+  {
+    "key": "cognitive_level",
+    "label": "인지 수준",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(normal|mild|moderate)$"
+  },
+  {
+    "key": "chronic_conditions",
+    "label": "만성 질환 목록",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "medications",
+    "label": "복약 스케줄",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_temp_min",
+    "label": "최소 선호 온도",
+    "fieldType": "NUMBER",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_temp_max",
+    "label": "최대 선호 온도",
+    "fieldType": "NUMBER",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "preferred_lux",
+    "label": "선호 작업 조도",
+    "fieldType": "NUMBER",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "wake_time",
+    "label": "기상 시각",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "sleep_time",
+    "label": "취침 시각",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "notification_quiet_start",
+    "label": "방해금지 시작 시각",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "notification_quiet_end",
+    "label": "방해금지 종료 시각",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true,
+    "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
+  },
+  {
+    "key": "emergency_contacts",
+    "label": "비상 연락처 목록",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "primary_space",
+    "label": "주거 공간 ID",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  }
+]
