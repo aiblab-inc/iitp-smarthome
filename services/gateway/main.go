@@ -978,6 +978,16 @@ func (sw *SafeWebSocket) RemoteAddr() net.Addr {
 
 // handleWebSocket manages high-concurrency client connection, S2S handshake, and gRPC Chat streaming.
 func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	// Self-heal: If Sec-WebSocket-Key is present but Connection/Upgrade headers are dropped by Tyk, restore them (R12/R25 Resilience)
+	if r.Header.Get("Sec-WebSocket-Key") != "" {
+		if r.Header.Get("Connection") == "" {
+			r.Header.Set("Connection", "Upgrade")
+		}
+		if r.Header.Get("Upgrade") == "" {
+			r.Header.Set("Upgrade", "websocket")
+		}
+	}
+
 	var userID string
 	var userName string
 	var userRole string

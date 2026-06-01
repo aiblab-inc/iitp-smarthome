@@ -96,7 +96,7 @@ services:
 
   # 4. 최전선 Zero-Trust API 게이트웨이 (외부 노출)
   tyk:
-    image: tykio/tyk-gateway:v5.3.0
+    image: tykio/tyk-gateway:v5.8.14
     container_name: dev-auth-gateway
     ports:
       - "8080:8080" # 개발용 호스트 프론트/백엔드가 접속할 단일 입구
