@@ -3,6 +3,7 @@
   "api_id": "omnihub-gateway-api",
   "org_id": "1",
   "use_keyless": true,
+  "enable_websocket": true,
   "version_data": {
     "not_versioned": true,
     "versions": {
