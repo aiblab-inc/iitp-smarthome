@@ -503,6 +503,12 @@
         const port = window.location.port || "8083";
         const headers = { 'Content-Type': 'application/json' };
         
+        // Inject Bearer Token if present
+        const jwt = document.getElementById("jwt-token").value;
+        if (jwt) {
+          headers['Authorization'] = `Bearer ${jwt}`;
+        }
+        
         // Read ETag for conditional cache matching
         if (cachedETag) {
           headers['If-None-Match'] = cachedETag;
@@ -525,7 +531,7 @@
         document.getElementById("rest-response").innerText = JSON.stringify(body, null, 2);
         
         // Capture ETag
-        const etag = resp.header ? resp.headers.get("ETag") : ""; // Fetch standard etag
+        const etag = resp.headers ? resp.headers.get("ETag") : ""; // Fetch standard etag
         if (etag) {
           cachedETag = etag;
           document.getElementById("etag-status").innerText = `Cached [${etag}]`;
@@ -543,7 +549,18 @@
       showToast("기기 목록 조회 중...", "info");
       try {
         const port = window.location.port || "8083";
-        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices`);
+        const headers = { 'Content-Type': 'application/json' };
+        
+        // Inject Bearer Token if present
+        const jwt = document.getElementById("jwt-token").value;
+        if (jwt) {
+          headers['Authorization'] = `Bearer ${jwt}`;
+        }
+
+        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices`, {
+          method: 'GET',
+          headers: headers
+        });
         if (!resp.ok) throw new Error(`HTTP Error Status: ${resp.status}`);
 
         const body = await resp.json();
@@ -566,9 +583,17 @@
       showToast("기기 커미셔닝 비동기 요청 시작...", "info");
       try {
         const port = window.location.port || "8083";
+        const headers = { 'Content-Type': 'application/json' };
+        
+        // Inject Bearer Token if present
+        const jwt = document.getElementById("jwt-token").value;
+        if (jwt) {
+          headers['Authorization'] = `Bearer ${jwt}`;
+        }
+
         const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices/commission`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify({ pairing_code: code })
         });
 

@@ -397,15 +397,82 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	userEmail := r.Header.Get("X-User-Email")
 	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
 
-	if userID == "" || userRole == "" {
-		return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers")
+	// 1. If Tyk-injected identity headers are present, trust them (Production path)
+	if userID != "" && userRole != "" {
+		return &UserSession{
+			ID:    userID,
+			Name:  userName,
+			Role:  userRole,
+			Email: userEmail,
+		}, nil
+	}
+
+	// 2. If Tyk headers are missing, check "Authorization: Bearer <token>" header (Local debug/sandbox path)
+	authHeader := r.Header.Get("Authorization")
+	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
+		token := authHeader[7:]
+		session, err := s.verifyUserToken(r.Context(), token)
+		if err == nil {
+			log.Info("Successfully authenticated user token via auth-server backchannel", "userID", session.ID, "role", session.Role)
+			return session, nil
+		}
+		log.Warn("Failed to verify user token via auth-server", "err", err)
+	}
+
+	return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers or invalid Bearer token")
+}
+
+// verifyUserToken calls auth-server's /api/auth/me backend using user's Bearer token
+func (s *GatewayServer) verifyUserToken(ctx context.Context, token string) (*UserSession, error) {
+	authServerURL := os.Getenv("AUTH_SERVER_URL")
+	if authServerURL == "" {
+		authServerURL = "http://localhost:8080" // fallback
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authServerURL+"/api/auth/me", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Relay trace IDs if present
+	if reqID, ok := ctx.Value("x-request-id").(string); ok && reqID != "" {
+		req.Header.Set("X-Request-Id", reqID)
+		corrID, _ := ctx.Value("x-correlation-id").(string)
+		if corrID == "" {
+			corrID = reqID
+		}
+		req.Header.Set("X-Correlation-Id", corrID)
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("auth-server returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var res struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Role  string `json:"role"`
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, err
 	}
 
 	return &UserSession{
-		ID:    userID,
-		Name:  userName,
-		Role:  userRole,
-		Email: userEmail,
+		ID:    res.ID,
+		Name:  res.Name,
+		Role:  res.Role,
+		Email: res.Email,
 	}, nil
 }
 
