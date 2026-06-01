@@ -1,0 +1,41 @@
+{
+  "name": "OmniHub Gateway API",
+  "api_id": "omnihub-gateway-api",
+  "org_id": "1",
+  "use_keyless": true,
+  "version_data": {
+    "not_versioned": true,
+    "versions": {
+      "Default": {
+        "name": "Default"
+      }
+    }
+  },
+  "proxy": {
+    "listen_path": "/",
+    "target_url": "http://host.docker.internal:8083/",
+    "strip_listen_path": false
+  },
+  "CORS": {
+    "enable": true,
+    "allowed_origins": [
+      "*"
+    ],
+    "allowed_methods": [
+      "GET",
+      "POST",
+      "PUT",
+      "DELETE",
+      "OPTIONS",
+      "PATCH"
+    ],
+    "allowed_headers": [
+      "*"
+    ],
+    "exposed_headers": [],
+    "allow_credentials": true,
+    "max_age": 2400,
+    "options_passthrough": true
+  },
+  "active": true
+}
