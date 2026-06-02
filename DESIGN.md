@@ -857,4 +857,25 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   가상 바이패스를 해제하고 실제 Tyk 및 인증망을 연결한 뒤, Gateway(Go)와 Agent(Python)에 ETag 60초 캐싱 및 이중 트레이싱 전파 로직을 수동으로 완벽 이식 완료합니다.
 *   Vite 웹 UI 대시보드와 WebSocket 브로드캐스트 릴레이 및 2초 낙관적 UI 업데이트 정책을 최종 적용합니다.
 
+---
+
+## D18 — Fast-Path Bypass Parser 설계 ✅
+
+스마트홈 사용자 경험을 극대화하기 위해, 단순 기기 제어 명령을 50ms 미만으로 초고속 처리하고 무거운 LLM 추론망의 연산 자원 및 레이턴시 낭비를 원천 차단하는 이중 실행 패스(Dual-Path) 설계입니다.
+
+### 1. 물리적 배치 및 격리 (Agent 초입 탑재)
+*   **배치 위치**: Gateway의 단일 책임 격리성을 준수하고 데이터 소유권 일관성을 유지하기 위해, **Agent 서비스 gRPC Chat 진입로의 초입 레이어**에 파서를 탑재합니다.
+*   에이전트는 이미 `HomeContext` 캐시(spaces, devices)와 Matter UDS gRPC Stub을 인메모리에 완전히 보유하고 있으므로, O(1) 수준의 고속 파싱 및 direct 홉 제어 호출이 무중단 기동합니다.
+
+### 2. 키워드 이원화 관리 및 무중단 Hot-Compile 캐싱 (Zero-Downtime)
+*   **동적 도메인 키워드**: 공간명(거실, 안방 등) 및 기기 라벨명(거실등 1 등)은 런타임 자가 치유(`self_heal`) 시점에 인메모리 `HomeContext` 프로필에서 **동적으로 실시간 스캔 및 추출**합니다.
+*   **정적 시맨틱 키워드 (Hot-Compile 하이브리드 캐싱)**: 
+    *   제어 액션 동사 및 기기 지칭 유류어는 에이전트 서비스 내부 로컬 파일(`fast_path_config.json`)에 기본 정적 사전으로 내장하여 오프라인 생존성(Fail-Safe)을 방어합니다.
+    *   동시 튜닝 및 런타임 변경 사항은 Redis Shared Cache `omnihub:config:fast_path` 해시맵에 실시간 적재되며, `omnihub:event:config:fast_path_updated` 이벤트를 구독하여 **다운타임 없이 런타임에 메모리 사전을 합성(Merge) 및 정규식 객체를 Hot-Compile** 처리합니다.
+
+### 3. 예외 및 Fallback 가드레일 (Fail-Safe)
+*   **다중 매칭 모호성 방어**: "거실에 불 켜줘" 발화 시 거실에 복수의 조명 기기가 존재할 경우, 단일 제어 Target 지정이 불가능하므로 즉각 Fast-Path를 기각하고 **Slow-Path (LangGraph 7B LLM)**로 Fallback하여 보완 질문 처리를 유도합니다.
+*   **의도 분류 실패 방어**: 정규식 및 딕셔너리 매칭 조건이 단 1개라도 불완전하거나 매치되지 않을 경우, 즉각 **무중단 Slow-Path 추론망**으로 포워딩합니다.
+
+
 
