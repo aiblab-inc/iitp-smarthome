@@ -104,6 +104,11 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 }
 ```
 
+### 3.3 공통 확장 도구 gRPC 프로토콜 (Common Tool Protocol - 확정)
+- 도구(`tools[]`)를 노출하여 gRPC 서버를 가동하는 모든 확장 서비스는 개별 `.proto` 인터페이스를 독립적으로 작성하지 않고 배제합니다.
+- 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 UDS gRPC 소켓에 그대로 상속 구현하여 제공**해야 합니다.
+- **이점**: Agent는 확장 서비스의 종류와 관계없이 동일한 범용 `ExtToolsServiceClient` Stub 단 하나만을 인메모리에 생성하여 모든 동적 외부 도구 실행 및 파라미터 전달을 완수하므로, 에이전트 내부의 통신 Stub 복잡성이 극단적으로 단순화 및 격리됩니다.
+
 ---
 
 ## 4. 서비스별 Manifest 예시
@@ -211,12 +216,14 @@ async def handle_manifest(service_name: str):
         logger.warning("Unauthorized service manifest: %s", manifest["name"])
         return
 
-    # gRPC Client 생성 (sockets.grpc가 있는 경우)
+    # [공통 확장 도구 프로토콜 적용]
+    # sockets.grpc가 있는 모든 확장 서비스는 별도 커스텀 stub 없이 ext-tools.proto의 ExtToolsServiceClient Stub을 일괄 생성 바인딩합니다.
     if grpc_sock := manifest.get("sockets", {}).get("grpc"):
-        create_grpc_client(manifest["name"], grpc_sock)
+        create_grpc_client(manifest["name"], grpc_sock)  # ExtToolsServiceClient 적용
 
     # LangGraph Tool 동적 등록
     for tool_def in manifest.get("tools", []):
+        # 모든 동적 툴은 공통 CallTool(method=tool_name, args=...) RPC를 런타임 호출하도록 바인딩
         register_tool(tool_def, grpc_client=grpc_clients[manifest["name"]])
 
     # Redis 이벤트 구독

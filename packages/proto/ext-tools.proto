@@ -5,8 +5,9 @@ import "google/protobuf/struct.proto";
 
 option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/exttools;exttools";
 
+// 모든 gRPC 노출형 확장 서비스(Extension Services)가 공통 상속 구현하는 범용 도구 실행 규격
 service ExtToolsService {
-  // 어댑터 메서드 단일 추상화 호출 (CallTool 단일 RPC로 모든 외부 호출 처리)
+  // CallTool 단일 gRPC RPC 메서드로 모든 동적 확장 도구의 실행 및 파라미터 전달을 통합 처리
   rpc CallTool(CallToolRequest) returns (CallToolResponse);
 }
 
