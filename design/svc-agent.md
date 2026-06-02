@@ -27,6 +27,17 @@ LLM 추론 엔진이자 홈 자동화 판단 주체다.
 Agent가 매 LLM 요청 시 시스템 프롬프트에 주입하는 집의 상태 스냅샷이다.
 
 ```python
+import string
+
+class SafeFormatter(string.Formatter):
+    """포맷 템플릿에 정의된 키가 딕셔너리에 없을 경우 KeyError 대신 에러 대체 문자열을 출력하여 크래시 방지"""
+    def get_value(self, key, args, kwargs):
+        if isinstance(key, str):
+            return kwargs.get(key, f"{{N/A: {key} 누락}}")
+        return string.Formatter.get_value(self, key, args, kwargs)
+
+safe_formatter = SafeFormatter()
+
 class HomeContext:
     def __init__(self, redis_client):
         self.redis = redis_client
@@ -34,7 +45,32 @@ class HomeContext:
         # key: (node_id, ep) tuple → value: {label, space_id, online, clusters}
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
-        self.extensions: dict[str, Any] = {}
+        # key: user_id string → value: {birthdate, dependency_level, preferred_temp_min, ...} (aib-auth 동적 프로필 미러)
+        self.member_profiles: dict[str, dict] = {}
+        # key: service_name string → value: {"manifest": {...}, "cached_state": {...}}
+        self.extensions: dict[str, dict] = {}
+
+    def build_dynamic_extension_context(self) -> str:
+        """등록된 확장 서비스의 기여 설정을 읽어 100% 인메모리로 기상/환경 맥락을 안전하게 동적 조립"""
+        context_lines = []
+        for name, ext_info in self.extensions.items():
+            manifest = ext_info.get("manifest", {})
+            contrib = manifest.get("context_contributions")
+            if not contrib:
+                continue
+                
+            state_dict = ext_info.get("cached_state", {})
+            template = contrib["format_template"]
+            rendered_text = safe_formatter.format(template, **state_dict)
+            
+            # 1,000자 초과 방어 가드레일 (Prompt Overflow 차단)
+            if len(rendered_text) > 1000:
+                rendered_text = rendered_text[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+                
+            context_lines.append(f"\n=== {contrib['section_title']} ===")
+            context_lines.append(rendered_text)
+            
+        return "\n".join(context_lines)
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 원자적으로 강제 일치"""
@@ -63,7 +99,8 @@ Agent 기동
 
 이후 실시간 갱신:
   Redis SUBSCRIBE omnihub:event:gateway:profile_updated
-  → HomeProfileResponse 역직렬화 → HomeContext.spaces, devices 갱신
+  → HomeProfileResponse 역직렬화 및 Redis Hash `omnihub:profiles` 동기 재스캔(self_heal)
+  → HomeContext.spaces, devices, member_profiles 갱신
   → device_registrations_cache DuckDB upsert (sensor_view JOIN 정합)
 ```
 
@@ -83,15 +120,21 @@ Redis SUBSCRIBE omnihub:event:matter:node_removed
   → NodeRemovedEvent → HomeContext.devices 또는 unassigned_devices에서 제거
 ```
 
-### 3. 확장 서비스 데이터 동기화
+### 3. 범용 확장 서비스 데이터 동기화 (Agnostic Extension Sync - 확정)
+
+모든 확장 서비스(Weather, Indoor-Air 등)는 `extension-contract`에 따른 동급 참여자로서, Agent 코드의 개별 변경 없이 아래의 범용 비동기 파이프라인을 타며 실시간 동기화됩니다.
 
 ```
-Redis SUBSCRIBE omnihub:event:weather:current_updated
-  → WeatherCurrentEvent → HomeContext.extensions["weather"] 갱신
-
 Redis SUBSCRIBE omnihub:event:service:manifest
-  → 서비스명 수신 → handle_manifest() 처리
-  → 크래시/재시작 시 extensions[service_name] 제거 후 복구
+  → 신규 서비스 기동 감지 및 handle_manifest() 처리
+  → manifest 상의 events[] 채널 목록을 동적으로 SUBSCRIBE 등록
+
+실시간 확장 상태 이벤트 수신 시:
+  Redis SUBSCRIBE omnihub:event:{service_name}:{event_type}
+  → 특정 이벤트 수신 시 즉시 manifest에 선언된 `redis_cache_key`를 타겟팅
+  → Redis GET/HGETALL [redis_cache_key] 실행 (최신 캐시 로딩)
+  → 읽어온 JSON 상태 데이터를 HomeContext.extensions[service_name]["cached_state"]에 GIL 원자적으로 적재 갱신
+  → 크래시/연결 끊김 감지 시 extensions[service_name] 목록 자동 격리 및 복구
 ```
 
 ### 4. DuckDB device_registrations_cache 미러링
@@ -120,12 +163,12 @@ profile_updated 수신 시:
 ### Tool Call 에러 피드백 및 무한 루프 차단 (R12, D4)
 
 - `ToolNode(handle_tool_error=True)`: Tool 예외를 LLM이 `ToolMessage`로 수신하여 보완 추론 유도
-- `tool_call_count` 카운터: 누적 3회 이상 시 추론 강제 종료 후 사용자에게 에러 메시지 반환
+- `tool_call_count` 카운터: 누적 **2회 이상** 시 추론 강제 종료 후 사용자에게 에러 메시지 반환 (Fail-Fast 정책으로 토큰 비용을 최소화하고 사용자 지연을 단축)
 
 ```python
 class ChatState(TypedDict):
     messages: Annotated[list, add_messages]
-    tool_call_count: int   # 3 이상이면 강제 종료
+    tool_call_count: int   # 2 이상이면 강제 종료
 
 class AutomationState(TypedDict):
     rule_id: str
@@ -133,6 +176,31 @@ class AutomationState(TypedDict):
     home: dict             # HomeContext 스냅샷
     tool_call_count: int
 ```
+
+### LangGraph 조건부 라우팅 및 폭주 차단 상세 설계 (Fail-Safe)
+LLM이 잘못된 인자로 도구를 호출해 오류를 겪을 때, 최초 1회의 보완 추론(Self-Correction) 기회만 부여하고 연속 실패 시 즉각 강제 종료 노드로 우회합니다.
+
+*   **조건부 라우터 함수 (`should_continue`)**:
+    ```python
+    def should_continue(state: ChatState):
+        messages = state["messages"]
+        last_message = messages[-1]
+        
+        # LLM의 Tool Call 의사가 없는 경우 정상 종료
+        if not last_message.tool_calls:
+            return "__end__"
+            
+        # Tool Call 시도 횟수가 누적 2회 이상에 도달한 경우 폭주 차단 노드로 강제 전환
+        if state.get("tool_call_count", 0) >= 2:
+            return "handle_limit_exceeded"
+            
+        # 정상 제어 범위 내인 경우 Tool Node 실행으로 분기
+        return "tools"
+    ```
+
+*   **카운팅 및 에러 핸들러 노드**:
+    - `tools` 노드 진입 전 또는 실행 직후 `tool_call_count` 상태 변수를 1씩 누적 증가시킵니다.
+    - `handle_limit_exceeded` 노드에서는 추가적인 LLM 추론을 중단하고 즉시 정중한 사용자 실패 안내문("죄송합니다. 현재 스마트홈 기기 제어 도구와의 연동 재시도 횟수가 초과되어 제어 요청을 완수할 수 없습니다.")을 생성하여 대화를 즉각 종결(`__end__`)합니다.
 
 ---
 
@@ -272,7 +340,16 @@ async def startup_cleanup(agent_db, duck_db):
 
 ## LLM 시스템 프롬프트 구성 전략
 
-매 요청 시 HomeContext 전체를 시스템 프롬프트에 직렬화하여 삽입한다. LLM은 Tool 왕복 없이 즉시 집안 상황을 파악한다.
+매 요청 시 HomeContext 전체를 **시맨틱 필터링 및 자연어 역매핑 번역**을 적용하여 시스템 프롬프트에 직렬화해 삽입합니다. LLM은 무겁고 복잡한 Tool 왕복 없이도 즉시 집안 상황을 가독성 높은 자연어로 정확하게 파악합니다.
+
+### 1. 시맨틱 필터링 (Prompt Token Saver)
+- **화이트리스트 클러스터만 노출**: 사용자가 음성/채팅으로 실제 제어해야 하는 클러스터(`cl: 6 (OnOff)`, `cl: 8 (LevelControl)`, `cl: 257 (DoorLock)` 등)와 환경 맥락 판단에 필요한 센싱 클러스터(`cl: 1026 (Temp)`, `cl: 1029 (Humid)`, `cl: 1024 (Occupancy)` 등)만 선별하여 시스템 프롬프트에 동적 노출합니다.
+- **관리성 클러스터 원천 차단**: 배터리 상태(`cl: 91 - PowerSource`)나 기본 기기 메타데이터(`cl: 40 - BasicInformation`, `cl: 62 - OperationalCredentials` 등)는 토큰 낭비와 환각 방지를 위해 프롬프트 생성 시 전면 필터링하여 감춥니다. (단, 배터리가 10% 이하 등 긴급 방전 위기 시에만 자동화 룰 엔진을 통해 예외적으로 경고 주입)
+
+### 2. 자연어 치환 역매핑 (Semantic Translation)
+- 원시 숫자 클러스터 ID(예: cl=6, cl=8)를 사람이 읽기 쉬운 명칭과 제어 가능 액션 세트로 완전 치환 번역하여 LLM에게 제공합니다.
+
+### 3. 시스템 프롬프트 직렬화 템플릿 예시
 
 ```
 === 현재 날씨 (extensions.weather) ===
@@ -281,15 +358,27 @@ async def startup_cleanup(agent_db, duck_db):
 
 === 장치 현황 (devices) ===
 • 거실등 [거실] (온라인)
-  상태: cl=6 {onOff: true}, cl=8 {currentLevel: 128}
-  명령: cl=6 [on, off, toggle], cl=8 [moveToLevel]
-  ID: node=node-0001 ep=1
+  - 지원 기능: OnOff (전원 스위치 제어 - turn_on/turn_off), LevelControl (밝기 디밍 제어 - set_level: 0~254)
+  - 현재 상태: 전원 켜짐 (onOff: true), 밝기 수준 128 (currentLevel: 128)
+  - 기기 식별자: node=node-0001 ep=1
+
+• 안방 온습도 센서 [안방] (온라인)
+  - 지원 기능: TemperatureMeasurement (실내 온도 감지), RelativeHumidityMeasurement (실내 습도 감지)
+  - 현재 상태: 온도 22.5°C (measuredValue: 2250), 습도 45% (measuredValue: 4500)
+  - [필터링 안내]: 배터리 정보(PowerSource)는 토큰 절약을 위해 상시 필터링 제외됨
+  - 기기 식별자: node=node-0002 ep=1
+
+• 안방 도어락 [안방] (오프라인 - 작동 불가 상태)
+  - 지원 기능: DoorLock (문 열림/잠금 제어 - lock/unlock)
+  - 현재 상태: 오프라인 (기기 전원 단절 또는 통신 불가)
+  - [주의]: 이 기기는 오프라인 상태이므로 제어 도구(control_device)를 실행할 수 없습니다.
+  - 기기 식별자: node=node-0003 ep=1
 
 === 미할당 장치 (unassigned_devices) ===
-• (참고: assign_device Tool로 방과 이름을 지정해야 합니다.)
+• (참고: assign_device Tool을 사용하여 발견된 신규 매터 기기를 적절한 방과 이름으로 할당해야 합니다.)
 ```
 
-**토큰 절약 필터링:** Root Node(endpoint 0) — 제어/센서 클러스터가 없는 기기 — 는 프롬프트에서 영구 제외한다.
+**토큰 절약 필터링:** Root Node(endpoint 0) — 제어/센서 클러스터가 전혀 없는 기기 — 는 시스템 프롬프트 주입 대상에서 영구 필터링하여 비용을 최소화합니다.
 
 ---
 

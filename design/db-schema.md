@@ -5,14 +5,18 @@
 
 ---
 
-## 1. 데이터 소유권 원칙
+## 1. 데이터 소유권 및 저장 경로 원칙
 
-| 저장소 | 소유 서비스 | 역할 |
+모든 서비스의 영속 데이터베이스 및 파일 저장소는 기본적으로 **/var/lib/omnihub** 디렉토리에 통일하여 보관하며, 일반 사용자 권한의 로컬 개발 환경에서는 홈 디렉토리 하위인 **~/.omnihub**로 자가 치유 폴백하도록 규격화합니다. (시스템 재부팅 시 데이터 소실 방지용 FHS 영구 스토리지 표준 경로)
+
+| 저장소 파일명 | 소유 서비스 | 역할 및 속성 |
 |---|---|---|
-| Gateway SQLite (`gateway.db`) | Gateway | 공간, 기기 등록 정보 영속 DB (정본) |
-| Agent SQLite (`agent.db`) | Agent | 자동화 규칙, 실행 이력, 세션 |
-| Agent DuckDB (`agent.duckdb`) | Agent | 시계열 상태 로그, 센서 뷰 |
-| Redis Shared Cache | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생) |
+| `/var/lib/omnihub/gateway.db` | Gateway | 공간, 기기 등록 정보 영속 DB (정본) |
+| `/var/lib/omnihub/agent.db` | Agent | 자동화 규칙, 실행 이력, 세션 (체크포인터) |
+| `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (90일 보존) |
+| `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
+| `/var/lib/omnihub/matter.db` | Matter | matter.js 기기/페어링 정보 |
+| Redis Shared Cache UDS | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성 UDS) |
 
 **중복 소유 금지:** 같은 데이터를 두 곳에서 관리하지 않는다. Redis와 DuckDB `device_registrations_cache`는 Gateway SQLite 정본의 파생 캐시이며, Agent가 직접 쓰거나 수정하지 않는다.
 
@@ -280,12 +284,15 @@ Redis는 Gateway SQLite와 Matter 실시간 상태의 **공유 메모리 캐시*
 
 ## 7. DB 백업 전략 (R09)
 
-매일 03:00에 `systemd.timer`를 통해 3가지 핵심 영속 파일을 무중단 백업한다.
+매일 03:00에 `systemd.timer`를 통해 `/var/lib/omnihub` 하위의 모든 핵심 영속 DB 파일을 무중단 백업한다.
 
-```
-sqlite3 gateway.db ".backup /backup/gateway-YYYYMMDD.db"
-sqlite3 agent.db   ".backup /backup/agent-YYYYMMDD.db"
-# matter.db는 svc-matter.md 참조
+```bash
+sqlite3 /var/lib/omnihub/gateway.db   ".backup /backup/gateway-YYYYMMDD.db"
+sqlite3 /var/lib/omnihub/agent.db     ".backup /backup/agent-YYYYMMDD.db"
+sqlite3 /var/lib/omnihub/matter.db    ".backup /backup/matter-YYYYMMDD.db"
+sqlite3 /var/lib/omnihub/messenger.db ".backup /backup/messenger-YYYYMMDD.db"
+# DuckDB 백업
+duckdb /var/lib/omnihub/agent.duckdb  "VACUUM INTO '/backup/agent-YYYYMMDD.duckdb'"
 ```
 
 7일치 이력을 보존한다.

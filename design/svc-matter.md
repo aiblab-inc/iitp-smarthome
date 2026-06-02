@@ -20,14 +20,29 @@ Matter 프로토콜 기기와의 직접 통신을 전담한다.
 |---|---|
 | 라이브러리 | `@matter/*` v0.17.0 (`^0.17.0` caret 범위로 마이너/패치 호환) |
 | Storage | SQLite 백엔드 디스크 스토리지 (`matter.db`) |
+| 기본 저장 디렉토리 | `/var/lib/omnihub` (재부팅 시 소실을 방지하는 영속 데이터 FHS 표준 경로) |
+| 로컬 개발 폴백 | `~/.omnihub` (홈 디렉토리 하위의 영구 보존용 샌드박스 경로) |
 | 기동 | `ServerNode.create()` 후 커미셔닝된 노드 목록 복원 |
-| DB 백업 | 매일 03:00 `sqlite3 matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09) |
+| DB 백업 | 매일 03:00 `sqlite3 /var/lib/omnihub/matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09) |
+
+*   **스토리지 디렉토리 자동 탐색 로직**:
+    1. 환경 변수 `OMNIHUB_VAR_DIR`이 주입되었다면 최우선으로 해당 디렉토리에 스토리지를 설정합니다.
+    2. 환경 변수가 없을 때 기본 경로인 `/var/lib/omnihub`에 대해 쓰기 및 디렉토리 생성 권한이 있는지 체크(`fs.accessSync`)합니다.
+    3. 만약 권한이 부족하여 쓰기가 실패할 경우(로컬 개발 등 일반 계정 구동 시), 자동으로 사용자 홈 디렉토리 하위의 `~/.omnihub`을 생성하여 폴백 사용함으로써 영구 보존성을 유지합니다.
+*   **휘발성 소켓 경로 격리**:
+    - UDS 통신 소켓 파일(`*.sock`)은 기존대로 시스템 런타임 휘발성 경로인 `/var/run/omnihub/`에 생성하여 관리하며 영구 데이터와 물리 격리합니다.
 
 ---
 
-## DM2 — Commissioning 흐름
+---
 
-Gateway가 기기 등록 요청을 받으면 MatterService gRPC를 호출한다.
+## DM2 — Commissioning 및 Multi-Admin 양방향 흐름
+
+Gateway가 기기 등록 및 타 플랫폼 공유 요청을 처리하는 흐름을 통합 규격화합니다.
+
+### 1. 신규 기기 및 타 플랫폼 등록 기기 추가 (동일 gRPC 바인딩 - 양방향 지원)
+- **최초 등록 및 타 플랫폼(Apple/Google) 공유 기기 연동**은 모두 완전히 동일한 gRPC 단일 API 경로를 타고 대칭적으로 네이티브 작동합니다.
+- 사용자가 Apple/Google Home 앱에서 [기기 공유]를 눌러 획득한 임시 페어링 코드를 OmniHub UI에 입력하면, Gateway가 동일하게 `MatterService.Commission`을 호출하여 세컨드 어드민(Second Admin)으로 정밀 안착을 완성합니다.
 
 ```
 Gateway: POST /devices/commission { pairing_code }
@@ -46,6 +61,27 @@ assign_device 완료 시:
 ```
 
 `CommissionResponse.ok`는 즉시 ACK(페어링 시작 확인)이며, 실제 결과는 Redis 이벤트로 비동기 수신한다.
+
+*   **페어링 타임아웃 및 실패 감지 (자체 통제 - 확정)**:
+    - Matter Service는 페어링(`matter.js` Commissioning) 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다.
+    - 60초 이내에 페어링 프로토콜이 성공하지 못하거나 기기 오류가 발생하면 즉시 세션을 강제 중단하고 Redis `omnihub:event:matter:commissioning_result` 채널로 `success = false`, `reason = "TIMEOUT"` (혹은 구체적인 예외 사유)를 `PUBLISH`합니다.
+    - 이를 통해 타 서비스(Gateway/Agent)는 개별 타이머 관리 없이 Matter Service의 명시적 비동기 이벤트를 일관되게 신뢰하여 사용자 UI에 즉각 피드백을 전달합니다.
+
+### 2. OmniHub 등록 기기를 타 플랫폼으로 전파 (Open Multi-Admin)
+- 사용자가 OmniHub UI에서 타 플랫폼 연동용 페어링 창을 요청할 때 가동됩니다.
+- Gateway가 **`MatterService.OpenCommissioningWindow(node_id, timeout_seconds=300)`** gRPC를 호출하면, Matter Service는 `matter.js` API를 호출해 해당 기기의 커미셔닝 윈도우를 개방하고 일회용 수동 페어링 코드/QR 문자열을 반환하여 UI에 시각화해 줍니다.
+
+---
+
+## DM2.1 — 실시간 기기 연결 유실 (Offline) 감지 및 즉각 차단 정책
+
+실시간 물리 기기 상태 건전성을 통제하여 지연 및 추론 예외를 사전에 철저히 차단합니다.
+
+*   **이탈 감지**: Matter Service는 `matter.js` 컨트롤러 수준에서 노드 연결 해제 이벤트(Offline/Disconnect 콜백)를 상시 감시 및 수신합니다.
+*   **상태 전파**: 기기 이탈이 포착되면 Redis 실시간 캐시 `omnihub:device:(node_id):(ep):state` 내의 `online` 속성값을 즉시 `"false"`로 `HSET`하고, `omnihub:event:matter:attribute_changed` 채널에 속성 변경 이벤트를 발행합니다.
+*   **에이전트 인메모리 격리**: 
+    - Agent는 오프라인 이벤트를 즉각 반영해 `HomeContext` 상에서 기기를 **"(오프라인 - 조작 불가)"** 상태로 즉시 격리 표기하고 시스템 프롬프트에 주입합니다.
+    - 도구 제어(`control_device`) 호출 시 내부 사전 검증 레이어에서 즉시 예외를 차단하여, 불필요한 gRPC 타임아웃(5초) 낭비 없이 사용자에게 즉각 "현재 전원이 차단되어 조작 불가합니다"라는 명확하고 부드러운 피드백을 완성합니다.
 
 ---
 

@@ -150,22 +150,49 @@ async def initialize_cache(provider, redis_client):
 
 ---
 
-## 6. Redis 이벤트 발행
+## 6. Redis 캐시 미러링 및 이벤트 발행 (Data Provider Specification)
 
-### 발행 토픽
+Weather 서비스는 `extension-contract`를 준수하는 범용 확장 서비스이므로, 주기적으로 데이터를 수집할 때 **(1) 캐시 갱신을 최우선 수행**하고, **(2) 이벤트를 비동기 PUBLISH**하여 상태 변화를 알립니다.
 
-`omnihub:event:weather:current_updated` → `WeatherCurrentEvent` (events.proto)
+### 1. Redis 실시간 상태 캐시 갱신 (최우선 최신 정합 보장)
+- **저장 Key**: `omnihub:weather:state` (Redis String JSON 타입)
+- **JSON 스키마 구조**:
+  ```json
+  {
+    "condition": "맑음",
+    "temp": 18.5,
+    "feelsLikeC": 16.0,
+    "humidityPct": 82,
+    "precipitationMm": 0,
+    "wind_mps": 3.2
+  }
+  ```
 
+### 2. 비동기 이벤트 발행 및 파이썬 로직 스펙
 ```python
 async def publish_event(redis_client, current: WeatherCurrent, forecast: WeatherForecast):
+    # 1. 캐시 갱신용 데이터 딕셔너리 생성 (습도, 강수량, 체감온도 포함)
+    state_data = {
+        "condition": current.condition,
+        "temp": current.temperature_c,
+        "feelsLikeC": current.feels_like_c,
+        "humidityPct": current.humidity_pct,
+        "precipitationMm": current.precipitation_mm,
+        "wind_mps": current.wind_mps
+    }
+    
+    # 2. Redis 실시간 상태 캐시 갱신
+    await redis_client.set("omnihub:weather:state", json.dumps(state_data))
+    
+    # 3. 비동기 갱신 알림 이벤트 PUBLISH
     event = WeatherCurrentEvent(
-        ts=current.observed_at,          # ISO 8601 KST (e.g. "2026-05-26T14:10:00+09:00")
+        ts=current.observed_at,
         temp=current.temperature_c,
-        condition=current.condition,     # 한국어: "맑음", "구름많음", "흐림", "비" 등
+        condition=current.condition,
         wind_mps=current.wind_mps,
         forecast=[
             WeatherForecast(
-                time=item.valid_at[11:16],   # "HH:MM" 형식
+                time=item.valid_at[11:16],
                 temp=item.temperature_c,
                 condition=item.condition,
             )
@@ -174,7 +201,7 @@ async def publish_event(redis_client, current: WeatherCurrent, forecast: Weather
     )
     await redis_client.publish(
         "omnihub:event:weather:current_updated",
-        event.SerializeToString(),
+        event.SerializeToString()
     )
 ```
 

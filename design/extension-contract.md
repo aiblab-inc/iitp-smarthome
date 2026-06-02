@@ -61,7 +61,9 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
   ],
 
   "context_contributions": {
-    "inline": "weather"
+    "section_title": "프롬프트에 노출될 시맨틱 섹션명 (예: 실내 공기질 정보)",
+    "redis_cache_key": "실시간 상태 정보가 캐싱되는 Redis Key (예: omnihub:air:state)",
+    "format_template": "자연어 프롬프트 렌더링 템플릿 (예: 기온: {temp}°C, 미세먼지: {pm25}ug)"
   },
 
   "logging": {
@@ -80,7 +82,10 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. `/var/run/omnihub/{name}-grpc.sock` |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
 | `events[]` | 조건부 | 발행하는 Redis 이벤트 토픽 목록. 없으면 빈 배열 |
-| `context_contributions` | 조건부 | HomeContext `extensions` 필드에 기여하는 방식 |
+| `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세 |
+| `context_contributions.section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
+| `context_contributions.redis_cache_key` | ✅ | 실시간 상태 JSON 데이터가 캐싱되어 있는 Redis Hash 또는 String Key |
+| `context_contributions.format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
 | `logging.enabled` | ✅ | `extension_log` 기록 여부 |
 | `logging.retention_days` | 조건부 | 로그 보존 일수 |
 
@@ -103,7 +108,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ## 4. 서비스별 Manifest 예시
 
-### Weather Service
+### 4.1 Weather Service (실외 기상 상황)
 
 ```json
 {
@@ -112,7 +117,9 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   "tools": [],
   "events": ["omnihub:event:weather:current_updated"],
   "context_contributions": {
-    "inline": "weather"
+    "section_title": "현재 야외 기상 상황 (Outdoor Weather)",
+    "redis_cache_key": "omnihub:weather:state",
+    "format_template": "날씨상태: {condition}, 실외기온: {temp}°C (체감온도: {feelsLikeC}°C), 실외습도: {humidityPct}%, 1시간 강수량: {precipitationMm}mm"
   },
   "logging": {
     "enabled": true,
@@ -121,7 +128,31 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 }
 ```
 
-Agent는 `omnihub:event:weather:current_updated`를 SUBSCRIBE하여 수신한 `WeatherCurrentEvent`를 `HomeContext.extensions["weather"]`에 반영한다.
+### 4.2 Indoor-Air Service (실내 종합 공기질 모니터링 - 확장 시나리오 예시)
+새로운 확장 서비스를 추가하더라도 아래의 Manifest 등록만으로 Agent 재컴파일 없이 즉각 LLM 프롬프트에 이식됩니다.
+
+```json
+{
+  "name": "indoor-air",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "activate_air_purifier",
+      "description": "실내 공기청정기를 특정 운전 모드로 가동합니다.",
+      "input_schema": { "mode": "string" }
+    }
+  ],
+  "events": ["omnihub:event:indoor_air:quality_changed"],
+  "context_contributions": {
+    "section_title": "실내 종합 공기질 상태 (Indoor Air Quality)",
+    "redis_cache_key": "omnihub:air_quality:state",
+    "format_template": "미세먼지(PM2.5): {pm25}ug/m3 (등급: {pm25_grade}), CO2 농도: {co2}ppm, 환기 필요 여부: {ventilation_required}"
+  },
+  "logging": {
+    "enabled": false
+  }
+}
+```
 
 ### External Tools Service
 
@@ -175,7 +206,7 @@ async def handle_manifest(service_name: str):
     manifest = json.loads(manifest_json)
 
     # 화이트리스트 검증 (R16)
-    ALLOWED_SERVICES = {"gateway", "matter", "weather", "scheduler", "ext-tools"}
+    ALLOWED_SERVICES = {"gateway", "matter", "weather", "scheduler", "ext-tools", "indoor-air"}
     if manifest["name"] not in ALLOWED_SERVICES:
         logger.warning("Unauthorized service manifest: %s", manifest["name"])
         return
@@ -191,6 +222,50 @@ async def handle_manifest(service_name: str):
     # Redis 이벤트 구독
     for topic in manifest.get("events", []):
         await redis_subscriber.subscribe(topic)
+
+### 5.2 Agent의 Agnostic Context Builder 프롬프트 조립 로직 (Fail-Safe & High Performance)
+Agent는 매 LLM 요청 시 Redis UDS 아웃바운드 쿼리 병목을 전면 회피하기 위해, 100% 인메모리 2단계 캐시(`self.extensions`)와 크래시 방지용 `SafeFormatter` 및 1000자 Prompt Overflow 가드레일을 결합하여 완벽한 실시간 동적 조립을 수행합니다.
+
+```python
+import string
+
+class SafeFormatter(string.Formatter):
+    """포맷 템플릿에 정의된 키가 딕셔너리에 없을 경우 KeyError 대신 에러 대체 문자열을 출력하여 크래시 방지"""
+    def get_value(self, key, args, kwargs):
+        if isinstance(key, str):
+            return kwargs.get(key, f"{{N/A: {key} 누락}}")
+        return string.Formatter.get_value(self, key, args, kwargs)
+
+safe_formatter = SafeFormatter()
+
+def build_dynamic_extension_context(self) -> str:
+    context_lines = []
+    
+    # 1. 메모리에 캐시된 모든 액티브 확장 서비스 루프
+    # self.extensions[service_name] = {"manifest": {...}, "cached_state": {...}}
+    for name, ext_info in self.extensions.items():
+        manifest = ext_info.get("manifest", {})
+        contrib = manifest.get("context_contributions")
+        if not contrib:
+            continue
+            
+        # 2. Redis 쿼리 없이 인메모리에 실시간 정합된 최신 캐시 스냅샷 독취
+        state_dict = ext_info.get("cached_state", {})
+        
+        # 3. SafeFormatter를 활용해 런타임 KeyError 및 크래시 전면 예방
+        template = contrib["format_template"]
+        rendered_text = safe_formatter.format(template, **state_dict)
+        
+        # 4. 글자 수 1,000자 초과 방어 가드레일 (Prompt Overflow 공격 차단)
+        if len(rendered_text) > 1000:
+            rendered_text = rendered_text[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+            
+        # 5. 시맨틱 구분선 조립
+        context_lines.append(f"\n=== {contrib['section_title']} ===")
+        context_lines.append(rendered_text)
+        
+    return "\n".join(context_lines)
+```
 ```
 
 ### 5.2 서비스 크래시 복구

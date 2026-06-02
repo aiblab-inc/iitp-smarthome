@@ -98,7 +98,7 @@ graph TD
 
     %% Redis Pub/Sub 및 공유 캐시 연동
     MAT -->|Pub: attribute_changed| Redis
-    WEA -->|Pub: weather_updated| Redis
+    WEA -->|Pub: current_updated| Redis
     SCH -->|Pub: trigger_fired| Redis
     AG -->|Pub: rules_updated| Redis
     Redis -->|Sub: sync state & triggers| AG
@@ -178,6 +178,7 @@ omnihub/
 |---|---|
 | **통신 인프라** | **gRPC over UDS** (동기식 RPC) + **Redis UDS** (비동기 이벤트 및 공유 캐시) |
 | **UDS 경로 규칙** | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
+| **영속 DB 경로 규칙** | 기본: `/var/lib/omnihub/{db_name}` / 로컬 개발 폴백: `~/.omnihub/{db_name}` (FHS 영구 보존 규격) |
 | **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
@@ -383,12 +384,13 @@ class HomeContext:
         self.spaces: list[dict] = []
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
+        self.member_profiles: dict[str, dict] = {}  # user_id -> profileData (가족 동적 프로필 캐시)
         self.extensions: dict[str, Any] = {}
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 메모리 캐시를 원자적으로 강제 일치"""
-        # Redis omnihub:spaces, omnihub:device_regs, omnihub:device:*:state 쿼리
-        # spaces 및 devices 2단계 원자적 적재
+        # Redis omnihub:spaces, omnihub:device_regs, omnihub:profiles, omnihub:device:*:state 쿼리
+        # spaces, devices, member_profiles 원자적 적재
 ```
 
 *   **이점**: ZMQ 비동기 복제에만 의존하던 기존의 구조적 취약점(Split-Brain)이 완전히 소멸하고, Redis 메모리 정합성을 기준으로 원자적 자가 치유가 가능해집니다.
@@ -409,7 +411,7 @@ gRPC Server Streaming 연동 및 Tool 무한 루프 폭주를 완벽하게 제�
 
 ### Tool Call 에러 피드백 및 무한 루프 차단 (`R12`)
 *   `ToolNode(handle_tool_error=True)`를 적용하여 Tool 예외를 LLM이 `ToolMessage`로 직접 수신하여 보완 추론하게 유도합니다.
-*   `ChatState` 및 `AutomationState`에 `tool_call_count: int` 카운터를 포함합니다. LLM 재시도 횟수 누적이 3회 이상(`tool_call_count >= 3`)일 경우, 예외 없이 추론을 강제 종료하고 사용자에게 정중한 에러 메시지를 반환합니다.
+*   `ChatState` 및 `AutomationState`에 `tool_call_count: int` 카운터를 포함합니다. LLM 재시도 횟수 누적이 **2회 이상**(`tool_call_count >= 2`)일 경우, 예외 없이 추론을 강제 종료하고 사용자에게 정중한 에러 메시지를 반환합니다.
 
 ---
 
@@ -468,6 +470,12 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UD
 ```
 
 *   **ZMQ Slow Joiner 우회 해결**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기식 획득하여 manifest를 완전 복구할 수 있으므로 시퀀스 꼬임이 원천 방어됩니다.
+*   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
+    - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 실시간 상태 캐시 키(`redis_cache_key`), 자연어 포맷(`format_template`)을 선언합니다.
+    - **가드레일 및 최적화 (Fail-Safe & High Performance)**:
+      1. **100% 인메모리 조립**: 매 LLM 요청 시 Redis UDS 아웃바운드 쿼리 병목을 피하고자 백그라운드 이벤트로 동기화된 인메모리 캐시(`self.extensions`)만 독취하여 동적 조립을 초고속(O(1))으로 실행합니다.
+      2. **KeyError 방어 (`SafeFormatter`)**: JSON 속성이 일시 누락되어도 Agent가 크래시되지 않도록 `{N/A: key 누락}`으로 우회하는 커스텀 Formatter를 적용합니다.
+      3. **Prompt Overflow 방어**: 단일 서비스 렌더링 글자 수 한도를 **최대 1,000자**로 제한하여 비정상적인 덤프 데이터 주입 시 강제 자르기(Truncate)로 시스템을 철저히 방어합니다.
 
 ---
 
@@ -635,12 +643,19 @@ RestartSec=5
 
 ### DM1 — Controller 초기화 & Storage
 *   **자체 SQLite 스토리지 연동**: `matter.js` v0.17.0 패키지가 기본 제공하는 `SqliteStorageDriver`를 활용하며, 설정 시 `storageDriver: "sqlite"` 값을 주입하여 드라이버 컴파일 없이 자동으로 기동되도록 셋업합니다. (Node.js v22+ 의 내장 `sqlite` 모듈을 우선 탐색 및 연동)
-*   **지능형 디렉토리 폴백**: `storageDirectory` 경로는 기본 `/var/run/omnihub`으로 구성하되, 일반 권한 로컬 개발 환경일 경우 `/tmp/omnihub`으로 자동 폴백하도록 환경 변수 및 동적 체크 코드를 내장합니다.
-*   **DB 백업**: 매일 03:00 `sqlite3 matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09)
+*   **지능형 디렉토리 폴백**: `storageDirectory` 경로는 기본 **/var/lib/omnihub**으로 구성하되(재부팅 시 페어링 유실 방지용 영구 데이터 저장 FHS 규격), 일반 권한 로컬 개발 환경일 경우 **~/.omnihub**으로 자동 폴백하도록 환경 변수 및 동적 체크 코드를 내장합니다.
+*   **DB 백업**: 매일 03:00 `sqlite3 /var/lib/omnihub/matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09)
 
-### DM2 — Commissioning 흐름
-*   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다.
+### DM2 — Commissioning 및 Multi-Admin 양방향 흐름
+*   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다. (최초 기기 등록과 타 플랫폼으로부터 공유받은 기기 등록 모두 대칭적으로 동일한 이 gRPC 경로를 타고 네이티브 작동)
 *   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:matter:commissioning_result` 채널로 비동기 전파됩니다.
+*   **페어링 타임아웃 및 실패 감지 (자체 통제)**: Matter Service는 페어링 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다. 시간 초과 또는 실패 시 Matter Service가 직접 세션을 끊고 `success = false, reason = "TIMEOUT"` 에러 이벤트를 Redis로 즉각 발행하여 Gateway/Agent가 명확히 인지하도록 처리합니다.
+*   **타 플랫폼 기기 전파 (Open Multi-Admin)**: OmniHub에 이미 연동된 기기를 Apple/Google Home으로 공유하기 위해 Gateway가 `OpenCommissioningWindow(node_id, 300)` gRPC를 호출하면, Matter Service가 페어링 모드를 열어 생성된 일회용 수동 코드/QR 스트링을 UI에 표출해 줍니다.
+
+### DM2.1 — 실시간 기기 오프라인 (Offline) 감지 및 LLM 인메모리 격리
+*   Matter Service는 `matter.js` 컨트롤러 단에서 노드 연결 해제 콜백을 상시 감시하여 기기 이탈을 수신합니다.
+*   감지 즉시 Redis 실시간 캐시 내의 `online` 속성값을 `"false"`로 `HSET` 갱신하고 `omnihub:event:matter:attribute_changed` 채널에 상태 변화 이벤트를 퍼블리시합니다.
+*   Agent는 이를 구독해 `HomeContext` 상에서 해당 장치를 **"(오프라인 - 조작 불가)"**로 즉시 표기 및 시스템 프롬프트에 주입하고, 도구 호출(`control_device`) 사전 검증에서 원천 차단하여 사용자에게 0.1초 만에 "전원이 차단되어 조작할 수 없다"는 실시간 피드백을 전달합니다.
 
 ### DM3 — 지원 클러스터 범위 (21개 클러스터 확장)
 *   기존의 16개 클러스터 외에 **5대 고도화 클러스터**를 새로 수용하여 총 21개 매터 클러스터를 전격 지원합니다.
@@ -791,7 +806,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 3. 일관된 LangGraph 추론 제어
 *   `automation_graph` 구동 시 `temperature=0.0`으로 정밀 제어하여 지연을 최소화합니다.
-*   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 3회 이상 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
+*   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 **2회 이상** 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
 
 ---
 

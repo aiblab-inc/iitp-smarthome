@@ -253,6 +253,9 @@ SYSTEM_ADMIN: [구성원 강제 로그아웃] → Gateway → auth-server S2S AP
   - 동적 프로필 데이터는 DB JSON 타입으로 인덱스가 생성되지 않으므로 잦은 조회 시 성능 저하 방지를 위해 Go Gateway 단에서 **60초 TTL 인메모리 캐싱**과 서버가 내려주는 **ETag 값 기반의 `If-None-Match` 조건부 304 Not Modified** 처리를 강제한다.
   - S2S 사용자 검색(`/api/auth/internal/users/search`) 사용 시 인덱스 부재 리스크가 있으므로 단일 세대 규모에 충분한 **`take` 최대 50 이하 제한**을 준수한다.
 - **SQLite 로컬 캐시 제거 및 Redis 단일 정합**: 모든 영구 프로필 데이터가 aib-auth에 존재하므로, OmniHub Agent는 별도의 SQLite `member_profiles` 영속 테이블을 운용하지 않는다. 대신 Gateway가 S2S 쿼리로 가져온 데이터를 제어망 Redis Hash `omnihub:profiles`로 Mirroring 적재해 줌으로써, Agent 및 기타 마이크로서비스는 세션 구동 시 단일 Redis Hash 쿼리로 즉시 전체 홈 컨텍스트를 로딩한다.
+- **동적 프로필 갱신 전파 (옵션 A - 확정)**:
+  - 사용자가 동적 프로필을 변경하여 Gateway가 Redis Hash `omnihub:profiles`를 갱신할 때마다, 즉각 기존 통합 프로필 갱신 채널인 **`omnihub:event:gateway:profile_updated`**로 변경 이벤트를 발행(`PUBLISH`)합니다.
+  - 이를 수신하는 타 마이크로서비스(특히 Agent)는 공간/기기 변경 이벤트와 동일하게 즉각 `self_heal()`을 가동하여 `omnihub:profiles` 전체를 메모리 캐시로 동기적으로 재스캔/재정렬하여 극단적으로 단순하면서도 원자적인 정합성을 보장합니다.
 
 ---
 
