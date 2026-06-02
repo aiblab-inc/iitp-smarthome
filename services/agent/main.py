@@ -640,6 +640,37 @@ async def startup_cleanup(extensions: dict):
     except Exception as e:
         log.warn("Failed to clean up DuckDB extension logs", err=str(e))
 
+    # 4. LangGraph checkpoints: thread_id당 최근 20개 초과분 제거
+    try:
+        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn.execute("""
+            DELETE FROM checkpoints
+            WHERE rowid NOT IN (
+                SELECT rowid FROM (
+                    SELECT rowid,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY thread_id, checkpoint_ns
+                               ORDER BY checkpoint_id DESC
+                           ) AS rn
+                    FROM checkpoints
+                ) WHERE rn <= 20
+            );
+        """)
+        deleted_checkpoints = conn.execute("SELECT changes()").fetchone()[0]
+        # 5. writes: 고아 레코드 연계 삭제 (checkpoints에 없는 checkpoint_id)
+        conn.execute("""
+            DELETE FROM writes
+            WHERE checkpoint_id NOT IN (
+                SELECT checkpoint_id FROM checkpoints
+            );
+        """)
+        deleted_writes = conn.execute("SELECT changes()").fetchone()[0]
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
+    except Exception as e:
+        log.warn("Failed to clean up LangGraph checkpoints", err=str(e))
+
 
 async def run_periodic_cleanup(home):
     """매일 03:00 KST 정기 DB cleanup 백그라운드 태스크"""
