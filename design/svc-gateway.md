@@ -140,7 +140,12 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 
 **상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초.
 
+### 확장 서비스 데이터 획득 격리 (Agnostic Direct-Load)
+*   **Agent 우회 배제**: Gateway는 날씨(Weather)나 공기질(Indoor-Air) 등의 확장 서비스 데이터를 획득하기 위해 Agent 서비스에 RPC를 위임하거나 의존하는 설계를 완전히 배제합니다.
+*   **다이렉트 1홉 획득**: 외부 대시보드 REST API나 WebSocket 브로드캐스트 전송을 위한 확장 서비스의 상태 정보는 제어망 Redis UDS 공유 캐시로부터 직접 `HGETALL`을 수행해 다이렉트 1홉으로 획득함으로써, LLM 추론 부하로부터 화면 반응성을 엄격하게 격리하고 장애 전파를 차단합니다.
+
 ---
+
 
 ## 기기 커미셔닝 흐름
 

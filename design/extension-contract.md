@@ -306,3 +306,6 @@ Agent가 먼저 기동되어 `HGETALL omnihub:services`로 기존 manifest를 �
 - **소켓 경로 규칙:** gRPC 소켓은 반드시 `/var/run/omnihub/{name}-grpc.sock` 형식을 따른다.
 - **이벤트 토픽 규칙:** `omnihub:event:{service}:{event_type}` 형식을 따르며, `ipc-contracts.md`의 events.proto에 정의된 토픽만 사용한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
+- **기동 및 Manifest 등록 엄격 시점 규칙**: 확장 서비스는 기동 시 gRPC 소켓 바인딩 및 Listening 상태가 **100% 완료된 직후**에 `HSET` 및 `PUBLISH`를 원자적으로 수행해야 합니다. (불완전 바인딩 상태에서의 Agent 연결 오류 차단)
+- **Gateway 데이터 격리 1홉 규칙**: Gateway는 확장 서비스 데이터를 획득하기 위해 Agent를 우회하거나 의존할 수 없으며, 외부 REST API 및 WebSocket 브로드캐스트용 모든 데이터는 Redis UDS 공유 캐시로부터 **다이렉트 1홉(Direct HGETALL)**으로 획득하여 성능 격리와 장애 전파 차단을 달성해야 합니다.
+
