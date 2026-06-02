@@ -13,6 +13,7 @@ service MatterService {
   rpc GetNodeState(GetNodeStateRequest) returns (GetNodeStateResponse);
   rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+  rpc OpenCommissioningWindow(OpenCommissioningWindowRequest) returns (OpenCommissioningWindowResponse);
 }
 
 message CommissionRequest  { string pairing_code = 1; }
@@ -58,3 +59,13 @@ message NodeSummary {
 
 message RemoveNodeRequest  { string node_id = 1; }
 message RemoveNodeResponse { bool ok = 1; string error = 2; }
+
+message OpenCommissioningWindowRequest {
+  string node_id          = 1;
+  int32  timeout_seconds  = 2;
+}
+message OpenCommissioningWindowResponse {
+  bool   ok           = 1;
+  string pairing_code = 2; // 일회용 페어링 코드/QR 문자열
+  string error        = 3;
+}

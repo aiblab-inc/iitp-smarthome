@@ -72,11 +72,14 @@ message TriggerFiredEvent {
 
 // omnihub:event:weather:current_updated
 message WeatherCurrentEvent {
-  string   ts        = 1;  // ISO 8601
-  double   temp      = 2;  // °C
-  string   condition = 3;  // "구름많음" | "흐림" 등
-  double   wind_mps  = 4;  // m/s
+  string   ts               = 1;  // ISO 8601
+  double   temp             = 2;  // °C
+  string   condition        = 3;  // "구름많음" | "흐림" 등
+  double   wind_mps         = 4;  // m/s
   repeated WeatherForecast forecast = 5;
+  double   feels_like_c     = 6;  // 체감 온도 °C
+  int32    humidity_pct     = 7;  // 실외 습도 %
+  double   precipitation_mm = 8;  // 1시간 강수량 mm
 }
 
 message WeatherForecast {
