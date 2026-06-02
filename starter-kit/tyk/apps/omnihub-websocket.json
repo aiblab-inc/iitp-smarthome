@@ -1,0 +1,65 @@
+{
+  "name": "OmniHub WebSocket API",
+  "api_id": "omnihub-websocket-api",
+  "org_id": "1",
+  "use_keyless": false,
+  "use_oauth2": false,
+  "use_openid": false,
+  "enable_jwt": true,
+  "jwt_signing_method": "rsa",
+  "jwt_source": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUF1cmpSeFJ4eERabU9rV29KNWp2MQo3MElUelppZ09qdjZmdXZsNHNtZGRldFoyUktqQUIwSURWNllLNEdZcW1xU21nODJuSnpndUJRTVRlNVIyTWtyCjlQL1MycXVXQWRreXY1bGFRNjFzM1pqeVNWdG1hcjhLcTQzUDZheS9DU2FTYmlWSk9Udm52VzllWlRWbVRuY3QKYnVFbFdpRWs4ZmI5a25LSXc4aGovcWVvdVlyVW9La3ZUWnZ6VDVEM2lOK2hGYzF1YzFEK3lOWHowZ3pnNTVmQgpKTlFxbVdCMCtiZnZtbTE1TGZnZkJMNmFlYXIyWVptSGpCMkVnMHIrOERFUjZDdWhxQlU5UkNoWjlpWlU0Sy9tClF0R0NqbnpKbXd2Q1VibW53SEF4R0ZER3VRbjlLWmtOdW1pS280WGRqMTdWRzltd1VBQ3JRcjdNeElZRXYwK3YKNndJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==",
+  "jwt_identity_base_field": "sub",
+  "jwt_client_base_field": "sub",
+  "jwt_policy_field_name": "policy",
+  "enable_context_vars": true,
+  "auth": {
+    "use_param": true,
+    "param_name": "token",
+    "strip_auth_data": true
+  },
+  "version_data": {
+    "not_versioned": true,
+    "versions": {
+      "Default": {
+        "name": "Default",
+        "global_headers": {
+          "X-User-Id": "$tyk_context.jwt_claims_sub",
+          "X-User-Email": "$tyk_context.jwt_claims_email",
+          "X-User-Role": "$tyk_context.jwt_claims_role",
+          "X-Request-Id": "$tyk_context.request_id"
+        },
+        "global_headers_remove": [
+          "X-User-Id",
+          "X-User-Email",
+          "X-User-Role",
+          "X-User-Groups",
+          "X-Request-Id"
+        ]
+      }
+    }
+  },
+  "proxy": {
+    "listen_path": "/ws",
+    "target_url": "http://host.docker.internal:8083/",
+    "strip_listen_path": false,
+    "enable_websocket": true
+  },
+  "CORS": {
+    "enable": true,
+    "allowed_origins": [
+      "*"
+    ],
+    "allowed_methods": [
+      "GET",
+      "OPTIONS"
+    ],
+    "allowed_headers": [
+      "*"
+    ],
+    "exposed_headers": [],
+    "allow_credentials": true,
+    "max_age": 2400,
+    "options_passthrough": true
+  },
+  "active": true
+}

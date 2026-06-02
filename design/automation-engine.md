@@ -76,11 +76,13 @@ graph TD
 *   이벤트 수신 시, SQLite `automation_rules` 테이블에서 다음 조건을 만족하는 레코드를 쿼리합니다:
     *   `enabled = 1` (규칙 활성화 상태)
     *   `trigger_events`에 기록된 JSON 트리거 조건과 현재 들어온 이벤트가 매칭되는지 대조.
-*   예를 들어, "조도 센서가 30 lux 이하로 감소" 이벤트가 발생하면 `trigger_events` 내부의 `node_id`, `endpoint_id`, `cluster_id`, `attribute`가 일치하는 규칙들을 선별하고 조건 검증을 수행합니다.
+*   **Unified Source & Entity 평가**:
+    *   `trigger_events` JSON 조건의 `source`("matter" | "weather" | "system" | "agent")와 `entity_id`를 기반으로 SQLite에서 1차 색인 선별합니다.
+    *   인메모리에서 `comparison` 연산자(`"EQUAL"` | `"GREATER_OR_EQUAL"` | `"LESS_OR_EQUAL"` | `"RANGE"`)를 기반으로 현재 기기/환경/가상 센서 수치 및 상태 값의 일치 여부를 매칭 완료합니다.
 
 ### 단계 2: 상태 스냅샷 주입 (HomeContext)
 *   LLM 추론 엔진인 `automation_graph`가 올바른 Context 하에 제어를 수행할 수 있도록, 현재 메모리에 올라와 있는 2단계 원자 캐시 `HomeContext`의 읽기 전용 스냅샷(`snapshot()`)을 생성하여 그래프의 `AutomationState`에 통째로 주입합니다.
-*   **LLM에게 제공되는 데이터**: 공간 구조(`spaces`), 할당/미할당 기기 메타데이터(`devices`), 현재 센서 상태, Weather 및 Scheduler 연동 확장 데이터.
+*   **LLM에게 제공되는 데이터**: 공간 구조(`spaces`), 할당/미할당 기기 메타데이터(`devices`), 현재 센서 상태, Weather 및 Scheduler 연동 확장 데이터, 그리고 Agent 자체의 시맨틱 분석 컨텍스트 상태.
 
 ### 단계 3: automation_graph 실행 (LangGraph)
 *   **추론 제약 조건**: 온도 0.0의 고정형(Deterministic)에 가까운 추론 모드로 실행하여 지연 시간을 최소화합니다.
@@ -102,6 +104,7 @@ class AutomationEngine:
         self.context = home_context
         self.executor = graph_executor
         self.cooldown_cache = {}  # dict[rule_id, float_timestamp]
+        self.last_semantic_states = {} # dict[attribute, value] 무한루프 방지 상태 천이 감지용
 
     async def handle_matter_event(self, event):
         # 1. HomeContext 갱신 (GIL 하에 원자적 수행)
@@ -114,14 +117,29 @@ class AutomationEngine:
             args=(event,)
         )
 
+    async def handle_agent_semantic_event(self, event):
+        # 3. 에이전트 자체 시맨틱 컨텍스트 변경 수신 (상태 천이 감지 필터)
+        last_val = self.last_semantic_states.get(event.attribute)
+        if last_val == event.value:
+            # 동일 상태 유지 시 무한루프 차단을 위해 중복 발송 무시
+            return
+            
+        self.last_semantic_states[event.attribute] = event.value
+        await self.context.update_agent_state(event)
+        
+        # 에이전트 상태 변경에 대한 즉각적인 규칙 대조 시작
+        rules = await self.db.find_matching_rules(event)
+        for rule in rules:
+            await self.process_rule_execution(rule, triggered_by="agent_semantic")
+
     async def evaluate_reactive_rules(self, event):
-        # 3. SQLite 트리거 일치 규칙 조회
+        # 4. SQLite 트리거 일치 규칙 조회 (Unified 스키마 1차 매칭)
         rules = await self.db.find_matching_rules(event)
         for rule in rules:
             await self.process_rule_execution(rule, triggered_by="attribute_changed")
 
     async def handle_scheduler_event(self, event):
-        # 4. 시간 기반 이벤트 수신 (Debounce 없이 직행)
+        # 5. 시간 기반 이벤트 수신
         rule = await self.db.find_rule_by_id(event.rule_id)
         if not rule or not rule.enabled:
             logger.warning(f"Rule {event.rule_id} is inactive or deleted, ignoring.")
@@ -131,18 +149,18 @@ class AutomationEngine:
     async def process_rule_execution(self, rule, triggered_by):
         now = time.time()
         
-        # 5. 60초 Cooldown 검증
+        # 6. 60초 Cooldown 검증
         last_fired = self.cooldown_cache.get(rule.id, 0)
         if now - last_fired < 60.0:
             logger.info(f"Rule {rule.id} execution skipped due to cooldown.")
             await self.db.log_execution_history(rule.id, triggered_by, result="skipped_cooldown")
             return
 
-        # 6. Cooldown 갱신 및 스냅샷 생성
+        # 7. Cooldown 갱신 및 스냅샷 생성
         self.cooldown_cache[rule.id] = now
         home_snapshot = self.context.snapshot()
 
-        # 7. LangGraph automation_graph 호출 (Stateless & Temp 0.0)
+        # 8. LangGraph automation_graph 호출 (Stateless & Temp 0.0)
         state = {
             "rule_id": rule.id,
             "trigger": {"type": triggered_by, "action_desc": rule.action},
@@ -152,7 +170,7 @@ class AutomationEngine:
         
         try:
             result = await self.executor.run_automation_graph(state)
-            # 8. 이력 저장
+            # 9. 이력 저장
             await self.db.log_execution_history(rule.id, triggered_by, result="success")
         except Exception as e:
             logger.error(f"Rule {rule.id} failed: {e}")

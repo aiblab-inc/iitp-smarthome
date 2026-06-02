@@ -84,13 +84,13 @@ trigger_fired 수신 → rule_id로 automation_rules SQLite 조회
 
 ## 6. 스케줄러 라이프사이클 및 실시간 동기화
 
-### 6.1 Cold Start 시 타이머 힙 빌드 및 과거 예약 소급 처리
-Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 호출해 최신 규칙 목록을 일괄 가져온 후 다음과 같이 Go 네이티브 힙을 생성합니다.
+### 6.1 Cold Start 시 인메모리 맵 빌드 및 과거 예약 소급 처리
+Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 호출해 최신 규칙 목록을 일괄 가져온 후 다음과 같이 인메모리 예약 규칙 맵을 구성합니다.
 
-1. **cron 트리거**: `github.com/robfig/cron/v3` 파서를 이용하여 설정된 시간대(`config.yaml`) 기준의 최초 발화 시각을 계산하여 최소 힙에 추가합니다.
+1. **cron 트리거**: 규칙을 인메모리 맵에 등록하고 10초 주기 스캔 루프에서 `robfig/cron/v3` 파서를 기반으로 해당 분(Minute)의 정합성을 매칭합니다.
 2. **datetime 트리거 (Grace Period 적용)**:
-   * 예약 시각(`at`)이 현재 시각 이전(`at < now`)이더라도, 예약에 지정된 `grace_period_minutes` 내에 존재한다면(즉, `at + grace_period_minutes >= now`), 유효한 소급 예약으로 판단하여 1회 소급 발화시킵니다.
-   * `grace_period_minutes` 설정이 없거나, 유예 시간을 초과한 과거의 단발성 예약은 힙에 등록하지 않고 무시 및 경고 로그 처리합니다.
+   * 예약 시각(`at`)이 현재 시각 이전(`at < now`)이더라도, 지정된 `grace_period_minutes` 유예 시간 범위 내에 존재한다면(즉, `at + grace_period_minutes >= now`), 유효한 소급 예약으로 판단하여 기동 즉시 1회 소급 발화 이벤트를 발행합니다.
+   * 유예 시간을 초과한 과거의 일회성 예약은 복구 대상에서 완전히 무시하고 스킵합니다.
 
 ### 6.2 실시간 갱신 (규칙 CRUD 시)
 
@@ -100,10 +100,10 @@ Agent가 automation_rule CRUD 완료
   → RulesUpdatedEvent { rules: [...전체 목록...] }
 
 Scheduler (SUBSCRIBE)
-  → 수신 → 기존 타이머 전체 클리어 → 새 규칙 목록으로 전체 재등록
+  → 수신 → 인메모리 규칙 맵 전체 Clear 후 1회 동적 교체(Swap)
 ```
 
-delta 계산 없이 전체 교체한다.
+delta 계산이나 복잡한 동시성 인터럽트(Timer Stop) 없이 규칙 맵 전체를 즉시 간결하게 원자적으로 스왑합니다.
 
 ---
 
@@ -123,68 +123,84 @@ scheduler:
 
 ---
 
-## 8. 타이머 루프 구조 (Go Implementation)
+## 8. 타이머 루프 구조 (Go Ticker Implementation)
 
-Go의 **`container/heap`** 인터페이스와 **`time.Timer`**를 활용하여 초정밀 고성능 타이머 루프를 구동한다. 
+동적 힙 스왑 및 복잡한 고루틴 인터럽트 처리를 완전히 생략하고 안정성을 보장하기 위해, **10초 주기로 메모리 맵 전체를 스캔하여 분 단위로 정밀 발화하는 인메모리 틱 폴링(Tick Polling)** 구조를 구현한다.
 
 ```go
 package main
 
 import (
-	"container/heap"
+	"context"
+	"sync"
 	"time"
 )
 
 type Job struct {
-	RuleID      string    `json:"rule_id"`
-	Type        string    `json:"type"`
-	Expression  string    `json:"expression"`
-	NextFireAt  time.Time `json:"next_fire_at"`
+	RuleID     string `json:"rule_id"`
+	Type       string `json:"type"`      // "cron" | "datetime"
+	Expression string `json:"expression"` // cron type
+	At         string `json:"at"`         // datetime type ISO8601
 }
 
-// container/heap을 위한 PriorityQueue 구현 (최소 힙)
-type PriorityQueue []*Job
-func (pq PriorityQueue) Len() int           { return len(pq) }
-func (pq PriorityQueue) Less(i, j int) bool { return pq[i].NextFireAt.Before(pq[j].NextFireAt) }
-func (pq PriorityQueue) Swap(i, j int)      { pq[i], pq[j] = pq[j], pq[i] }
-func (pq *PriorityQueue) Push(x any)        { *pq = append(*pq, x.(*Job)) }
-func (pq *PriorityQueue) Pop() any {
-	old := *pq
-	n := len(old)
-	item := old[n-1]
-	*pq = old[0 : n-1]
-	return item
-}
+// 10초마다 깨어나서 현재 분(Minute) 시각에 발화할 예약 규칙이 인메모리 맵에 있는지 스캔
+func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
 
-func TimerLoop(pq *PriorityQueue, triggerChan chan<- *Job) {
+	// 중복 발화 방지용 캐시 (동일 Minute 내에 동일 RuleID가 중복 실행되는 것을 완전 차단)
+	// key: "rule_id:YYYY-MM-DDThh:mm"
+	firedCache := make(map[string]bool)
+
 	for {
-		if pq.Len() == 0 {
-			time.Sleep(1 * time.Second)
-			continue
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now().In(configuredLocation) // config.yaml에 명시된 타임존 기준 현재 시간
+			currentMinuteStr := now.Format("15:04")   // "14:30" 등 시분 매핑
+
+			rulesMap.Range(func(key, value any) bool {
+				job := value.(*Job)
+				
+				// 1. datetime (단발성) 규칙 처리
+				if job.Type == "datetime" {
+					jobTime, err := time.ParseInLocation("2006-01-02T15:04:05", job.At, configuredLocation)
+					if err == nil {
+						// 분 단위 정합성 확인
+						if jobTime.Format("2006-01-02T15:04") == now.Format("2006-01-02T15:04") {
+							cacheKey := job.RuleID + ":" + now.Format("2006-01-02T15:04")
+							if !firedCache[cacheKey] {
+								firedCache[cacheKey] = true
+								triggerChan <- job
+							}
+						}
+					}
+				}
+
+				// 2. cron (반복성) 규칙 처리
+				if job.Type == "cron" {
+					// github.com/robfig/cron/v3 표준 파서 사용
+					schedule, err := cronParser.Parse(job.Expression)
+					if err == nil {
+						// 10초 틱 안에서 cron의 다음 발화 예정 시간이 현재 분(Minute)과 일치하는지 가볍게 계산
+						// robfig/cron의 Next(now-1min)는 현재 시점 이후의 가장 빠른 발화 시각을 반환
+						nextTime := schedule.Next(now.Add(-1 * time.Minute))
+						if nextTime.Format("2006-01-02T15:04") == now.Format("2006-01-02T15:04") {
+							cacheKey := job.RuleID + ":" + now.Format("2006-01-02T15:04")
+							if !firedCache[cacheKey] {
+								firedCache[cacheKey] = true
+								triggerChan <- job
+							}
+						}
+					}
+				}
+				return true
+			})
+
+			// 오래된 중복 발화 방지 캐시 수시 청소 (메모리 누수 방지, 지난 10분 이전 캐시 제거)
+			cleanExpiredCache(firedCache, now)
 		}
-
-		now := time.Now()
-		nextJob := (*pq)[0] // 최소 힙의 최상단 (가장 빠른 발화)
-		duration := nextJob.NextFireAt.Sub(now)
-
-		if duration > 0 {
-			// 다음 발화 시각까지 Timer 대기 (실시간 중단/갱신 채널과 select 결합 권장)
-			timer := time.NewTimer(duration)
-			<-timer.C
-			continue
-		}
-
-		// 시간 도래: 힙에서 꺼내어 발화 이벤트 전송
-		job := heap.Pop(pq).(*Job)
-		triggerChan <- job
-
-		if job.Type == "cron" {
-			// Go 네이티브 robfig/cron 라이브러리를 사용해 '다음 발화 시각' 계산 후 힙에 재등록
-			nextFire := calculateNextCronTime(job)
-			job.NextFireAt = nextFire
-			heap.Push(pq, job)
-		}
-		// datetime 일회성 규칙은 재등록 없이 소멸
 	}
 }
 ```

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -280,21 +281,46 @@ func main() {
 			h(w, r)
 		}
 	}
-	http.HandleFunc("/ws", server.handleWebSocket)
-	http.HandleFunc("/api/spaces", cors(server.handleSpaces))
-	http.HandleFunc("/api/devices", cors(server.handleDevices))
-	http.HandleFunc("/api/devices/commission", cors(server.handleCommission))
-	http.HandleFunc("/api/auth/revoke/", cors(server.handleAuthRevoke))
-	http.HandleFunc("/api/auth/ott", cors(server.handleAuthOTT))
-	http.HandleFunc("/api/automation/rules", cors(server.handleAutomationRules))
-	http.HandleFunc("/api/automation/rules/", cors(server.handleAutomationRules))
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+
+	loggingMiddleware := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			reqID := r.Header.Get("X-Request-Id")
+			corrID := r.Header.Get("X-Correlation-Id")
+			userID := r.Header.Get("X-User-Id")
+			if userID == "" {
+				userID = "anonymous"
+			}
+			rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+			h(rw, r)
+			duration := time.Since(start)
+			reqLog := logger.WithTrace(log, reqID, corrID)
+			reqLog.Info("REST API Request Processed",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", rw.statusCode,
+				"duration_ms", duration.Milliseconds(),
+				"user_id", userID,
+				"ip", r.RemoteAddr,
+			)
+		}
+	}
+
+	http.HandleFunc("/ws", loggingMiddleware(server.handleWebSocket))
+	http.HandleFunc("/api/spaces", loggingMiddleware(cors(server.handleSpaces)))
+	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
+	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
+	http.HandleFunc("/api/auth/revoke/", loggingMiddleware(cors(server.handleAuthRevoke)))
+	http.HandleFunc("/api/auth/ott", loggingMiddleware(cors(server.handleAuthOTT)))
+	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
+	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
+	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
-	})
-	http.HandleFunc("/debug", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	http.HandleFunc("/debug", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "./debug.html")
-	})
+	}))
 
 	// 8. Subscribe to Matter attribute_changed events and broadcast to all WS clients
 	go func() {
@@ -997,30 +1023,30 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		userName = "Mock 아빠"
 		userRole = "SYSTEM_ADMIN"
 	} else {
-		// Secure WebSocket Handshake: Validate OTT ticket (D9 WebSocket OTT verify)
-		ticket := r.URL.Query().Get("ticket")
-		if ticket != "" {
-			if s.s2sClient == nil {
-				log.Error("S2S Client not initialized during WS Handshake")
-				http.Error(w, "S2S Client not initialized", http.StatusInternalServerError)
-				return
-			}
-			id, role, err := s.s2sClient.VerifyOneTimeToken(r.Context(), ticket)
+		// Secure WebSocket Handshake: Validate query parameter JWT token (D9 WebSocket Token verify)
+		token := r.URL.Query().Get("token")
+		if token != "" {
+			session, err := s.verifyUserToken(r.Context(), token)
 			if err != nil {
-				log.Warn("WebSocket OTT Verification failed", "ticket", ticket, "err", err)
-				http.Error(w, "Forbidden: Invalid or expired WebSocket ticket", http.StatusForbidden)
+				log.Warn("WebSocket token verification failed", "err", err)
+				http.Error(w, "Forbidden: Invalid or expired WebSocket token", http.StatusForbidden)
 				return
 			}
-			userID = id
-			userRole = role
-			userName = "User (" + id + ")"
+			userID = session.ID
+			userRole = session.Role
+			userName = session.Name
+			if userName == "" {
+				userName = "User (" + session.ID + ")"
+			}
 
 			// Proactively trigger profile caching for this user (ETag optimization automatically handles redundant S2S)
 			go func() {
-				_, _ = s.s2sClient.GetUserProfile(context.Background(), id)
+				if s.s2sClient != nil {
+					_, _ = s.s2sClient.GetUserProfile(context.Background(), session.ID)
+				}
 			}()
 		} else {
-			// Fallback: extract credentials from Tyk-injected headers if no ticket is supplied
+			// Fallback: extract credentials from Tyk-injected headers if no token is supplied
 			userID = r.Header.Get("X-User-Id")
 			userName = r.Header.Get("X-User-Name")
 			userRole = r.Header.Get("X-User-Role")
@@ -1350,3 +1376,20 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 	}
 }
 
+type responseWriter struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (rw *responseWriter) WriteHeader(code int) {
+	rw.statusCode = code
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := rw.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("response writer does not implement http.Hijacker")
+	}
+	return hijacker.Hijack()
+}

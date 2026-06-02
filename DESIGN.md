@@ -133,7 +133,7 @@ graph TD
 *   **[svc-gateway.md](design/svc-gateway.md)**: FastAPI 기반 WebSocket 클라이언트 인터페이스 및 API 라우터 설계
 *   **[svc-agent.md](design/svc-agent.md)**: LangGraph 기반 LLM 추론 엔진 및 HomeContext 인메모리 자가 치유(Self-Heal) 설계
 *   **[svc-matter.md](design/svc-matter.md)**: Node.js 기반 Matter 컨트롤러 초기화 및 기기 제어 연동 설계
-*   **[svc-scheduler.md](design/svc-scheduler.md)**: 최소 힙 타이머 루프 감시 및 시간 트리거 이벤트 발행 서비스 설계
+*   **[svc-scheduler.md](design/svc-scheduler.md)**: 10초 주기 인메모리 맵 틱 폴링 기반 시간 트리거 이벤트 발행 서비스 설계
 *   **[svc-weather.md](design/svc-weather.md)**: 기상청 API 연동 및 날씨 변경 상태 정보 이벤트 발행 설계
 
 ### 3. 지능형 기능 및 제어 흐름 (Intelligent Features & Flows)
@@ -157,7 +157,7 @@ omnihub/
 │   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
 │   ├── weather/        # Python · 기상청 API 폴링 (Redis Pub)
 │   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
-│   ├── scheduler/      # Go + Python (하이브리드) · 초정밀 힙 타이머 및 비상주 croniter 헬퍼
+│   ├── scheduler/      # Go · 10초 주기 인메모리 맵 틱 폴링 기반 초경량 단일 스케줄러
 │   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
 ├── packages/
 │   ├── proto/          # Protobuf 정의 + gRPC 생성 코드 (Python·Node.js 공유)
@@ -191,7 +191,7 @@ omnihub/
 | **프론트엔드 레이아웃** | **싱글 캔버스 와이드 그리드** (월패드/태블릿 특화 올인원 뷰 - 좌측 채팅, 중앙 기기제어, 우측 가족상태 + 모바일 1열 스택 반응형 지원) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
-| **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go-Python 하이브리드 스케줄러(상주 Go 최소 힙 + 비상주 Python croniter 헬퍼)**로 격리 및 Redis 실시간 동기화 |
+| **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go 단일 스케줄러(10초 주기 인메모리 맵 틱 폴링)**로 설계 극대 단순화 및 Redis 실시간 동기화 |
 
 ---
 
@@ -495,8 +495,15 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UD
 ### 1. 최전방 API 게이트웨이 (Tyk Gateway) 경계 보안
 모든 외부 클라이언트 요청(HTTPS/WSS)은 최전방의 **Tyk API Gateway**를 거치도록 통제합니다. auth-core 엔진과 OmniHub 내부 서비스들은 외부망에 직접 노출되지 않고 Tyk 가드 내에서 보호됩니다.
 
-*   **RS256 JWT 서명 검증**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증합니다.
-*   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고, JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Role`, `X-User-Email`)를 주입하여 내부망으로 릴레이합니다.
+*   **API별 경계 경로 분리 및 권한 통제**:
+    *   **Debug UI API (`/debug`)**: `"use_keyless": true` 설정으로 무인증 개방하여 로컬/샌드박스 개발을 위한 Debug HTML 및 에셋 서빙을 보장합니다.
+    *   **WebSocket API (`/ws`)**: `"use_keyless": true` 설정으로 무인증 개방하여 웹소켓 터널링을 보장하되, 백엔드(Go Gateway)가 커스텀 OTT 코드를 수신하여 S2S SDK를 통해 직접 백채널 검증을 수행합니다.
+    *   **메인 Gateway API (`/`)**: `"use_keyless": false` 설정으로 완벽 통제하고, RS256 JWT 서명 검증을 의무화합니다.
+*   **RS256 JWT 서명 검증 및 식별 필드 매핑**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 완벽하게 검증합니다 (`enable_jwt: true`, `jwt_jwks_url` 바인딩). 특히, Tyk의 세션 및 클라이언트 정책 식별자가 JWT Header의 `kid`값으로 오인되어 캐시 룩업 에러(`key not found`)를 내는 것을 방지하기 위해, `"jwt_identity_base_field"`와 `"jwt_client_base_field"`를 모두 사용자 고유 UUID인 **`"sub"`**로 정확히 매핑하여 인가를 완성합니다.
+*   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고 (`global_headers_remove`), JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Role`, `X-User-Email`)를 `$tyk_context` 변수를 통해 안전하게 주입하여 내부망으로 릴레이합니다.
+*   **분산 트레이싱 헤더 (`X-Request-Id` & `X-Correlation-Id`) 안전 격리 및 전파**:
+    *   **`X-Request-Id`**: 클라이언트로부터 유입되는 외부 트레이스 ID를 강제로 제거(`global_headers_remove`)하여 인젝션 및 변조 위협을 차단한 뒤, Tyk가 매 요청마다 고유하게 발급한 보안 고유 요청 UUID(`$tyk_context.request_id`)를 `X-Request-Id` 헤더로 주입해 다운스트림 gRPC 트레이싱 사슬에 전달합니다.
+    *   **`X-Correlation-Id`**: 브라우저 SDK가 클라이언트 세션 연동을 위해 임의로 직접 발급하여 배달하는 ID로, 임의 제거 대상에서 제외하여 백엔드로 자연스럽게 pass-through 전파되도록 처리합니다.
 
 ### 2. AIBLab Zero-Trust Auth Platform (`aib-auth`) 및 S2S SDK 연동
 OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-core` 서비스와 백채널로 연동합니다.
@@ -751,11 +758,11 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **사용자 직접 등록**: 웹 UI $\rightarrow$ Gateway $\rightarrow$ Agent gRPC $\rightarrow$ Agent SQLite (`agent.db`)
 *   **자연어 발화 등록**: 메신저/대화 $\rightarrow$ Agent `chat_graph` LLM 분석 $\rightarrow$ `register_automation_rule` Tool $\rightarrow$ Agent SQLite
 *   **예측 자동화 패턴 등록**: DuckDB 시계열 로그 분석 $\rightarrow$ 제안 $\rightarrow$ 웹/메신저 승인 $\rightarrow$ Agent SQLite (`source='predicted'`)
-*   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:agent:rules_updated`)을 통해 Scheduler의 메모리 타이머 힙을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
+*   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:agent:rules_updated`)을 통해 Scheduler의 메모리 예약 규칙 맵을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
 
 ### 2. 무소급 타이머 및 자가 치유(Self-Healing)
-*   **시간 발화**: Scheduler가 최소 힙에서 시간이 도래한 Job을 추출하여 Redis로 `trigger_fired` 이벤트를 발행하면, Agent가 SQLite 정본의 규칙 상태를 검증(Graceful Ignore)하고 `automation_graph`를 기동하여 기기를 제어합니다.
-*   **예외 복구**: Scheduler 서비스의 크래시 후 복구(Cold Start) 시, 시간 소급 오작동을 차단하기 위해 **과거 시간대의 일회성 예약(`datetime` 타입 중 `at < now`)은 타이머 힙 적재에서 강제 배제**하고, gRPC 연결을 통해 Agent에서 최신 상태를 원자적으로 즉시 재동기화합니다.
+*   **시간 발화**: Scheduler가 10초 주기 틱 폴링(Tick Polling) 루프에서 현재 시각(분 단위 일치)에 발화할 예약 규칙이 존재할 시, Redis로 `trigger_fired` 이벤트를 발행하고, Agent가 SQLite 정본의 규칙 상태를 검증(Graceful Ignore)하여 기기를 제어합니다.
+*   **예외 복구**: Scheduler 서비스의 크래시 후 복구(Cold Start) 시, 단발성 과거 예약(`datetime` 타입 중 `at < now`)에 한해 지정된 유예 시간(`grace_period_minutes`) 내인 경우에만 1회 소급 발화하고, 그 외의 경우에는 중복 방지를 위해 무시하며 gRPC 연결을 통해 규칙 리스트를 동기식으로 일괄 동적 재건합니다.
 
 ---
 
@@ -766,6 +773,13 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 상세 소프트웨어 연동 흐름은 아래 문서를 참조합니다.
 
 *   **상세 설계 및 아키텍처 다이어그램**: [automation-engine.md](design/automation-engine.md)
+
+### 1. Unified Source & Entity 기반 일반화 트리거 조건 DSL
+*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`("matter" | "weather" | "system" | "agent"), `entity_id`(식별자), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태로 일반화하여 통합 스캔 및 다중 복합 조건(AND/OR)을 무결하게 충족합니다.
+
+### 2. LLM Agent의 가상 시맨틱 센서(Semantic Sensor) 트리거 구동
+*   LLM Agent가 추론한 사용자의 상황/맥락 정보(`user_context_state`, `user_mood` 등)를 가상 기기의 속성처럼 Redis Pub/Sub(`omnihub:event:agent:semantic_changed`) 채널로 실시간 발행하여, 일반 물리 센서와 100% 동일한 비동기 루프 내에서 가볍고 고성능으로 발화시킵니다.
+*   무한 루프 방지를 위해 동일 값 상태 천이 시 이벤트 중복 발행 전면 차단 및 60초 Cooldown 필터링을 결합합니다.
 
 ### 1. 200ms Debounce (반응형 이벤트 대상)
 *   아날로그 센서 데이터의 짧은 연속 튐이나 기상 데이터의 짧은 반복 변경에 따른 중복 LLM 추론 부하를 제거하기 위해 **반응형 이벤트에 한해 200ms Debounce 필터링**을 적용합니다. 
@@ -815,9 +829,9 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   UDS gRPC 및 Redis UDS 이벤트 버스 등 서비스 간 핵심 IPC 통신 뼈대부터 확보합니다.
 *   물리 기기 연동부에는 Mock 가상 기기를 탑재해 검증하며, 외부 인증 서버 장애에 영향받지 않도록 개발 단계용 **`MOCK_AUTH=true` 바이패스 모드**를 Gateway에 탑재하여 병렬 개발을 보장합니다.
 
-### 2. Phase 2: 스크립트 기반 고유격화 스케줄링 및 동기화 (2순위)
-*   Go 데몬 타이머 힙은 세부 크론/datetime 스펙을 무시하고 오직 `rule_id`와 `next_fire_at` (시간 데이터)만 바라보는 **시간 무관여 힙(Time-only Agnostic Heap)**으로 구성합니다.
-*   복잡한 크론 규칙 계산 및 파싱은 비상주 Python 헬퍼(`cron_helper.py`)가 런타임에 처리하게 설계하여, 크론 규칙 변경 시 Go 바이너리 재컴파일 의존성을 차단합니다.
+### 2. Phase 2: 10초 주기 인메모리 틱 폴링 스케줄링 및 동기화 (2순위)
+*   동적 힙 변경 및 동시성 채널 취소(Timer Stop) 복잡성을 원천 소멸시키기 위해, **10초 주고로 메모리 맵 전체를 스캔하여 분 단위로 정밀 발화하는 인메모리 틱 폴링(Tick Polling)** 구조를 확립합니다.
+*   Go 단일 프로세스 내부에서 `github.com/robfig/cron/v3` 패키지를 직접 네이티브 임베딩하여, 복잡한 Python 헬퍼 프로세스 포킹 오버헤드를 제거하고 초경량화를 달성합니다.
 
 ### 3. Phase 3: 최종 연동 및 수동 S2S 이식 (최종 통합)
 *   가상 바이패스를 해제하고 실제 Tyk 및 인증망을 연결한 뒤, Gateway(Go)와 Agent(Python)에 ETag 60초 캐싱 및 이중 트레이싱 전파 로직을 수동으로 완벽 이식 완료합니다.

@@ -339,15 +339,21 @@
         }
 
         const body = await resp.json();
-        document.getElementById("jwt-token").value = body.accessToken;
-        showToast("인증망 JWT 획득 성공!", "success");
+        const jwt = body.accessToken;
+        document.getElementById("jwt-token").value = jwt;
+        
+        // Build WS URL automatically with URL-safe encoded token param to Tyk Port 8080
+        const wsTyk = `ws://${window.location.hostname}:8080/ws?token=${encodeURIComponent(jwt)}`;
+        document.getElementById("ws-url").value = wsTyk;
+        
+        showToast("인증망 JWT 획득 및 WebSocket URL 바인딩 성공!", "success");
       } catch (err) {
         logToTerminal("SYS", `Login API failed: ${err.message}`);
         showToast("사용자 로그인 실패", "error");
       }
     }
 
-    // Issue OTT WebSocket Ticket
+    // Issue OTT WebSocket Ticket -> Relayed to local direct JWT Token mapping helper
     async function issueOTTTicket() {
       const jwt = document.getElementById("jwt-token").value;
       if (!jwt) {
@@ -355,38 +361,10 @@
         return;
       }
 
-      showToast("OTT 티켓 발급 S2S 릴레이 요청 중...", "info");
-      try {
-        const port = window.location.port || "8083";
-        const resp = await fetch(`http://${window.location.hostname}:${port}/api/auth/ott`, {
-          method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${jwt}`
-          },
-          body: JSON.stringify({
-            scope: "websocket_handshake",
-            tokenType: "UUID",
-            ttlSeconds: 60
-          })
-        });
-
-        if (!resp.ok) {
-          throw new Error(`OTT Ticket S2S failed: Status ${resp.status}`);
-        }
-
-        const body = await resp.json();
-        document.getElementById("ott-ticket").value = body.ott;
-        
-        // Build WS URL automatically
-        const wsBase = `ws://${window.location.hostname}:${port}/ws?ticket=${body.ott}`;
-        document.getElementById("ws-url").value = wsBase;
-        
-        showToast("WebSocket OTT 티켓 발급 성공!", "success");
-      } catch (err) {
-        logToTerminal("SYS", `OTT Issue failed: ${err.message}`);
-        showToast("OTT 발급 실패", "error");
-      }
+      showToast("Tyk JWT WebSocket URL 빌드 중...", "info");
+      const wsTyk = `ws://${window.location.hostname}:8080/ws?token=${encodeURIComponent(jwt)}`;
+      document.getElementById("ws-url").value = wsTyk;
+      showToast("WebSocket JWT URL 설정 완료!", "success");
     }
 
     // Toggle WebSocket

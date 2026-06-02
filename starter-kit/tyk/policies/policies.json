@@ -11,9 +11,14 @@
         "api_id": "auth-service-api",
         "versions": ["Default"]
       },
-      "my-service-api": {
-        "api_name": "My Local Service API",
-        "api_id": "my-service-api",
+      "omnihub-gateway-api": {
+        "api_name": "OmniHub Gateway API",
+        "api_id": "omnihub-gateway-api",
+        "versions": ["Default"]
+      },
+      "omnihub-websocket-api": {
+        "api_name": "OmniHub WebSocket API",
+        "api_id": "omnihub-websocket-api",
         "versions": ["Default"]
       }
     },
