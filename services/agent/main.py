@@ -148,10 +148,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 return  # Fast-Path Zero-Downtime Early Exit
 
             # 2. Run LangGraph chat graph with Streaming (astream_events) (Slow-Path Fallback)
-            config = {"configurable": {"thread_id": session_id}}
+            thread_id = f"{user.id}:{session_id}"
+            config = {"configurable": {"thread_id": thread_id}}
             from langchain_core.messages import HumanMessage
-            
-            log.info("Running LangGraph chat_graph stream", thread_id=session_id)
+
+            log.info("Running LangGraph chat_graph stream", thread_id=thread_id)
             
             # gRPC Server Streaming을 통해 LLM 스트림 토큰을 실시간으로 클라이언트에 중계 (R12)
             has_sent_tokens = False
