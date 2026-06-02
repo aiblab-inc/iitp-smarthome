@@ -102,7 +102,7 @@ Redis: omnihub:presence:{user_id}
 
 ## 4. aib-auth 동적 프로필 연동 설계 (확정)
 
-OmniHub는 `aib-auth` v0.4.0의 **동적 프로필 맞춤화(Dynamic Profile)** 기능을 전면 연동하여 세대원 프로필 데이터를 통합 관리한다. 
+OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 기능을 전면 연동하여 세대원 프로필 데이터를 통합 관리한다. 
 서버 기동 중에 소스 코드 수정 없이도 신규 데이터 수집 스키마 확장이 가능한 실시간 핫리로드 특징을 활용한다.
 
 ### 4.1 aib-auth 프로필 템플릿 스펙 (`config/profile-definitions.json`)
