@@ -66,7 +66,88 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             except Exception as e:
                 log.error("Failed to update SQLite session metadata", err=str(e))
 
-            # 2. Run LangGraph chat graph with Streaming (astream_events)
+            # [D18 Fast-Path Bypass Parser 연동]
+            # 사용자 단순 기기 제어 발화에 대해 LLM 추론을 거치지 않는 0.05ms대 초고속 바이패스 홉
+            fast_path_result = None
+            if hasattr(self.core, "fast_path"):
+                try:
+                    fast_path_result = self.core.fast_path.parse(message)
+                except Exception as fpe:
+                    log.error("Fast-Path Parser execution failed", err=str(fpe))
+
+            if fast_path_result:
+                node_id = fast_path_result["node_id"]
+                ep = fast_path_result["ep"]
+                action = fast_path_result["action"]
+                value = fast_path_result["value"]
+                target_label = fast_path_result["target_label"]
+
+                log.info("Fast-Path Bypass MATCHED. Executing direct control.", node_id=node_id, ep=ep, action=action, value=value)
+
+                control_success = False
+                control_msg = ""
+
+                # MOCK_MATTER 드라이런 우회 모드 여부 분기
+                if os.getenv("MOCK_MATTER", "false").lower() == "true":
+                    log.info("Bypassing actual Matter gRPC call in fast-path (MOCK_MATTER=true)")
+                    try:
+                        dev = self.core.home.devices.get((node_id, ep))
+                        if dev:
+                            from core import _find_cluster_for_action
+                            cl_id = _find_cluster_for_action(action, dev)
+                            if cl_id not in dev["clusters"]:
+                                dev["clusters"][cl_id] = {}
+                            
+                            # Optimistic in-memory update
+                            if action in ["on", "off", "toggle"]:
+                                current_onoff = dev["clusters"].get(6, {}).get("onOff") == "true"
+                                new_onoff = True if action == "on" else (False if action == "off" else not current_onoff)
+                                dev["clusters"][6] = {"onOff": str(new_onoff).lower()}
+                            elif action == "moveToLevel" and value is not None:
+                                dev["clusters"][8] = {"currentLevel": str(value)}
+                            elif action in ["lock", "unlock"]:
+                                dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
+                            elif action in ["open", "close"]:
+                                dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
+                            elif action in ["upOrOpen", "downOrClose"]:
+                                dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
+                        
+                        control_success = True
+                        control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
+                    except Exception as mock_ex:
+                        control_msg = f"Mock 제어 갱신 실패: {str(mock_ex)}"
+                else:
+                    # 실제 Matter gRPC Direct 홉 호출
+                    if self.core.home.matter_stub:
+                        try:
+                            from omnihub_shared.proto import matter_pb2
+                            req = matter_pb2.InvokeCommandRequest(
+                                transaction_id=f"tx-{uuid.uuid4()}",
+                                node_id=node_id,
+                                endpoint_id=ep,
+                                action=action,
+                                value=value
+                            )
+                            res = await self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
+                            if res.success:
+                                control_success = True
+                                control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
+                            else:
+                                control_msg = f"물리 제어 실패: {res.reason}"
+                        except Exception as rpc_ex:
+                            control_msg = f"Matter gRPC UDS 채널 오류: {str(rpc_ex)}"
+                    else:
+                        control_msg = "Matter 제어 UDS 채널이 작동하지 않습니다."
+
+                # 최종 자연어 ACK 스트림 릴레이 및 done=True 마커 반환 후 조기 종료
+                yield agent_pb2.ChatStreamResponse(
+                    req_id=request_id,
+                    token=control_msg
+                )
+                yield agent_pb2.ChatStreamResponse(req_id=request_id, done=True)
+                return  # Fast-Path Zero-Downtime Early Exit
+
+            # 2. Run LangGraph chat graph with Streaming (astream_events) (Slow-Path Fallback)
             config = {"configurable": {"thread_id": session_id}}
             from langchain_core.messages import HumanMessage
             
@@ -290,8 +371,8 @@ async def run_automation_rule(rule: dict, trigger: dict):
         log.error("Failed to write execution history to SQLite", err=str(e))
 
 
-async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
-    """제어망 Redis의 비동기 이벤트를 무한 구독(SUBSCRIBE)하고 실시간 동기화/자동화 처리"""
+async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, agent_core: AgentCore):
+    """제어망 Redis의 비동기 이벤트를 무한 구독(SUBSCRIBE)하고 실시간 동기화/자동화 및 Fast-Path Hot-Compile 처리"""
     while True:
         try:
             if os.path.exists(REDIS_SOCKET):
@@ -309,10 +390,17 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
                 "omnihub:event:matter:node_removed",
                 "omnihub:event:weather:current_updated",
                 "omnihub:event:service:manifest",
-                "omnihub:event:scheduler:trigger_fired"
+                "omnihub:event:scheduler:trigger_fired",
+                "omnihub:event:config:fast_path_updated"
             )
 
             log.info("Successfully subscribed to all Core control/sensor events")
+
+            # 자가 치유 후 Fast-Path 정규식 런타임 무중단 재컴파일 수행하는 헬퍼
+            async def run_self_heal_and_recompile():
+                await home.self_heal()
+                if hasattr(agent_core, "fast_path"):
+                    agent_core.fast_path.hot_compile()
 
             async for message in pubsub.listen():
                 if message["type"] != "message":
@@ -323,8 +411,8 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
 
                 # 1. Gateway Profile Updated
                 if channel == "omnihub:event:gateway:profile_updated":
-                    log.info("Profile update event received, running self-heal...")
-                    asyncio.create_task(home.self_heal())
+                    log.info("Profile update event received, running self-heal & Fast-Path recompile...")
+                    asyncio.create_task(run_self_heal_and_recompile())
 
                 # 2. Matter Attribute Changed (Sensor or Control changes)
                 elif channel == "omnihub:event:matter:attribute_changed":
@@ -367,8 +455,8 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
 
                 # 3. Matter Catalog Unassigned New Device
                 elif channel == "omnihub:event:matter:catalog":
-                    log.info("Catalog unassigned device event received, refreshing HomeContext...")
-                    asyncio.create_task(home.self_heal())
+                    log.info("Catalog unassigned device event received, refreshing HomeContext & Fast-Path...")
+                    asyncio.create_task(run_self_heal_and_recompile())
 
                 # 4. Matter Node Removed
                 elif channel == "omnihub:event:matter:node_removed":
@@ -403,15 +491,26 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine):
                 # 6. Service Extension Manifest Registered
                 elif channel == "omnihub:event:service:manifest":
                     service_name = payload.decode("utf-8")
-                    log.info("Service manifest registered", service_name=service_name)
+                    log.info("Service manifest registered, refreshing extensions & Fast-Path...", service=service_name)
                     # Redis omnihub:services 해시에서 manifest를 리로드하여 extensions 갱신
                     try:
                         manifest_str = await redis.hget("omnihub:services", service_name)
                         if manifest_str:
                             home.extensions[service_name] = json.loads(manifest_str)
                             log.info("Service manifest loaded into extensions memory cache", service=service_name)
+                            if hasattr(agent_core, "fast_path"):
+                                agent_core.fast_path.hot_compile()
                     except Exception as e:
                         log.error("Failed to load extension manifest", service=service_name, err=str(e))
+
+                # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
+                elif channel == "omnihub:event:config:fast_path_updated":
+                    log.info("Fast-Path custom keyword overrides updated, hot-compiling...")
+                    async def run_fast_path_config_update():
+                        if hasattr(agent_core, "fast_path"):
+                            await agent_core.fast_path.merge_redis_override(redis)
+                            agent_core.fast_path.hot_compile()
+                    asyncio.create_task(run_fast_path_config_update())
 
                 # 7. Scheduler Trigger Fired (시간 기반 자동화 트리거 수신) (D14/D15)
                 elif channel == "omnihub:event:scheduler:trigger_fired":
@@ -482,7 +581,13 @@ async def serve():
     engine = AutomationEngine(home, run_automation_rule)
 
     # 6. Start background Redis subscription event loop
-    asyncio.create_task(start_redis_subscription(home, engine))
+    asyncio.create_task(start_redis_subscription(home, engine, agent_core))
+
+    # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
+    from fast_path import FastPathParser
+    agent_core.fast_path = FastPathParser(home_context=home)
+    # 기동 시 초기 1회 Hot-Compile 수행
+    agent_core.fast_path.hot_compile()
 
     # 7. Start Async gRPC Server over UDS
     server = grpc.aio.server()
