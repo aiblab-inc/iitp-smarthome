@@ -617,8 +617,15 @@ async def serve():
     # 4. Self-Heal initially to construct the profile
     await home.self_heal()
 
-    # 5. Initialize Agent Core & LangGraph
-    agent_core = AgentCore(home)
+    # 5. Initialize Agent Core & LangGraph (AsyncSqliteSaver — 세션 영속화)
+    import aiosqlite
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    _aio_conn = await aiosqlite.connect(SQLITE_DB_PATH)
+    checkpointer = AsyncSqliteSaver(_aio_conn)
+    await checkpointer.setup()
+    log.info("AsyncSqliteSaver checkpointer initialized", db=SQLITE_DB_PATH)
+
+    agent_core = AgentCore(home, checkpointer=checkpointer)
     set_global_agent_core(agent_core)
 
     engine = AutomationEngine(home, run_automation_rule)

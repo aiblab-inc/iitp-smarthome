@@ -552,14 +552,15 @@ class AutomationEngine:
 
 class ChatState(TypedDict):
     messages: List[Any]
-    tool_call_count: int  # 3회 초과 시 강제 종료
+    tool_call_count: int  # 2회 이상 시 강제 종료 (R12)
     current_user_id: str
     current_user_name: str
     current_user_role: str
 
 class AgentCore:
-    def __init__(self, home_context: HomeContext):
+    def __init__(self, home_context: HomeContext, checkpointer=None):
         self.home = home_context
+        self._checkpointer = checkpointer
         
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
@@ -584,36 +585,42 @@ class AgentCore:
 
     def _build_chat_graph(self):
         from langgraph.checkpoint.memory import MemorySaver
-        self.checkpointer = MemorySaver()
+        checkpointer = self._checkpointer if self._checkpointer is not None else MemorySaver()
 
         builder = StateGraph(ChatState)
-        
-        # Define nodes
         builder.add_node("llm", self._llm_node)
         builder.add_node("action", self._action_node)
-        
-        # Define transitions
+        builder.add_node("handle_limit_exceeded", self._handle_limit_exceeded_node)
+
         builder.set_entry_point("llm")
         builder.add_conditional_edges(
             "llm",
             self._should_continue,
             {
                 "continue": "action",
-                "end": END
+                "limit_exceeded": "handle_limit_exceeded",
+                "end": END,
             }
         )
         builder.add_edge("action", "llm")
-        
-        return builder.compile(checkpointer=self.checkpointer)
+        builder.add_edge("handle_limit_exceeded", END)
+
+        return builder.compile(checkpointer=checkpointer)
 
     def _build_automation_graph(self):
         builder = StateGraph(ChatState)
         builder.add_node("llm", self._automation_llm_node)
         builder.add_node("action", self._action_node)
+        builder.add_node("handle_limit_exceeded", self._handle_limit_exceeded_node)
         builder.set_entry_point("llm")
-        builder.add_conditional_edges("llm", self._should_continue, {"continue": "action", "end": END})
+        builder.add_conditional_edges("llm", self._should_continue, {
+            "continue": "action",
+            "limit_exceeded": "handle_limit_exceeded",
+            "end": END,
+        })
         builder.add_edge("action", "llm")
-        return builder.compile()  # MemorySaver 없음 — Stateless
+        builder.add_edge("handle_limit_exceeded", END)
+        return builder.compile()  # Stateless
 
     def _automation_llm_node(self, state: ChatState):
         messages = state["messages"]
@@ -625,7 +632,7 @@ class AgentCore:
 현재 집안 기기 상태(HomeContext):
 {self.home.get_prompt_context()}
 
-[제약 사항] 최대 도구 호출 횟수는 3회입니다."""
+[제약 사항] 최대 도구 호출 횟수는 2회입니다."""
         full_messages = [SystemMessage(content=system_instruction)] + messages
         tools_list = [self.control_device, self.query_sensor_history]
         response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
@@ -654,7 +661,7 @@ class AgentCore:
 
 [도구 사용 제약 사항]
 동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
-최대 도구 호출 횟수는 3회입니다.
+최대 도구 호출 횟수는 2회입니다.
 """
         # Inject system instructions as the very first message
         full_messages = [SystemMessage(content=system_instruction)] + messages
@@ -707,21 +714,24 @@ class AgentCore:
             "tool_call_count": tool_call_count
         }
 
+    def _handle_limit_exceeded_node(self, state: ChatState):
+        from langchain_core.messages import AIMessage
+        log.warn("Tool call limit reached, terminating graph (R12)", count=state.get("tool_call_count", 0))
+        return {
+            "messages": [AIMessage(content="죄송합니다. 내부 제어 명령 재시도 횟수가 초과되어 요청을 완수할 수 없습니다. 다시 시도해 주세요.")],
+            "tool_call_count": state.get("tool_call_count", 0),
+        }
+
     def _should_continue(self, state: ChatState):
-        messages = state["messages"]
-        last_message = messages[-1]
+        last_message = state["messages"][-1]
         tool_call_count = state.get("tool_call_count", 0)
 
-        # 3회 초과 폭주 방지 강제 종료 (R12)
-        if tool_call_count >= 3:
-            log.warn("Force-terminating tool loop due to too many tool calls (R12)")
-            # 강제로 어시스턴트 종료 메시지 삽입
-            last_message.content = "[폭주 방지 강제 차단] 죄송합니다. 내부 제어 명령이 반복되어 작업을 중단했습니다."
-            return "end"
+        if tool_call_count >= 2:
+            return "limit_exceeded"
 
         if hasattr(last_message, "tool_calls") and last_message.tool_calls:
             return "continue"
-        
+
         return "end"
 
     # Define tool functions
