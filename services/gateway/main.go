@@ -19,9 +19,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
@@ -1074,6 +1076,9 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	// Extract trace IDs from Tyk-injected headers (present only at upgrade handshake)
 	requestID := r.Header.Get("X-Request-Id")
 	correlationID := r.Header.Get("X-Correlation-Id")
+	if requestID == "" {
+		requestID = "req-local-" + uuid.NewString()[:18]
+	}
 	if correlationID == "" {
 		correlationID = requestID
 	}
@@ -1131,6 +1136,11 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 				Params:  params,
 			}
 			ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			md := metadata.Pairs(
+				"x-request-id", requestID,
+				"x-correlation-id", correlationID,
+			)
+			ctrlCtx = metadata.NewOutgoingContext(ctrlCtx, md)
 			resp, err := s.matterClient.InvokeCommand(ctrlCtx, ctrlReq)
 			ctrlCancel()
 			var result map[string]interface{}
@@ -1154,6 +1164,12 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		// 2. Spawn 60 seconds strict LLM Chat Streaming RPC timeout (D8)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		cancelPrevStream = cancel
+
+		md := metadata.Pairs(
+			"x-request-id", requestID,
+			"x-correlation-id", correlationID,
+		)
+		ctx = metadata.NewOutgoingContext(ctx, md)
 
 		chatReq := &pbAgent.ChatRequest{
 			Message:   req.Message,
