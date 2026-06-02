@@ -311,6 +311,7 @@ func main() {
 	http.HandleFunc("/ws", loggingMiddleware(server.handleWebSocket))
 	http.HandleFunc("/api/spaces", loggingMiddleware(cors(server.handleSpaces)))
 	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
+	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
 	http.HandleFunc("/api/auth/revoke/", loggingMiddleware(cors(server.handleAuthRevoke)))
 	http.HandleFunc("/api/auth/ott", loggingMiddleware(cors(server.handleAuthOTT)))
