@@ -689,6 +689,31 @@ class AgentCore:
         log.info("control_device tool validated", node_id=node_id, ep=ep, action=action, value=value)
 
         # 2. Invoke Matter UDS gRPC command
+        if os.getenv("MOCK_MATTER", "false").lower() == "true":
+            log.info("Bypassing actual Matter gRPC call (MOCK_MATTER=true). Performing optimistic state update.")
+            try:
+                cl_id = _find_cluster_for_action(action, dev)
+                if cl_id not in dev["clusters"]:
+                    dev["clusters"][cl_id] = {}
+                
+                # Perform optimistic in-memory context updates
+                if action in ["on", "off", "toggle"]:
+                    current_onoff = dev["clusters"].get(6, {}).get("onOff") == "true"
+                    new_onoff = True if action == "on" else (False if action == "off" else not current_onoff)
+                    dev["clusters"][6] = {"onOff": str(new_onoff).lower()}
+                elif action == "moveToLevel" and value is not None:
+                    dev["clusters"][8] = {"currentLevel": str(value)}
+                elif action in ["lock", "unlock"]:
+                    dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
+                elif action in ["open", "close"]:
+                    dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
+                elif action in ["upOrOpen", "downOrClose"]:
+                    dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
+            except Exception as mock_ex:
+                log.warn("Failed to apply optimistic state update in mock mode", err=str(mock_ex))
+            
+            return f"성공적으로 '{dev['label']}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
+
         if not core.home.matter_stub:
             return "에러: Matter Service 제어 채널이 작동하지 않습니다."
 
