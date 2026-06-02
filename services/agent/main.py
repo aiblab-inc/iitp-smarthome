@@ -156,7 +156,13 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             # gRPC Server Streaming을 통해 LLM 스트림 토큰을 실시간으로 클라이언트에 중계 (R12)
             has_sent_tokens = False
             async for event in self.core.chat_graph.astream_events(
-                {"messages": [HumanMessage(content=message)], "tool_call_count": 0},
+                {
+                    "messages": [HumanMessage(content=message)],
+                    "tool_call_count": 0,
+                    "current_user_id": user.id,
+                    "current_user_name": user.name,
+                    "current_user_role": user.role,
+                },
                 config,
                 version="v1"
             ):
@@ -383,16 +389,27 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 redis = aioredis.Redis(host="127.0.0.1", port=6379)
 
             pubsub = redis.pubsub()
-            await pubsub.subscribe(
+
+            # 고정 채널 (코어 서비스)
+            core_channels = [
                 "omnihub:event:gateway:profile_updated",
                 "omnihub:event:matter:attribute_changed",
                 "omnihub:event:matter:catalog",
                 "omnihub:event:matter:node_removed",
-                "omnihub:event:weather:current_updated",
                 "omnihub:event:service:manifest",
                 "omnihub:event:scheduler:trigger_fired",
-                "omnihub:event:config:fast_path_updated"
-            )
+                "omnihub:event:config:fast_path_updated",
+            ]
+            # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[] 기반 동적 추가
+            ext_channels = [
+                evt
+                for ext_info in home.extensions.values()
+                for evt in ext_info.get("manifest", {}).get("events", [])
+                if evt not in core_channels
+            ]
+            await pubsub.subscribe(*core_channels, *ext_channels)
+            if ext_channels:
+                log.info("Subscribed to extension service channels", channels=ext_channels)
 
             log.info("Successfully subscribed to all Core control/sensor events")
 
@@ -471,37 +488,45 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     except Exception as e:
                         log.error("Failed to parse NodeRemovedEvent", err=str(e))
 
-                # 5. Weather Extension Updated
-                elif channel == "omnihub:event:weather:current_updated":
-                    event = events_pb2.WeatherCurrentEvent()
-                    try:
-                        event.ParseFromString(payload)
-                        # extensions["weather"] 데이터 바인딩
-                        home.extensions["weather"] = {
-                            "current": {
-                                "temp": event.temp,
-                                "sky": event.condition,
-                                "wind_mps": event.wind_mps
-                            }
-                        }
-                        log.info("Weather current state updated successfully", temp=event.temp, cond=event.condition)
-                    except Exception as e:
-                        log.error("Failed to parse WeatherCurrentEvent", err=str(e))
-
-                # 6. Service Extension Manifest Registered
+                # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:service:manifest":
                     service_name = payload.decode("utf-8")
-                    log.info("Service manifest registered, refreshing extensions & Fast-Path...", service=service_name)
-                    # Redis omnihub:services 해시에서 manifest를 리로드하여 extensions 갱신
+                    log.info("Service manifest registered", service=service_name)
                     try:
                         manifest_str = await redis.hget("omnihub:services", service_name)
                         if manifest_str:
-                            home.extensions[service_name] = json.loads(manifest_str)
-                            log.info("Service manifest loaded into extensions memory cache", service=service_name)
+                            manifest = json.loads(manifest_str)
+                            if service_name not in home.extensions:
+                                home.extensions[service_name] = {"manifest": manifest, "cached_state": {}}
+                            else:
+                                home.extensions[service_name]["manifest"] = manifest
+
+                            # 신규 이벤트 채널 동적 구독
+                            new_channels = [
+                                evt for evt in manifest.get("events", [])
+                                if evt not in core_channels
+                            ]
+                            if new_channels:
+                                await pubsub.subscribe(*new_channels)
+                                log.info("Dynamically subscribed to extension events", service=service_name, channels=new_channels)
+
+                            # context_contributions.redis_cache_key → cached_state 즉시 로딩
+                            cache_key = manifest.get("context_contributions", {}).get("redis_cache_key")
+                            if cache_key:
+                                try:
+                                    raw = await redis.get(cache_key)
+                                    if raw:
+                                        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                                        home.extensions[service_name]["cached_state"] = json.loads(raw_str)
+                                        log.info("Initial cached_state loaded for extension", service=service_name)
+                                except Exception as ex:
+                                    log.error("Failed to load initial cached_state", service=service_name, err=str(ex))
+
                             if hasattr(agent_core, "fast_path"):
                                 agent_core.fast_path.hot_compile()
+                            log.info("Extension manifest processed", service=service_name)
                     except Exception as e:
-                        log.error("Failed to load extension manifest", service=service_name, err=str(e))
+                        log.error("Failed to process extension manifest", service=service_name, err=str(e))
 
                 # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
                 elif channel == "omnihub:event:config:fast_path_updated":
@@ -546,6 +571,24 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             log.error("Failed to execute rule on scheduler trigger_fired", rule_id=event.rule_id, err=str(ex))
                     except Exception as e:
                         log.error("Failed to parse TriggerFiredEvent Protobuf", err=str(e))
+
+                # 8. Generic Extension Service State Updated
+                else:
+                    parts = channel.split(":")
+                    if len(parts) >= 4 and parts[0] == "omnihub" and parts[1] == "event":
+                        svc_name = parts[2]
+                        ext_info = home.extensions.get(svc_name)
+                        if ext_info:
+                            cache_key = ext_info.get("manifest", {}).get("context_contributions", {}).get("redis_cache_key")
+                            if cache_key:
+                                try:
+                                    raw = await redis.get(cache_key)
+                                    if raw:
+                                        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                                        home.extensions[svc_name]["cached_state"] = json.loads(raw_str)
+                                        log.info("Extension cached_state updated", service=svc_name, channel=channel)
+                                except Exception as e:
+                                    log.error("Failed to update extension cached_state", service=svc_name, err=str(e))
 
         except Exception as e:
             log.error("Connection error in Redis Pub/Sub subscription loop, retrying in 5 seconds...", err=str(e))

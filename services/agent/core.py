@@ -7,6 +7,7 @@ import duckdb
 import grpc
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple, Any, Optional
+import string
 from google.protobuf.struct_pb2 import Struct
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage, ToolMessage
@@ -38,6 +39,15 @@ RUNTIME_DIR = get_runtime_dir()
 GATEWAY_SOCKET = os.path.join(RUNTIME_DIR, "gateway-grpc.sock")
 MATTER_SOCKET = os.path.join(RUNTIME_DIR, "matter-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+
+class SafeFormatter(string.Formatter):
+    def get_value(self, key, args, kwargs):
+        if isinstance(key, str):
+            return kwargs.get(key, f"{{N/A: {key} 누락}}")
+        return string.Formatter.get_value(self, key, args, kwargs)
+
+_safe_formatter = SafeFormatter()
+
 
 class HomeContext:
     def __init__(self, redis_client):
@@ -214,7 +224,26 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to fetch user profiles from Redis Shared Cache", err=str(e))
 
-        # 5. Startup Cleanup
+        # 5. Recover extension service manifests (omnihub:services Self-Healing)
+        try:
+            services_raw = await self.redis.hgetall("omnihub:services")
+            for svc_key, manifest_bytes in services_raw.items():
+                svc_name = svc_key.decode("utf-8") if isinstance(svc_key, bytes) else svc_key
+                manifest_str = manifest_bytes.decode("utf-8") if isinstance(manifest_bytes, bytes) else manifest_bytes
+                try:
+                    manifest = json.loads(manifest_str)
+                    if svc_name not in self.extensions:
+                        self.extensions[svc_name] = {"manifest": manifest, "cached_state": {}}
+                    else:
+                        self.extensions[svc_name]["manifest"] = manifest
+                except Exception as ex:
+                    log.error("Failed to parse extension manifest during self-heal", service=svc_name, err=str(ex))
+            if services_raw:
+                log.info("Extension manifests recovered from Redis", count=len(services_raw))
+        except Exception as e:
+            log.error("Failed to recover extension manifests from Redis", err=str(e))
+
+        # 6. Startup Cleanup
         try:
             await self.startup_cleanup()
         except Exception as e:
@@ -253,7 +282,7 @@ class HomeContext:
             conn = duckdb.connect(DUCKDB_PATH)
             # manifest 정보 수집 후 루프
             for service_name, ext in self.extensions.items():
-                retention_days = ext.get("logging", {}).get("retention_days", 30)
+                retention_days = ext.get("manifest", {}).get("logging", {}).get("retention_days", 30)
                 conn.execute(
                     "DELETE FROM extension_log WHERE service = ? AND ts < now() - INTERVAL ? DAY;",
                     (service_name, retention_days)
@@ -302,18 +331,39 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to write state log to DuckDB", node_id=node_id, ep=ep, cl=cl, err=str(e))
 
+    def build_dynamic_extension_context(self) -> str:
+        """등록된 확장 서비스의 context_contributions를 100% 인메모리로 조립 (SafeFormatter + 1000자 가드레일)"""
+        section_lines = []
+        for name, ext_info in self.extensions.items():
+            manifest = ext_info.get("manifest", {})
+            contrib = manifest.get("context_contributions")
+            if not contrib or not isinstance(contrib, dict):
+                continue
+            section_title = contrib.get("section_title")
+            format_template = contrib.get("format_template")
+            if not section_title or not format_template:
+                continue
+            state_dict = ext_info.get("cached_state", {})
+            rendered = _safe_formatter.format(format_template, **state_dict)
+            if len(rendered) > 1000:
+                rendered = rendered[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+            section_lines.append(f"=== {section_title} ===")
+            section_lines.append(rendered)
+            section_lines.append("")
+        if not section_lines:
+            return ""
+        return "\n".join(["아래는 연동 서비스에서 제공하는 참고 정보입니다.", ""] + section_lines)
+
     def get_prompt_context(self) -> str:
         """LLM 시스템 프롬프트에 주입하기 위해 HomeContext 구조를 예쁘게 직렬화"""
         lines = []
 
-        # Weather Extension Context
-        weather = self.extensions.get("weather", {})
-        if weather:
-            lines.append("=== 현재 날씨 ===")
-            lines.append(f"날씨: {weather.get('current', {}).get('sky', '알수없음')}, 온도: {weather.get('current', {}).get('temp', '20.0')}°C, 습도: {weather.get('current', {}).get('humidity', '50')}%")
-            lines.append("")
+        # Extension Services Context (동적 — extension-contract.md)
+        ext_context = self.build_dynamic_extension_context()
+        if ext_context:
+            lines.append(ext_context)
 
-        lines.append("=== 아파트 공간 목록 ===")
+        lines.append("=== 세대 내 공간 목록 ===")
         space_map = {}
         for sp in self.spaces:
             space_map[sp["id"]] = sp["name"]
@@ -503,6 +553,9 @@ class AutomationEngine:
 class ChatState(TypedDict):
     messages: List[Any]
     tool_call_count: int  # 3회 초과 시 강제 종료
+    current_user_id: str
+    current_user_name: str
+    current_user_role: str
 
 class AgentCore:
     def __init__(self, home_context: HomeContext):
@@ -582,12 +635,20 @@ class AgentCore:
         messages = state["messages"]
         tool_call_count = state.get("tool_call_count", 0)
 
+        current_user_id = state.get("current_user_id", "")
+        current_user_name = state.get("current_user_name", "")
+        current_user_role = state.get("current_user_role", "")
+
+        user_line = ""
+        if current_user_id:
+            user_line = f"\n현재 대화 중인 사용자: {current_user_name} (ID: {current_user_id}, 역할: {current_user_role})\n"
+
         # 시스템 프롬프트 구성에 실시간 HomeContext를 정밀 투사
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
 만약 집의 현재 센서 상태나 이력이 궁금하다고 한다면 `query_sensor_history` 도구를 활용하여 설명해 주세요.
-
+{user_line}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
 {self.home.get_prompt_context()}
 
@@ -748,7 +809,7 @@ class AgentCore:
 
     @tool
     def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> str:
-        """아파트 특정 방(공간)의 센서(온도, 습도 등)의 최근 측정 이력(히스토리)을 조회합니다.
+        """세대 내 특정 방(공간)의 센서(온도, 습도 등)의 최근 측정 이력(히스토리)을 조회합니다.
         인수:
         - space_id: 공간 ID (예: 'space-living' 등)
         - metric: 측정 지표 ('temperature' 또는 'humidity')
