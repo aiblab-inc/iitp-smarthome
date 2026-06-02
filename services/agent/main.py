@@ -641,6 +641,21 @@ async def startup_cleanup(extensions: dict):
         log.warn("Failed to clean up DuckDB extension logs", err=str(e))
 
 
+async def run_periodic_cleanup(home):
+    """매일 03:00 KST 정기 DB cleanup 백그라운드 태스크"""
+    from datetime import datetime, timedelta as td
+    while True:
+        now_kst = datetime.utcnow() + td(hours=9)
+        next_run = now_kst.replace(hour=3, minute=0, second=0, microsecond=0)
+        if next_run <= now_kst:
+            next_run += td(days=1)
+        wait_seconds = (next_run - now_kst).total_seconds()
+        log.info("Periodic cleanup scheduled", next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"), wait_seconds=int(wait_seconds))
+        await asyncio.sleep(wait_seconds)
+        log.info("Running periodic cleanup...")
+        await startup_cleanup(home.extensions)
+
+
 async def serve():
     configure()
 
@@ -681,6 +696,9 @@ async def serve():
 
     # 6. Start background Redis subscription event loop
     asyncio.create_task(start_redis_subscription(home, engine, agent_core))
+
+    # 6.1. Start daily 03:00 KST periodic DB cleanup task
+    asyncio.create_task(run_periodic_cleanup(home))
 
     # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
     from fast_path import FastPathParser
