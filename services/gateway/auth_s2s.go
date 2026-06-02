@@ -13,34 +13,42 @@ import (
 )
 
 // AuthS2SClient handles secure backchannel S2S HTTP requests to auth-server.
-// v0.5.0 API Key & HTTP ETag 캐싱 사양을 충족하기 위해, 공통 SDK인 packages/shared-go/auth_s2s 클라이언트를 완벽 연동합니다.
+// 최신 client_credentials (OAuth2 S2S Access Token) 규격 및 HTTP ETag 캐싱을 준수하기 위해, Go S2S SDK 패키지를 완벽 연동합니다.
 type AuthS2SClient struct {
 	sdkClient     *auth_s2s.AuthS2sClient
 	httpClient    *http.Client
 	authServerURL string
-	serviceKey    string
+	clientID      string
+	clientSecret  string
 }
 
-// NewAuthS2SClient initializes a new secure server-to-server client based on aib-auth SDK.
-func NewAuthS2SClient(authServerURL, serviceKey string) *AuthS2SClient {
+// NewAuthS2SClient initializes a new secure server-to-server client based on aib-auth SDK with client_credentials.
+func NewAuthS2SClient(authServerURL, clientID, clientSecret string) *AuthS2SClient {
 	return &AuthS2SClient{
-		sdkClient:     auth_s2s.NewClient(authServerURL, serviceKey),
-		httpClient:    &http.Client{Timeout: 5 * time.Second},
+		sdkClient:     auth_s2s.NewClient(authServerURL, clientID, clientSecret),
+		httpClient:    &http.Client{Timeout: 10 * time.Second},
 		authServerURL: authServerURL,
-		serviceKey:    serviceKey,
+		clientID:      clientID,
+		clientSecret:  clientSecret,
 	}
 }
 
-// CreateRequest creates an HTTP Request with injected v0.5.0 S2S API Key and traced headers.
-// Bearer JWT 토큰은 auth-server에 의해 완전 통제되며, S2S 통신은 Tyk 우회 경로로 X-Service-Key 방식으로만 처리합니다.
+// CreateRequest creates an HTTP Request with injected OAuth2 S2S Bearer Token and traced headers.
+// JWT access token은 직접 임의 디코딩(인터셉트)하지 않고, SDK에 일임하여 Bearer 토큰 릴레이 방식으로 통신합니다.
 func (c *AuthS2SClient) CreateRequest(ctx context.Context, method, urlPath string, body io.Reader) (*http.Request, error) {
+	// SDK의 Double-Checked Locking 캐시 토큰 획득
+	token, err := c.sdkClient.GetValidToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to retrieve valid S2S access token: %w", err)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/%s", c.authServerURL, urlPath), body)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Service-Key", c.serviceKey) // S2S API Key 강제 주입
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token)) // Bearer 토큰 주입
 
 	// Inject Distributed Tracing Headers (Trace ID Relay)
 	if reqID, ok := ctx.Value("x-request-id").(string); ok && reqID != "" {
@@ -229,10 +237,6 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 		count++
 
 		// Seed SDK in-memory cache as well
-		// We do this by triggering manual seed bypass since SDK hides internal cache.
-		// S2S Client can bootstrap SDK cache entries by calling getUserProfile locally,
-		// but since we are doing batch bootstrap, we just invalidate to let it fetch fresh on demand,
-		// or since we mirrored to Redis, the agent will heal perfectly.
 		c.sdkClient.InvalidateUser(u.ID)
 	}
 

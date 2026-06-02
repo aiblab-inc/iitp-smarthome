@@ -247,11 +247,16 @@ func main() {
 	if authServerURL == "" {
 		authServerURL = "http://localhost:3000"
 	}
-	s2sAPIKey := os.Getenv("S2S_API_KEY")
-	if s2sAPIKey == "" {
-		s2sAPIKey = "key_abc123" // 로컬 개발 starter-kit 기본 API Key 폴백 (Fail-Safe)
+	s2sClientID := os.Getenv("S2S_CLIENT_ID")
+	if s2sClientID == "" {
+		s2sClientID = "test-client-cc"
 	}
-	s2sClient := NewAuthS2SClient(authServerURL, s2sAPIKey)
+	s2sClientSecret := os.Getenv("S2S_CLIENT_SECRET")
+	if s2sClientSecret == "" {
+		s2sClientSecret = "test-secret-cc"
+	}
+	s2sClient := NewAuthS2SClient(authServerURL, s2sClientID, s2sClientSecret)
+
 
 	if !GlobalConfig.MockAuth {
 		log.Info("Bootstrapping user profiles from auth-server")

@@ -1,6 +1,7 @@
 package auth_s2s
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,13 +30,23 @@ type cacheEntry struct {
 }
 
 // AuthS2sClient is the Go implementation of the aib-auth Server-to-Server SDK client.
-// It includes HTTP ETag and TTL in-memory caching layers with thread safety.
+// Features:
+// 1. Thread-safe OAuth2 S2S client_credentials token management (Double-Checked Locking)
+// 2. HTTP ETag and TTL in-memory caching layers with thread safety
 type AuthS2sClient struct {
-	baseURL      string
-	serviceKey   string
-	httpClient   *http.Client
-	profileCache map[string]*cacheEntry
-	cacheMutex   sync.RWMutex
+	baseURL        string
+	clientID       string
+	clientSecret   string
+	httpClient     *http.Client
+	
+	// OAuth2 Token Cache (Double-Checked Locking)
+	tokenMutex     sync.Mutex
+	cachedToken    string
+	tokenExpiresAt time.Time
+
+	// Profile cache
+	profileCache   map[string]*cacheEntry
+	cacheMutex     sync.RWMutex
 }
 
 const (
@@ -43,14 +54,69 @@ const (
 	ProfileTTL = 60 * time.Second
 )
 
-// NewClient initializes a new AuthS2sClient with the specified base URL and S2S API key (service key).
-func NewClient(baseURL, serviceKey string) *AuthS2sClient {
+// NewClient initializes a new AuthS2sClient with the specified base URL, OAuth2 client ID and client secret.
+func NewClient(baseURL, clientID, clientSecret string) *AuthS2sClient {
 	return &AuthS2sClient{
 		baseURL:      baseURL,
-		serviceKey:   serviceKey,
+		clientID:     clientID,
+		clientSecret: clientSecret,
 		httpClient:   &http.Client{Timeout: 5 * time.Second},
 		profileCache: make(map[string]*cacheEntry),
 	}
+}
+
+// GetValidToken retrieves a valid OAuth2 S2S Bearer token, automatically refreshing if expired (Double-Checked Locking).
+func (c *AuthS2sClient) GetValidToken() (string, error) {
+	margin := 10 * time.Second
+	now := time.Now()
+
+	// 1. Lock-free quick check (Fast Path)
+	if c.cachedToken != "" && now.Add(margin).Before(c.tokenExpiresAt) {
+		return c.cachedToken, nil
+	}
+
+	c.tokenMutex.Lock()
+	defer c.tokenMutex.Unlock()
+
+	// 2. Double-checked locking
+	if c.cachedToken != "" && now.Add(margin).Before(c.tokenExpiresAt) {
+		return c.cachedToken, nil
+	}
+
+	// S2S Token Request via Client Credentials grant type
+	tokenURL := fmt.Sprintf("%s/api/auth/token", c.baseURL)
+	reqBody, err := json.Marshal(map[string]string{
+		"grant_type":    "client_credentials",
+		"client_id":     c.clientID,
+		"client_secret": c.clientSecret,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := c.httpClient.Post(tokenURL, "application/json", bytes.NewBuffer(reqBody))
+	if err != nil {
+		return "", fmt.Errorf("S2S token request backchannel network error: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("S2S token server returned error status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var tokenResp struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"` // seconds
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
+		return "", fmt.Errorf("failed to decode S2S token JSON response: %w", err)
+	}
+
+	c.cachedToken = tokenResp.AccessToken
+	c.tokenExpiresAt = time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
+
+	return c.cachedToken, nil
 }
 
 // GetUserProfile retrieves a single user profile including profileData and groups.
@@ -58,7 +124,8 @@ func NewClient(baseURL, serviceKey string) *AuthS2sClient {
 // 1. Thread-safe in-memory caching
 // 2. TTL (60s) immediate cache return (Zero network call)
 // 3. Conditional GET with ETag (If-None-Match) after TTL expiration
-// 4. Zero-copy reuse on 304 Not Modified (extending life by 60s)
+// 4. OAuth2 S2S Bearer Token automatically injected
+// 5. Zero-copy reuse on 304 Not Modified (extending life by 60s)
 func (c *AuthS2sClient) GetUserProfile(id string) (*S2sUserProfile, error) {
 	// 1. Read-lock to check memory cache
 	c.cacheMutex.RLock()
@@ -75,15 +142,21 @@ func (c *AuthS2sClient) GetUserProfile(id string) (*S2sUserProfile, error) {
 		etagHeader = cached.etag
 	}
 
-	// 2. HTTP Request 조립
+	// 2. Get Valid S2S Access Token
+	token, err := c.GetValidToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire S2S token: %w", err)
+	}
+
+	// 3. HTTP Request 조립
 	url := fmt.Sprintf("%s/api/auth/internal/users/%s/profile", c.baseURL, id)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create http request: %w", err)
 	}
 
-	// S2S 인증 헤더 주입 (X-Service-Key)
-	req.Header.Set("X-Service-Key", c.serviceKey)
+	// OAuth2 Bearer Token 주입
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 	req.Header.Set("Accept", "application/json")
 
 	// ETag가 있으면 If-None-Match 주입
@@ -91,18 +164,18 @@ func (c *AuthS2sClient) GetUserProfile(id string) (*S2sUserProfile, error) {
 		req.Header.Set("If-None-Match", etagHeader)
 	}
 
-	// 3. HTTP Request 실행
+	// 4. HTTP Request 실행
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		// Fail-Safe: 네트워크 에러 시 기존 만료된 캐시가 있다면 재활용하여 생존 보장
 		if exists && cached != nil {
 			return cached.data, nil
 		}
-		return nil, fmt.Errorf("auth-server backchannel network error: %w", err)
+		return nil, fmt.Errorf("auth-server backchannel profile network error: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// 4. HTTP Response 핸들링
+	// 5. HTTP Response 핸들링
 	// 304 Not Modified: 기존 캐시 수명을 60초 연장하여 사용
 	if resp.StatusCode == http.StatusNotModified {
 		if exists && cached != nil {
@@ -138,7 +211,7 @@ func (c *AuthS2sClient) GetUserProfile(id string) (*S2sUserProfile, error) {
 	// Response 헤더에서 ETag 추출
 	respEtag := resp.Header.Get("ETag")
 
-	// 5. Write-lock을 사용하여 캐시 동기 갱신
+	// 6. Write-lock을 사용하여 캐시 동기 갱신
 	c.cacheMutex.Lock()
 	c.profileCache[id] = &cacheEntry{
 		etag:      respEtag,
