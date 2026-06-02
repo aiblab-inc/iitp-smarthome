@@ -596,6 +596,51 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
             await asyncio.sleep(5.0)
 
 
+async def startup_cleanup(extensions: dict):
+    """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
+    from datetime import datetime, timedelta
+    now = datetime.utcnow()
+
+    # 1. sessions: 30일 미활동 세션 제거
+    try:
+        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn.execute(
+            "DELETE FROM sessions WHERE updated_at < ?;",
+            ((now - timedelta(days=30)).isoformat(),)
+        )
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired SQLite sessions")
+    except Exception as e:
+        log.warn("Failed to clean up SQLite sessions", err=str(e))
+
+    # 2. device_state_log: 90일 초과 레코드 제거
+    try:
+        import duckdb
+        conn = duckdb.connect(DUCKDB_PATH)
+        conn.execute("DELETE FROM device_state_log WHERE ts < now() - INTERVAL '90 days';")
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired DuckDB device state logs")
+    except Exception as e:
+        log.warn("Failed to clean up DuckDB device state logs", err=str(e))
+
+    # 3. extension_log: 서비스별 retention_days 적용
+    try:
+        import duckdb
+        conn = duckdb.connect(DUCKDB_PATH)
+        for service_name, ext in extensions.items():
+            retention_days = ext.get("manifest", {}).get("logging", {}).get("retention_days", 30)
+            conn.execute(
+                f"DELETE FROM extension_log WHERE service = '{service_name}' AND ts < now() - INTERVAL '{retention_days}' DAY;"
+            )
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired DuckDB extension logs")
+    except Exception as e:
+        log.warn("Failed to clean up DuckDB extension logs", err=str(e))
+
+
 async def serve():
     configure()
 
@@ -617,6 +662,9 @@ async def serve():
     
     # 4. Self-Heal initially to construct the profile
     await home.self_heal()
+
+    # 4.5. Startup DB cleanup (HomeContext 독립 — serve 기동 시퀀스 소유)
+    await startup_cleanup(home.extensions)
 
     # 5. Initialize Agent Core & LangGraph (AsyncSqliteSaver — 세션 영속화)
     import aiosqlite

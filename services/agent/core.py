@@ -243,55 +243,6 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to recover extension manifests from Redis", err=str(e))
 
-        # 6. Startup Cleanup
-        try:
-            await self.startup_cleanup()
-        except Exception as e:
-            log.error("Startup cleanup failed", err=str(e))
-
-    async def startup_cleanup(self):
-        log.info("Executing startup database cleanup...")
-        now = datetime.utcnow()
-
-        # 1. sessions: 30일 미활동 세션 및 LangGraph 체크포인트 제거
-        try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "DELETE FROM sessions WHERE updated_at < ?;",
-                ((now - timedelta(days=30)).isoformat(),)
-            )
-            conn.commit()
-            conn.close()
-            log.info("Cleaned up expired SQLite sessions")
-        except Exception as e:
-            log.warn("Failed to clean up SQLite sessions", err=str(e))
-
-        # 2. device_state_log: 90일 초과 레코드 제거
-        try:
-            conn = duckdb.connect(DUCKDB_PATH)
-            conn.execute("DELETE FROM device_state_log WHERE ts < now() - INTERVAL '90 days';")
-            conn.commit()
-            conn.close()
-            log.info("Cleaned up expired DuckDB device state logs")
-        except Exception as e:
-            log.warn("Failed to clean up DuckDB device state logs", err=str(e))
-
-        # 3. extension_log: 서비스별 retention_days 적용
-        # 확장 서비스 manifest 기반 정리
-        try:
-            conn = duckdb.connect(DUCKDB_PATH)
-            # manifest 정보 수집 후 루프
-            for service_name, ext in self.extensions.items():
-                retention_days = ext.get("manifest", {}).get("logging", {}).get("retention_days", 30)
-                conn.execute(
-                    "DELETE FROM extension_log WHERE service = ? AND ts < now() - INTERVAL ? DAY;",
-                    (service_name, retention_days)
-                )
-            conn.commit()
-            conn.close()
-            log.info("Cleaned up expired DuckDB extension logs")
-        except Exception as e:
-            log.warn("Failed to clean up DuckDB extension logs", err=str(e))
 
     def update_device_state(self, node_id: str, ep: int, cl: int, attribute: str, value: str, triggered_by: str = "user"):
         """GIL 원자적으로 인메모리 상태 갱신 및 DuckDB 영속화"""
