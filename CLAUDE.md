@@ -20,6 +20,7 @@ gRPC over UDS (동기 RPC) + Redis UDS (비동기 이벤트/캐시) 하이브리
 |---|---|
 | `DESIGN.md` | 전체 설계 문서. 확정 항목과 미완 항목 구분 표시 |
 | `CLAUDE.md` | 이 파일. Claude 협업 방식 정의 |
+| `design/decoupled-development-strategy.md` | 서비스별 독립 병렬 개발 및 단품 검증 전략 문서 |
 
 ## 설계 논의 진행 방식
 

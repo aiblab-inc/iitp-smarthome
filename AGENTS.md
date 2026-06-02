@@ -20,6 +20,7 @@ gRPC 및 Redis 기반 다국어 마이크로서비스 아키텍처 (Python, Node
 |---|---|
 | `DESIGN.md` | 전체 설계 문서. 확정 항목과 미완 항목 구분 표시 |
 | `AGENTS.md` | 협업 원칙의 소스. 이 문서의 기준 |
+| `design/decoupled-development-strategy.md` | 서비스별 독립 병렬 개발 및 단품 검증 전략 문서 |
 
 ## 설계 논의 진행 방식
 
