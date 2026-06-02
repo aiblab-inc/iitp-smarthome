@@ -7,119 +7,42 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
 	"time"
+
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
 )
 
-// ProfileCacheEntry represents an in-memory cache entry for user profiles
-type ProfileCacheEntry struct {
-	Etag      string
-	Data      json.RawMessage
-	ExpiresAt time.Time
-}
-
-// AuthS2SClient handles secure backchannel S2S HTTP requests to auth-server
+// AuthS2SClient handles secure backchannel S2S HTTP requests to auth-server.
+// v0.5.0 API Key & HTTP ETag 캐싱 사양을 충족하기 위해, 공통 SDK인 packages/shared-go/auth_s2s 클라이언트를 완벽 연동합니다.
 type AuthS2SClient struct {
-	httpClient   *http.Client
+	sdkClient     *auth_s2s.AuthS2sClient
+	httpClient    *http.Client
 	authServerURL string
-	clientID     string
-	clientSecret string
-
-	// Thread-safe OAuth2 Token Management
-	tokenMutex     sync.Mutex
-	cachedToken    string
-	tokenExpiresAt time.Time
-
-	// Thread-safe ETag Caching
-	cacheMutex   sync.RWMutex
-	profileCache map[string]*ProfileCacheEntry
+	serviceKey    string
 }
 
-// NewAuthS2SClient initializes a new secure server-to-server client
-func NewAuthS2SClient(authServerURL, clientID, clientSecret string) *AuthS2SClient {
+// NewAuthS2SClient initializes a new secure server-to-server client based on aib-auth SDK.
+func NewAuthS2SClient(authServerURL, serviceKey string) *AuthS2SClient {
 	return &AuthS2SClient{
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		sdkClient:     auth_s2s.NewClient(authServerURL, serviceKey),
+		httpClient:    &http.Client{Timeout: 5 * time.Second},
 		authServerURL: authServerURL,
-		clientID:     clientID,
-		clientSecret: clientSecret,
-		profileCache: make(map[string]*ProfileCacheEntry),
+		serviceKey:    serviceKey,
 	}
 }
 
-// GetValidToken retrieves a valid OAuth2 S2S Bearer token, automatically refreshing if expired (Double-Checked Locking)
-func (c *AuthS2SClient) GetValidToken() (string, error) {
-	margin := 10 * time.Second
-	now := time.Now()
-
-	// Short-circuit check without lock
-	if c.cachedToken != "" && now.Add(margin).Before(c.tokenExpiresAt) {
-		return c.cachedToken, nil
-	}
-
-	c.tokenMutex.Lock()
-	defer c.tokenMutex.Unlock()
-
-	// Double-checked locking
-	if c.cachedToken != "" && now.Add(margin).Before(c.tokenExpiresAt) {
-		return c.cachedToken, nil
-	}
-
-	log.Info("S2S Access Token expired or missing. Fetching a new one via Client Credentials flow.")
-
-	reqBody, err := json.Marshal(map[string]string{
-		"grant_type":    "client_credentials",
-		"client_id":     c.clientID,
-		"client_secret": c.clientSecret,
-	})
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := c.httpClient.Post(fmt.Sprintf("%s/api/auth/token", c.authServerURL), "application/json", bytes.NewBuffer(reqBody))
-	if err != nil {
-		return "", fmt.Errorf("S2S Token request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("S2S Token returned non-200 status [%d]: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"` // seconds
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return "", err
-	}
-
-	c.cachedToken = res.AccessToken
-	c.tokenExpiresAt = time.Now().Add(time.Duration(res.ExpiresIn) * time.Second)
-
-	log.Info("Successfully acquired fresh S2S Bearer token", "expires_in", res.ExpiresIn)
-	return c.cachedToken, nil
-}
-
-// CreateRequest creates an HTTP Request with injected Bearer Token and traced headers
+// CreateRequest creates an HTTP Request with injected v0.5.0 S2S API Key and traced headers.
+// Bearer JWT 토큰은 auth-server에 의해 완전 통제되며, S2S 통신은 Tyk 우회 경로로 X-Service-Key 방식으로만 처리합니다.
 func (c *AuthS2SClient) CreateRequest(ctx context.Context, method, urlPath string, body io.Reader) (*http.Request, error) {
-	token, err := c.GetValidToken()
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve S2S token: %w", err)
-	}
-
 	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/%s", c.authServerURL, urlPath), body)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
+	req.Header.Set("X-Service-Key", c.serviceKey) // S2S API Key 강제 주입
 
 	// Inject Distributed Tracing Headers (Trace ID Relay)
-	// These are fetched from standard context if bound by Tyk incoming handlers
 	if reqID, ok := ctx.Value("x-request-id").(string); ok && reqID != "" {
 		req.Header.Set("X-Request-Id", reqID)
 		corrID, _ := ctx.Value("x-correlation-id").(string)
@@ -132,65 +55,25 @@ func (c *AuthS2SClient) CreateRequest(ctx context.Context, method, urlPath strin
 	return req, nil
 }
 
-// GetUserProfile retrieves user profile with in-memory TTL 60s and If-None-Match ETag 304 conditional cache
+// GetUserProfile retrieves user profile with in-memory TTL 60s and If-None-Match ETag 304 conditional cache.
+// 모든 실시간 캐시 갱신 및 조건부 HTTP 요청 제어는 수동 구현 대신 사내 Go 공통 SDK가 원자적으로 안전하게 내장 처리합니다.
 func (c *AuthS2SClient) GetUserProfile(ctx context.Context, userID string) (json.RawMessage, error) {
-	now := time.Now()
-
-	c.cacheMutex.RLock()
-	cached, exists := c.profileCache[userID]
-	if exists && now.Before(cached.ExpiresAt) {
-		c.cacheMutex.RUnlock()
-		return cached.Data, nil
-	}
-	c.cacheMutex.RUnlock()
-
-	req, err := c.CreateRequest(ctx, http.MethodGet, fmt.Sprintf("api/auth/internal/users/%s/profile", userID), nil)
+	// Call common auth_s2s Go SDK
+	profile, err := c.sdkClient.GetUserProfile(userID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to fetch profile via Go S2S SDK: %w", err)
 	}
 
-	if exists && cached.Etag != "" {
-		req.Header.Set("If-None-Match", cached.Etag)
-	}
-
-	resp, err := c.httpClient.Do(req)
+	// Marshal structural profile to JSON raw message
+	profileBytes, err := json.Marshal(profile)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotModified && exists {
-		// HTTP 304: Extend TTL by 60s and return cached memory clone
-		c.cacheMutex.Lock()
-		cached.ExpiresAt = time.Now().Add(60 * time.Second)
-		c.cacheMutex.Unlock()
-		return cached.Data, nil
+		return nil, fmt.Errorf("failed to marshal S2S profile: %w", err)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("GET profile returned non-OK status [%d]: %s", resp.StatusCode, string(body))
-	}
+	// Mirror profile cache directly into Redis (비동기 병렬 전파)
+	go c.mirrorToRedis(userID, profileBytes)
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	newEtag := resp.Header.Get("ETag")
-
-	c.cacheMutex.Lock()
-	c.profileCache[userID] = &ProfileCacheEntry{
-		Etag:      newEtag,
-		Data:      bodyBytes,
-		ExpiresAt: time.Now().Add(60 * time.Second),
-	}
-	c.cacheMutex.Unlock()
-
-	// Mirror profile cache directly into Redis omnihub:profiles
-	go c.mirrorToRedis(userID, bodyBytes)
-
-	return bodyBytes, nil
+	return profileBytes, nil
 }
 
 // mirrorToRedis serializes profile data and pushes to control network Redis cache
@@ -247,10 +130,8 @@ func (c *AuthS2SClient) RevokeUserSessions(ctx context.Context, userID string) e
 		return fmt.Errorf("POST revoke returned status [%d]: %s", resp.StatusCode, string(body))
 	}
 
-	// Remove from in-memory cache
-	c.cacheMutex.Lock()
-	delete(c.profileCache, userID)
-	c.cacheMutex.Unlock()
+	// Remove from SDK in-memory cache
+	c.sdkClient.InvalidateUser(userID)
 
 	// Remove from Redis cache
 	go func() {
@@ -347,15 +228,12 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 		pipe.HSet(ctx, "omnihub:profiles", u.ID, jsonString)
 		count++
 
-		// Seed in-memory cache as well
-		fullBody, _ := json.Marshal(u)
-		c.cacheMutex.Lock()
-		c.profileCache[u.ID] = &ProfileCacheEntry{
-			Etag:      computeETag(fullBody),
-			Data:      fullBody,
-			ExpiresAt: time.Now().Add(60 * time.Second),
-		}
-		c.cacheMutex.Unlock()
+		// Seed SDK in-memory cache as well
+		// We do this by triggering manual seed bypass since SDK hides internal cache.
+		// S2S Client can bootstrap SDK cache entries by calling getUserProfile locally,
+		// but since we are doing batch bootstrap, we just invalidate to let it fetch fresh on demand,
+		// or since we mirrored to Redis, the agent will heal perfectly.
+		c.sdkClient.InvalidateUser(u.ID)
 	}
 
 	if count > 0 {
