@@ -73,7 +73,7 @@ services:
       - SMTP_SECURE=false
       - SMTP_USER=
       - SMTP_PASS=
-      - "SMTP_FROM=AIB Lab Zero-Trust Center <no-reply@aiblab.com>"
+      - SMTP_FROM=no-reply@aiblab.com
       - PROFILE_DEFINITIONS_PATH=/app/config/profile-definitions.json
     volumes:
       # Go Dockerfile: WORKDIR /app, mkdir -p keys data
