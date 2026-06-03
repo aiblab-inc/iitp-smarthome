@@ -872,3 +872,99 @@ def _get_global_agent_core() -> Optional[AgentCore]:
 def set_global_agent_core(core: AgentCore):
     global _global_agent_core
     _global_agent_core = core
+
+
+class AnalysisGraph:
+    """사용자 대화 이력에서 반복 패턴을 분석하여 자동화 제안을 생성하는 배치 분석 그래프"""
+
+    def __init__(self):
+        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        model = os.getenv("LLM_MODEL", "gemma4:latest")
+        self._llm = ChatOpenAI(
+            base_url=base_url,
+            api_key="none",
+            model=model,
+            temperature=0.0
+        )
+
+    async def analyze(
+        self,
+        user_id: str,
+        message_history: list,
+        existing_rules: list,
+        pending_suggestions: list,
+    ) -> list:
+        """대화 이력 분석 → 자동화 제안 목록 반환. 패턴 없으면 []."""
+        if not message_history:
+            return []
+
+        history_text = self._format_history(message_history)
+        rules_text = (
+            json.dumps(existing_rules, ensure_ascii=False, indent=2)
+            if existing_rules else "없음"
+        )
+        pending_text = (
+            json.dumps([p["suggestion_text"] for p in pending_suggestions], ensure_ascii=False)
+            if pending_suggestions else "없음"
+        )
+
+        system_prompt = """당신은 스마트홈 자동화 분석 에이전트입니다.
+사용자 대화 이력에서 2회 이상 반복되는 행동 패턴을 찾아 자동화 룰을 제안하세요.
+
+규칙:
+1. 2회 이상 반복된 패턴만 제안하세요.
+2. 기존 룰이나 미승인 제안과 의미적으로 같은 것은 제외하세요.
+3. 결과는 JSON 배열만 반환하세요. 다른 텍스트는 포함하지 마세요.
+4. 패턴이 없으면 빈 배열 [] 을 반환하세요.
+
+출력 형식:
+[
+  {
+    "trigger": "트리거 조건 (예: 매일 밤 11시, 거실 재실 감지 시)",
+    "action": "실행 액션 (예: 거실 조명 OFF)",
+    "suggestion_text": "사용자에게 보여줄 친화적 설명"
+  }
+]"""
+
+        user_content = (
+            f"기존 자동화 룰:\n{rules_text}\n\n"
+            f"기존 미승인 제안:\n{pending_text}\n\n"
+            f"최근 대화 이력:\n{history_text}"
+        )
+
+        try:
+            response = await self._llm.ainvoke([
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=user_content),
+            ])
+            return self._parse_json(response.content, user_id)
+        except Exception as e:
+            log.error("AnalysisGraph LLM call failed", user_id=user_id, err=str(e))
+            return []
+
+    def _format_history(self, message_history: list) -> str:
+        lines = []
+        for msg in message_history[-100:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "human":
+                lines.append(f"사용자: {content}")
+            elif role == "ai" and content:
+                lines.append(f"에이전트: {content}")
+        return "\n".join(lines) if lines else "대화 없음"
+
+    def _parse_json(self, text: str, user_id: str) -> list:
+        text = text.strip()
+        for marker in ("```json", "```"):
+            if marker in text:
+                start = text.index(marker) + len(marker)
+                rest = text[start:]
+                end = rest.index("```") if "```" in rest else len(rest)
+                text = rest[:end].strip()
+                break
+        try:
+            result = json.loads(text)
+            return result if isinstance(result, list) else []
+        except json.JSONDecodeError as e:
+            log.warn("AnalysisGraph JSON parse failed", user_id=user_id, err=str(e))
+            return []

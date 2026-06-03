@@ -58,14 +58,6 @@ def init_sqlite():
                     result       TEXT NOT NULL
                 );
             """),
-            (3, """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    thread_id  TEXT PRIMARY KEY,
-                    user_id    TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-            """),
             (4, """
                 CREATE TABLE IF NOT EXISTS pending_suggestions (
                     id              TEXT PRIMARY KEY,

@@ -20,11 +20,15 @@ from core import (
     HomeContext,
     AutomationEngine,
     AgentCore,
+    AnalysisGraph,
     set_global_agent_core,
     SQLITE_DB_PATH,
     DUCKDB_PATH,
     get_runtime_dir
 )
+
+ANALYSIS_MAX_SESSIONS = 50
+SUGGESTION_EXPIRY_DAYS = 7
 
 log = get_logger("agent")
 
@@ -53,18 +57,6 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                      user_id=user.id,
                      user_role=user.role,
                      message=message)
-
-            # 1. Update SQLite Session metadata (concurrency safe)
-            try:
-                conn = sqlite3.connect(SQLITE_DB_PATH)
-                conn.execute(
-                    "INSERT OR REPLACE INTO sessions (thread_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?);",
-                    (session_id, user.id, datetime.utcnow().isoformat(), datetime.utcnow().isoformat())
-                )
-                conn.commit()
-                conn.close()
-            except Exception as e:
-                log.error("Failed to update SQLite session metadata", err=str(e))
 
             # [D18 Fast-Path Bypass Parser 연동]
             # 사용자 단순 기기 제어 발화에 대해 LLM 추론을 거치지 않는 0.05ms대 초고속 바이패스 홉
@@ -327,6 +319,86 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.DeleteAutomationRuleResponse(ok=True)
+
+    async def GetPendingSuggestions(self, request, context):
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, pattern_json, suggestion_text, created_at, expires_at "
+                "FROM pending_suggestions WHERE status = 'pending' AND expires_at > ? "
+                "ORDER BY created_at DESC;",
+                (datetime.utcnow().isoformat(),)
+            )
+            rows = cursor.fetchall()
+            conn.close()
+            suggestions = [
+                agent_pb2.PendingSuggestionMsg(
+                    id=r[0], pattern_json=r[1], suggestion_text=r[2],
+                    created_at=r[3], expires_at=r[4]
+                ) for r in rows
+            ]
+            return agent_pb2.GetPendingSuggestionsResponse(suggestions=suggestions)
+        except Exception as e:
+            log.error("GetPendingSuggestions failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+
+    async def ApproveSuggestion(self, request, context):
+        now = datetime.utcnow().isoformat()
+        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT pattern_json, suggestion_text FROM pending_suggestions "
+                "WHERE id = ? AND status = 'pending';",
+                (request.suggestion_id,)
+            )
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                await context.abort(grpc.StatusCode.NOT_FOUND,
+                                    f"Suggestion {request.suggestion_id} not found or already processed")
+                return
+            pattern = json.loads(row[0])
+            trigger_events = json.dumps(
+                [{"type": "description", "description": pattern.get("trigger", "")}],
+                ensure_ascii=False
+            )
+            action = pattern.get("action", row[1])
+            conn.execute(
+                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, 'suggestion', ?, ?);",
+                (rule_id, row[1], trigger_events, action, now, now)
+            )
+            conn.execute(
+                "UPDATE pending_suggestions SET status = 'approved' WHERE id = ?;",
+                (request.suggestion_id,)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("ApproveSuggestion failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        try:
+            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
+        except Exception as e:
+            log.warn("Failed to publish rules_updated", err=str(e))
+        return agent_pb2.ApproveSuggestionResponse(ok=True, rule_id=rule_id)
+
+    async def RejectSuggestion(self, request, context):
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "UPDATE pending_suggestions SET status = 'rejected' WHERE id = ?;",
+                (request.suggestion_id,)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("RejectSuggestion failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        return agent_pb2.RejectSuggestionResponse(ok=True)
 
 
 async def run_automation_rule(rule: dict, trigger: dict):
@@ -601,18 +673,31 @@ async def startup_cleanup(extensions: dict):
     from datetime import datetime, timedelta
     now = datetime.utcnow()
 
-    # 1. sessions: 30일 미활동 세션 제거
+    # 1. pending_suggestions: 만료·거절된 제안 삭제
     try:
         conn = sqlite3.connect(SQLITE_DB_PATH)
         conn.execute(
-            "DELETE FROM sessions WHERE updated_at < ?;",
+            "DELETE FROM pending_suggestions WHERE expires_at < ? OR status = 'rejected';",
+            (now.isoformat(),)
+        )
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired and rejected pending suggestions")
+    except Exception as e:
+        log.warn("Failed to clean up pending suggestions", err=str(e))
+
+    # 2. execution_history: 30일 초과 실행 이력 제거
+    try:
+        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn.execute(
+            "DELETE FROM execution_history WHERE executed_at < ?;",
             ((now - timedelta(days=30)).isoformat(),)
         )
         conn.commit()
         conn.close()
-        log.info("Cleaned up expired SQLite sessions")
+        log.info("Cleaned up expired execution history")
     except Exception as e:
-        log.warn("Failed to clean up SQLite sessions", err=str(e))
+        log.warn("Failed to clean up execution history", err=str(e))
 
     # 2. device_state_log: 90일 초과 레코드 제거
     try:
@@ -670,6 +755,120 @@ async def startup_cleanup(extensions: dict):
         log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
     except Exception as e:
         log.warn("Failed to clean up LangGraph checkpoints", err=str(e))
+
+
+async def extract_messages_for_user(checkpointer, user_id: str) -> list:
+    """LangGraph checkpoints에서 사용자별 최근 ANALYSIS_MAX_SESSIONS개 세션 메시지 추출"""
+    import aiosqlite
+    from langchain_core.messages import HumanMessage, AIMessage
+    messages = []
+    try:
+        async with aiosqlite.connect(SQLITE_DB_PATH) as db:
+            async with db.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE ? ORDER BY rowid DESC LIMIT ?",
+                (f"{user_id}:%", ANALYSIS_MAX_SESSIONS)
+            ) as cursor:
+                thread_ids = [row[0] for row in await cursor.fetchall()]
+
+        for thread_id in thread_ids:
+            tup = await checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+            if not tup:
+                continue
+            for msg in tup.checkpoint.get("channel_values", {}).get("messages", []):
+                if isinstance(msg, HumanMessage) and msg.content:
+                    messages.append({"role": "human", "content": str(msg.content)})
+                elif isinstance(msg, AIMessage) and msg.content:
+                    messages.append({"role": "ai", "content": str(msg.content)})
+    except Exception as e:
+        log.error("Failed to extract messages for user", user_id=user_id, err=str(e))
+    return messages
+
+
+async def run_periodic_analysis(home, checkpointer, analysis_graph):
+    """매일 03:30 KST 사용자별 대화 이력 분석 → 자동화 제안 생성"""
+    import aiosqlite
+    from datetime import datetime, timedelta as td
+    while True:
+        now_kst = datetime.utcnow() + td(hours=9)
+        next_run = now_kst.replace(hour=3, minute=30, second=0, microsecond=0)
+        if next_run <= now_kst:
+            next_run += td(days=1)
+        wait_seconds = (next_run - now_kst).total_seconds()
+        log.info("Periodic analysis scheduled",
+                 next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"),
+                 wait_seconds=int(wait_seconds))
+        await asyncio.sleep(wait_seconds)
+        log.info("Running periodic automation suggestion analysis...")
+        try:
+            # 1. checkpoints에서 모든 user_id 추출
+            async with aiosqlite.connect(SQLITE_DB_PATH) as db:
+                async with db.execute("SELECT DISTINCT thread_id FROM checkpoints") as cursor:
+                    all_thread_ids = [row[0] for row in await cursor.fetchall()]
+
+            user_ids = set()
+            for tid in all_thread_ids:
+                parts = tid.split(":", 1)
+                if len(parts) == 2:
+                    user_ids.add(parts[0])
+
+            if not user_ids:
+                log.info("No users found in checkpoints, skipping analysis")
+                continue
+
+            # 2. 기존 룰 + 기존 pending 제안 로드
+            now = datetime.utcnow()
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("SELECT name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
+            existing_rules = [
+                {"name": r[0], "trigger_events": r[1], "action": r[2]}
+                for r in cursor.fetchall()
+            ]
+            cursor.execute(
+                "SELECT suggestion_text FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
+                (now.isoformat(),)
+            )
+            pending_texts = [{"suggestion_text": r[0]} for r in cursor.fetchall()]
+            conn.close()
+
+            # 3. 사용자별 분석 및 제안 저장
+            from datetime import timedelta
+            for user_id in user_ids:
+                try:
+                    messages = await extract_messages_for_user(checkpointer, user_id)
+                    if not messages:
+                        continue
+                    suggestions = await analysis_graph.analyze(
+                        user_id, messages, existing_rules, pending_texts
+                    )
+                    if not suggestions:
+                        log.info("No new suggestions for user", user_id=user_id)
+                        continue
+                    expires = now + timedelta(days=SUGGESTION_EXPIRY_DAYS)
+                    conn = sqlite3.connect(SQLITE_DB_PATH)
+                    for s in suggestions:
+                        conn.execute(
+                            "INSERT INTO pending_suggestions "
+                            "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
+                            "VALUES (?, ?, ?, ?, 'pending', ?);",
+                            (
+                                f"sug-{uuid.uuid4().hex[:8]}",
+                                now.isoformat(),
+                                json.dumps(
+                                    {"trigger": s.get("trigger", ""), "action": s.get("action", "")},
+                                    ensure_ascii=False
+                                ),
+                                s.get("suggestion_text", ""),
+                                expires.isoformat(),
+                            )
+                        )
+                    conn.commit()
+                    conn.close()
+                    log.info("Automation suggestions created", user_id=user_id, count=len(suggestions))
+                except Exception as e:
+                    log.error("Failed to analyze user", user_id=user_id, err=str(e))
+        except Exception as e:
+            log.error("Periodic analysis failed", err=str(e))
 
 
 async def run_periodic_cleanup(home):
@@ -730,6 +929,10 @@ async def serve():
 
     # 6.1. Start daily 03:00 KST periodic DB cleanup task
     asyncio.create_task(run_periodic_cleanup(home))
+
+    # 6.2. Start daily 03:30 KST automation suggestion analysis task
+    analysis_graph = AnalysisGraph()
+    asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
 
     # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
     from fast_path import FastPathParser

@@ -17,6 +17,11 @@ service AgentService {
   rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
+
+  // 자동화 제안 조회 / 승인 / 거절
+  rpc GetPendingSuggestions(GetPendingSuggestionsRequest) returns (GetPendingSuggestionsResponse);
+  rpc ApproveSuggestion(ApproveSuggestionRequest) returns (ApproveSuggestionResponse);
+  rpc RejectSuggestion(RejectSuggestionRequest) returns (RejectSuggestionResponse);
 }
 
 message ChatRequest {
@@ -76,5 +81,34 @@ message DeleteAutomationRuleRequest {
 }
 
 message DeleteAutomationRuleResponse {
+  bool ok = 1;
+}
+
+// Automation Suggestions
+message PendingSuggestionMsg {
+  string id              = 1;
+  string pattern_json    = 2;
+  string suggestion_text = 3;
+  string created_at      = 4;
+  string expires_at      = 5;
+}
+
+message GetPendingSuggestionsRequest {}
+message GetPendingSuggestionsResponse {
+  repeated PendingSuggestionMsg suggestions = 1;
+}
+
+message ApproveSuggestionRequest {
+  string suggestion_id = 1;
+}
+message ApproveSuggestionResponse {
+  bool   ok      = 1;
+  string rule_id = 2;
+}
+
+message RejectSuggestionRequest {
+  string suggestion_id = 1;
+}
+message RejectSuggestionResponse {
   bool ok = 1;
 }
