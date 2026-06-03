@@ -838,8 +838,11 @@ async def extract_messages_for_user(checkpointer, user_id: str) -> list:
             ) as cursor:
                 thread_ids = [row[0] for row in await cursor.fetchall()]
 
-        for thread_id in thread_ids:
-            tup = await checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+        tuples = await asyncio.gather(*[
+            checkpointer.aget_tuple({"configurable": {"thread_id": tid}})
+            for tid in thread_ids
+        ])
+        for tup in tuples:
             if not tup:
                 continue
             for msg in tup.checkpoint.get("channel_values", {}).get("messages", []):
