@@ -862,6 +862,29 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
             ]
             conn.close()
 
+            # extension_log 집계 (DuckDB)
+            extension_log_summary = []
+            try:
+                import duckdb as _duckdb
+                _dconn = _duckdb.connect(DUCKDB_PATH)
+                _rows = _dconn.execute("""
+                    SELECT service, event_type, COUNT(*) AS event_count,
+                           MAX(ts)::TEXT AS last_seen
+                    FROM extension_log
+                    WHERE ts > now() - INTERVAL '30 days'
+                    GROUP BY service, event_type
+                    ORDER BY event_count DESC
+                    LIMIT 20;
+                """).fetchall()
+                _dconn.close()
+                extension_log_summary = [
+                    {"service": r[0], "event_type": r[1],
+                     "event_count": r[2], "last_seen": r[3]}
+                    for r in _rows
+                ]
+            except Exception as e:
+                log.warn("Failed to load extension_log summary", err=str(e))
+
             # 3. 사용자별 분석 및 제안 저장
             from datetime import timedelta
             for user_id in user_ids:
@@ -870,7 +893,8 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                     if not messages:
                         continue
                     suggestions = await analysis_graph.analyze(
-                        user_id, messages, existing_rules, pending_texts, execution_summary
+                        user_id, messages, existing_rules, pending_texts,
+                        execution_summary, extension_log_summary
                     )
                     if not suggestions:
                         log.info("No new suggestions for user", user_id=user_id)

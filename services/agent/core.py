@@ -894,6 +894,7 @@ class AnalysisGraph:
         existing_rules: list,
         pending_suggestions: list,
         execution_summary: list = None,
+        extension_log_summary: list = None,
     ) -> list:
         """대화 이력 분석 → 자동화 제안 목록 반환. 패턴 없으면 []."""
         if not message_history:
@@ -912,16 +913,21 @@ class AnalysisGraph:
             json.dumps(execution_summary, ensure_ascii=False, indent=2)
             if execution_summary else "없음"
         )
+        ext_log_text = (
+            json.dumps(extension_log_summary, ensure_ascii=False, indent=2)
+            if extension_log_summary else "없음"
+        )
 
         system_prompt = """당신은 스마트홈 자동화 분석 에이전트입니다.
-사용자 대화 이력과 자동화 실행 빈도를 참고하여 반복 패턴을 찾아 자동화 룰을 제안하세요.
+사용자 대화 이력, 자동화 실행 빈도, 확장 서비스 이벤트 빈도를 종합하여 반복 패턴을 찾아 자동화 룰을 제안하세요.
 
 규칙:
 1. 대화 이력에서 2회 이상 반복된 패턴만 제안하세요.
 2. 기존 룰이나 미승인 제안과 의미적으로 같은 것은 제외하세요.
 3. 자동화 실행 빈도가 높은 룰은 이미 잘 설정된 것이므로 유사 제안을 하지 마세요.
-4. 결과는 JSON 배열만 반환하세요. 다른 텍스트는 포함하지 마세요.
-5. 패턴이 없으면 빈 배열 [] 을 반환하세요.
+4. 확장 서비스 이벤트(날씨, 주차 등) 패턴과 대화 이력을 연결하여 제안할 수 있습니다.
+5. 결과는 JSON 배열만 반환하세요. 다른 텍스트는 포함하지 마세요.
+6. 패턴이 없으면 빈 배열 [] 을 반환하세요.
 
 출력 형식:
 [
@@ -936,6 +942,7 @@ class AnalysisGraph:
             f"기존 자동화 룰:\n{rules_text}\n\n"
             f"기존 미승인 제안:\n{pending_text}\n\n"
             f"최근 30일 자동화 실행 빈도:\n{exec_text}\n\n"
+            f"최근 30일 확장 서비스 이벤트 빈도:\n{ext_log_text}\n\n"
             f"최근 대화 이력:\n{history_text}"
         )
 
