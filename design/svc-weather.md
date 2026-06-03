@@ -268,9 +268,6 @@ scheduler:
   "events": ["omnihub:event:weather:current_updated"],
   "context_contributions": {
     "inline": "weather"
-  },
-  "logging": {
-    "enabled": true
   }
 }
 ```

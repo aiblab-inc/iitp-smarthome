@@ -43,8 +43,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
   "version": "1.0.0",
   "tools": [],
   "events": ["omnihub:event:scheduler:trigger_fired"],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 

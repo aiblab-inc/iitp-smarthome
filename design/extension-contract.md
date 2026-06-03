@@ -64,10 +64,6 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
     "section_title": "프롬프트에 노출될 시맨틱 섹션명 (예: 실내 공기질 정보)",
     "redis_cache_key": "실시간 상태 정보가 캐싱되는 Redis Key (예: omnihub:air:state)",
     "format_template": "자연어 프롬프트 렌더링 템플릿 (예: 기온: {temp}°C, 미세먼지: {pm25}ug)"
-  },
-
-  "logging": {
-    "enabled": true
   }
 }
 ```
@@ -85,7 +81,6 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 | `context_contributions.section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
 | `context_contributions.redis_cache_key` | ✅ | 실시간 상태 JSON 데이터가 캐싱되어 있는 Redis Hash 또는 String Key |
 | `context_contributions.format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
-| `logging.enabled` | ✅ | `extension_log` 기록 여부 (보존 기간은 시스템 정책으로 중앙 관리 → DESIGN.md D6) |
 
 ### 3.2 gRPC 없는 서비스 (이벤트 발행 전용)
 
@@ -97,8 +92,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   "version": "1.0.0",
   "tools": [],
   "events": ["omnihub:event:scheduler:trigger_fired"],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 
@@ -123,9 +117,6 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
     "section_title": "현재 야외 기상 상황 (Outdoor Weather)",
     "redis_cache_key": "omnihub:weather:state",
     "format_template": "날씨상태: {condition}, 실외기온: {temp}°C (체감온도: {feelsLikeC}°C), 실외습도: {humidityPct}%, 1시간 강수량: {precipitationMm}mm"
-  },
-  "logging": {
-    "enabled": true
   }
 }
 ```
@@ -149,9 +140,6 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
     "section_title": "실내 종합 공기질 상태 (Indoor Air Quality)",
     "redis_cache_key": "omnihub:air_quality:state",
     "format_template": "미세먼지(PM2.5): {pm25}ug/m3 (등급: {pm25_grade}), CO2 농도: {co2}ppm, 환기 필요 여부: {ventilation_required}"
-  },
-  "logging": {
-    "enabled": false
   }
 }
 ```
@@ -178,8 +166,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
     }
   ],
   "events": [],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 
@@ -191,8 +178,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   "version": "1.0.0",
   "tools": [],
   "events": ["omnihub:event:scheduler:trigger_fired"],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 

@@ -73,8 +73,7 @@ Agent gRPC Client → ext-tools-grpc.sock → ExtToolsService
     }
   ],
   "events": [],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 

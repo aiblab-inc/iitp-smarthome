@@ -232,8 +232,7 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
     "omnihub:event:matter:node_removed",
     "omnihub:event:matter:commissioning_result"
   ],
-  "context_contributions": {},
-  "logging": { "enabled": false }
+  "context_contributions": {}
 }
 ```
 
