@@ -611,6 +611,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 except Exception as ex:
                                     log.error("Failed to load initial cached_state", service=service_name, err=str(ex))
 
+                            # tools[]가 있는 manifest → LangGraph 동적 Tool 등록 + 그래프 재빌드
+                            if manifest.get("tools"):
+                                agent_core.register_ext_tools(service_name, manifest)
                             if hasattr(agent_core, "fast_path"):
                                 agent_core.fast_path.hot_compile()
                             log.info("Extension manifest processed", service=service_name)

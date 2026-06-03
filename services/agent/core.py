@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from omnihub_shared.proto import gateway_pb2, gateway_pb2_grpc
 from omnihub_shared.proto import matter_pb2, matter_pb2_grpc
+from omnihub_shared.proto import exttools_pb2, exttools_pb2_grpc
 from omnihub_shared.logger import get_logger
 
 log = get_logger("agent-core")
@@ -47,6 +48,39 @@ class SafeFormatter(string.Formatter):
         return string.Formatter.get_value(self, key, args, kwargs)
 
 _safe_formatter = SafeFormatter()
+
+
+def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
+    """Extension manifest의 tools[] 항목 하나로부터 LangGraph StructuredTool 생성."""
+    from langchain_core.tools import StructuredTool
+    from pydantic import create_model, Field
+
+    name = tool_spec["name"]
+    description = tool_spec.get("description", f"{service_name}에서 제공하는 {name} 도구")
+    input_schema = tool_spec.get("input_schema", {})
+
+    type_map = {"string": str, "integer": int, "number": float, "boolean": bool, "object": dict}
+    field_defs = {k: (type_map.get(v, str), Field(..., description=k)) for k, v in input_schema.items()}
+    if not field_defs:
+        field_defs = {"_unused": (str, Field(default="", description="no params"))}
+    ArgsModel = create_model(f"_Ext_{service_name}_{name}", **field_defs)
+
+    def _fn(**kwargs) -> str:
+        try:
+            channel = grpc.insecure_channel(f"unix:{socket_path}")
+            stub = exttools_pb2_grpc.ExtToolsServiceStub(channel)
+            args_struct = Struct()
+            args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
+            req = exttools_pb2.CallToolRequest(method=name, args=args_struct)
+            resp = stub.CallTool(req, timeout=10.0)
+            channel.close()
+            if resp.ok:
+                return json.dumps(dict(resp.result), ensure_ascii=False)
+            return f"[{service_name}.{name} 오류] {resp.error}"
+        except Exception as e:
+            return f"[{service_name}.{name} 연결 오류] {str(e)}"
+
+    return StructuredTool.from_function(func=_fn, name=name, description=description, args_schema=ArgsModel)
 
 
 class HomeContext:
@@ -512,7 +546,8 @@ class AgentCore:
     def __init__(self, home_context: HomeContext, checkpointer=None):
         self.home = home_context
         self._checkpointer = checkpointer
-        
+        self._ext_tools: Dict[str, list] = {}
+
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
         model = os.getenv("LLM_MODEL", "gemma4:latest")
@@ -530,9 +565,54 @@ class AgentCore:
             temperature=0.0
         )
 
-        # Build LangGraph graphs
+        # 기동 시 self_heal로 이미 로드된 extension 도구 사전 등록
+        for svc_name, ext_info in home_context.extensions.items():
+            manifest = ext_info.get("manifest", {})
+            if manifest.get("tools"):
+                self._load_ext_tools(svc_name, manifest)
+
+        # Build LangGraph graphs (ext_tools 등록 이후)
         self.chat_graph       = self._build_chat_graph()
         self.automation_graph = self._build_automation_graph()
+
+    def _get_tools(self) -> list:
+        base = [self.control_device, self.query_sensor_history]
+        for tools in self._ext_tools.values():
+            base.extend(tools)
+        return base
+
+    def _load_ext_tools(self, service_name: str, manifest: dict) -> bool:
+        tools_spec = manifest.get("tools", [])
+        if not tools_spec:
+            return False
+        socket_path = manifest.get("sockets", {}).get("grpc")
+        if not socket_path:
+            log.warn("Extension has tools but no gRPC socket — skipping tool registration", service=service_name)
+            return False
+        new_tools = []
+        for spec in tools_spec:
+            try:
+                t = make_ext_tool(service_name, spec, socket_path)
+                new_tools.append(t)
+                log.info("Extension tool registered", service=service_name, tool=spec["name"])
+            except Exception as e:
+                log.error("Failed to create ext tool", service=service_name, tool=spec.get("name"), err=str(e))
+        if new_tools:
+            self._ext_tools[service_name] = new_tools
+        return bool(new_tools)
+
+    def register_ext_tools(self, service_name: str, manifest: dict) -> bool:
+        """외부에서 호출 — manifest tools[] 등록 후 그래프 재빌드."""
+        if not self._load_ext_tools(service_name, manifest):
+            return False
+        self._rebuild_graphs()
+        return True
+
+    def _rebuild_graphs(self):
+        self.chat_graph       = self._build_chat_graph()
+        self.automation_graph = self._build_automation_graph()
+        log.info("LangGraph graphs rebuilt with updated tool set",
+                 total_tools=len(self._get_tools()))
 
     def _build_chat_graph(self):
         from langgraph.checkpoint.memory import MemorySaver
@@ -585,7 +665,7 @@ class AgentCore:
 
 [제약 사항] 최대 도구 호출 횟수는 2회입니다."""
         full_messages = [SystemMessage(content=system_instruction)] + messages
-        tools_list = [self.control_device, self.query_sensor_history]
+        tools_list = self._get_tools()
         response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
         return {"messages": [response], "tool_call_count": tool_call_count}
 
@@ -618,8 +698,7 @@ class AgentCore:
         full_messages = [SystemMessage(content=system_instruction)] + messages
         
         # Bind tools to LLM
-        tools_list = [self.control_device, self.query_sensor_history]
-        llm_with_tools = self.llm.bind_tools(tools_list)
+        llm_with_tools = self.llm.bind_tools(self._get_tools())
         
         # Run LLM
         response = llm_with_tools.invoke(full_messages)
@@ -643,12 +722,11 @@ class AgentCore:
             tool_args = tool_call["args"]
             
             log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
-            
-            # Execute tools
-            if tool_name == "control_device":
-                res = self.control_device.invoke(tool_args)
-            elif tool_name == "query_sensor_history":
-                res = self.query_sensor_history.invoke(tool_args)
+
+            _tool_lookup = {t.name: t for t in self._get_tools()}
+            t = _tool_lookup.get(tool_name)
+            if t:
+                res = t.invoke(tool_args)
             else:
                 res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
             
