@@ -100,20 +100,19 @@ CREATE TABLE execution_history (
 );
 ```
 
-### 3.3 `sessions` — LangGraph 세션 (thread_id)
+### 3.3 `thread_registry` — LangGraph 대화 스레드 활성 시각 추적
 
 ```sql
-CREATE TABLE sessions (
-  thread_id  TEXT PRIMARY KEY,
-  user_id    TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+CREATE TABLE thread_registry (
+  thread_id      TEXT PRIMARY KEY,  -- "{user_id}:{session_id}"
+  last_active_at TEXT NOT NULL      -- Chat 요청마다 UPSERT
 );
 ```
 
-LangGraph `SqliteSaver` 체크포인트가 이 DB에 저장된다. `schema_migrations`로 체크포인터 스키마 충돌 감지 및 Auto-Truncate 복구 처리 (R22).
+LangGraph `AsyncSqliteSaver` 체크포인트(`checkpoints`, `writes`)가 이 DB에 저장된다.  
+`checkpoints` 테이블에 타임스탬프가 없으므로 기간 기준 cleanup 시 이 테이블을 기준으로 만료 thread_id를 판별한다. (보존 기간 → DESIGN.md D6 참조)
 
-### 3.4 `pending_suggestions` — 예측 자동화 제안 대기
+### 3.4 `pending_suggestions` — 자동화 제안 대기
 
 ```sql
 CREATE TABLE pending_suggestions (
