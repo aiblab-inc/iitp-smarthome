@@ -270,8 +270,7 @@ scheduler:
     "inline": "weather"
   },
   "logging": {
-    "enabled": true,
-    "retention_days": 30
+    "enabled": true
   }
 }
 ```

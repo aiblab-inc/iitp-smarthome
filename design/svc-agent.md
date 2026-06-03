@@ -294,33 +294,10 @@ AutomationState = {
 
 ## Startup Cleanup — 데이터 보존 정책
 
-Agent 기동 시 self_heal 직후 다음 세 가지 정리를 수행한다.
+데이터 보존 기간 및 cleanup 대상은 **[DESIGN.md D6 — Agent DB 데이터 보존 정책](../DESIGN.md#d6--db-및-redis-스키마-설계-)** 을 단일 원천으로 관리한다.
 
-```python
-async def startup_cleanup(agent_db, duck_db):
-    now = datetime.utcnow()
-
-    # 1. sessions: 30일 미활동 세션 제거 (LangGraph 체크포인트 포함)
-    agent_db.execute(
-        "DELETE FROM sessions WHERE updated_at < ?",
-        [(now - timedelta(days=30)).isoformat()]
-    )
-
-    # 2. device_state_log: 90일 초과 레코드 제거
-    duck_db.execute(
-        "DELETE FROM device_state_log WHERE ts < now() - INTERVAL '90 days'"
-    )
-
-    # 3. extension_log: 서비스별 retention_days 적용
-    for service_name, manifest in current_manifests.items():
-        days = manifest.get("logging", {}).get("retention_days", 30)
-        duck_db.execute(
-            "DELETE FROM extension_log WHERE service = ? AND ts < now() - INTERVAL ? DAY",
-            [service_name, days]
-        )
-```
-
-**실행 시점:** `self_heal()` 완료 직후, gRPC 서버 바인딩 전.
+**실행 시점:** `checkpointer.setup()` 완료 직후 (`checkpoints` 테이블 생성 보장), gRPC 서버 바인딩 전.  
+**주기 실행:** 매일 03:00 KST `run_periodic_cleanup` 백그라운드 태스크.  
 **실패 처리:** 정리 실패 시 경고 로그 후 기동 계속 (서비스 시작 차단 금지).
 
 ---

@@ -12,8 +12,8 @@
 | 저장소 파일명 | 소유 서비스 | 역할 및 속성 |
 |---|---|---|
 | `/var/lib/omnihub/gateway.db` | Gateway | 공간, 기기 등록 정보 영속 DB (정본) |
-| `/var/lib/omnihub/agent.db` | Agent | 자동화 규칙, 실행 이력, 세션 (체크포인터) |
-| `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (90일 보존) |
+| `/var/lib/omnihub/agent.db` | Agent | 자동화 규칙, 실행 이력, 대화 체크포인트, 자동화 제안 |
+| `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (보존 정책 → [DESIGN.md D6](../DESIGN.md#d6--db-및-redis-스키마-설계-)) |
 | `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
 | `/var/lib/omnihub/matter.db` | Matter | matter.js 기기/페어링 정보 |
 | Redis Shared Cache UDS | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성 UDS) |
@@ -122,7 +122,7 @@ CREATE TABLE pending_suggestions (
   pattern_json    TEXT NOT NULL,   -- 패턴 쿼리 결과 JSON
   suggestion_text TEXT NOT NULL,
   status          TEXT NOT NULL DEFAULT 'pending',  -- 'pending' | 'approved' | 'dismissed'
-  expires_at      TEXT NOT NULL   -- created_at + 7일
+  expires_at      TEXT NOT NULL   -- 보존 기간 → DESIGN.md D6 참조
 );
 ```
 
@@ -148,7 +148,7 @@ CREATE TABLE device_state_log (
   value       TEXT        NOT NULL,   -- JSON 직렬화 (적재 전 float 형변환 검증 필수 — R19)
   source      TEXT        NOT NULL DEFAULT 'user'  -- 'user'(수동 조작) | 'rule'(자동화 실행)
 );
--- 90일 보존 정책 (주기적 DELETE)
+-- 보존 기간 → DESIGN.md D6 참조
 ```
 
 > **R19 적재 규칙:** raw numeric 수치는 Python 적재 모듈단에서 float 형변환 후 저장한다. 타입 충돌 시 뷰 전체가 실패하지 않도록 `sensor_view`에 오류 세이프 파싱 함수를 적용한다.
@@ -162,7 +162,7 @@ CREATE TABLE extension_log (
   event_type TEXT        NOT NULL,   -- "current", "forecast" 등
   data       TEXT        NOT NULL    -- JSON 스냅샷
 );
--- 보존 기간: 각 서비스 Manifest의 logging.retention_days 값으로 동적 관리
+-- 보존 기간 → DESIGN.md D6 참조
 ```
 
 ### 4.3 `device_registrations_cache` — 기기 등록 정보 미러 캐시

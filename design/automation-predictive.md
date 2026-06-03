@@ -131,7 +131,7 @@ CREATE TABLE pending_suggestions (
     pattern_json TEXT NOT NULL,   -- 패턴 쿼리 결과 JSON
     suggestion_text TEXT NOT NULL,
     status      TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | dismissed
-    expires_at  TEXT NOT NULL    -- created_at + 7일
+    expires_at  TEXT NOT NULL    -- 보존 기간 → DESIGN.md D6 참조
 );
 ```
 
@@ -144,7 +144,7 @@ CREATE TABLE pending_suggestions (
 | 분석 주기 | 매주 일요일 23:00 KST (Scheduler cron) |
 | 분석 대상 기간 | 최근 28일 |
 | 최대 제안 수 | 회당 5개 (freq 상위) |
-| DuckDB 쿼리 예상 시간 | < 1초 (device_state_log 90일 기준 ~수십만 행) |
+| DuckDB 쿼리 예상 시간 | < 1초 (device_state_log 1년 기준 ~수백만 행, 컬럼형 압축) |
 | LLM 호출 | 패턴당 1회 (automation_graph) |
 
 ---
