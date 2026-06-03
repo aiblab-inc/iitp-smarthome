@@ -72,7 +72,7 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 
 | 필드 | 필수 | 설명 |
 |---|---|---|
-| `name` | ✅ | 서비스 고유 식별자. 화이트리스트 검증 대상 (R16) |
+| `name` | ✅ | 서비스 고유 식별자 |
 | `version` | ✅ | 서비스 버전 |
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. `/var/run/omnihub/{name}-grpc.sock` |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
@@ -193,12 +193,6 @@ async def handle_manifest(service_name: str):
     manifest_json = await redis.hget("omnihub:services", service_name)
     manifest = json.loads(manifest_json)
 
-    # 화이트리스트 검증 (R16)
-    ALLOWED_SERVICES = {"gateway", "matter", "weather", "scheduler", "ext-tools", "indoor-air"}
-    if manifest["name"] not in ALLOWED_SERVICES:
-        logger.warning("Unauthorized service manifest: %s", manifest["name"])
-        return
-
     # [공통 확장 도구 프로토콜 적용]
     # sockets.grpc가 있는 모든 확장 서비스는 별도 커스텀 stub 없이 ext-tools.proto의 ExtToolsServiceClient Stub을 일괄 생성 바인딩합니다.
     if grpc_sock := manifest.get("sockets", {}).get("grpc"):
@@ -285,7 +279,6 @@ Agent가 먼저 기동되어 `HGETALL omnihub:services`로 기존 manifest를 �
 
 ## 7. 아키텍처 제약
 
-- **서비스명 화이트리스트 (R16):** manifest 등록 시 사전 인가된 서비스명만 허용한다.
 - **소켓 경로 규칙:** gRPC 소켓은 반드시 `/var/run/omnihub/{name}-grpc.sock` 형식을 따른다.
 - **이벤트 토픽 규칙:** `omnihub:event:{service}:{event_type}` 형식을 따르며, `ipc-contracts.md`의 events.proto에 정의된 토픽만 사용한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
