@@ -676,6 +676,17 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                         raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
                                         home.extensions[svc_name]["cached_state"] = json.loads(raw_str)
                                         log.info("Extension cached_state updated", service=svc_name, channel=channel)
+                                        event_type = parts[3] if len(parts) >= 4 else "unknown"
+                                        try:
+                                            import duckdb as _duckdb
+                                            _conn = _duckdb.connect(DUCKDB_PATH)
+                                            _conn.execute(
+                                                "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
+                                                (svc_name, event_type, raw_str)
+                                            )
+                                            _conn.close()
+                                        except Exception as le:
+                                            log.warn("Failed to insert extension_log", service=svc_name, err=str(le))
                                 except Exception as e:
                                     log.error("Failed to update extension cached_state", service=svc_name, err=str(e))
 
@@ -821,7 +832,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                 log.info("No users found in checkpoints, skipping analysis")
                 continue
 
-            # 2. 기존 룰 + 기존 pending 제안 로드
+            # 2. 기존 룰 + pending 제안 + 실행 빈도 로드
             now = datetime.utcnow()
             conn = sqlite3.connect(SQLITE_DB_PATH)
             cursor = conn.cursor()
@@ -835,6 +846,20 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                 (now.isoformat(),)
             )
             pending_texts = [{"suggestion_text": r[0]} for r in cursor.fetchall()]
+            cursor.execute(
+                """SELECT ar.name, ar.action, COUNT(eh.id) AS exec_count
+                   FROM execution_history eh
+                   JOIN automation_rules ar ON eh.rule_id = ar.id
+                   WHERE eh.executed_at > ?
+                   GROUP BY eh.rule_id
+                   ORDER BY exec_count DESC
+                   LIMIT 20;""",
+                ((now - timedelta(days=30)).isoformat(),)
+            )
+            execution_summary = [
+                {"name": r[0], "action": r[1], "exec_count": r[2]}
+                for r in cursor.fetchall()
+            ]
             conn.close()
 
             # 3. 사용자별 분석 및 제안 저장
@@ -845,7 +870,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                     if not messages:
                         continue
                     suggestions = await analysis_graph.analyze(
-                        user_id, messages, existing_rules, pending_texts
+                        user_id, messages, existing_rules, pending_texts, execution_summary
                     )
                     if not suggestions:
                         log.info("No new suggestions for user", user_id=user_id)
