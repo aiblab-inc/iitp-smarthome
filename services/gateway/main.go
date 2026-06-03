@@ -319,6 +319,8 @@ func main() {
 	http.HandleFunc("/api/auth/ott", loggingMiddleware(cors(server.handleAuthOTT)))
 	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
+	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
+	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -1389,6 +1391,67 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 			return
 		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAutomationSuggestions proxies automation suggestion endpoints to Agent gRPC.
+// Routes: GET /api/automation/suggestions
+//
+//	POST /api/automation/suggestions/{id}/approve
+//	POST /api/automation/suggestions/{id}/reject
+func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+	var suggestionID, action string
+	if len(parts) >= 5 && parts[4] != "" {
+		suggestionID = parts[4]
+	}
+	if len(parts) >= 6 && parts[5] != "" {
+		action = parts[5]
+	}
+
+	switch {
+	case r.Method == http.MethodGet && suggestionID == "":
+		if _, ok := s.authorize(w, r, "member"); !ok {
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		resp, err := s.agentClient.GetPendingSuggestions(rpcCtx, &pbAgent.GetPendingSuggestionsRequest{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, resp.Suggestions)
+
+	case r.Method == http.MethodPost && suggestionID != "" && action == "approve":
+		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		resp, err := s.agentClient.ApproveSuggestion(rpcCtx, &pbAgent.ApproveSuggestionRequest{SuggestionId: suggestionID})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"ok": resp.Ok, "rule_id": resp.RuleId})
+
+	case r.Method == http.MethodPost && suggestionID != "" && action == "reject":
+		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := s.agentClient.RejectSuggestion(rpcCtx, &pbAgent.RejectSuggestionRequest{SuggestionId: suggestionID})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "rejected"})
 
 	default:
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
