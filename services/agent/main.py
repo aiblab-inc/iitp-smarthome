@@ -908,9 +908,6 @@ async def serve():
     # 4. Self-Heal initially to construct the profile
     await home.self_heal()
 
-    # 4.5. Startup DB cleanup (HomeContext 독립 — serve 기동 시퀀스 소유)
-    await startup_cleanup(home.extensions)
-
     # 5. Initialize Agent Core & LangGraph (AsyncSqliteSaver — 세션 영속화)
     import aiosqlite
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -918,6 +915,9 @@ async def serve():
     checkpointer = AsyncSqliteSaver(_aio_conn)
     await checkpointer.setup()
     log.info("AsyncSqliteSaver checkpointer initialized", db=SQLITE_DB_PATH)
+
+    # 5.5. Startup DB cleanup — checkpointer.setup() 이후 실행 (checkpoints 테이블 보장)
+    await startup_cleanup(home.extensions)
 
     agent_core = AgentCore(home, checkpointer=checkpointer)
     set_global_agent_core(agent_core)
