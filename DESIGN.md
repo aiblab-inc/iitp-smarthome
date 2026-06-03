@@ -184,8 +184,8 @@ omnihub/
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
 | **Gateway SQLite** | spaces, device_registrations(label+space_id) (※ users 테이블 전면 제거) |
-| **Agent SQLite** | 자동화 규칙, execution_history, sessions (thread_id) |
-| **Agent DuckDB** | device_state_log(90일), extension_log(retention), sensor_view(View) |
+| **Agent SQLite** | automation_rules, execution_history(6개월), pending_suggestions(30일), thread_registry, checkpoints/writes (LangGraph, 1년) |
+| **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
 | **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
@@ -453,6 +453,25 @@ LLM: control_device(node_0001, ep=1, action="turn_off")
 #### 4. 실시간 기기 클러스터 상태 (`omnihub:device:(node_id):(ep):state`)
 *   **구조**: Hash
 *   **필드**: `[cl:(attribute)] → raw_value` (예: `"6:onOff" → "true"`, `"1026:measuredValue" → "2250"`)
+
+### Agent DB 데이터 보존 정책 ✅
+
+**목적**: 패턴 분석(자동화 제안 생성) 품질 확보를 위한 중장기 데이터 보존.
+
+| 데이터 | 저장소 | 보존 기간 | 삭제 기준 |
+|---|---|---|---|
+| `checkpoints` (대화 이력) | SQLite | **1년** | `thread_registry.last_active_at` < 1년 전 |
+| `device_state_log` (센서/기기) | DuckDB | **1년** | `ts` < 1년 전 |
+| `execution_history` (자동화 실행) | SQLite | **6개월** | `executed_at` < 6개월 전 |
+| `extension_log` (확장 서비스) | DuckDB | **6개월** | `ts` < 6개월 전 |
+| `pending_suggestions` (자동화 제안) | SQLite | **30일** | `expires_at` 만료 또는 `status = rejected` |
+
+**`thread_registry` 테이블**: `checkpoints` 기간 기준 삭제를 위한 보조 테이블.  
+LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat 요청마다 `thread_id → last_active_at`을 UPSERT하여 시간 기준을 별도 관리한다.
+
+**cleanup 실행 시점**:
+- 서비스 기동 시 1회 (`checkpointer.setup()` 이후)
+- 매일 03:00 KST 정기 실행 (`run_periodic_cleanup`)
 
 ---
 
