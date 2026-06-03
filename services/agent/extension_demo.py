@@ -42,7 +42,6 @@ EXTENSIONS_MANIFESTS = {
             "redis_cache_key": "omnihub:weather:state",
             "format_template": "날씨상태: {condition}, 야외기온: {temp}°C (체감: {feelsLikeC}°C), 야외습도: {humidityPct}%, 1시간 강수량: {precipitationMm}mm"
         },
-        "logging": { "enabled": True, "retention_days": 30 }
     },
     # (2) 실내 종합 공기질 모니터링 (Indoor-Air Service)
     "indoor-air": {
@@ -61,7 +60,6 @@ EXTENSIONS_MANIFESTS = {
             "redis_cache_key": "omnihub:air_quality:state",
             "format_template": "미세먼지(PM2.5): {pm25}ug/m3 (등급: {pm25_grade}), CO2 농도: {co2}ppm, 환기 권장 여부: {ventilation_required}"
         },
-        "logging": { "enabled": False }
     },
     # (3) 아파트 엘리베이터 호출 서비스 (Elevator Service)
     "elevator": {
@@ -80,7 +78,6 @@ EXTENSIONS_MANIFESTS = {
             "redis_cache_key": "omnihub:elevator:state",
             "format_template": "엘리베이터 위치: {current_floor}층, 현재 상태: {status}"
         },
-        "logging": { "enabled": True, "retention_days": 7 }
     },
     # (4) 아파트 차량 입차 등록 알림 서비스 (Parking Service)
     "parking": {
@@ -93,7 +90,6 @@ EXTENSIONS_MANIFESTS = {
             "redis_cache_key": "omnihub:parking:state",
             "format_template": "최근 입차 차량: {last_entered_car} (입차시각: {entry_time}), 등록 입주민 차량 여부: {registered}"
         },
-        "logging": { "enabled": True, "retention_days": 15 }
     }
 }
 
