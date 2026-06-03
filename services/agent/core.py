@@ -66,19 +66,20 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     ArgsModel = create_model(f"_Ext_{service_name}_{name}", **field_defs)
 
     def _fn(**kwargs) -> str:
+        channel = grpc.insecure_channel(f"unix:{socket_path}")
         try:
-            channel = grpc.insecure_channel(f"unix:{socket_path}")
             stub = exttools_pb2_grpc.ExtToolsServiceStub(channel)
             args_struct = Struct()
             args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
             req = exttools_pb2.CallToolRequest(method=name, args=args_struct)
             resp = stub.CallTool(req, timeout=10.0)
-            channel.close()
             if resp.ok:
                 return json.dumps(dict(resp.result), ensure_ascii=False)
             return f"[{service_name}.{name} 오류] {resp.error}"
         except Exception as e:
             return f"[{service_name}.{name} 연결 오류] {str(e)}"
+        finally:
+            channel.close()
 
     return StructuredTool.from_function(func=_fn, name=name, description=description, args_schema=ArgsModel)
 
@@ -602,17 +603,11 @@ class AgentCore:
         return bool(new_tools)
 
     def register_ext_tools(self, service_name: str, manifest: dict) -> bool:
-        """외부에서 호출 — manifest tools[] 등록 후 그래프 재빌드."""
+        """외부에서 호출 — manifest tools[] 등록. 도구 해소는 _action_node/_llm_node에서 lazy 수행."""
         if not self._load_ext_tools(service_name, manifest):
             return False
-        self._rebuild_graphs()
+        log.info("Extension tools loaded", service=service_name, total_tools=len(self._get_tools()))
         return True
-
-    def _rebuild_graphs(self):
-        self.chat_graph       = self._build_chat_graph()
-        self.automation_graph = self._build_automation_graph()
-        log.info("LangGraph graphs rebuilt with updated tool set",
-                 total_tools=len(self._get_tools()))
 
     def _build_chat_graph(self):
         from langgraph.checkpoint.memory import MemorySaver
@@ -714,16 +709,15 @@ class AgentCore:
         last_message = messages[-1]
         tool_call_count = state.get("tool_call_count", 0)
 
+        _tool_lookup = {t.name: t for t in self._get_tools()}
         tool_messages = []
         for tool_call in last_message.tool_calls:
             # 툴 호출 횟수 누적
             tool_call_count += 1
             tool_name = tool_call["name"]
             tool_args = tool_call["args"]
-            
-            log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
 
-            _tool_lookup = {t.name: t for t in self._get_tools()}
+            log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
             t = _tool_lookup.get(tool_name)
             if t:
                 res = t.invoke(tool_args)
@@ -795,20 +789,7 @@ class AgentCore:
                 cl_id = _find_cluster_for_action(action, dev)
                 if cl_id not in dev["clusters"]:
                     dev["clusters"][cl_id] = {}
-                
-                # Perform optimistic in-memory context updates
-                if action in ["on", "off", "toggle"]:
-                    current_onoff = dev["clusters"].get(6, {}).get("onOff") == "true"
-                    new_onoff = True if action == "on" else (False if action == "off" else not current_onoff)
-                    dev["clusters"][6] = {"onOff": str(new_onoff).lower()}
-                elif action == "moveToLevel" and value is not None:
-                    dev["clusters"][8] = {"currentLevel": str(value)}
-                elif action in ["lock", "unlock"]:
-                    dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
-                elif action in ["open", "close"]:
-                    dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
-                elif action in ["upOrOpen", "downOrClose"]:
-                    dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
+                apply_optimistic_state(dev, action, value)
             except Exception as mock_ex:
                 log.warn("Failed to apply optimistic state update in mock mode", err=str(mock_ex))
             
@@ -939,6 +920,22 @@ def _find_cluster_for_action(action: str, dev: Dict[str, Any]) -> int:
     if action in valve_actions: return 129
     if action in blind_actions: return 259
     return 6
+
+
+def apply_optimistic_state(dev: Dict[str, Any], action: str, value: Any) -> None:
+    """인메모리 기기 클러스터 상태를 낙관적으로 갱신 (Matter gRPC 응답 전 선반영)."""
+    if action in ("on", "off", "toggle"):
+        current = dev["clusters"].get(6, {}).get("onOff") == "true"
+        new_val = True if action == "on" else (False if action == "off" else not current)
+        dev["clusters"][6] = {"onOff": str(new_val).lower()}
+    elif action == "moveToLevel" and value is not None:
+        dev["clusters"][8] = {"currentLevel": str(value)}
+    elif action in ("lock", "unlock"):
+        dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
+    elif action in ("open", "close"):
+        dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
+    elif action in ("upOrOpen", "downOrClose"):
+        dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
 
 
 # Global Agent Core Singleton reference for Tools static call

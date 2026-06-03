@@ -6,7 +6,7 @@ import sqlite3
 import asyncio
 import uuid
 import grpc
-from datetime import datetime
+from datetime import datetime, timedelta
 import redis.asyncio as aioredis
 from google.protobuf.struct_pb2 import Struct
 
@@ -37,6 +37,63 @@ RETENTION_EXEC_HISTORY_DAYS  = 180
 RETENTION_EXTENSION_LOG_DAYS = 180
 
 log = get_logger("agent")
+
+
+def _sync_load_analysis_inputs(now: datetime) -> tuple:
+    """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
+    import duckdb as _duckdb
+    conn = sqlite3.connect(SQLITE_DB_PATH)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
+        existing_rules = [{"name": r[0], "trigger_events": r[1], "action": r[2]} for r in cur.fetchall()]
+        cur.execute(
+            "SELECT suggestion_text FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
+            (now.isoformat(),)
+        )
+        pending_texts = [{"suggestion_text": r[0]} for r in cur.fetchall()]
+        cur.execute(
+            """SELECT ar.name, ar.action, COUNT(eh.id) AS exec_count
+               FROM execution_history eh
+               JOIN automation_rules ar ON eh.rule_id = ar.id
+               WHERE eh.executed_at > ?
+               GROUP BY eh.rule_id ORDER BY exec_count DESC LIMIT 20;""",
+            ((now - timedelta(days=30)).isoformat(),)
+        )
+        execution_summary = [{"name": r[0], "action": r[1], "exec_count": r[2]} for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    extension_log_summary = []
+    try:
+        _dconn = _duckdb.connect(DUCKDB_PATH)
+        _rows = _dconn.execute("""
+            SELECT service, event_type, COUNT(*) AS event_count, MAX(ts)::TEXT AS last_seen
+            FROM extension_log
+            WHERE ts > now() - INTERVAL '30 days'
+            GROUP BY service, event_type ORDER BY event_count DESC LIMIT 20;
+        """).fetchall()
+        _dconn.close()
+        extension_log_summary = [
+            {"service": r[0], "event_type": r[1], "event_count": r[2], "last_seen": r[3]}
+            for r in _rows
+        ]
+    except Exception as e:
+        log.warn("Failed to load extension_log summary for analysis", err=str(e))
+
+    return existing_rules, pending_texts, execution_summary, extension_log_summary
+
+
+def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
+    conn = sqlite3.connect(SQLITE_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO thread_registry (thread_id, last_active_at) VALUES (?, ?);",
+            (thread_id, last_active_at)
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 RUNTIME_DIR = get_runtime_dir()
 AGENT_SOCKET = os.path.join(RUNTIME_DIR, "agent-grpc.sock")
@@ -91,24 +148,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     try:
                         dev = self.core.home.devices.get((node_id, ep))
                         if dev:
-                            from core import _find_cluster_for_action
+                            from core import _find_cluster_for_action, apply_optimistic_state
                             cl_id = _find_cluster_for_action(action, dev)
                             if cl_id not in dev["clusters"]:
                                 dev["clusters"][cl_id] = {}
-                            
-                            # Optimistic in-memory update
-                            if action in ["on", "off", "toggle"]:
-                                current_onoff = dev["clusters"].get(6, {}).get("onOff") == "true"
-                                new_onoff = True if action == "on" else (False if action == "off" else not current_onoff)
-                                dev["clusters"][6] = {"onOff": str(new_onoff).lower()}
-                            elif action == "moveToLevel" and value is not None:
-                                dev["clusters"][8] = {"currentLevel": str(value)}
-                            elif action in ["lock", "unlock"]:
-                                dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
-                            elif action in ["open", "close"]:
-                                dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
-                            elif action in ["upOrOpen", "downOrClose"]:
-                                dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
+                            apply_optimistic_state(dev, action, value)
                         
                         control_success = True
                         control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
@@ -119,19 +163,28 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     if self.core.home.matter_stub:
                         try:
                             from omnihub_shared.proto import matter_pb2
+                            from core import _find_cluster_for_action
+                            dev = self.core.home.devices.get((node_id, ep))
+                            cl_id = _find_cluster_for_action(action, dev) if dev else 6
+                            params = Struct()
+                            if action == "moveToLevel" and value is not None:
+                                params.update({"level": int(value)})
+                            elif action in ("upOrOpen", "downOrClose") and value is not None:
+                                params.update({"targetPercent": int(value)})
                             req = matter_pb2.InvokeCommandRequest(
                                 transaction_id=f"tx-{uuid.uuid4()}",
                                 node_id=node_id,
-                                endpoint_id=ep,
-                                action=action,
-                                value=value
+                                ep=ep,
+                                cl=cl_id,
+                                command=action,
+                                params=params,
                             )
                             res = await self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
-                            if res.success:
+                            if res.ok:
                                 control_success = True
                                 control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
                             else:
-                                control_msg = f"물리 제어 실패: {res.reason}"
+                                control_msg = f"물리 제어 실패: {res.error}"
                         except Exception as rpc_ex:
                             control_msg = f"Matter gRPC UDS 채널 오류: {str(rpc_ex)}"
                     else:
@@ -148,13 +201,9 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             # 2. Run LangGraph chat graph with Streaming (astream_events) (Slow-Path Fallback)
             thread_id = f"{user.id}:{session_id}"
             try:
-                conn = sqlite3.connect(SQLITE_DB_PATH)
-                conn.execute(
-                    "INSERT OR REPLACE INTO thread_registry (thread_id, last_active_at) VALUES (?, ?);",
-                    (thread_id, datetime.utcnow().isoformat())
+                await asyncio.to_thread(
+                    _sync_upsert_thread_registry, thread_id, datetime.utcnow().isoformat()
                 )
-                conn.commit()
-                conn.close()
             except Exception as e:
                 log.warn("Failed to update thread_registry", err=str(e))
             config = {"configurable": {"thread_id": thread_id}}
@@ -283,7 +332,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("CreateAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         try:
-            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
@@ -313,7 +362,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         if not row:
             await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
         try:
-            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
@@ -331,7 +380,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("DeleteAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         try:
-            await self.core.home.redis_client.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.DeleteAutomationRuleResponse(ok=True)
@@ -700,7 +749,6 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
 
 async def startup_cleanup(extensions: dict):
     """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
-    from datetime import datetime, timedelta
     now = datetime.utcnow()
 
     # 1. pending_suggestions: 만료·거절된 제안 삭제
@@ -807,12 +855,11 @@ async def extract_messages_for_user(checkpointer, user_id: str) -> list:
 async def run_periodic_analysis(home, checkpointer, analysis_graph):
     """매일 03:30 KST 사용자별 대화 이력 분석 → 자동화 제안 생성"""
     import aiosqlite
-    from datetime import datetime, timedelta as td
     while True:
-        now_kst = datetime.utcnow() + td(hours=9)
+        now_kst = datetime.utcnow() + timedelta(hours=9)
         next_run = now_kst.replace(hour=3, minute=30, second=0, microsecond=0)
         if next_run <= now_kst:
-            next_run += td(days=1)
+            next_run += timedelta(days=1)
         wait_seconds = (next_run - now_kst).total_seconds()
         log.info("Periodic analysis scheduled",
                  next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"),
@@ -835,61 +882,12 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                 log.info("No users found in checkpoints, skipping analysis")
                 continue
 
-            # 2. 기존 룰 + pending 제안 + 실행 빈도 로드
+            # 2. 기존 룰 + pending 제안 + 실행 빈도 + extension_log 집계 (스레드 풀)
             now = datetime.utcnow()
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute("SELECT name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
-            existing_rules = [
-                {"name": r[0], "trigger_events": r[1], "action": r[2]}
-                for r in cursor.fetchall()
-            ]
-            cursor.execute(
-                "SELECT suggestion_text FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
-                (now.isoformat(),)
-            )
-            pending_texts = [{"suggestion_text": r[0]} for r in cursor.fetchall()]
-            cursor.execute(
-                """SELECT ar.name, ar.action, COUNT(eh.id) AS exec_count
-                   FROM execution_history eh
-                   JOIN automation_rules ar ON eh.rule_id = ar.id
-                   WHERE eh.executed_at > ?
-                   GROUP BY eh.rule_id
-                   ORDER BY exec_count DESC
-                   LIMIT 20;""",
-                ((now - timedelta(days=30)).isoformat(),)
-            )
-            execution_summary = [
-                {"name": r[0], "action": r[1], "exec_count": r[2]}
-                for r in cursor.fetchall()
-            ]
-            conn.close()
-
-            # extension_log 집계 (DuckDB)
-            extension_log_summary = []
-            try:
-                import duckdb as _duckdb
-                _dconn = _duckdb.connect(DUCKDB_PATH)
-                _rows = _dconn.execute("""
-                    SELECT service, event_type, COUNT(*) AS event_count,
-                           MAX(ts)::TEXT AS last_seen
-                    FROM extension_log
-                    WHERE ts > now() - INTERVAL '30 days'
-                    GROUP BY service, event_type
-                    ORDER BY event_count DESC
-                    LIMIT 20;
-                """).fetchall()
-                _dconn.close()
-                extension_log_summary = [
-                    {"service": r[0], "event_type": r[1],
-                     "event_count": r[2], "last_seen": r[3]}
-                    for r in _rows
-                ]
-            except Exception as e:
-                log.warn("Failed to load extension_log summary", err=str(e))
+            existing_rules, pending_texts, execution_summary, extension_log_summary = \
+                await asyncio.to_thread(_sync_load_analysis_inputs, now)
 
             # 3. 사용자별 분석 및 제안 저장
-            from datetime import timedelta
             for user_id in user_ids:
                 try:
                     messages = await extract_messages_for_user(checkpointer, user_id)
@@ -931,12 +929,11 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
 
 async def run_periodic_cleanup(home):
     """매일 03:00 KST 정기 DB cleanup 백그라운드 태스크"""
-    from datetime import datetime, timedelta as td
     while True:
-        now_kst = datetime.utcnow() + td(hours=9)
+        now_kst = datetime.utcnow() + timedelta(hours=9)
         next_run = now_kst.replace(hour=3, minute=0, second=0, microsecond=0)
         if next_run <= now_kst:
-            next_run += td(days=1)
+            next_run += timedelta(days=1)
         wait_seconds = (next_run - now_kst).total_seconds()
         log.info("Periodic cleanup scheduled", next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"), wait_seconds=int(wait_seconds))
         await asyncio.sleep(wait_seconds)
