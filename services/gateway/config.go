@@ -28,8 +28,8 @@ func LoadConfig() {
 	}
 
 	mockAuthEnv := os.Getenv("MOCK_AUTH")
-	// Default mockAuth to true if not explicitly set, or if set to "true"
-	mockAuth := strings.ToLower(mockAuthEnv) == "true" || mockAuthEnv == ""
+	// MOCK_AUTH must be explicitly set to "true" — unset defaults to false (secure)
+	mockAuth := strings.ToLower(mockAuthEnv) == "true"
 
 	// Systemd runtime directory is usually /var/run/omnihub
 	// In local dev without root privilege, we gracefully fallback to /tmp/omnihub

@@ -214,17 +214,15 @@ func CreateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 		return fmt.Errorf("sqlite insert space failed: %w", err)
 	}
 
-	// Mirroring to Redis with 2s timeout (D8)
-	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
-		tx.Rollback()
-		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
-	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Redis mirror is best-effort after commit — divergence healed by TriggerProfileUpdateEvent
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
+		log.Error("Redis mirror HSET failed after commit (CreateSpace)", "space_id", id, "err", err)
 	}
 
 	// Trigger async broadcast profile updated
@@ -250,17 +248,14 @@ func UpdateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 		return fmt.Errorf("sqlite update space failed: %w", err)
 	}
 
-	// Mirroring to Redis with 2s timeout
-	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
-		tx.Rollback()
-		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
-	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.HSetSpace(redisCtx, id, name); err != nil {
+		log.Error("Redis mirror HSET failed after commit (UpdateSpace)", "space_id", id, "err", err)
 	}
 
 	// Trigger async broadcast profile updated
@@ -287,15 +282,15 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 		return fmt.Errorf("sqlite delete space failed: %w", err)
 	}
 
-	// Update associated devices in SQLite to default unassigned "" space
+	// Collect affected devices before updating them
+	type devInfo struct {
+		nodeID string
+		ep     int32
+		label  string
+	}
+	var devicesToReset []devInfo
 	rows, err := tx.QueryContext(ctx, "SELECT node_id, ep, label FROM device_registrations WHERE space_id = ?", id)
 	if err == nil {
-		type devInfo struct {
-			nodeID string
-			ep     int32
-			label  string
-		}
-		var devicesToReset []devInfo
 		for rows.Next() {
 			var d devInfo
 			if err := rows.Scan(&d.nodeID, &d.ep, &d.label); err == nil {
@@ -303,29 +298,23 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 			}
 		}
 		rows.Close()
-
-		// Update SQLite
 		_, _ = tx.ExecContext(ctx, "UPDATE device_registrations SET space_id = '' WHERE space_id = ?", id)
-
-		// Mirror space resets in Redis
-		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		for _, dev := range devicesToReset {
-			_ = GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, "")
-		}
-		cancel()
-	}
-
-	// Mirroring to Redis with 2s timeout
-	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := GlobalRedis.HDelSpace(redisCtx, id); err != nil {
-		tx.Rollback()
-		return fmt.Errorf("redis mirror HDEL failed, rolling back sqlite: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
+	}
+
+	// Redis mirrors are best-effort after commit — divergence healed by TriggerProfileUpdateEvent
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.HDelSpace(redisCtx, id); err != nil {
+		log.Error("Redis mirror HDEL failed after commit (DeleteSpace)", "space_id", id, "err", err)
+	}
+	for _, dev := range devicesToReset {
+		if err := GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, ""); err != nil {
+			log.Error("Redis mirror HSET failed after commit (DeleteSpace device reset)", "node_id", dev.nodeID, "err", err)
+		}
 	}
 
 	// Trigger async broadcast profile updated
@@ -347,28 +336,24 @@ func AssignDeviceTx(ctx context.Context, db *sql.DB, nodeID string, ep int32, la
 
 	// Use REPLACE INTO for sqlite upsert representation
 	_, err = tx.ExecContext(ctx, `
-		REPLACE INTO device_registrations (node_id, ep, label, space_id) 
+		REPLACE INTO device_registrations (node_id, ep, label, space_id)
 		VALUES (?, ?, ?, ?)`, nodeID, ep, label, spaceID)
 	if err != nil {
 		tx.Rollback()
 		return fmt.Errorf("sqlite replace device failed: %w", err)
 	}
 
-	// Mirroring to Redis with 2s timeout
-	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	if err := GlobalRedis.HSetDeviceReg(redisCtx, nodeID, ep, label, spaceID); err != nil {
-		tx.Rollback()
-		return fmt.Errorf("redis mirror HSET failed, rolling back sqlite: %w", err)
-	}
-
-	// Since it's assigned, also ensure we HDEL from unassigned_devices if it exists in Redis
-	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
 	}
+
+	// Redis mirrors are best-effort after commit — divergence healed by TriggerProfileUpdateEvent
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.HSetDeviceReg(redisCtx, nodeID, ep, label, spaceID); err != nil {
+		log.Error("Redis mirror HSET failed after commit (AssignDevice)", "node_id", nodeID, "err", err)
+	}
+	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
 
 	// Trigger async broadcast profile updated
 	go func() {
@@ -407,23 +392,19 @@ func DeleteDeviceTx(ctx context.Context, db *sql.DB, nodeID string) error {
 		return fmt.Errorf("sqlite delete device failed: %w", err)
 	}
 
-	// Mirroring to Redis with 2s timeout
-	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	for _, ep := range endpoints {
-		if err := GlobalRedis.HDelDeviceReg(redisCtx, nodeID, ep); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("redis mirror HDEL failed, rolling back sqlite: %w", err)
-		}
-	}
-
-	// Also ensure we remove from unassigned_devices as well
-	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
 	}
+
+	// Redis mirrors are best-effort after commit — divergence healed by TriggerProfileUpdateEvent
+	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for _, ep := range endpoints {
+		if err := GlobalRedis.HDelDeviceReg(redisCtx, nodeID, ep); err != nil {
+			log.Error("Redis mirror HDEL failed after commit (DeleteDevice)", "node_id", nodeID, "ep", ep, "err", err)
+		}
+	}
+	_ = GlobalRedis.HDelUnassignedDevice(redisCtx, nodeID)
 
 	// Trigger async broadcast profile updated
 	go func() {

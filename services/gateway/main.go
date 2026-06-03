@@ -170,6 +170,12 @@ func (c *responseCache) set(data []byte, etag string) {
 	c.expiresAt = time.Now().Add(60 * time.Second)
 }
 
+func (c *responseCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expiresAt = time.Time{}
+}
+
 func computeETag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return fmt.Sprintf(`"%x"`, sum[:8])
@@ -602,6 +608,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.spacesCache.invalidate()
 
 		jsonResponse(w, http.StatusCreated, map[string]string{"status": "space created", "id": body.ID})
 
@@ -632,6 +639,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.spacesCache.invalidate()
 
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "space updated"})
 
@@ -654,6 +662,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.spacesCache.invalidate()
 
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "space deleted"})
 
@@ -757,6 +766,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.devicesCache.invalidate()
 
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
 
@@ -780,6 +790,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.devicesCache.invalidate()
 
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device registrations removed"})
 
@@ -1058,9 +1069,8 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			userName = r.Header.Get("X-User-Name")
 			userRole = r.Header.Get("X-User-Role")
 			if userID == "" {
-				userID = "anonymous"
-				userName = "Guest"
-				userRole = "member"
+				http.Error(w, "Unauthorized: no token or identity headers provided", http.StatusUnauthorized)
+				return
 			}
 		}
 	}
