@@ -67,6 +67,12 @@ def init_sqlite():
                     status          TEXT NOT NULL DEFAULT 'pending',
                     expires_at      TEXT NOT NULL
                 );
+            """),
+            (5, """
+                CREATE TABLE IF NOT EXISTS thread_registry (
+                    thread_id      TEXT PRIMARY KEY,
+                    last_active_at TEXT NOT NULL
+                );
             """)
         ]
 

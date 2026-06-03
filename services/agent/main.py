@@ -28,7 +28,13 @@ from core import (
 )
 
 ANALYSIS_MAX_SESSIONS = 50
-SUGGESTION_EXPIRY_DAYS = 7
+SUGGESTION_EXPIRY_DAYS = 30
+
+# 데이터 보존 기간 (일)
+RETENTION_CHECKPOINTS_DAYS   = 365
+RETENTION_DEVICE_LOG_DAYS    = 365
+RETENTION_EXEC_HISTORY_DAYS  = 180
+RETENTION_EXTENSION_LOG_DAYS = 180
 
 log = get_logger("agent")
 
@@ -141,6 +147,16 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
             # 2. Run LangGraph chat graph with Streaming (astream_events) (Slow-Path Fallback)
             thread_id = f"{user.id}:{session_id}"
+            try:
+                conn = sqlite3.connect(SQLITE_DB_PATH)
+                conn.execute(
+                    "INSERT OR REPLACE INTO thread_registry (thread_id, last_active_at) VALUES (?, ?);",
+                    (thread_id, datetime.utcnow().isoformat())
+                )
+                conn.commit()
+                conn.close()
+            except Exception as e:
+                log.warn("Failed to update thread_registry", err=str(e))
             config = {"configurable": {"thread_id": thread_id}}
             from langchain_core.messages import HumanMessage
 
@@ -686,12 +702,12 @@ async def startup_cleanup(extensions: dict):
     except Exception as e:
         log.warn("Failed to clean up pending suggestions", err=str(e))
 
-    # 2. execution_history: 30일 초과 실행 이력 제거
+    # 2. execution_history: 6개월 초과 실행 이력 제거
     try:
         conn = sqlite3.connect(SQLITE_DB_PATH)
         conn.execute(
             "DELETE FROM execution_history WHERE executed_at < ?;",
-            ((now - timedelta(days=30)).isoformat(),)
+            ((now - timedelta(days=RETENTION_EXEC_HISTORY_DAYS)).isoformat(),)
         )
         conn.commit()
         conn.close()
@@ -699,50 +715,39 @@ async def startup_cleanup(extensions: dict):
     except Exception as e:
         log.warn("Failed to clean up execution history", err=str(e))
 
-    # 2. device_state_log: 90일 초과 레코드 제거
+    # 3. device_state_log: 1년 초과 레코드 제거
     try:
         import duckdb
         conn = duckdb.connect(DUCKDB_PATH)
-        conn.execute("DELETE FROM device_state_log WHERE ts < now() - INTERVAL '90 days';")
+        conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
         conn.commit()
         conn.close()
         log.info("Cleaned up expired DuckDB device state logs")
     except Exception as e:
         log.warn("Failed to clean up DuckDB device state logs", err=str(e))
 
-    # 3. extension_log: 서비스별 retention_days 적용
+    # 4. extension_log: 6개월 초과 레코드 제거
     try:
         import duckdb
         conn = duckdb.connect(DUCKDB_PATH)
-        for service_name, ext in extensions.items():
-            retention_days = ext.get("manifest", {}).get("logging", {}).get("retention_days", 30)
-            conn.execute(
-                f"DELETE FROM extension_log WHERE service = '{service_name}' AND ts < now() - INTERVAL '{retention_days}' DAY;"
-            )
+        conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
         conn.commit()
         conn.close()
         log.info("Cleaned up expired DuckDB extension logs")
     except Exception as e:
         log.warn("Failed to clean up DuckDB extension logs", err=str(e))
 
-    # 4. LangGraph checkpoints: thread_id당 최근 20개 초과분 제거
+    # 5. LangGraph checkpoints: 1년 미활동 thread_id 삭제 (thread_registry 기반)
     try:
+        cutoff = (now - timedelta(days=RETENTION_CHECKPOINTS_DAYS)).isoformat()
         conn = sqlite3.connect(SQLITE_DB_PATH)
         conn.execute("""
             DELETE FROM checkpoints
-            WHERE rowid NOT IN (
-                SELECT rowid FROM (
-                    SELECT rowid,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY thread_id, checkpoint_ns
-                               ORDER BY checkpoint_id DESC
-                           ) AS rn
-                    FROM checkpoints
-                ) WHERE rn <= 20
+            WHERE thread_id IN (
+                SELECT thread_id FROM thread_registry WHERE last_active_at < ?
             );
-        """)
+        """, (cutoff,))
         deleted_checkpoints = conn.execute("SELECT changes()").fetchone()[0]
-        # 5. writes: 고아 레코드 연계 삭제 (checkpoints에 없는 checkpoint_id)
         conn.execute("""
             DELETE FROM writes
             WHERE checkpoint_id NOT IN (
@@ -750,6 +755,7 @@ async def startup_cleanup(extensions: dict):
             );
         """)
         deleted_writes = conn.execute("SELECT changes()").fetchone()[0]
+        conn.execute("DELETE FROM thread_registry WHERE last_active_at < ?;", (cutoff,))
         conn.commit()
         conn.close()
         log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
