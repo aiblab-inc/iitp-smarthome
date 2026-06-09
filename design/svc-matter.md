@@ -1,7 +1,7 @@
 # Matter Hub 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
-> 기술 스택: Node.js · matter.js v0.17.0 · gRPC Server · Redis Publisher  
+> 최종 업데이트: 2026-06-09  
+> 기술 스택: Node.js · matter.js v0.17.1 · gRPC Server · Redis Publisher  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [db-schema.md](db-schema.md)
 
 ---
@@ -18,12 +18,28 @@ Matter 프로토콜 기기와의 직접 통신을 전담한다.
 
 | 항목 | 결정 |
 |---|---|
-| 라이브러리 | `@matter/*` v0.17.0 (`^0.17.0` caret 범위로 마이너/패치 호환) |
+| 라이브러리 | `@matter/*` + `@project-chip/matter.js` v0.17.1 |
+| 버전 범위 | `^0.17.1` — 패치 자동 허용. **마이너·메이저 업그레이드 시 CHANGELOG 검토 후 수동 고정** |
+| 컨트롤러 API | `CommissioningController` (`@project-chip/matter.js`) |
 | Storage | SQLite 백엔드 디스크 스토리지 (`matter.db`) |
 | 기본 저장 디렉토리 | `/var/lib/omnihub` (재부팅 시 소실을 방지하는 영속 데이터 FHS 표준 경로) |
 | 로컬 개발 폴백 | `~/.omnihub` (홈 디렉토리 하위의 영구 보존용 샌드박스 경로) |
-| 기동 | `ServerNode.create()` 후 커미셔닝된 노드 목록 복원 |
+| 기동 | `CommissioningController.start()` 후 기존 commissioned 노드 복원 및 attribute subscription 재설정 |
 | DB 백업 | 매일 03:00 `sqlite3 /var/lib/omnihub/matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09) |
+
+### 버전 관리 정책
+
+matter.js는 스펙 진화 속도가 빠르므로 업그레이드 시 다음을 확인한다.
+
+| 업그레이드 유형 | 절차 |
+|---|---|
+| **패치** (`0.17.x`) | `package.json` 범위(`^0.17.1`) 내 자동 허용. 별도 검토 불필요 |
+| **마이너** (`0.18+`) | CHANGELOG에서 `CommissioningController` / `@project-chip/matter.js` deprecation·제거 항목 확인 후 수동 버전 고정 갱신 |
+| **메이저** | 컨트롤러 API 전면 재검토. DM1~DM5 영향 범위 사전 분석 필수 |
+
+**현재 모니터링 대상 (0.18 예고):**
+- `DecodedDataReport`, `DecodedAttributeReport*` 등 내부 타입이 `@project-chip/matter.js/cluster`로 이동 예정 → OmniHub 직접 사용 없으므로 영향 없음
+- `CommissioningController` 자체는 0.18 제거 일정 미확정. 차기 마이너 업그레이드 시 재확인 필요
 
 *   **스토리지 디렉토리 자동 탐색 로직**:
     1. 환경 변수 `OMNIHUB_VAR_DIR`이 주입되었다면 최우선으로 해당 디렉토리에 스토리지를 설정합니다.
@@ -33,6 +49,37 @@ Matter 프로토콜 기기와의 직접 통신을 전담한다.
     - UDS 통신 소켓 파일(`*.sock`)은 기존대로 시스템 런타임 휘발성 경로인 `/var/run/omnihub/`에 생성하여 관리하며 영구 데이터와 물리 격리합니다.
 
 ---
+
+## 개발 환경 구성
+
+### 테스트 환경 전략
+
+macOS는 loopback(`lo0`) 인터페이스에서 mDNS 멀티캐스트를 지원하지 않는다. 따라서 OmniHub 컨트롤러와 가상 Matter 기기를 동일 macOS 호스트에서 실행하면 commissioning 이후 operational discovery(기기 재연결)가 실패한다. 실제 네트워크 인터페이스(`en0` WiFi 등)를 통한 mDNS는 정상 작동하므로, 가상 기기를 별도 Linux 장치에서 실행하면 된다.
+
+> **제약:** mDNS는 link-local 멀티캐스트이므로 라우터 경계를 넘지 않는다. macOS 개발 환경에서 Linux 가상 기기는 반드시 **같은 LAN 서브넷** 내에 있어야 한다.
+
+| 단계 | 컨트롤러 | Matter 기기 | mDNS 경로 |
+|---|---|---|---|
+| macOS 개발 | macOS | 같은 LAN의 Linux 장치 | `en0`/`en1` (WiFi/Ethernet) — 정상 |
+| Linux 통합 테스트 | Linux | 동일 호스트 또는 Docker `--network=host` | loopback 또는 실제 인터페이스 |
+| 프로덕션 | Linux | 실물 Matter 기기 | 실제 네트워크 인터페이스 |
+
+Linux 가상 기기 장치에서 Matter UDP 포트 허용:
+```bash
+sudo ufw allow 5540/udp
+```
+
+### 환경변수
+
+코드에 개발 환경 설정을 하드코딩하지 않는다. 아래 환경변수로 실행 모드를 제어한다.
+
+| 환경변수 | 기본값 | 설명 |
+|---|---|---|
+| `OMNIHUB_VAR_DIR` | `/var/lib/omnihub` → `~/.omnihub` fallback | storage 디렉토리 |
+| `MATTER_REGULATORY_COUNTRY` | `XX` | 규제 국가 코드 (프로덕션: `KR` 등) |
+| `MATTER_ACCEPT_TEST_CERTS` | `true` | 테스트 PAA 인증서 허용 (프로덕션: `false`) |
+| `MATTER_DISABLE_BLE` | `true` | BLE commissioning 비활성화 |
+| `MATTER_STORAGE_DRIVER` | `sqlite` | storage driver (`sqlite` / `file` / `memory`) |
 
 ---
 
@@ -262,4 +309,12 @@ Matter Service 크래시 및 재기동 시 gRPC Client(Agent/Gateway) 측에서 
 *   **Vite Web UI (동적 컴포넌트 조립)**: 프론트엔드 역시 기기별 정적 컴포넌트를 그리지 않고, 해당 기기의 Endpoint가 가진 **클러스터 속성 목록을 매핑**하여 `OnOff`(스위치 버튼), `LevelControl`(밝기 슬라이더), `PowerMeasurement`(에너지 모니터링 그래프) 등의 단위 UI 위젯을 동적으로 조합(Composite Layout)하여 렌더링한다.
 
 이 동적 디스커버리 구조를 확립함으로써, OmniHub는 향후 매터 스펙 고도화 시 **단 한 줄의 코드 수정 없이 신규 가전 및 센서를 즉각 연동하고 실시간 상태를 감시**할 수 있는 강력한 무한 확장성을 획득한다.
+
+---
+
+## 추후 작업 항목 (Backlog)
+
+| 항목 | 설명 | 우선순위 |
+|---|---|---|
+| CSA DCL 제품 메타데이터 조회 | commissioning 완료 후 `vendorId + productId`로 DCL REST API를 조회해 제품 이미지, 사용 설명서 URL, Matter 인증 상태(Active/Revoked)를 보강. 선택적 enhancement — 미등록 제품이 많으므로 fallback 처리 필요 | 낮음 |
 

@@ -6,7 +6,7 @@ import sqlite3
 import asyncio
 import uuid
 import grpc
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import redis.asyncio as aioredis
 from google.protobuf.struct_pb2 import Struct
 
@@ -24,7 +24,8 @@ from core import (
     set_global_agent_core,
     SQLITE_DB_PATH,
     DUCKDB_PATH,
-    get_runtime_dir
+    get_runtime_dir,
+    KST,
 )
 
 ANALYSIS_MAX_SESSIONS = 50
@@ -202,7 +203,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             thread_id = f"{user.id}:{session_id}"
             try:
                 await asyncio.to_thread(
-                    _sync_upsert_thread_registry, thread_id, datetime.utcnow().isoformat()
+                    _sync_upsert_thread_registry, thread_id, datetime.now(timezone.utc).isoformat()
                 )
             except Exception as e:
                 log.warn("Failed to update thread_registry", err=str(e))
@@ -317,7 +318,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def CreateAutomationRule(self, request, context):
         rule_id = f"rule-{uuid.uuid4().hex[:8]}"
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         trigger_events = request.trigger_events or "[]"
         try:
             conn = sqlite3.connect(SQLITE_DB_PATH)
@@ -341,7 +342,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         )
 
     async def ToggleAutomationRule(self, request, context):
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         try:
             conn = sqlite3.connect(SQLITE_DB_PATH)
             conn.execute(
@@ -393,7 +394,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 "SELECT id, pattern_json, suggestion_text, created_at, expires_at "
                 "FROM pending_suggestions WHERE status = 'pending' AND expires_at > ? "
                 "ORDER BY created_at DESC;",
-                (datetime.utcnow().isoformat(),)
+                (datetime.now(timezone.utc).isoformat(),)
             )
             rows = cursor.fetchall()
             conn.close()
@@ -409,7 +410,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
 
     async def ApproveSuggestion(self, request, context):
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         rule_id = f"rule-{uuid.uuid4().hex[:8]}"
         try:
             conn = sqlite3.connect(SQLITE_DB_PATH)
@@ -477,7 +478,7 @@ async def run_automation_rule(rule: dict, trigger: dict):
         log.error("Global AgentCore is not initialized, cannot run automation")
         return
 
-    triggered_at = datetime.utcnow()
+    triggered_at = datetime.now(timezone.utc)
     result_status = "success"
 
     try:
@@ -756,7 +757,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
 
 async def startup_cleanup(extensions: dict):
     """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     # 1. pending_suggestions: 만료·거절된 제안 삭제
     try:
@@ -866,7 +867,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
     """매일 03:30 KST 사용자별 대화 이력 분석 → 자동화 제안 생성"""
     import aiosqlite
     while True:
-        now_kst = datetime.utcnow() + timedelta(hours=9)
+        now_kst = datetime.now(KST)
         next_run = now_kst.replace(hour=3, minute=30, second=0, microsecond=0)
         if next_run <= now_kst:
             next_run += timedelta(days=1)
@@ -893,7 +894,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                 continue
 
             # 2. 기존 룰 + pending 제안 + 실행 빈도 + extension_log 집계 (스레드 풀)
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             existing_rules, pending_texts, execution_summary, extension_log_summary = \
                 await asyncio.to_thread(_sync_load_analysis_inputs, now)
 
@@ -940,7 +941,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
 async def run_periodic_cleanup(home):
     """매일 03:00 KST 정기 DB cleanup 백그라운드 태스크"""
     while True:
-        now_kst = datetime.utcnow() + timedelta(hours=9)
+        now_kst = datetime.now(KST)
         next_run = now_kst.replace(hour=3, minute=0, second=0, microsecond=0)
         if next_run <= now_kst:
             next_run += timedelta(days=1)

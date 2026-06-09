@@ -1,709 +1,517 @@
-'use strict';
+import fs from 'fs';
+import path from 'path';
+import grpc from '@grpc/grpc-js';
+import protoLoader from '@grpc/proto-loader';
+import Redis from 'ioredis';
+import protobuf from 'protobufjs';
+import { createLogger, withTrace } from 'omnihub-shared-js';
+import { Environment, RuntimeService } from '@matter/main';
+import * as AllClusters from '@matter/main/clusters';
+import { BasicInformationCluster, GeneralCommissioning } from '@matter/main/clusters';
+import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matter/main/types';
+import { CommissioningController } from '@project-chip/matter.js';
+import { NodeStates } from '@project-chip/matter.js/device';
 
-const fs = require('fs');
-const path = require('path');
-const grpc = require('@grpc/grpc-js');
-const protoLoader = require('@grpc/proto-loader');
-const Redis = require('ioredis');
-const protobuf = require('protobufjs');
-const { createLogger, withTrace } = require('omnihub-shared-js');
-
-// 1. Intelligent UDS socket path resolution with local fallback
-function getRuntimeDirectory() {
-  const systemDir = '/var/run/omnihub';
-  try {
-    if (!fs.existsSync(systemDir)) {
-      fs.mkdirSync(systemDir, { recursive: true });
-    }
-    // Test write
-    const testFile = path.join(systemDir, '.write_test');
-    fs.writeFileSync(testFile, 'test');
-    fs.unlinkSync(testFile);
-    return systemDir;
-  } catch (err) {
-    const fallbackDir = '/tmp/omnihub';
-    if (!fs.existsSync(fallbackDir)) {
-      fs.mkdirSync(fallbackDir, { recursive: true });
-    }
-    return fallbackDir;
-  }
-}
-
-const RUNTIME_DIR = getRuntimeDirectory();
-const SOCKET_PATH = path.join(RUNTIME_DIR, 'matter-grpc.sock');
-const REDIS_SOCKET = path.join(RUNTIME_DIR, 'redis.sock');
-
+const __dirname = import.meta.dirname;
 const log = createLogger('matter');
 
-// 2. Setup Control Network Redis Connection
-let redis;
-if (fs.existsSync(REDIS_SOCKET)) {
-  log.info('Connecting to Control Network Redis via UDS', { socket: REDIS_SOCKET });
-  redis = new Redis({ path: REDIS_SOCKET });
-} else {
-  log.warn('Control Network Redis UDS socket not found, falling back to localhost TCP', { socket: REDIS_SOCKET });
-  redis = new Redis({ host: '127.0.0.1', port: 6379 }); // Local dev loopback fallback
-}
-
-// 3. Load Protobuf Definitions for Event Serialization
-const protoRoot = new protobuf.Root();
-protoRoot.resolvePath = (origin, target) => {
-  return path.resolve(__dirname, '../../packages/proto', target);
-};
-const eventsProto = protoRoot.loadSync(path.resolve(__dirname, '../../packages/proto/events.proto'));
-const AttributeChangedEvent = eventsProto.lookupType('omnihub.events.AttributeChangedEvent');
-const CommissioningResultEvent = eventsProto.lookupType('omnihub.events.CommissioningResultEvent');
-
-// FIFO Transaction Queue for command tracking and correlation (flow-device-event.md §3.1)
-// key: node_id:ep:cl:attribute -> value: Array of { transaction_id, caller, timestamp }
-const transactionQueue = new Map();
-
-function pushTransaction(nodeId, ep, cl, attribute, caller, transactionId) {
-  if (!transactionId) return;
-  const queueKey = `${nodeId}:${ep}:${cl}:${attribute}`;
-  if (!transactionQueue.has(queueKey)) {
-    transactionQueue.set(queueKey, []);
-  }
-  const txItem = { transaction_id: transactionId, caller, timestamp: Date.now() };
-  transactionQueue.get(queueKey).push(txItem);
-
-  // 5 seconds timeout cleanup to prevent memory leaks
-  setTimeout(() => {
-    const q = transactionQueue.get(queueKey);
-    if (q) {
-      const idx = q.indexOf(txItem);
-      if (idx > -1) {
-        q.splice(idx, 1);
-        log.info('Transaction item expired and removed', { queueKey, transaction_id: transactionId });
-      }
-    }
-  }, 5000);
-}
-
-function popTransaction(nodeId, ep, cl, attribute) {
-  const queueKey = `${nodeId}:${ep}:${cl}:${attribute}`;
-  const q = transactionQueue.get(queueKey);
-  if (q && q.length > 0) {
-    return q.shift(); // FIFO Pop
-  }
-  return null;
-}
-
-// 4. Mock 10 Smart Devices conforming to the 21 Matter Cluster Standard & 11 Apartment Spaces (DM3)
-const mockDevices = {
-  'node-0001': {
-    node_id: 'node-0001',
-    online: true,
-    info: { vendor_name: 'AIBLab Smart Electronics', product_name: 'OmniLight Dimming Bulb', firmware_version: '1.0.5', serial_number: 'SN-LIGHT-0001' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 256, // On/Off Light
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] },
-          { cl: 8, commands: ['moveToLevel'], writable_attributes: [{ attribute: 'currentLevel', type: 'uint8', min: 0, max: 254 }] },
-          { cl: 768, commands: ['moveToHue', 'moveToSaturation', 'moveToColorTemperature'], writable_attributes: [
-            { attribute: 'currentHue', type: 'uint8', min: 0, max: 254 },
-            { attribute: 'colorTemperatureMireds', type: 'uint16', min: 200, max: 500 }
-          ]}
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': false, '8:currentLevel': 128, '768:currentHue': 0, '768:colorTemperatureMireds': 300 }
-    }
-  },
-  'node-0002': {
-    node_id: 'node-0002',
-    online: true,
-    info: { vendor_name: 'AIBLab Sensors Inc', product_name: 'OmniSensor Multi-Detector', firmware_version: '2.4.0', serial_number: 'SN-SENS-0002' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 770, // Temperature Sensor
-        clusters: [
-          { cl: 1026, commands: [], writable_attributes: [] }, // Temperature
-          { cl: 1029, commands: [], writable_attributes: [] }, // Humidity
-          { cl: 1030, commands: [], writable_attributes: [] }, // Illuminance
-          { cl: 1024, commands: [], writable_attributes: [] }  // Occupancy
-        ]
-      }
-    ],
-    state: {
-      '1': { '1026:measuredValue': 2250, '1029:measuredValue': 4500, '1030:measuredValue': 350, '1024:occupancy': 1 }
-    }
-  },
-  'node-0003': {
-    node_id: 'node-0003',
-    online: true,
-    info: { vendor_name: 'AIBLab Smart Electronics', product_name: 'OmniPlug Eco-Measuring Socket', firmware_version: '3.1.2', serial_number: 'SN-PLUG-0003' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 266, // Smart Plug
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] },
-          { cl: 144, commands: [], writable_attributes: [] } // Electrical Power Measurement
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': true, '144:activePower': 45000 } // mW
-    }
-  },
-  'node-0004': {
-    node_id: 'node-0004',
-    online: true,
-    info: { vendor_name: 'AIBLab Appliances', product_name: 'OmniDryer Intelligent Laundry', firmware_version: '1.2.0', serial_number: 'SN-DRYER-0004' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 112, // Smart Washer/Dryer
-        clusters: [
-          { cl: 96, commands: ['start', 'stop'], writable_attributes: [] } // Operational State
-        ]
-      }
-    ],
-    state: {
-      '1': { '96:operationalState': 0, '96:countdownTime': 0 }
-    }
-  },
-  'node-0005': {
-    node_id: 'node-0005',
-    online: true,
-    info: { vendor_name: 'AIBLab Security Systems', product_name: 'OmniGate DoorLock & Valve Control', firmware_version: '4.0.1', serial_number: 'SN-GATE-0005' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 10, // Smart Lock
-        clusters: [
-          { cl: 257, commands: ['lock', 'unlock'], writable_attributes: [{ attribute: 'lockState', type: 'uint8' }] }
-        ]
-      },
-      {
-        ep: 2,
-        device_type: 15, // Valve Configuration
-        clusters: [
-          { cl: 129, commands: ['open', 'close'], writable_attributes: [{ attribute: 'valveState', type: 'uint8' }] }
-        ]
-      }
-    ],
-    state: {
-      '1': { '257:lockState': 1 },
-      '2': { '129:valveState': 0 }
-    }
-  },
-  'node-0006': {
-    node_id: 'node-0006',
-    online: true,
-    info: { vendor_name: 'AIBLab Smart Electronics', product_name: 'OmniSwitch Dimming Study Light', firmware_version: '1.1.0', serial_number: 'SN-LIGHT-0006' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 256,
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] },
-          { cl: 8, commands: ['moveToLevel'], writable_attributes: [{ attribute: 'currentLevel', type: 'uint8', min: 0, max: 254 }] }
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': false, '8:currentLevel': 180 }
-    }
-  },
-  'node-0007': {
-    node_id: 'node-0007',
-    online: true,
-    info: { vendor_name: 'AIBLab Smart Electronics', product_name: 'OmniBalcony Light & Garden Sprinkler', firmware_version: '1.0.1', serial_number: 'SN-GARDEN-0007' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 256, // Balcony Light
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] }
-        ]
-      },
-      {
-        ep: 2,
-        device_type: 15, // Balcony Sprinkler Valve
-        clusters: [
-          { cl: 129, commands: ['open', 'close'], writable_attributes: [{ attribute: 'valveState', type: 'uint8' }] }
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': false },
-      '2': { '129:valveState': 0 }
-    }
-  },
-  'node-0008': {
-    node_id: 'node-0008',
-    online: true,
-    info: { vendor_name: 'AIBLab Bathroom Tech', product_name: 'OmniBath Fan & Shower Sensor', firmware_version: '2.0.2', serial_number: 'SN-BATH-0008' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 263, // Fan/Ventilator Switch
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] }
-        ]
-      },
-      {
-        ep: 2,
-        device_type: 770, // Humidity/Temp Sensor
-        clusters: [
-          { cl: 1026, commands: [], writable_attributes: [] },
-          { cl: 1029, commands: [], writable_attributes: [] }
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': false },
-      '2': { '1026:measuredValue': 2400, '1029:measuredValue': 5000 } // 24.0 C, 50.00% RH
-    }
-  },
-  'node-0009': {
-    node_id: 'node-0009',
-    online: true,
-    info: { vendor_name: 'AIBLab Kitchen Safety', product_name: 'OmniCook Stove-Sentry & Air Care', firmware_version: '3.0.0', serial_number: 'SN-COOK-0009' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 266, // Stove Eco-Plug
-        clusters: [
-          { cl: 6, commands: ['on', 'off', 'toggle'], writable_attributes: [{ attribute: 'onOff', type: 'bool' }] },
-          { cl: 144, commands: [], writable_attributes: [] }
-        ]
-      },
-      {
-        ep: 2,
-        device_type: 771, // Air Quality sensor
-        clusters: [
-          { cl: 681, commands: [], writable_attributes: [] }, // PM2.5
-          { cl: 682, commands: [], writable_attributes: [] }, // PM10
-          { cl: 1067, commands: [], writable_attributes: [] } // CO2
-        ]
-      }
-    ],
-    state: {
-      '1': { '6:onOff': true, '144:activePower': 85000 }, // 85.0W
-      '2': { '681:measuredValue': 12, '682:measuredValue': 25, '1067:measuredValue': 650 } // 12ug/m3, 25ug/m3, 650ppm
-    }
-  },
-  'node-0010': {
-    node_id: 'node-0010',
-    online: true,
-    info: { vendor_name: 'AIBLab Window Covers', product_name: 'OmniShade Smart Blind', firmware_version: '1.5.0', serial_number: 'SN-SHADE-0010' },
-    endpoints: [
-      {
-        ep: 1,
-        device_type: 514, // Window Covering
-        clusters: [
-          { cl: 259, commands: ['upOrOpen', 'downOrClose', 'stop'], writable_attributes: [{ attribute: 'currentPositionLiftPercentage', type: 'uint8', min: 0, max: 100 }] }
-        ]
-      }
-    ],
-    state: {
-      '1': { '259:currentPositionLiftPercentage': 0 } // 0% = Closed, 100% = Open
-    }
-  }
-};
-
-// Seed initial Redis Shared Cache state conforming to cl:cluster_id:attribute_name (DM4)
-async function seedRedisCache() {
-  try {
-    for (const [nodeId, dev] of Object.entries(mockDevices)) {
-      for (const [ep, epState] of Object.entries(dev.state)) {
-        const cacheKey = `omnihub:device:${nodeId}:${ep}:state`;
-        const redisPayload = {};
-        for (const [attrKey, val] of Object.entries(epState)) {
-          const [cl, attr] = attrKey.split(':');
-          redisPayload[`cl:${cl}:${attr}`] = String(val);
-        }
-        await redis.hset(cacheKey, redisPayload);
-      }
-    }
-    log.info('Successfully seeded all 21-cluster & 10-device mockup registries into Redis Shared Cache');
-  } catch (err) {
-    log.error('Failed to seed initial Redis cache', { err: err.message });
+// ── ClusterType 조회 맵 (DM7) ─────────────────────────────────────────────────
+const clusterById = new Map();
+for (const exported of Object.values(AllClusters)) {
+  if (exported && typeof exported === 'object' && typeof exported.id === 'number') {
+    clusterById.set(exported.id, exported);
   }
 }
-seedRedisCache();
 
-// 5. Periodic Real-Time Device Telemetry Simulator (D15/D16 Engine triggers)
-// Fluctuates temperature, humidity, active power, and micro-particles every 10 seconds.
-setInterval(async () => {
-  try {
-    // A. Fluctuate OmniSensor (node-0002) temperature, humidity, lux
-    const sens = mockDevices['node-0002'];
-    sens.state['1']['1026:measuredValue'] = Math.max(1000, Math.min(3500, Math.round(sens.state['1']['1026:measuredValue'] + (Math.random() - 0.5) * 40)));
-    sens.state['1']['1029:measuredValue'] = Math.max(1000, Math.min(9000, Math.round(sens.state['1']['1029:measuredValue'] + (Math.random() - 0.5) * 100)));
-    sens.state['1']['1030:measuredValue'] = Math.max(0, Math.min(1000, Math.round(sens.state['1']['1030:measuredValue'] + (Math.random() - 0.5) * 20)));
-    
-    await publishAttributeChange('node-0002', 1, 1026, 'measuredValue', sens.state['1']['1026:measuredValue']);
-    await publishAttributeChange('node-0002', 1, 1029, 'measuredValue', sens.state['1']['1029:measuredValue']);
-    await publishAttributeChange('node-0002', 1, 1030, 'measuredValue', sens.state['1']['1030:measuredValue']);
+function attrTypeName(schema) {
+  if (!schema) return 'uint8';
+  const ctor = schema.constructor?.name ?? '';
+  if (/bool/i.test(ctor) || schema.type === 8)  return 'bool';
+  if (/enum/i.test(ctor))                        return 'enum';
+  if (/int8(?!6)/i.test(ctor))                   return 'int8';
+  if (/int16/i.test(ctor) || schema.type === 0)  return 'int16';
+  if (/int32/i.test(ctor))                       return 'int32';
+  if (/uint16/i.test(ctor))                      return 'uint16';
+  if (/uint32/i.test(ctor))                      return 'uint32';
+  return 'uint8';
+}
 
-    // B. Fluctuate OmniPlug (node-0003) active power consumption
-    const plug = mockDevices['node-0003'];
-    if (plug.state['1']['6:onOff']) {
-      plug.state['1']['144:activePower'] = Math.max(5000, Math.min(150000, plug.state['1']['144:activePower'] + Math.floor((Math.random() - 0.5) * 5000)));
-    } else {
-      plug.state['1']['144:activePower'] = 0;
-    }
-    await publishAttributeChange('node-0003', 1, 144, 'activePower', plug.state['1']['144:activePower']);
-
-    // C. Dryer (node-0004) countdown simulation
-    const dryer = mockDevices['node-0004'];
-    if (dryer.state['1']['96:operationalState'] === 1) {
-      let remaining = dryer.state['1']['96:countdownTime'] - 10;
-      if (remaining <= 0) {
-        remaining = 0;
-        dryer.state['1']['96:operationalState'] = 2; // Completed!
-        await publishAttributeChange('node-0004', 1, 96, 'operationalState', 2);
-        log.info('Mock Dryer laundry cycle completed! Broadcasting complete event.');
-      }
-      dryer.state['1']['96:countdownTime'] = remaining;
-      await publishAttributeChange('node-0004', 1, 96, 'countdownTime', remaining);
-    }
-
-    // D. Bathroom Shower (node-0008) Humidity Simulator (Triggers Auto Ventilation Fan)
-    const bath = mockDevices['node-0008'];
-    // Slowly fluctuate shower humidity between 40% and 95%
-    const humidOffset = (Math.random() - 0.45) * 150; // slightly upward bias
-    bath.state['2']['1029:measuredValue'] = Math.max(3000, Math.min(9500, Math.round(bath.state['2']['1029:measuredValue'] + humidOffset)));
-    await publishAttributeChange('node-0008', 2, 1029, 'measuredValue', bath.state['2']['1029:measuredValue']);
-
-    // E. 주방 공기질 센서 (node-0009) PM2.5, PM10 & CO2 흔들림
-    const cook = mockDevices['node-0009'];
-    if (cook.state['1']['6:onOff']) { // If stove is ON, slightly emit pollutants
-      cook.state['2']['681:measuredValue'] = Math.max(5, Math.min(120, cook.state['2']['681:measuredValue'] + Math.floor(Math.random() * 5)));
-      cook.state['2']['1067:measuredValue'] = Math.max(400, Math.min(2000, cook.state['2']['1067:measuredValue'] + Math.floor(Math.random() * 40)));
-    } else { // dissipate pollutants
-      cook.state['2']['681:measuredValue'] = Math.max(5, Math.min(120, cook.state['2']['681:measuredValue'] - Math.floor(Math.random() * 3)));
-      cook.state['2']['1067:measuredValue'] = Math.max(400, Math.min(2000, cook.state['2']['1067:measuredValue'] - Math.floor(Math.random() * 20)));
-    }
-    await publishAttributeChange('node-0009', 2, 681, 'measuredValue', cook.state['2']['681:measuredValue']);
-    await publishAttributeChange('node-0009', 2, 1067, 'measuredValue', cook.state['2']['1067:measuredValue']);
-
-  } catch (err) {
-    log.error('Telemetry simulator loop error', { err: err.message });
+function extractAttributeMeta(name, attr) {
+  const tlv = attr?.schema;
+  const entry = { attribute: name, type: attrTypeName(tlv), unit: '' };
+  if (typeof tlv?.bounds?.min === 'number') entry.min = tlv.bounds.min;
+  if (typeof tlv?.bounds?.max === 'number') entry.max = tlv.bounds.max;
+  if (entry.type === 'enum') {
+    const byValue = tlv?.byValue ?? tlv?.enum;
+    if (byValue) entry.values = Object.keys(byValue).map(Number).filter(n => !isNaN(n));
   }
-}, 10000);
+  return entry;
+}
 
-// Helper: atomic cache updater and protobuf pub/sub broadcaster (DM4)
-async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'user', transactionId = '') {
-  const cacheKey = `omnihub:device:${nodeId}:${ep}:state`;
-  const fieldKey = `cl:${cl}:${attribute}`;
-  
-  // 1. HSET into Shared Cache Memory (Atomic state mirrored)
-  await redis.hset(cacheKey, fieldKey, String(value));
-
-  // 2. Build protobuf serializable payload
-  const eventPayload = {
-    ts: new Date().toISOString(),
-    node_id: nodeId,
-    ep: ep,
-    cl: cl,
-    attribute: attribute,
-    triggered_by: triggeredBy,
-    transaction_id: transactionId
+function extractClusterMeta(clusterId) {
+  const schema = clusterById.get(clusterId);
+  if (!schema) return { cl_name: '', commands: [], writable_attributes: [] };
+  return {
+    cl_name: schema.name ?? '',
+    commands: Object.keys(schema.commands ?? {}),
+    writable_attributes: Object.entries(schema.attributes ?? {})
+      .filter(([, attr]) => (attr.schema?.access?.rw ?? '').includes('W'))
+      .map(([name, attr]) => extractAttributeMeta(name, attr)),
   };
-
-  if (typeof value === 'boolean') {
-    // Encode true/false as int32 (1/0) to avoid protobuf default-value omission for false
-    eventPayload.int32_val = value ? 1 : 0;
-  } else if (typeof value === 'number') {
-    if (Number.isInteger(value)) {
-      eventPayload.int32_val = value;
-    } else {
-      eventPayload.double_val = value;
-    }
-  } else {
-    eventPayload.int32_val = parseInt(value) || 0;
-  }
-
-  const errMsg = AttributeChangedEvent.verify(eventPayload);
-  if (errMsg) {
-    log.error('Protobuf verification error', { err: errMsg });
-    throw Error(errMsg);
-  }
-
-  const buffer = AttributeChangedEvent.encode(
-    AttributeChangedEvent.create(eventPayload)
-  ).finish();
-
-  // 3. Publish binary event over Redis control network channel
-  await redis.publish('omnihub:event:matter:attribute_changed', buffer);
 }
 
-// gRPC Metadata Trace IDs extractor (auth.md §2.1)
-function traceLog(call) {
-  let requestID = '';
-  let correlationID = '';
-  if (call.metadata) {
-    const reqMetadata = call.metadata.get('x-request-id');
-    if (reqMetadata && reqMetadata.length > 0) requestID = reqMetadata[0];
-    const corrMetadata = call.metadata.get('x-correlation-id');
-    if (corrMetadata && corrMetadata.length > 0) correlationID = corrMetadata[0];
+// ── 환경변수 ─────────────────────────────────────────────────────────────────
+const REGULATORY_COUNTRY = process.env.MATTER_REGULATORY_COUNTRY ?? 'XX';
+// 0.17.1부터 test PAA 인증서 기본 허용으로 변경됨. false 명시 시에만 제한.
+const ACCEPT_TEST_CERTS  = process.env.MATTER_ACCEPT_TEST_CERTS !== 'false';
+const DISABLE_BLE        = process.env.MATTER_DISABLE_BLE !== 'false';
+
+// ── 경로 설정 ─────────────────────────────────────────────────────────────────
+function getRuntimeDirectory() {
+  const dirs = ['/var/run/omnihub', '/tmp/omnihub'];
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, '.write_test');
+      fs.writeFileSync(probe, '');
+      fs.unlinkSync(probe);
+      return dir;
+    } catch { /* try next */ }
   }
-  if (!correlationID) correlationID = requestID;
-  return withTrace(log, requestID, correlationID);
+  return '/tmp/omnihub';
 }
 
-// 6. gRPC Service Implementation
-const packageDefinition = protoLoader.loadSync(
-  path.resolve(__dirname, '../../packages/proto/matter.proto'),
-  {
-    keepCase: true,
-    longs: String,
-    enums: String,
-    defaults: true,
-    oneofs: true,
-    includeDirs: [path.resolve(__dirname, '../../packages/proto')]
+function getStorageDirectory() {
+  if (process.env.OMNIHUB_VAR_DIR) return process.env.OMNIHUB_VAR_DIR;
+  const dirs = ['/var/lib/omnihub', path.join(process.env.HOME ?? '/tmp', '.omnihub')];
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, '.write_test');
+      fs.writeFileSync(probe, '');
+      fs.unlinkSync(probe);
+      return dir;
+    } catch { /* try next */ }
   }
+  return '/tmp/omnihub';
+}
+
+const RUNTIME_DIR  = getRuntimeDirectory();
+const SOCKET_PATH  = path.join(RUNTIME_DIR, 'matter-grpc.sock');
+const REDIS_SOCKET = path.join(RUNTIME_DIR, 'redis.sock');
+const STORAGE_DIR  = getStorageDirectory();
+
+log.info('Matter Service starting', { runtimeDir: RUNTIME_DIR, storageDir: STORAGE_DIR });
+
+// ── Redis ─────────────────────────────────────────────────────────────────────
+const redis = fs.existsSync(REDIS_SOCKET)
+  ? new Redis({ path: REDIS_SOCKET })
+  : (() => {
+      log.warn('Redis UDS socket not found, falling back to localhost TCP', { socket: REDIS_SOCKET });
+      return new Redis({ host: '127.0.0.1', port: 6379 });
+    })();
+
+// ── Protobuf ──────────────────────────────────────────────────────────────────
+const protoRoot = new protobuf.Root();
+protoRoot.resolvePath = (_origin, target) =>
+  path.resolve(__dirname, '../../packages/proto', target);
+const eventsProto = protoRoot.loadSync(
+  path.resolve(__dirname, '../../packages/proto/events.proto'),
 );
-const matterProto = grpc.loadPackageDefinition(packageDefinition).omnihub.matter;
+const AttributeChangedEvent    = eventsProto.lookupType('omnihub.events.AttributeChangedEvent');
+const CommissioningResultEvent = eventsProto.lookupType('omnihub.events.CommissioningResultEvent');
+const NodeRemovedEvent         = eventsProto.lookupType('omnihub.events.NodeRemovedEvent');
 
+// ── node_id 변환 ──────────────────────────────────────────────────────────────
+// OmniHub node_id = "node-{matterNodeId(bigint)}"
+function toOmniNodeId(matterNodeId) {
+  return `node-${matterNodeId.toString()}`;
+}
+function toMatterNodeId(nodeId) {
+  return NodeId(BigInt(nodeId.replace('node-', '')));
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function structToObj(struct) {
+  if (!struct?.fields) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(struct.fields)) {
+    if (v.numberValue != null)  out[k] = v.numberValue;
+    else if (v.boolValue != null)  out[k] = v.boolValue;
+    else if (v.stringValue != null) out[k] = v.stringValue;
+  }
+  return out;
+}
+
+function toPascalCase(s) {
+  return s[0].toUpperCase() + s.slice(1);
+}
+
+function traceLog(call) {
+  const get = key => { const m = call.metadata?.get(key); return m?.length ? m[0] : ''; };
+  const reqId  = get('x-request-id');
+  const corrId = get('x-correlation-id') || reqId;
+  return withTrace(log, reqId, corrId);
+}
+
+// DM4: HSET 먼저, PUBLISH 이후 (Agent가 이벤트 수신 후 HGETALL 시 최신 보장)
+async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'device', transactionId = '') {
+  await redis.hset(`omnihub:device:${nodeId}:${ep}:state`, `cl:${cl}:${attribute}`, String(value));
+
+  const payload = {
+    ts: new Date().toISOString(),
+    node_id: nodeId, ep, cl, attribute,
+    triggered_by: triggeredBy, transaction_id: transactionId,
+  };
+  if (typeof value === 'boolean')                            payload.int32_val = value ? 1 : 0;
+  else if (typeof value === 'number' && Number.isInteger(value)) payload.int32_val = value;
+  else if (typeof value === 'number')                        payload.double_val = value;
+  else                                                       payload.int32_val = parseInt(value) || 0;
+
+  const buf = AttributeChangedEvent.encode(AttributeChangedEvent.create(payload)).finish();
+  await redis.publish('omnihub:event:matter:attribute_changed', buf);
+}
+
+async function publishCommissioningResult(success, nodeId, reason) {
+  const buf = CommissioningResultEvent.encode(
+    CommissioningResultEvent.create({ success, node_id: nodeId, reason }),
+  ).finish();
+  await redis.publish('omnihub:event:matter:commissioning_result', buf);
+}
+
+// DM2.1: 기기 오프라인/온라인 전환 시 모든 endpoint의 online 상태 갱신
+async function setNodeOnlineState(node, nodeId, online) {
+  const devices = node.getDevices();
+  await Promise.all(
+    devices.map(d =>
+      redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, 'online', String(online)),
+    ),
+  );
+  await publishAttributeChange(nodeId, 0, 0, 'online', online ? 1 : 0, 'system', '');
+  log.info(online ? 'Node came online' : 'Node went offline', { nodeId });
+}
+
+// ── Dynamic Introspection (DM7) ───────────────────────────────────────────────
+async function buildCatalog(node, nodeId) {
+  const basicInfo = node.getRootClusterClient(BasicInformationCluster);
+  let info = { vendor_name: 'Unknown', product_name: 'Unknown', firmware_version: 'Unknown', serial_number: 'Unknown' };
+  if (basicInfo) {
+    try {
+      const [vn, pn, fv, sn] = await Promise.all([
+        basicInfo.getVendorNameAttribute().catch(() => 'Unknown'),
+        basicInfo.getProductNameAttribute().catch(() => 'Unknown'),
+        basicInfo.getSoftwareVersionStringAttribute().catch(() => 'Unknown'),
+        basicInfo.getSerialNumberAttribute().catch(() => 'Unknown'),
+      ]);
+      info = { vendor_name: vn, product_name: pn, firmware_version: fv, serial_number: sn };
+    } catch { /* defaults 유지 */ }
+  }
+
+  const endpoints = node.getDevices().map(device => ({
+    ep: device.number,
+    device_type: device.deviceType ?? 0,
+    // cc.id: ClusterClientObj는 내부적으로 ClusterType.id를 노출함
+    clusters: device.getAllClusterClients().map(cc => ({
+      cl: cc.id ?? 0,
+      ...extractClusterMeta(cc.id ?? 0),
+    })),
+  }));
+
+  return { node_id: nodeId, info, online: true, endpoints };
+}
+
+// ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
+function setupNodeSubscription(node, matterNodeId) {
+  const nodeId = toOmniNodeId(matterNodeId);
+
+  node.events.attributeChanged.on(({ path: { endpointId, clusterId, attributeName }, value }) => {
+    publishAttributeChange(nodeId, endpointId, clusterId, attributeName, value)
+      .catch(err => log.error('publishAttributeChange failed', { nodeId, err: err.message }));
+  });
+
+  node.events.stateChanged.on(async info => {
+    try {
+      if (info === NodeStates.Disconnected || info === NodeStates.WaitingForDeviceDiscovery) {
+        await setNodeOnlineState(node, nodeId, false);
+      } else if (info === NodeStates.Connected) {
+        await setNodeOnlineState(node, nodeId, true);
+      }
+    } catch (err) {
+      log.error('stateChanged handler error', { nodeId, err: err.message });
+    }
+  });
+}
+
+// ── CommissioningController 초기화 ────────────────────────────────────────────
+Environment.default.vars.set('storage.path', STORAGE_DIR);
+
+const controller = new CommissioningController({
+  environment: { environment: Environment.default, id: 'omnihub-controller' },
+  autoConnect: false,
+  adminFabricLabel: 'OmniHub',
+});
+await controller.start();
+log.info('CommissioningController started', { storageDir: STORAGE_DIR });
+
+// 기존 commissioned 노드 복원 (서비스 재시작 시)
+for (const matterNodeId of controller.getCommissionedNodes()) {
+  const node = await controller.getNode(matterNodeId);
+  setupNodeSubscription(node, matterNodeId);
+  if (!node.isConnected) node.connect();
+  log.info('Restored commissioned node', { nodeId: toOmniNodeId(matterNodeId) });
+}
+
+// ── gRPC 핸들러 ───────────────────────────────────────────────────────────────
 const matterServiceHandlers = {
-  GetNodes: (call, callback) => {
+
+  GetNodes: async (call, callback) => {
     const reqLog = traceLog(call);
     reqLog.info('gRPC GetNodes called');
-    const nodes = Object.values(mockDevices).map(dev => ({
-      node_id: dev.node_id,
-      online: dev.online,
-      endpoints: dev.endpoints
-    }));
-    callback(null, { nodes });
+    try {
+      const nodes = await Promise.all(
+        controller.getCommissionedNodes().map(async matterNodeId => {
+          const nodeId = toOmniNodeId(matterNodeId);
+          const node   = await controller.getNode(matterNodeId);
+          return {
+            node_id: nodeId,
+            online: node.isConnected,
+            endpoints: node.getDevices().map(d => ({
+              ep: d.number, device_type: d.deviceType ?? 0,
+              clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
+            })),
+          };
+        }),
+      );
+      callback(null, { nodes });
+    } catch (err) {
+      reqLog.error('GetNodes failed', { err: err.message });
+      callback({ code: grpc.status.INTERNAL, details: err.message });
+    }
   },
 
-  GetNodeState: (call, callback) => {
+  GetNodeState: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id } = call.request;
     reqLog.info('gRPC GetNodeState called', { node_id });
-    const dev = mockDevices[node_id];
-    if (!dev) {
-      return callback({ code: grpc.status.NOT_FOUND, details: `Node ${node_id} not found` });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      callback(null, {
+        node_id,
+        online: node.isConnected,
+        endpoints: node.getDevices().map(d => ({
+          ep: d.number, device_type: d.deviceType ?? 0,
+          clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
+        })),
+      });
+    } catch (err) {
+      reqLog.error('GetNodeState failed', { node_id, err: err.message });
+      callback({ code: grpc.status.NOT_FOUND, details: `Node ${node_id} not found` });
     }
-    callback(null, { node_id: dev.node_id, online: dev.online, endpoints: dev.endpoints });
   },
 
   InvokeCommand: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep, cl, command, params, transaction_id } = call.request;
-    const txId = transaction_id || '';
-    reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id: txId });
+    reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      if (!node.isConnected) node.connect();
+      if (!node.initialized) await node.events.initialized;
 
-    const callerArr = call.metadata ? call.metadata.get('caller') : [];
-    const caller = (callerArr && callerArr.length > 0) ? callerArr[0] : 'user';
+      const device = node.getDeviceById(EndpointNumber(ep));
+      if (!device) return callback(null, { ok: false, error: `Endpoint ${ep} not found on ${node_id}` });
 
-    const dev = mockDevices[node_id];
-    if (!dev) {
-      return callback(null, { ok: false, error: `Node ${node_id} not found` });
-    }
+      const cc = device.getClusterClientById(ClusterId(cl));
+      if (!cc) return callback(null, { ok: false, error: `Cluster ${cl} not found on endpoint ${ep}` });
 
-    // A. Switch Commands (OnOff)
-    if (cl === 6 && (command === 'on' || command === 'off' || command === 'toggle')) {
-      let newValue = dev.state[String(ep)]['6:onOff'];
-      if (command === 'on') newValue = true;
-      else if (command === 'off') newValue = false;
-      else if (command === 'toggle') newValue = !newValue;
-
-      dev.state[String(ep)]['6:onOff'] = newValue;
-
-      pushTransaction(node_id, ep, cl, 'onOff', caller, txId);
-      const tx = popTransaction(node_id, ep, cl, 'onOff') || { caller: 'user', transaction_id: '' };
-
-      await publishAttributeChange(node_id, ep, cl, 'onOff', newValue, tx.caller, tx.transaction_id);
-      reqLog.info('Switch state updated', { node_id, ep, newValue });
-      return callback(null, { ok: true });
-    }
-
-    // B. Brightness (moveToLevel)
-    if (cl === 8 && command === 'moveToLevel' && params) {
-      const levelVal = params.fields.level ? params.fields.level.numberValue : 128;
-      dev.state[String(ep)]['8:currentLevel'] = levelVal;
-
-      pushTransaction(node_id, ep, cl, 'currentLevel', caller, txId);
-      const tx = popTransaction(node_id, ep, cl, 'currentLevel') || { caller: 'user', transaction_id: '' };
-
-      await publishAttributeChange(node_id, ep, cl, 'currentLevel', levelVal, tx.caller, tx.transaction_id);
-      return callback(null, { ok: true });
-    }
-
-    // C. Dryer cycle start/stop
-    if (cl === 96 && ep === 1) {
-      if (command === 'start') {
-        dev.state['1']['96:operationalState'] = 1; // Running
-        dev.state['1']['96:countdownTime'] = 30;    // 30s simulation
-
-        pushTransaction(node_id, ep, cl, 'operationalState', caller, txId);
-        const txOp = popTransaction(node_id, ep, cl, 'operationalState') || { caller: 'user', transaction_id: '' };
-        await publishAttributeChange(node_id, ep, cl, 'operationalState', 1, txOp.caller, txOp.transaction_id);
-
-        pushTransaction(node_id, ep, cl, 'countdownTime', caller, txId);
-        const txCd = popTransaction(node_id, ep, cl, 'countdownTime') || { caller: 'user', transaction_id: '' };
-        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 30, txCd.caller, txCd.transaction_id);
-
-        return callback(null, { ok: true });
-      } else if (command === 'stop') {
-        dev.state['1']['96:operationalState'] = 0; // Stopped
-        dev.state['1']['96:countdownTime'] = 0;
-
-        pushTransaction(node_id, ep, cl, 'operationalState', caller, txId);
-        const txOp = popTransaction(node_id, ep, cl, 'operationalState') || { caller: 'user', transaction_id: '' };
-        await publishAttributeChange(node_id, ep, cl, 'operationalState', 0, txOp.caller, txOp.transaction_id);
-
-        pushTransaction(node_id, ep, cl, 'countdownTime', caller, txId);
-        const txCd = popTransaction(node_id, ep, cl, 'countdownTime') || { caller: 'user', transaction_id: '' };
-        await publishAttributeChange(node_id, ep, cl, 'countdownTime', 0, txCd.caller, txCd.transaction_id);
-
-        return callback(null, { ok: true });
+      const commandFn = cc[command];
+      if (typeof commandFn !== 'function') {
+        return callback(null, { ok: false, error: `Command '${command}' not found on cluster ${cl}` });
       }
+      await commandFn.call(cc, structToObj(params));
+      callback(null, { ok: true });
+    } catch (err) {
+      reqLog.error('InvokeCommand failed', { node_id, command, err: err.message });
+      callback(null, { ok: false, error: err.message });
     }
-
-    // D. DoorLock
-    if (cl === 257 && ep === 1 && (command === 'lock' || command === 'unlock')) {
-      const lockState = command === 'lock' ? 1 : 2;
-      dev.state['1']['257:lockState'] = lockState;
-
-      pushTransaction(node_id, ep, cl, 'lockState', caller, txId);
-      const tx = popTransaction(node_id, ep, cl, 'lockState') || { caller: 'user', transaction_id: '' };
-
-      await publishAttributeChange(node_id, ep, cl, 'lockState', lockState, tx.caller, tx.transaction_id);
-      return callback(null, { ok: true });
-    }
-
-    // E. Valve open/close
-    if (cl === 129 && (command === 'open' || command === 'close')) {
-      const valveState = command === 'open' ? 1 : 0;
-      dev.state[String(ep)]['129:valveState'] = valveState;
-
-      pushTransaction(node_id, ep, cl, 'valveState', caller, txId);
-      const tx = popTransaction(node_id, ep, cl, 'valveState') || { caller: 'user', transaction_id: '' };
-
-      await publishAttributeChange(node_id, ep, cl, 'valveState', valveState, tx.caller, tx.transaction_id);
-      return callback(null, { ok: true });
-    }
-
-    // F. WindowCovering (Blinds)
-    if (cl === 259 && (command === 'upOrOpen' || command === 'downOrClose' || command === 'stop')) {
-      let liftPercent = dev.state[String(ep)]['259:currentPositionLiftPercentage'];
-      if (command === 'upOrOpen') liftPercent = 100;
-      else if (command === 'downOrClose') liftPercent = 0;
-      
-      dev.state[String(ep)]['259:currentPositionLiftPercentage'] = liftPercent;
-
-      pushTransaction(node_id, ep, cl, 'currentPositionLiftPercentage', caller, txId);
-      const tx = popTransaction(node_id, ep, cl, 'currentPositionLiftPercentage') || { caller: 'user', transaction_id: '' };
-
-      await publishAttributeChange(node_id, ep, cl, 'currentPositionLiftPercentage', liftPercent, tx.caller, tx.transaction_id);
-      return callback(null, { ok: true });
-    }
-
-    return callback(null, { ok: false, error: `Command '${command}' not supported/mocked on cluster ${cl}` });
   },
 
   WriteAttribute: async (call, callback) => {
     const reqLog = traceLog(call);
-    const { node_id, ep, cl, attribute, value } = call.request;
+    const { node_id, ep, cl, attribute, value: valueField } = call.request;
     reqLog.info('gRPC WriteAttribute', { node_id, ep, cl, attribute });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      if (!node.isConnected) node.connect();
+      if (!node.initialized) await node.events.initialized;
 
-    const dev = mockDevices[node_id];
-    if (!dev) {
-      return callback(null, { ok: false, error: `Node ${node_id} not found` });
+      const device = node.getDeviceById(EndpointNumber(ep));
+      if (!device) return callback(null, { ok: false, error: `Endpoint ${ep} not found on ${node_id}` });
+
+      const cc = device.getClusterClientById(ClusterId(cl));
+      if (!cc) return callback(null, { ok: false, error: `Cluster ${cl} not found on endpoint ${ep}` });
+
+      // oneof value 필드에서 실제 값 추출
+      const rawValue = call.request[valueField];
+      const setter = cc[`set${toPascalCase(attribute)}Attribute`];
+      if (typeof setter !== 'function') {
+        return callback(null, { ok: false, error: `Attribute '${attribute}' not writable on cluster ${cl}` });
+      }
+      await setter.call(cc, rawValue);
+      callback(null, { ok: true });
+    } catch (err) {
+      reqLog.error('WriteAttribute failed', { node_id, attribute, err: err.message });
+      callback(null, { ok: false, error: err.message });
     }
-
-    const newValue = call.request[value];
-    dev.state[String(ep)][`${cl}:${attribute}`] = newValue;
-    await publishAttributeChange(node_id, ep, cl, attribute, newValue);
-    
-    return callback(null, { ok: true });
   },
 
+  // DM2: 즉시 ACK, 실제 결과는 Redis Pub/Sub 비동기 수신
   Commission: (call, callback) => {
     const reqLog = traceLog(call);
     const { pairing_code } = call.request;
-    reqLog.info('gRPC Commissioning request received', { pairing_code });
+    reqLog.info('gRPC Commission requested');
 
-    setTimeout(async () => {
+    callback(null, { ok: true }); // 즉시 ACK
+
+    (async () => {
+      const TIMEOUT_MS = 60_000;
       try {
-        const newNodeId = 'node-0011'; // Add 11th mock light
-        const eventPayload = {
-          success: true,
-          node_id: newNodeId,
-          reason: `Successfully paired mock study light via code ${pairing_code}`
-        };
+        const { shortDiscriminator, passcode } = ManualPairingCodeCodec.decode(pairing_code);
 
-        const catalogJSON = JSON.stringify({
-          vendor_name: 'AIBLab Smart Electronics',
-          product_name: 'OmniStudy Smart Light',
-          firmware_version: '2.0.0',
-          serial_number: 'SN-STUDY-0011'
-        });
-        await redis.hset("omnihub:unassigned_devices", newNodeId, catalogJSON);
+        const matterNodeId = await Promise.race([
+          controller.commissionNode({
+            commissioning: {
+              regulatoryLocation: GeneralCommissioning.RegulatoryLocationType.IndoorOutdoor,
+              regulatoryCountryCode: REGULATORY_COUNTRY,
+            },
+            discovery: {
+              identifierData: { shortDiscriminator },
+              discoveryCapabilities: { ble: !DISABLE_BLE },
+            },
+            passcode,
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('TIMEOUT')), TIMEOUT_MS)),
+        ]);
 
-        const buffer = CommissioningResultEvent.encode(
-          CommissioningResultEvent.create(eventPayload)
-        ).finish();
-        await redis.publish('omnihub:event:matter:commissioning_result', buffer);
-        
-        log.info('Mock Commissioning success event & catalog published to Control Network');
+        const nodeId = toOmniNodeId(matterNodeId);
+        reqLog.info('Commissioning succeeded', { nodeId });
+
+        const node = await controller.getNode(matterNodeId);
+        setupNodeSubscription(node, matterNodeId);
+        if (!node.isConnected) node.connect();
+        if (!node.initialized) await node.events.initialized;
+
+        await publishCommissioningResult(true, nodeId, '');
+
+        const catalog = await buildCatalog(node, nodeId);
+        await redis.hset('omnihub:unassigned_devices', nodeId, JSON.stringify(catalog));
+        await redis.publish('omnihub:event:matter:catalog', JSON.stringify(catalog));
+
       } catch (err) {
-        log.error('Mock commissioning callback failed', { err: err.message });
+        reqLog.error('Commissioning failed', { reason: err.message });
+        await publishCommissioningResult(false, '', err.message).catch(() => {});
       }
-    }, 2000);
-
-    callback(null, { ok: true });
+    })();
   },
 
-  RemoveNode: (call, callback) => {
+  RemoveNode: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id } = call.request;
-    reqLog.info('gRPC Removing node', { node_id });
-    delete mockDevices[node_id];
-    callback(null, { ok: true });
-  }
+    reqLog.info('gRPC RemoveNode', { node_id });
+    try {
+      const matterNodeId = toMatterNodeId(node_id);
+      const node = await controller.getNode(matterNodeId);
+      // controller.removeNode: 기기 통신 시도 후 성공/실패 무관하게 로컬 데이터 항상 삭제
+      // node.isConnected === false 이면 tryDecommissioning=false 로 로컬만 제거
+      await controller.removeNode(matterNodeId, node.isConnected);
+      if (!node.isConnected) {
+        reqLog.warn('Node was offline; local data removed without device decommission', { node_id });
+      }
+
+      const buf = NodeRemovedEvent.encode(NodeRemovedEvent.create({ node_id })).finish();
+      await redis.publish('omnihub:event:matter:node_removed', buf);
+
+      callback(null, { ok: true });
+    } catch (err) {
+      reqLog.error('RemoveNode failed', { node_id, err: err.message });
+      callback(null, { ok: false, error: err.message });
+    }
+  },
+
+  // DM2: 타 플랫폼 공유용 임시 페어링 코드 발급
+  OpenCommissioningWindow: async (call, callback) => {
+    const reqLog = traceLog(call);
+    const { node_id, timeout_seconds } = call.request;
+    reqLog.info('gRPC OpenCommissioningWindow', { node_id, timeout_seconds });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      if (!node.isConnected) node.connect();
+      if (!node.initialized) await node.events.initialized;
+
+      const { manualPairingCode } = await node.openEnhancedCommissioningWindow(timeout_seconds || 300);
+      reqLog.info('Commissioning window opened', { node_id });
+      callback(null, { ok: true, pairing_code: manualPairingCode });
+    } catch (err) {
+      reqLog.error('OpenCommissioningWindow failed', { node_id, err: err.message });
+      callback(null, { ok: false, error: err.message });
+    }
+  },
 };
 
-// 7. Start gRPC Server Over UDS
+// ── gRPC Server ───────────────────────────────────────────────────────────────
 function startServer() {
+  const packageDefinition = protoLoader.loadSync(
+    path.resolve(__dirname, '../../packages/proto/matter.proto'),
+    {
+      keepCase: true, longs: String, enums: String,
+      defaults: true, oneofs: true,
+      includeDirs: [path.resolve(__dirname, '../../packages/proto')],
+    },
+  );
+  const matterProto = grpc.loadPackageDefinition(packageDefinition).omnihub.matter;
+
   const server = new grpc.Server();
   server.addService(matterProto.MatterService.service, matterServiceHandlers);
 
   if (fs.existsSync(SOCKET_PATH)) {
-    try {
-      fs.unlinkSync(SOCKET_PATH);
-      log.info('Cleaned up obsolete UDS socket', { socket: SOCKET_PATH });
-    } catch (err) {
-      log.error('Failed to clean obsolete UDS socket', { socket: SOCKET_PATH, err: err.message });
-    }
-  }
-
-  const socketDir = path.dirname(SOCKET_PATH);
-  if (!fs.existsSync(socketDir)) {
-    fs.mkdirSync(socketDir, { recursive: true });
+    try { fs.unlinkSync(SOCKET_PATH); } catch { /* ignore */ }
   }
 
   server.bindAsync(
     `unix:${SOCKET_PATH}`,
     grpc.ServerCredentials.createInsecure(),
-    (err) => {
+    err => {
       if (err) {
-        log.error('Failed to bind Matter gRPC server to UDS socket', { socket: SOCKET_PATH, err: err.message });
+        log.error('Failed to bind Matter gRPC server', { socket: SOCKET_PATH, err: err.message });
         process.exit(1);
       }
-      
-      try {
-        fs.chmodSync(SOCKET_PATH, 0o770);
-        log.info('Set UDS socket file permissions to 0770', { socket: SOCKET_PATH });
-      } catch (chmodErr) {
-        log.warn('Failed to set UDS socket permissions (0770)', { socket: SOCKET_PATH, err: chmodErr.message });
-      }
-      
-      log.info('Matter Hub Mockup Service running on UDS socket', { socket: SOCKET_PATH });
-    }
+      try { fs.chmodSync(SOCKET_PATH, 0o770); } catch { /* ignore */ }
+      log.info('Matter Hub Service running', { socket: SOCKET_PATH });
+      redis.set('omnihub:manifest:matter', JSON.stringify({
+        name: 'matter',
+        version: '1.0.0',
+        sockets: { grpc: SOCKET_PATH },
+        tools: [],
+        events: [
+          'omnihub:event:matter:attribute_changed',
+          'omnihub:event:matter:catalog',
+          'omnihub:event:matter:node_removed',
+          'omnihub:event:matter:commissioning_result',
+        ],
+        context_contributions: {},
+      })).then(() => log.info('Manifest registered', { key: 'omnihub:manifest:matter' }))
+        .catch(e => log.error('Manifest registration failed', { err: e.message }));
+    },
   );
+
+  return server;
 }
 
-startServer();
+const server = startServer();
+
+// matter.js runtime 종료 완료 시 gRPC 서버와 Redis 연결 정리
+Environment.default.get(RuntimeService).stopped.on(async () => {
+  await new Promise(res => server.tryShutdown(res));
+  await redis.quit();
+  log.info('gRPC server and Redis connection closed');
+});

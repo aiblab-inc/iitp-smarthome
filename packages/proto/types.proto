@@ -24,6 +24,7 @@ message DeviceRegistration {
 
 message NodeCluster {
   int32           cl                  = 1;
+  string          cl_name             = 5;
   repeated string commands            = 2;
   repeated WritableAttribute writable_attributes = 3;
 }

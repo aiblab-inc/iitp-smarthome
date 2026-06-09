@@ -377,6 +377,7 @@
   <script>
     let ws = null;
     let cachedETag = "";
+    const chatBubbles = new Map(); // req_id → { textEl, cursorEl, statusEl }
 
     async function checkBootstrapStatus() {
       const authUrl = document.getElementById("bs-auth-url").value;
@@ -452,6 +453,69 @@
     function clearTerminal() {
       const terminal = document.getElementById("ws-terminal");
       terminal.innerHTML = '<div class="text-gray-500">// WebSocket 통신 실시간 패킷 로그 터미널입니다...</div>';
+      chatBubbles.clear();
+    }
+
+    function handleChatMessage(msg) {
+      const terminal = document.getElementById("ws-terminal");
+      const { req_id, token, done, error } = msg;
+
+      if (!chatBubbles.has(req_id)) {
+        const ts = new Date().toLocaleTimeString();
+
+        const bubble = document.createElement("div");
+        bubble.className = "p-3 rounded-lg border bg-emerald-950/40 border-emerald-800/40 text-emerald-300";
+
+        const header = document.createElement("div");
+        header.className = "flex items-center gap-2 mb-1.5 text-[9px] font-mono opacity-50";
+
+        const statusEl = document.createElement("span");
+        statusEl.className = "ml-auto";
+
+        header.innerHTML = `<span>[${ts}] [CHAT]</span><span class="text-emerald-500/70 truncate max-w-[120px]">${req_id || ''}</span>`;
+        header.appendChild(statusEl);
+
+        const textEl = document.createElement("span");
+        textEl.className = "text-[11px] leading-relaxed whitespace-pre-wrap font-mono";
+
+        const cursorEl = document.createElement("span");
+        cursorEl.className = "animate-pulse text-emerald-400";
+        cursorEl.textContent = "▋";
+
+        const body = document.createElement("div");
+        body.appendChild(textEl);
+        body.appendChild(cursorEl);
+
+        bubble.appendChild(header);
+        bubble.appendChild(body);
+        terminal.appendChild(bubble);
+
+        chatBubbles.set(req_id, { el: bubble, textEl, cursorEl, statusEl });
+      }
+
+      const b = chatBubbles.get(req_id);
+
+      if (token) {
+        b.textEl.textContent += token;
+        terminal.scrollTop = terminal.scrollHeight;
+      }
+
+      if (error) {
+        b.cursorEl.remove();
+        b.el.className = "p-3 rounded-lg border bg-red-950/40 border-red-800/40 text-red-300";
+        b.textEl.textContent += (b.textEl.textContent ? '\n' : '') + `[오류] ${error}`;
+        b.statusEl.textContent = "✗ 오류";
+        b.statusEl.className = "ml-auto text-red-400 font-bold";
+        chatBubbles.delete(req_id);
+        return;
+      }
+
+      if (done) {
+        b.cursorEl.remove();
+        b.statusEl.textContent = "✓ 완료";
+        b.statusEl.className = "ml-auto text-emerald-500 font-bold";
+        chatBubbles.delete(req_id);
+      }
     }
 
     // Toast Notification helper
@@ -561,7 +625,13 @@
         };
 
         ws.onmessage = (evt) => {
-          logToTerminal("IN", evt.data);
+          let parsed = null;
+          try { parsed = JSON.parse(evt.data); } catch {}
+          if (parsed && parsed.type === 'chat') {
+            handleChatMessage(parsed);
+          } else {
+            logToTerminal("IN", evt.data);
+          }
         };
 
         ws.onclose = (evt) => {
@@ -758,7 +828,7 @@
       container.innerHTML = list.map(s => `
         <div class="bg-white/5 rounded-xl p-3 border border-white/10 flex flex-col gap-2">
           <p class="text-[11px] text-gray-200 leading-relaxed">${esc(s.suggestion_text)}</p>
-          <p class="text-[9px] text-gray-500 font-mono">${esc(s.id)} · 만료 ${(s.expires_at||'').slice(0,10)}</p>
+          <p class="text-[9px] text-gray-500 font-mono">${esc(s.id)} · 만료 ${s.expires_at ? new Date(s.expires_at).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) : ''}</p>
           <div class="flex gap-1.5">
             <button onclick="approveSuggestion('${esc(s.id)}')" class="flex-1 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-400 rounded-lg py-1.5 font-bold text-[10px] transition">✓ 승인</button>
             <button onclick="rejectSuggestion('${esc(s.id)}')" class="flex-1 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 rounded-lg py-1.5 font-bold text-[10px] transition">✗ 거절</button>

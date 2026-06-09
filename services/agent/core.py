@@ -5,7 +5,7 @@ import asyncio
 import sqlite3
 import duckdb
 import grpc
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Tuple, Any, Optional
 import string
 from google.protobuf.struct_pb2 import Struct
@@ -40,6 +40,32 @@ RUNTIME_DIR = get_runtime_dir()
 GATEWAY_SOCKET = os.path.join(RUNTIME_DIR, "gateway-grpc.sock")
 MATTER_SOCKET = os.path.join(RUNTIME_DIR, "matter-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+KST = timezone(timedelta(hours=9))
+
+# Matter 클러스터 ID → 표시명 (DM3 기준 21개)
+CLUSTER_NAMES: Dict[int, str] = {
+    6:     "OnOff (전원 제어)",
+    8:     "LevelControl (밝기 제어)",
+    768:   "ColorControl (색상 제어)",
+    513:   "Thermostat (냉난방 온도조절)",
+    514:   "FanControl (팬 제어)",
+    516:   "ThermostatUserInterfaceConfiguration (온도조절기 UI 잠금)",
+    1024:  "OccupancySensing (재실 감지)",
+    1026:  "TemperatureMeasurement (온도 측정)",
+    1029:  "RelativeHumidityMeasurement (습도 측정)",
+    1030:  "IlluminanceMeasurement (조도 측정)",
+    1280:  "IasZone (보안/누수 감지)",
+    257:   "DoorLock (도어락 제어)",
+    259:   "WindowCovering (블라인드/커튼 제어)",
+    64636: "AirQuality (공기질 등급)",
+    1067:  "CarbonDioxideConcentrationMeasurement (CO2 농도)",
+    91:    "PowerSource (배터리/전원 상태)",
+    144:   "ElectricalPowerMeasurement (전력 계측)",
+    96:    "OperationalState (세탁기/건조기 동작 상태)",
+    129:   "ValveConfigurationAndControl (급수 밸브)",
+    681:   "Pm25ConcentrationMeasurement (PM2.5 미세먼지)",
+    682:   "Pm10ConcentrationMeasurement (PM10 미세먼지)",
+}
 
 class SafeFormatter(string.Formatter):
     def get_value(self, key, args, kwargs):
@@ -310,7 +336,7 @@ class HomeContext:
             conn = duckdb.connect(DUCKDB_PATH)
             conn.execute(
                 "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
-                (datetime.utcnow(), node_id, ep, cl, attribute, str(value), source)
+                (datetime.now(timezone.utc), node_id, ep, cl, attribute, str(value), source)
             )
             conn.commit()
             conn.close()
@@ -359,56 +385,37 @@ class HomeContext:
             lines.append(f"- {sp['name']} (ID: {sp['id']})")
         lines.append("")
 
-        lines.append("=== 기기 및 센서 현황 ===")
-        # Endpoint 0 (Root Node)는 프롬프트 주입 대상에서 영구 제외 (R08)
+        # 공간별 기기 버킷 구성 (ep=0 제외)
+        space_buckets: Dict[str, list] = {}
+        unplaced: list = []
         for (node_id, ep), dev in self.devices.items():
             if ep == 0:
                 continue
-            
-            space_name = space_map.get(dev["space_id"], "미할당")
-            status = "온라인" if dev["online"] else "오프라인"
-            lines.append(f"• {dev['label']} (위치: {space_name}, 상태: {status}, ID: node={node_id} ep={ep})")
-            
-            clusters_desc = []
-            for cl_id, attrs in dev.get("clusters", {}).items():
-                attr_desc = ", ".join([f"{k}: {v}" for k, v in attrs.items()])
-                # 매터 클러스터별 의미 변환
-                cl_name = f"cl={cl_id}"
-                if cl_id == 6:
-                    cl_name = "전원 제어(on/off)"
-                elif cl_id == 8:
-                    cl_name = "밝기 제어(level)"
-                elif cl_id == 768:
-                    cl_name = "조명 색상 제어(color)"
-                elif cl_id == 1026:
-                    cl_name = "온도 측정"
-                elif cl_id == 1029:
-                    cl_name = "습도 측정"
-                elif cl_id == 1024:
-                    cl_name = "재실 감지"
-                elif cl_id == 144:
-                    cl_name = "실시간 전력량(electrical power)"
-                elif cl_id == 96:
-                    cl_name = "세탁/건조 상태"
-                elif cl_id == 257:
-                    cl_name = "도어락 제어(door lock)"
-                elif cl_id == 129:
-                    cl_name = "급수 밸브 제어"
-                elif cl_id == 681:
-                    cl_name = "PM2.5 미세먼지"
-                elif cl_id == 259:
-                    cl_name = "블라인드 리프트 percentage(0=닫힘, 100=열림)"
-                
-                clusters_desc.append(f"  - {cl_name}: {attr_desc}")
-            
-            if clusters_desc:
-                lines.extend(clusters_desc)
+            sid = dev["space_id"]
+            if sid:
+                space_buckets.setdefault(sid, []).append((node_id, ep, dev))
             else:
-                lines.append("  - (속성 데이터 없음)")
+                unplaced.append((node_id, ep, dev))
+
+        lines.append("=== 기기 및 센서 현황 ===")
+
+        # spaces 순서 유지, 기기 없는 공간은 건너뜀 (공간 목록 섹션에서 이미 인식)
+        for sp in self.spaces:
+            bucket = space_buckets.get(sp["id"])
+            if not bucket:
+                continue
+            lines.append(f"\n[{sp['name']}]")
+            for node_id, ep, dev in bucket:
+                _render_device_lines(lines, node_id, ep, dev)
+
+        if unplaced:
+            lines.append("\n[공간 미지정 기기]")
+            for node_id, ep, dev in unplaced:
+                _render_device_lines(lines, node_id, ep, dev)
 
         if self.unassigned_devices:
             lines.append("")
-            lines.append("=== 미할당 대기 중인 새 기기 ===")
+            lines.append("=== 새로 추가된 기기 (할당 대기) ===")
             for udev in self.unassigned_devices:
                 lines.append(f"- 기기명: {udev.get('product_name', '알수없는 기기')}, ID: {udev.get('node_id')}")
 
@@ -658,6 +665,7 @@ class AgentCore:
 주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
 불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
 
+현재 시각: {datetime.now(KST).isoformat()}
 현재 집안 기기 상태(HomeContext):
 {self.home.get_prompt_context()}
 
@@ -685,6 +693,7 @@ class AgentCore:
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
 만약 집의 현재 센서 상태나 이력이 궁금하다고 한다면 `query_sensor_history` 도구를 활용하여 설명해 주세요.
 {user_line}
+현재 시각: {datetime.now(KST).isoformat()}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
 {self.home.get_prompt_context()}
 
@@ -763,13 +772,14 @@ class AgentCore:
     # Define tool functions
 
     @tool
-    def control_device(node_id: str, ep: int, action: str, value: Optional[Any] = None) -> str:
+    def control_device(node_id: str, ep: int, cl: int, command: str, value: Optional[Any] = None) -> str:
         """스마트홈 기기를 제어하는 유일한 제어 도구입니다.
         인수:
         - node_id: 제어 대상 기기의 노드 ID (예: 'node-0001')
         - ep: 엔드포인트 번호 (예: 1)
-        - action: 수행할 명령 (예: 'on', 'off', 'toggle', 'moveToLevel', 'lock', 'unlock', 'open', 'close', 'upOrOpen', 'downOrClose', 'stop')
-        - value: (선택사항) level이나 percentage 값 등 추가 파라미터 (예: moveToLevel 시 0~254 사이 숫자)
+        - cl: 클러스터 ID — HomeContext의 [cl=숫자]에서 확인 (예: 6=OnOff, 8=LevelControl, 768=ColorControl, 257=DoorLock, 259=WindowCovering, 129=Valve)
+        - command: 실행할 명령 이름 (예: 'on', 'off', 'toggle', 'moveToLevel', 'moveToColorTemperature', 'lock', 'unlock', 'upOrOpen', 'downOrClose', 'stop', 'open', 'close')
+        - value: (선택사항) 추가 파라미터 (예: moveToLevel 시 0~254)
         """
         # 1. 런타임 HomeContext 유효성 검증
         key = (node_id, ep)
@@ -789,14 +799,10 @@ class AgentCore:
         if os.getenv("MOCK_MATTER", "false").lower() == "true":
             log.info("Bypassing actual Matter gRPC call (MOCK_MATTER=true). Performing optimistic state update.")
             try:
-                cl_id = _find_cluster_for_action(action, dev)
-                if cl_id not in dev["clusters"]:
-                    dev["clusters"][cl_id] = {}
-                apply_optimistic_state(dev, action, value)
+                apply_optimistic_state(dev, cl, command, value)
             except Exception as mock_ex:
                 log.warn("Failed to apply optimistic state update in mock mode", err=str(mock_ex))
-            
-            return f"성공적으로 '{dev['label']}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
+            return f"성공적으로 '{dev['label']}' 기기에 '{command}' 명령을 수행했습니다. (Bypass Mock)"
 
         if not core.home.matter_stub:
             return "에러: Matter Service 제어 채널이 작동하지 않습니다."
@@ -804,26 +810,25 @@ class AgentCore:
         try:
             params = Struct()
             if value is not None:
-                # 밸류 매핑
-                if action == "moveToLevel":
+                if command == "moveToLevel":
                     params.update({"currentLevel": int(value)})
-                elif action == "moveToColorTemperature":
+                elif command == "moveToColorTemperature":
                     params.update({"colorTemperatureMireds": int(value)})
-                elif action == "currentPositionLiftPercentage":
+                elif command == "currentPositionLiftPercentage":
                     params.update({"currentPositionLiftPercentage": int(value)})
 
             import uuid
             req = matter_pb2.InvokeCommandRequest(
                 node_id=node_id,
                 ep=ep,
-                cl=_find_cluster_for_action(action, dev),
-                command=action,
+                cl=cl,
+                command=command,
                 params=params,
                 transaction_id=str(uuid.uuid4())
             )
             response = core.home.matter_stub.InvokeCommand(req, timeout=5.0)
             if response.ok:
-                return f"성공적으로 '{dev['label']}' 기기에 '{action}' 명령을 수행했습니다."
+                return f"성공적으로 '{dev['label']}' 기기에 '{command}' 명령을 수행했습니다."
             else:
                 return f"제어 실패: {response.error}"
         except Exception as e:
@@ -896,49 +901,62 @@ class AgentCore:
             return f"에러: 센서 이력을 조회하지 못했습니다: {str(e)}"
 
 
-def _find_cluster_for_action(action: str, dev: Dict[str, Any]) -> int:
-    """기기가 지원하는 클러스터 목록에서 액션에 매핑되는 클러스터 ID 반환"""
-    onoff_actions = ("on", "off", "toggle")
-    level_actions = ("moveToLevel",)
-    color_actions = ("moveToHue", "moveToSaturation", "moveToColorTemperature")
-    lock_actions = ("lock", "unlock")
-    valve_actions = ("open", "close")
-    blind_actions = ("upOrOpen", "downOrClose", "stop")
-
-    # endpoints 탐색
-    for ep_info in dev.get("endpoints", []):
-        for cl_info in ep_info.get("clusters", []):
-            cl_id = cl_info["cl"]
-            if cl_id == 6 and action in onoff_actions: return 6
-            if cl_id == 8 and action in level_actions: return 8
-            if cl_id == 768 and action in color_actions: return 768
-            if cl_id == 257 and action in lock_actions: return 257
-            if cl_id == 129 and action in valve_actions: return 129
-            if cl_id == 259 and action in blind_actions: return 259
-    
-    # 디폴트 폴백
-    if action in onoff_actions: return 6
-    if action in level_actions: return 8
-    if action in lock_actions: return 257
-    if action in valve_actions: return 129
-    if action in blind_actions: return 259
-    return 6
+def _infer_device_label(clusters: Dict[int, Any]) -> str:
+    """클러스터 구성으로 기기 타입 추론 — label 미할당 시 폴백용"""
+    s = set(clusters.keys())
+    if 257 in s:                    return "도어락 (추정)"
+    if 259 in s:                    return "블라인드/커튼 (추정)"
+    if 129 in s:                    return "급수 밸브 (추정)"
+    if 768 in s:                    return "스마트 조명 색상형 (추정)"
+    if 8 in s:                      return "스마트 조명 (추정)"
+    if 6 in s and 144 in s:         return "스마트 플러그 (추정)"
+    if 6 in s:                      return "스마트 스위치 (추정)"
+    if 513 in s:                    return "온도조절기 (추정)"
+    if 96 in s:                     return "가전기기 (추정)"
+    if 1280 in s:                   return "보안 센서 (추정)"
+    if 681 in s or 682 in s:        return "공기질 센서 (추정)"
+    if 1026 in s and 1029 in s:     return "온습도 센서 (추정)"
+    if 1026 in s:                   return "온도 센서 (추정)"
+    if 1029 in s:                   return "습도 센서 (추정)"
+    if 1024 in s:                   return "재실 감지 센서 (추정)"
+    if 1030 in s:                   return "조도 센서 (추정)"
+    if 1067 in s:                   return "CO2 센서 (추정)"
+    if 91 in s:                     return "배터리 기기 (추정)"
+    return "스마트 기기 (추정)"
 
 
-def apply_optimistic_state(dev: Dict[str, Any], action: str, value: Any) -> None:
+def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]) -> None:
+    """단일 기기를 프롬프트 라인으로 렌더링"""
+    status = "온라인" if dev.get("online", True) else "오프라인"
+    label = dev["label"] or _infer_device_label(dev.get("clusters", {}))
+    lines.append(f"• {label} (상태: {status}, ID: node={node_id} ep={ep})")
+    if not dev.get("online", True):
+        lines.append("  - (오프라인 — 조작 불가, 상태 정보 신뢰 불가)")
+    else:
+        clusters_desc = [
+            f"  - {CLUSTER_NAMES[cl_id]} [cl={cl_id}]: {', '.join(f'{k}: {v}' for k, v in attrs.items())}"
+            for cl_id, attrs in dev.get("clusters", {}).items()
+            if cl_id in CLUSTER_NAMES
+        ]
+        lines.extend(clusters_desc) if clusters_desc else lines.append("  - (속성 데이터 없음)")
+
+
+def apply_optimistic_state(dev: Dict[str, Any], cl: int, command: str, value: Any) -> None:
     """인메모리 기기 클러스터 상태를 낙관적으로 갱신 (Matter gRPC 응답 전 선반영)."""
-    if action in ("on", "off", "toggle"):
-        current = dev["clusters"].get(6, {}).get("onOff") == "true"
-        new_val = True if action == "on" else (False if action == "off" else not current)
-        dev["clusters"][6] = {"onOff": str(new_val).lower()}
-    elif action == "moveToLevel" and value is not None:
-        dev["clusters"][8] = {"currentLevel": str(value)}
-    elif action in ("lock", "unlock"):
-        dev["clusters"][257] = {"lockState": "1" if action == "lock" else "2"}
-    elif action in ("open", "close"):
-        dev["clusters"][129] = {"valveState": "1" if action == "open" else "0"}
-    elif action in ("upOrOpen", "downOrClose"):
-        dev["clusters"][259] = {"currentPositionLiftPercentage": "100" if action == "upOrOpen" else "0"}
+    clusters = dev["clusters"]
+    if cl == 6:
+        current = clusters.get(6, {}).get("onOff") == "true"
+        new_val = True if command == "on" else (False if command == "off" else not current)
+        clusters.setdefault(6, {})["onOff"] = str(new_val).lower()
+    elif cl == 8 and value is not None:
+        clusters.setdefault(8, {})["currentLevel"] = str(value)
+    elif cl == 257:
+        clusters.setdefault(257, {})["lockState"] = "1" if command == "lock" else "2"
+    elif cl == 129:
+        clusters.setdefault(129, {})["valveState"] = "1" if command == "open" else "0"
+    elif cl == 259:
+        pct = "100" if command == "upOrOpen" else "0"
+        clusters.setdefault(259, {})["currentPositionLiftPercentage"] = pct
 
 
 # Global Agent Core Singleton reference for Tools static call
