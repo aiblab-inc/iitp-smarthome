@@ -34,8 +34,7 @@ type Job struct {
 	Type       string `json:"type"`       // "cron" | "datetime" | "rrule"
 	Expression string `json:"expression"` // cron type
 	At         string `json:"at"`         // datetime type ISO8601
-	Dtstart    string `json:"dtstart"`    // rrule type — UTC format "20060102T150405Z"
-	RRule      string `json:"rrule"`      // rrule type — e.g. "FREQ=DAILY;UNTIL=20261226T235959Z"
+	RRule string `json:"rrule"` // rrule type — full iCal string: "DTSTART;TZID=...:...\nRRULE:..."
 }
 
 type Scheduler struct {
@@ -49,8 +48,7 @@ type TriggerEvent struct {
 	Expression         string `json:"expression,omitempty"`
 	At                 string `json:"at,omitempty"`
 	GracePeriodMinutes int    `json:"grace_period_minutes,omitempty"`
-	Dtstart            string `json:"dtstart,omitempty"` // rrule type
-	Rrule              string `json:"rrule,omitempty"`   // rrule type
+	Rrule string `json:"rrule,omitempty"` // rrule type — full iCal string
 }
 
 func main() {
@@ -144,7 +142,11 @@ func (s *Scheduler) subscribeRulesUpdated() {
 func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
 	// 1. Create a fresh map to atomic swap
 	newMap := &sync.Map{}
-	loc, err := time.LoadLocation(timezone)
+	tzName := os.Getenv("TZ")
+	if tzName == "" {
+		tzName = timezone
+	}
+	loc, err := time.LoadLocation(tzName)
 	if err != nil {
 		loc = time.Local
 	}
@@ -168,32 +170,21 @@ func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
 				log.Info("Registered cron trigger", "rule_id", r.RuleId, "expr", ev.Expression)
 
 			} else if ev.Type == "rrule" {
-				if ev.Dtstart == "" || ev.Rrule == "" {
-					log.Error("rrule trigger missing dtstart or rrule fields", "rule_id", r.RuleId)
+				if ev.Rrule == "" {
+					log.Error("rrule trigger missing rrule field", "rule_id", r.RuleId)
 					continue
 				}
-				dtstart, parseErr := time.ParseInLocation("2006-01-02T15:04:05", ev.Dtstart, loc)
-				if parseErr != nil {
-					dtstart, parseErr = time.Parse(time.RFC3339, ev.Dtstart)
-					if parseErr != nil {
-						log.Error("Failed to parse rrule dtstart", "rule_id", r.RuleId, "dtstart", ev.Dtstart, "err", parseErr)
-						continue
-					}
-				}
-				dtstartUTC := dtstart.UTC().Format("20060102T150405Z")
-				fullRuleStr := fmt.Sprintf("DTSTART:%s\nRRULE:%s", dtstartUTC, ev.Rrule)
-				if _, parseErr = rrule.StrToRRule(fullRuleStr); parseErr != nil {
+				if _, parseErr := rrule.StrToRRule(ev.Rrule); parseErr != nil {
 					log.Error("Invalid rrule string", "rule_id", r.RuleId, "rrule", ev.Rrule, "err", parseErr)
 					continue
 				}
 				job := &Job{
-					RuleID:  r.RuleId,
-					Type:    "rrule",
-					Dtstart: dtstartUTC,
-					RRule:   ev.Rrule,
+					RuleID: r.RuleId,
+					Type:   "rrule",
+					RRule:  ev.Rrule,
 				}
 				newMap.Store(r.RuleId+":rrule:"+ev.Rrule, job)
-				log.Info("Registered rrule trigger", "rule_id", r.RuleId, "dtstart", dtstartUTC, "rrule", ev.Rrule)
+				log.Info("Registered rrule trigger", "rule_id", r.RuleId, "rrule", ev.Rrule)
 
 			} else if ev.Type == "datetime" {
 				parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05", ev.At, loc)
@@ -241,7 +232,11 @@ func (s *Scheduler) runTickerLoop() {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
-	loc, err := time.LoadLocation(timezone)
+	tzName := os.Getenv("TZ")
+	if tzName == "" {
+		tzName = timezone
+	}
+	loc, err := time.LoadLocation(tzName)
 	if err != nil {
 		loc = time.Local
 	}
@@ -275,8 +270,7 @@ func (s *Scheduler) runTickerLoop() {
 
 			// 2. Handle rrule trigger
 			if job.Type == "rrule" {
-				fullRuleStr := fmt.Sprintf("DTSTART:%s\nRRULE:%s", job.Dtstart, job.RRule)
-				r, err := rrule.StrToRRule(fullRuleStr)
+				r, err := rrule.StrToRRule(job.RRule)
 				if err == nil {
 					nextTime := r.After(now.Add(-1*time.Minute), false)
 					if !nextTime.IsZero() && nextTime.In(loc).Format("2006-01-02T15:04") == currentMinuteStr {

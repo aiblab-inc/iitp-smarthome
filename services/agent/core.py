@@ -3,6 +3,7 @@ import json
 import time
 import asyncio
 import sqlite3
+import zoneinfo
 import duckdb
 import grpc
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,7 @@ RUNTIME_DIR = get_runtime_dir()
 GATEWAY_SOCKET = os.path.join(RUNTIME_DIR, "gateway-grpc.sock")
 MATTER_SOCKET = os.path.join(RUNTIME_DIR, "matter-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
-KST = timezone(timedelta(hours=9))
+LOCAL_TZ = zoneinfo.ZoneInfo(os.getenv("TZ", "Asia/Seoul"))
 
 # Matter 클러스터 ID → 표시명 (DM3 기준 21개)
 CLUSTER_NAMES: Dict[int, str] = {
@@ -681,7 +682,7 @@ class AgentCore:
 주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
 불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
 
-현재 시각: {datetime.now(KST).isoformat()}
+현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
 현재 집안 기기 상태(HomeContext):
 {self.home.get_prompt_context()}
 
@@ -712,8 +713,9 @@ class AgentCore:
 - 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
 - 종료일/횟수 한정 또는 '~동안', '~까지', '이번 주만' 등 기간 조건 → `create_calendar_rule` (RRULE)
 - 단 한 번만 실행 → `create_calendar_rule` (COUNT=1)
+캘린더 일정의 dtstart는 현지 시각(타임존: {os.getenv('TZ', 'Asia/Seoul')})으로 입력하세요.
 {user_line}
-현재 시각: {datetime.now(KST).isoformat()}
+현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
 {self.home.get_prompt_context()}
 
@@ -932,6 +934,12 @@ class AgentCore:
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
 
+        try:
+            dtstart_dt = datetime.fromisoformat(dtstart)
+            dtstart_ical = dtstart_dt.strftime("%Y%m%dT%H%M%S")
+        except ValueError:
+            return f"에러: dtstart 날짜 형식이 올바르지 않습니다: {dtstart}"
+
         rrule_parts = [f"FREQ={freq.upper()}"]
         if until:
             try:
@@ -947,12 +955,14 @@ class AgentCore:
             rrule_parts.append(f"BYMONTH={bymonth}")
         if bymonthday is not None:
             rrule_parts.append(f"BYMONTHDAY={bymonthday}")
+
+        tz_id = os.getenv("TZ", "Asia/Seoul")
         rrule_str = ";".join(rrule_parts)
+        full_ical = f"DTSTART;TZID={tz_id}:{dtstart_ical}\nRRULE:{rrule_str}"
 
         trigger_events = json.dumps([{
             "type": "rrule",
-            "dtstart": dtstart,
-            "rrule": rrule_str,
+            "rrule": full_ical,
         }], ensure_ascii=False)
 
         rule_id = f"rule-{uuid.uuid4().hex[:8]}"
@@ -978,8 +988,8 @@ class AgentCore:
         except Exception as e:
             log.warn("create_calendar_rule: Redis publish failed", err=str(e))
 
-        log.info("create_calendar_rule: rule created", rule_id=rule_id, name=name, rrule=rrule_str, dtstart=dtstart)
-        return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: DTSTART={dtstart} RRULE={rrule_str})"
+        log.info("create_calendar_rule: rule created", rule_id=rule_id, name=name, rrule=full_ical)
+        return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: {full_ical.replace(chr(10), ' ')})"
 
     @tool
     def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> str:

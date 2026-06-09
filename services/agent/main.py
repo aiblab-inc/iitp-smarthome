@@ -25,7 +25,7 @@ from core import (
     SQLITE_DB_PATH,
     DUCKDB_PATH,
     get_runtime_dir,
-    KST,
+    LOCAL_TZ,
 )
 
 ANALYSIS_MAX_SESSIONS = 50
@@ -866,16 +866,16 @@ async def extract_messages_for_user(checkpointer, user_id: str) -> list:
 
 
 async def run_periodic_analysis(home, checkpointer, analysis_graph):
-    """매일 03:30 KST 사용자별 대화 이력 분석 → 자동화 제안 생성"""
+    """매일 03:30 현지 시각 사용자별 대화 이력 분석 → 자동화 제안 생성"""
     import aiosqlite
     while True:
-        now_kst = datetime.now(KST)
-        next_run = now_kst.replace(hour=3, minute=30, second=0, microsecond=0)
-        if next_run <= now_kst:
+        now_local = datetime.now(LOCAL_TZ)
+        next_run = now_local.replace(hour=3, minute=30, second=0, microsecond=0)
+        if next_run <= now_local:
             next_run += timedelta(days=1)
-        wait_seconds = (next_run - now_kst).total_seconds()
+        wait_seconds = (next_run - now_local).total_seconds()
         log.info("Periodic analysis scheduled",
-                 next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"),
+                 next_run_local=next_run.strftime("%Y-%m-%d %H:%M %Z"),
                  wait_seconds=int(wait_seconds))
         await asyncio.sleep(wait_seconds)
         log.info("Running periodic automation suggestion analysis...")
@@ -941,14 +941,14 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
 
 
 async def run_periodic_cleanup(home):
-    """매일 03:00 KST 정기 DB cleanup 백그라운드 태스크"""
+    """매일 03:00 현지 시각 정기 DB cleanup 백그라운드 태스크"""
     while True:
-        now_kst = datetime.now(KST)
-        next_run = now_kst.replace(hour=3, minute=0, second=0, microsecond=0)
-        if next_run <= now_kst:
+        now_local = datetime.now(LOCAL_TZ)
+        next_run = now_local.replace(hour=3, minute=0, second=0, microsecond=0)
+        if next_run <= now_local:
             next_run += timedelta(days=1)
-        wait_seconds = (next_run - now_kst).total_seconds()
-        log.info("Periodic cleanup scheduled", next_run_kst=next_run.strftime("%Y-%m-%d %H:%M KST"), wait_seconds=int(wait_seconds))
+        wait_seconds = (next_run - now_local).total_seconds()
+        log.info("Periodic cleanup scheduled", next_run_local=next_run.strftime("%Y-%m-%d %H:%M %Z"), wait_seconds=int(wait_seconds))
         await asyncio.sleep(wait_seconds)
         log.info("Running periodic cleanup...")
         await startup_cleanup(home.extensions)
@@ -995,10 +995,10 @@ async def serve():
     # 6. Start background Redis subscription event loop
     asyncio.create_task(start_redis_subscription(home, engine, agent_core))
 
-    # 6.1. Start daily 03:00 KST periodic DB cleanup task
+    # 6.1. Start daily 03:00 local time periodic DB cleanup task
     asyncio.create_task(run_periodic_cleanup(home))
 
-    # 6.2. Start daily 03:30 KST automation suggestion analysis task
+    # 6.2. Start daily 03:30 local time automation suggestion analysis task
     analysis_graph = AnalysisGraph()
     asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
 
