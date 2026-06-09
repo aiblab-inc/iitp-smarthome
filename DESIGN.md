@@ -346,30 +346,50 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 2.  **동기화 소멸**: OmniHub가 로컬 DB에 사용자를 직접 저장하지 않으므로, 백채널을 통한 번거로운 사용자 데이터 동기화(Sync) 코드 및 API 파이프라인이 존재하지 않으며 원천적으로 데이터 정합성 충돌이 예방됩니다.
 3.  **헤더 신뢰 인가**: Gateway와 Agent는 오직 Tyk Gateway가 주입하는 신뢰 헤더(`X-User-Id`, `X-User-Role`)만을 읽어 도메인 인가를 동기적으로 실시간 처리합니다.
 
-#### 2. 가족 역할(Role) 정의 및 제어 권한 매핑
-세대 내 사용자는 두 가지 보안 역할로 맵핑되어 차등적인 스마트홈 인가를 보장합니다.
+#### 2. 가족 접근 제어 — Group & Scope 3계층 설계
+세대 내 사용자 인가는 aib-auth의 Group과 동적 Scope를 활용한 3계층 구조로 처리합니다. aib-auth의 `role` 필드(`USER`/`SYSTEM_ADMIN`)는 OmniHub 도메인 인가에 사용하지 않습니다.
 
-*   **소유자 (`owner`)**:
-    *   **권한**: 공간 관리(추가/삭제), 기기 할당(assign), 자동화 규칙 CRUD, 사용자 추가/삭제 및 강제 세션 폐기(킬스위치).
-    *   **매핑**: 세대 최초 생성자(스마트홈 최초 등록자)가 `owner`로 지정되며, auth-core의 `enterprise` 에디션과 연동 시 신규 가족 구성원의 가입 승인 API 제어권을 가집니다.
-*   **구성원 (`member`)**:
-    *   **권한**: 실시간 기기 제어(On/Off 등), 기기 및 자동화 규칙 조회, 실시간 UI 브로드캐스트 수신.
-    *   **제한**: 미할당 기기 할당 및 규칙 수정/삭제 불가, 관리자 승인 권한 없음.
+**Group**
 
-#### 3. 세션 킬스위치 (Session Killswitch) 및 강제 탈퇴
-단말 분실이나 구성원 자격 박탈 등 보안 사고 발생 시 `owner`는 OmniHub UI에서 즉각적인 물리적 제어를 실행할 수 있습니다.
+| 그룹명 | 용도 |
+|---|---|
+| `omnihub-residents` | 세대 거주자 전체. 소속 여부가 OmniHub 접근 가능 여부의 1차 판단 기준 |
+
+Gateway는 Tyk가 주입하는 `X-User-Groups` 헤더로 멤버십을 검증한다.
+
+**Scope**
+
+| 스코프 | 발급 방식 | 용도 |
+|---|---|---|
+| `omnihub:owner` | 로그인 JWT에 항시 포함 (aib-auth user-level scope grant) | L2 일반 관리 작업 |
+| `omnihub:admin:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | L3 고위험 작업 |
+
+**3계층 인가 매트릭스**
+
+| 레이어 | 판단 근거 | 허용 작업 |
+|---|---|---|
+| **L1 기본** | `X-User-Groups` ∋ `omnihub-residents` | 기기 제어(on/off), 상태·공간·자동화 조회 |
+| **L2 관리** | JWT scope ∋ `omnihub:owner` | 공간/기기/자동화 CRUD, 구성원 추가/제거 |
+| **L3 고위험** | JWT scope ∋ `omnihub:admin:critical` | 킬스위치 (세션 강제 폐기) |
+
+**aib-auth RP 전제 사항 (2건)**
+1.  **User-level scope grant**: Admin이 특정 user에게 scope를 부여하면 이후 발급되는 로그인 JWT에 해당 scope가 자동 포함됨.
+2.  **S2S 그룹 멤버 관리 API**: Gateway S2S 클라이언트(Client Credentials)가 그룹 멤버 추가/제거를 직접 호출 가능한 내부 API 제공 (예: `POST /api/auth/internal/groups/:id/members`).
+
+#### 3. 세션 킬스위치 (Session Killswitch)
+단말 분실이나 보안 사고 발생 시 `owner`는 **L3 권한 상승(elevation)** 후 즉각적인 세션 파괴를 실행할 수 있습니다.
 
 ```
-owner: [구성원 강제 로그아웃] ──► Gateway Service ──► auth-core S2S SDK (revokeToken) 호출
-                                                            │
-                                                            ▼
-                                                    Tyk API Gateway
-                                            JWKS 무효화 세션 파기 (즉시 차단)
+owner: [킬스위치 실행]
+  → POST /api/auth/token/elevate (PIN/MFA 입력 → omnihub:admin:critical scope 획득, 5분 유효)
+  → OmniHub Gateway (omnihub:admin:critical scope 검증)
+  → auth-core S2S SDK revokeToken(userId) 백채널 호출
+  → Tyk JWKS 세션 무효화 → 이후 모든 AccessToken 요청 401 거부
 ```
 
-1.  `owner`가 OmniHub Gateway UI에서 특정 구성원 퇴출 또는 단말 세션 폐기를 명령합니다.
-2.  Gateway는 **`auth-core` S2S SDK의 `revokeToken(X-User-Id)`** API를 내부 백채널로 동기 호출합니다.
-3.  `auth-core`가 즉시 해당 사용자의 RefreshToken과 액티브 세션을 무효화하며, Tyk API Gateway 수준에서 이후의 모든 AccessToken 요청이 즉시 거부(`401 Unauthorized`)되도록 차단막을 동작시킵니다.
+1.  `owner`가 킬스위치 UI에서 PIN/MFA를 입력하여 `omnihub:admin:critical` scope를 획득합니다.
+2.  Gateway가 scope를 검증 후 **`auth-core` S2S SDK의 `revokeToken(userId)`** API를 백채널로 호출합니다.
+3.  `auth-core`가 즉시 해당 사용자의 RefreshToken과 액티브 세션을 무효화하며, Tyk API Gateway 수준에서 이후의 모든 AccessToken 요청이 즉시 거부(`401 Unauthorized`)됩니다.
 
 ---
 
@@ -543,9 +563,9 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
     *   사용자가 웹 UI에서 발급받은 64-bit 엔트로피 OTT 코드를 메신저 봇이 수신하면, `auth-core` S2S SDK의 `verifyOneTimeToken` API를 호출해 단발성으로 즉시 검증 및 소멸(Single-use)시킵니다.
 *   **OmniHub `users` 테이블 완전 제거 및 아키텍처 초단순화**:
     *   OmniHub Gateway SQLite DB 내에서 `users` 테이블을 완전히 삭제하여 데이터 중복 소유권 및 동기화 오류 리스크를 원천 차단합니다.
-    *   가족 구성원의 스마트홈 기기 제어 및 관리 인가(owner/member)는 Tyk Gateway가 주입하는 `X-User-Role` 헤더를 100% 신뢰하여 동기식으로 즉각 수행합니다.
+    *   가족 구성원의 스마트홈 인가는 Tyk Gateway가 주입하는 `X-User-Groups` 헤더(그룹 멤버십)와 JWT 내 scope 클레임(`omnihub:owner`, `omnihub:admin:critical`)을 100% 신뢰하여 동기식으로 즉각 처리합니다. 상세 매핑은 [Group & Scope 3계층 설계](#2-가족-접근-제어--group--scope-3계층-설계) 참조.
     *   알림 전송을 위한 메신저 페어링 정보(`telegramId`, `discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장한다. auth-core 동적 프로필에 저장하지 않으며, Messenger 서비스가 단일 관리 지점이다.
-    *   **메신저 역할(Role) 캐시 실시간 동기화**: 사용자 역할(owner ↔ member) 변경 시, Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 이벤트를 발행한다. Messenger 서비스는 이를 구독하여 `messenger_links` 테이블의 캐시된 `role` 필드를 즉시 실시간으로 갱신한다.
+    *   **메신저 역할(Role) 캐시 실시간 동기화**: 사용자의 owner/member 상태 변경 시(scope 부여/제거, 그룹 멤버십 변경), Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 이벤트를 발행한다. Messenger 서비스는 이를 구독하여 `messenger_links` 테이블의 캐시된 `role` 필드를 즉시 실시간으로 갱신한다.
 
 ### 3. 이중 Redis 인스턴스 물리적 격리 체계 구축
 Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) 위험을 원천 방어하기 위해, Redis 프로세스를 두 종류로 완벽 격리합니다.

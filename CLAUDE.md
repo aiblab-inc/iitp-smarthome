@@ -112,7 +112,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 `starter-kit/docker-compose`가 aib-auth 서버의 기본 실행 환경을 제공한다.
 aib-auth 관련 문서는 `~/Documents/aib-auth/docs`에 있다.
-aib-auth의 버전은 v0.5.0 이다.
+aib-auth의 버전은 v0.7.0 이다.
 
 ### NPM 패키지 (GitLab Private Registry)
 

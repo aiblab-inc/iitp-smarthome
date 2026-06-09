@@ -1,0 +1,28 @@
+{
+  "scopes": [
+    { "name": "omnihub:owner", "description": "OmniHub 거주자 기본 권한 — 기기 조회/제어, 자동화 관리" },
+    { "name": "omnihub:admin:critical", "description": "OmniHub 위험 작업 권한 — 킬스위치, 잠금, 공장초기화 (Elevation 필요)" }
+  ],
+  "roles": [
+    {
+      "name": "OMNIHUB_RESIDENT",
+      "description": "OmniHub 거주자 역할",
+      "assignOnActivation": true,
+      "scopes": [
+        { "name": "omnihub:owner", "autoGrant": true },
+        { "name": "omnihub:admin:critical", "autoGrant": false }
+      ]
+    }
+  ],
+  "groups": [
+    { "name": "omnihub-residents", "description": "이 아파트 세대 거주자 그룹", "assignOnActivation": true }
+  ],
+  "serviceClients": [
+    {
+      "clientId": "${GATEWAY_S2S_CLIENT_ID}",
+      "clientSecret": "${GATEWAY_S2S_CLIENT_SECRET}",
+      "clientType": "SERVICE",
+      "tenantId": "default"
+    }
+  ]
+}

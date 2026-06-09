@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # 1. Tyk 게이트웨이용 캐시/세션 저장소 (호스트 개방)
   redis:
@@ -29,7 +27,7 @@ services:
 
   # 3. 인증 엔진 서버 (호스트 개방) — Go 버전
   auth-server:
-    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.5.0
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.7.0
     container_name: dev-auth-server
     ports:
       - "3000:3000"
@@ -40,7 +38,9 @@ services:
 
       # --- Server ---
       - PORT=3000
+      - BASE_PATH=/api
       - AUTH_EDITION=enterprise        # "general" | "enterprise"
+      - ENTERPRISE_PORTAL_URL=http://localhost:8080/debug
 
       # --- JWT ---
       - JWT_ACCESS_EXPIRY=15m
@@ -55,7 +55,7 @@ services:
 
       # --- Token Store ---
       - TOKEN_STORE=redis
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://redis:6379/1
 
       # --- MFA: TOTP ---
       - MFA_TOTP_ENABLED=true
@@ -75,6 +75,11 @@ services:
       - SMTP_PASS=
       - SMTP_FROM=no-reply@aiblab.com
       - PROFILE_DEFINITIONS_PATH=/app/config/profile-definitions.json
+
+      # --- Seed (OmniHub scopes/groups/serviceClients 초기화) ---
+      - SEED_FILE=/app/config/omnihub-seed.json
+      - GATEWAY_S2S_CLIENT_ID=gateway-s2s
+      - GATEWAY_S2S_CLIENT_SECRET=dev-gateway-secret-change-in-prod
     volumes:
       # Go Dockerfile: WORKDIR /app, mkdir -p keys data
       - ./keys:/app/keys        # RSA 키쌍 — 첫 실행 시 자동 생성, 재기동 간 유지

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -250,8 +249,9 @@ func main() {
 	_ = grpcServer // kept in life span via context management inside StartGRPCServer
 
 	authServerURL := os.Getenv("AUTH_SERVER_URL")
-	if authServerURL == "" {
-		authServerURL = "http://localhost:3000"
+	if authServerURL == "" && !GlobalConfig.MockAuth {
+		log.Error("CRITICAL: AUTH_SERVER_URL environment variable is required")
+		os.Exit(1)
 	}
 	s2sClientID := os.Getenv("S2S_CLIENT_ID")
 	if s2sClientID == "" {
@@ -296,13 +296,23 @@ func main() {
 		return func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			reqID := r.Header.Get("X-Request-Id")
+			if reqID == "" {
+				reqID = uuid.NewString() // Tyk 없는 개발환경 폴백
+			}
 			corrID := r.Header.Get("X-Correlation-Id")
+			if corrID == "" {
+				corrID = reqID // 설계 원칙: 없으면 reqID로 채움
+			}
 			userID := r.Header.Get("X-User-Id")
 			if userID == "" {
 				userID = "anonymous"
 			}
+
+			ctx := context.WithValue(r.Context(), "x-request-id", reqID)
+			ctx = context.WithValue(ctx, "x-correlation-id", corrID)
+
 			rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-			h(rw, r)
+			h(rw, r.WithContext(ctx))
 			duration := time.Since(start)
 			reqLog := logger.WithTrace(log, reqID, corrID)
 			reqLog.Info("REST API Request Processed",
@@ -322,7 +332,6 @@ func main() {
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
 	http.HandleFunc("/api/auth/revoke/", loggingMiddleware(cors(server.handleAuthRevoke)))
-	http.HandleFunc("/api/auth/ott", loggingMiddleware(cors(server.handleAuthOTT)))
 	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
@@ -414,20 +423,36 @@ func main() {
 // -----------------------------------------------------------------------------
 
 type UserSession struct {
-	ID    string
-	Name  string
-	Role  string // "SYSTEM_ADMIN" | "member"
-	Email string
+	ID     string
+	Name   string
+	Role   string
+	Email  string
+	Groups []string // aib-auth JWT "groups" claim
+	Scopes []string // aib-auth JWT "scopes" claim
+}
+
+// parseJSONStringArray decodes a Tyk-injected JSON array header value (e.g. `["omnihub-residents"]`).
+func parseJSONStringArray(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal([]byte(s), &arr); err != nil {
+		return nil
+	}
+	return arr
 }
 
 // authenticate extracts and verifies authorization tokens/headers injected by Tyk Gateway (auth.md)
 func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	if GlobalConfig.MockAuth {
 		return &UserSession{
-			ID:    "user-mock-001",
-			Name:  "Mock 아빠",
-			Role:  "SYSTEM_ADMIN",
-			Email: "system_admin@omnihub.local",
+			ID:     "user-mock-001",
+			Name:   "Mock 아빠",
+			Role:   "SYSTEM_ADMIN",
+			Email:  "system_admin@omnihub.local",
+			Groups: []string{"omnihub-residents"},
+			Scopes: []string{"omnihub:owner", "omnihub:admin:critical"},
 		}, nil
 	}
 
@@ -436,87 +461,25 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	userEmail := r.Header.Get("X-User-Email")
 	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
 
-	// 1. If Tyk-injected identity headers are present, trust them (Production path)
+	// Tyk-injected identity headers (mandatory path — non-MockAuth requests must pass through Tyk)
 	if userID != "" && userRole != "" {
 		return &UserSession{
-			ID:    userID,
-			Name:  userName,
-			Role:  userRole,
-			Email: userEmail,
+			ID:     userID,
+			Name:   userName,
+			Role:   userRole,
+			Email:  userEmail,
+			Groups: parseJSONStringArray(r.Header.Get("X-User-Groups")),
+			Scopes: parseJSONStringArray(r.Header.Get("X-User-Scopes")),
 		}, nil
 	}
 
-	// 2. If Tyk headers are missing, check "Authorization: Bearer <token>" header (Local debug/sandbox path)
-	authHeader := r.Header.Get("Authorization")
-	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
-		token := authHeader[7:]
-		session, err := s.verifyUserToken(r.Context(), token)
-		if err == nil {
-			log.Info("Successfully authenticated user token via auth-server backchannel", "userID", session.ID, "role", session.Role)
-			return session, nil
-		}
-		log.Warn("Failed to verify user token via auth-server", "err", err)
-	}
-
-	return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers or invalid Bearer token")
+	return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers")
 }
 
-// verifyUserToken calls auth-server's /api/auth/me backend using user's Bearer token
-func (s *GatewayServer) verifyUserToken(ctx context.Context, token string) (*UserSession, error) {
-	authServerURL := os.Getenv("AUTH_SERVER_URL")
-	if authServerURL == "" {
-		authServerURL = "http://localhost:8080" // fallback
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authServerURL+"/api/auth/me", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	// Relay trace IDs if present
-	if reqID, ok := ctx.Value("x-request-id").(string); ok && reqID != "" {
-		req.Header.Set("X-Request-Id", reqID)
-		corrID, _ := ctx.Value("x-correlation-id").(string)
-		if corrID == "" {
-			corrID = reqID
-		}
-		req.Header.Set("X-Correlation-Id", corrID)
-	}
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("auth-server returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Role  string `json:"role"`
-		Email string `json:"email"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-
-	return &UserSession{
-		ID:    res.ID,
-		Name:  res.Name,
-		Role:  res.Role,
-		Email: res.Email,
-	}, nil
-}
-
-// authorize verifies if the user meets the minimal role requirement
-func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, minimumRole string) (*UserSession, bool) {
+// authorize implements the D9 3-layer Scope authorization model.
+// L1: user must hold omnihub:owner scope (OMNIHUB_RESIDENT role autoGrant).
+// L2/L3: user must hold the requiredScope in their JWT scopes claim.
+func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, requiredScope string) (*UserSession, bool) {
 	session, err := s.authenticate(r)
 	if err != nil {
 		log.Error("Authentication failed", "err", err)
@@ -524,19 +487,30 @@ func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, minimu
 		return nil, false
 	}
 
-	// SYSTEM_ADMIN role has absolute clearance
-	if session.Role == "SYSTEM_ADMIN" {
-		return session, true
+	// L1: omnihub:owner scope 보유 확인 (OMNIHUB_RESIDENT 역할의 autoGrant scope)
+	if !containsString(session.Scopes, "omnihub:owner") {
+		log.Warn("Authorization denied: not an omnihub resident", "user", session.ID)
+		http.Error(w, "403 Forbidden: not a registered resident", http.StatusForbidden)
+		return nil, false
 	}
 
-	// If member requested and user is member, allow
-	if minimumRole == "member" && session.Role == "member" {
-		return session, true
+	// L2/L3: scope 확인
+	if !containsString(session.Scopes, requiredScope) {
+		log.Warn("Authorization denied: insufficient scope", "user", session.ID, "required", requiredScope)
+		http.Error(w, "403 Forbidden: insufficient scope", http.StatusForbidden)
+		return nil, false
 	}
 
-	log.Warn("Authorization denied: role mismatch", "user", session.ID, "role", session.Role, "required", minimumRole)
-	http.Error(w, "403 Forbidden: Insufficient administrative privileges", http.StatusForbidden)
-	return nil, false
+	return session, true
+}
+
+func containsString(slice []string, s string) bool {
+	for _, v := range slice {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // jsonResponse helper to respond with JSON structured payloods
@@ -557,7 +531,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		// member+ clearance
-		if _, ok := s.authorize(w, r, "member"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 
@@ -589,7 +563,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		// SYSTEM_ADMIN only clearance
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 
@@ -614,7 +588,7 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPut:
 		// SYSTEM_ADMIN only clearance
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 
@@ -644,8 +618,8 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "space updated"})
 
 	case http.MethodDelete:
-		// SYSTEM_ADMIN only clearance
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		// L3: 공간 삭제는 복구 불가 — omnihub:admin:critical scope (elevation 필요)
+		if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
 			return
 		}
 
@@ -678,7 +652,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		// member+ clearance
-		if _, ok := s.authorize(w, r, "member"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 
@@ -735,7 +709,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		// SYSTEM_ADMIN only clearance - Allocate space and name (Assign)
 		// Expected path format: /api/devices/{node_id}/{ep}
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 
@@ -771,9 +745,9 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
 
 	case http.MethodDelete:
-		// owner only clearance - Delete 기기
+		// L3: 기기 삭제는 복구 불가 — omnihub:admin:critical scope (elevation 필요)
 		// Expected path format: /api/devices/{node_id}
-		if _, ok := s.authorize(w, r, "owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
 			return
 		}
 
@@ -806,8 +780,8 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// SYSTEM_ADMIN only clearance
-	if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+	// L3: 기기 커미셔닝은 홈 네트워크 진입점 — omnihub:admin:critical scope (elevation 필요)
+	if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
 		return
 	}
 
@@ -856,8 +830,8 @@ func (s *GatewayServer) handleAuthRevoke(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// SYSTEM_ADMIN only clearance
-	if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+	// L3: omnihub:admin:critical scope (elevation 필요)
+	if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
 		return
 	}
 
@@ -885,113 +859,6 @@ func (s *GatewayServer) handleAuthRevoke(w http.ResponseWriter, r *http.Request)
 
 	log.Info("Successfully revoked all active tokens and sessions", "target_user", targetUserID)
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "session revoked", "user_id": targetUserID})
-}
-
-// handleAuthOTT requests a One-Time Token (OTT) from auth-core for secure messenger bot pairing (auth.md §2.2)
-func (s *GatewayServer) handleAuthOTT(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// member+ clearance
-	_, ok := s.authorize(w, r, "member")
-	if !ok {
-		return
-	}
-
-	// Extract authorization bearer token to relay user context to auth-server
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		http.Error(w, "Unauthorized: Missing Authorization Bearer Token", http.StatusUnauthorized)
-		return
-	}
-
-	// Parse custom request body for OTT configuration (fallback to defaults if missing)
-	var body struct {
-		Scope      string `json:"scope"`
-		TokenType  string `json:"tokenType"`
-		TTLSeconds int    `json:"ttlSeconds"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-
-	if body.Scope == "" {
-		body.Scope = "device_pairing" // Default to pairing scope
-	}
-	if body.TokenType == "" {
-		body.TokenType = "UUID"
-	}
-	if body.TTLSeconds <= 0 {
-		if body.Scope == "websocket_handshake" {
-			body.TTLSeconds = 60
-		} else {
-			body.TTLSeconds = 300
-		}
-	}
-
-	log.Info("Generating OTT Token via S2S Relay", "scope", body.Scope)
-
-	authServerURL := os.Getenv("AUTH_SERVER_URL")
-	if authServerURL == "" {
-		authServerURL = "http://localhost:3000"
-	}
-
-	reqBody, _ := json.Marshal(map[string]any{
-		"scope":      body.Scope,
-		"tokenType":  body.TokenType,
-		"ttlSeconds": body.TTLSeconds,
-	})
-
-	apiReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, authServerURL+"/api/auth/ott/issue", bytes.NewBuffer(reqBody))
-	if err != nil {
-		http.Error(w, "Failed to initialize S2S request: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	apiReq.Header.Set("Content-Type", "application/json")
-	apiReq.Header.Set("Authorization", authHeader) // Relay user JWT token
-
-	// Propagate trace headers
-	requestID := r.Header.Get("X-Request-Id")
-	correlationID := r.Header.Get("X-Correlation-Id")
-	if requestID != "" {
-		apiReq.Header.Set("X-Request-Id", requestID)
-		if correlationID == "" {
-			correlationID = requestID
-		}
-		apiReq.Header.Set("X-Correlation-Id", correlationID)
-	}
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	apiResp, err := client.Do(apiReq)
-	if err != nil {
-		log.Error("S2S OTT Issue API call failed", "err", err)
-		http.Error(w, "S2S Backchannel OTT Call failed: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-	defer apiResp.Body.Close()
-
-	if apiResp.StatusCode != http.StatusCreated && apiResp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(apiResp.Body)
-		log.Error("S2S OTT Issue API returned non-OK status", "status", apiResp.StatusCode, "body", string(bodyBytes))
-		http.Error(w, fmt.Sprintf("Auth core rejected OTT Issue: Status %d", apiResp.StatusCode), http.StatusInternalServerError)
-		return
-	}
-
-	var authCoreResponse struct {
-		Token     string `json:"token"`
-		ExpiresAt string `json:"expiresAt"`
-	}
-	if err := json.NewDecoder(apiResp.Body).Decode(&authCoreResponse); err != nil {
-		http.Error(w, "Failed to decode auth-core OTT response", http.StatusInternalServerError)
-		return
-	}
-
-	jsonResponse(w, http.StatusOK, map[string]interface{}{
-		"ott":        authCoreResponse.Token,
-		"expires_at": authCoreResponse.ExpiresAt,
-		"details":    "One-Time Token created successfully.",
-	})
 }
 
 // -----------------------------------------------------------------------------
@@ -1041,26 +908,22 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		userName = "Mock 아빠"
 		userRole = "SYSTEM_ADMIN"
 	} else {
-		// Secure WebSocket Handshake: Validate query parameter JWT token (D9 WebSocket Token verify)
+		// Secure WebSocket Handshake: S2S OTT ticket verification (D9 WebSocket OTT verify)
 		token := r.URL.Query().Get("token")
 		if token != "" {
-			session, err := s.verifyUserToken(r.Context(), token)
-			if err != nil {
-				log.Warn("WebSocket token verification failed", "err", err)
-				http.Error(w, "Forbidden: Invalid or expired WebSocket token", http.StatusForbidden)
+			var ottErr error
+			userID, userRole, ottErr = s.s2sClient.VerifyOneTimeToken(r.Context(), token)
+			if ottErr != nil {
+				log.Warn("WebSocket OTT verification failed", "err", ottErr)
+				http.Error(w, "Forbidden: Invalid or expired OTT ticket", http.StatusForbidden)
 				return
 			}
-			userID = session.ID
-			userRole = session.Role
-			userName = session.Name
-			if userName == "" {
-				userName = "User (" + session.ID + ")"
-			}
+			userName = "User (" + userID + ")"
 
-			// Proactively trigger profile caching for this user (ETag optimization automatically handles redundant S2S)
+			// Proactively trigger profile caching for this user
 			go func() {
 				if s.s2sClient != nil {
-					_, _ = s.s2sClient.GetUserProfile(context.Background(), session.ID)
+					_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
 				}
 			}()
 		} else {
@@ -1323,7 +1186,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 
 	switch r.Method {
 	case http.MethodGet:
-		if _, ok := s.authorize(w, r, "member"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1336,7 +1199,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusOK, resp.Rules)
 
 	case http.MethodPost:
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		var body struct {
@@ -1360,7 +1223,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusCreated, rule)
 
 	case http.MethodPatch:
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		if ruleID == "" {
@@ -1386,7 +1249,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusOK, rule)
 
 	case http.MethodDelete:
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		if ruleID == "" {
@@ -1425,7 +1288,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 
 	switch {
 	case r.Method == http.MethodGet && suggestionID == "":
-		if _, ok := s.authorize(w, r, "member"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1438,7 +1301,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 		jsonResponse(w, http.StatusOK, resp.Suggestions)
 
 	case r.Method == http.MethodPost && suggestionID != "" && action == "approve":
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1451,7 +1314,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 		jsonResponse(w, http.StatusOK, map[string]any{"ok": resp.Ok, "rule_id": resp.RuleId})
 
 	case r.Method == http.MethodPost && suggestionID != "" && action == "reject":
-		if _, ok := s.authorize(w, r, "SYSTEM_ADMIN"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

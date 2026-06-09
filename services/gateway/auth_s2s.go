@@ -67,7 +67,7 @@ func (c *AuthS2SClient) CreateRequest(ctx context.Context, method, urlPath strin
 // 모든 실시간 캐시 갱신 및 조건부 HTTP 요청 제어는 수동 구현 대신 사내 Go 공통 SDK가 원자적으로 안전하게 내장 처리합니다.
 func (c *AuthS2SClient) GetUserProfile(ctx context.Context, userID string) (json.RawMessage, error) {
 	// Call common auth_s2s Go SDK
-	profile, err := c.sdkClient.GetUserProfile(userID)
+	profile, err := c.sdkClient.GetUserProfile(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch profile via Go S2S SDK: %w", err)
 	}
@@ -142,57 +142,31 @@ func (c *AuthS2SClient) RevokeUserSessions(ctx context.Context, userID string) e
 	c.sdkClient.InvalidateUser(userID)
 
 	// Remove from Redis cache
-	go func() {
-		rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = GlobalRedis.client.HDel(rCtx, "omnihub:profiles", userID).Err()
-	}()
+	if GlobalRedis != nil && GlobalRedis.client != nil {
+		go func() {
+			rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = GlobalRedis.client.HDel(rCtx, "omnihub:profiles", userID).Err()
+		}()
+	}
 
 	return nil
 }
 
 // VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (D9 WebSocket OTT verify)
 func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (string, string, error) {
-	reqBody, err := json.Marshal(map[string]string{
-		"token":         ticket,
-		"expectedScope": "websocket_handshake",
-	})
+	res, err := c.sdkClient.VerifyOneTimeToken(ctx, ticket, "websocket_handshake")
 	if err != nil {
 		return "", "", err
 	}
-
-	req, err := c.CreateRequest(ctx, http.MethodPost, "api/auth/ott/internal/verify", bytes.NewBuffer(reqBody))
-	if err != nil {
-		return "", "", err
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", "", fmt.Errorf("OTT verify returned status [%d]: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Active bool `json:"active"`
-		User   struct {
-			ID   string `json:"id"`
-			Role string `json:"role"`
-		} `json:"user"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return "", "", err
-	}
-
-	if !res.Active {
+	if !res.Active || res.User == nil {
 		return "", "", fmt.Errorf("OTT token is inactive or expired")
 	}
-
-	return res.User.ID, res.User.Role, nil
+	role := ""
+	if len(res.Roles) > 0 {
+		role = res.Roles[0]
+	}
+	return res.User.ID, role, nil
 }
 
 // BootstrapProfiles scans auth-server users list and populates Redis profiles cache at boot time
