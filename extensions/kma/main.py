@@ -50,7 +50,7 @@ MANIFEST = {
         {
             "section_title": "야외 기상 단기 예보",
             "redis_cache_key": "omnihub:kma:forecast",
-            "format_template": "1시간 후: {forecast_1h}, 3시간 후: {forecast_3h}, 6시간 후: {forecast_6h}",
+            "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
             "events": ["omnihub:event:kma:forecast_updated"],
         },
     ],
@@ -82,6 +82,9 @@ class WeatherForecast:
     condition_1h: str
     condition_3h: str
     condition_6h: str
+    temp_1h: float
+    temp_3h: float
+    temp_6h: float
 
 
 class RetryableError(Exception):
@@ -227,15 +230,24 @@ class KmaProvider:
 
         base_dt = datetime.strptime(f"{base_date}{base_time}", "%Y%m%d%H%M")
 
-        def condition_at(offset_h: int) -> str:
+        def slot_at(offset_h: int) -> dict[str, str]:
             target = base_dt + timedelta(hours=offset_h)
-            cat = slots.get(target.strftime("%Y%m%d_%H%M"), {})
+            return slots.get(target.strftime("%Y%m%d_%H%M"), {})
+
+        def condition_at(offset_h: int) -> str:
+            cat = slot_at(offset_h)
             return to_condition(int(cat.get("SKY", "1")), int(cat.get("PTY", "0")))
+
+        def temp_at(offset_h: int) -> float:
+            return parse_float(slot_at(offset_h).get("T1H", "0"))
 
         return WeatherForecast(
             condition_1h=condition_at(1),
             condition_3h=condition_at(3),
             condition_6h=condition_at(6),
+            temp_1h=temp_at(1),
+            temp_3h=temp_at(3),
+            temp_6h=temp_at(6),
         )
 
     async def _call_api(self, endpoint: str, base_date: str, base_time: str) -> list[dict]:
@@ -304,6 +316,9 @@ async def publish_forecast(redis: aioredis.Redis, forecast: WeatherForecast, log
         "forecast_1h": forecast.condition_1h,
         "forecast_3h": forecast.condition_3h,
         "forecast_6h": forecast.condition_6h,
+        "temp_1h": forecast.temp_1h,
+        "temp_3h": forecast.temp_3h,
+        "temp_6h": forecast.temp_6h,
     }
     await redis.set("omnihub:kma:forecast", json.dumps(state, ensure_ascii=False))
     try:
