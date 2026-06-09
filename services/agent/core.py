@@ -604,7 +604,7 @@ class AgentCore:
         self.automation_graph = self._build_automation_graph()
 
     def _get_tools(self) -> list:
-        base = [self.control_device, self.query_sensor_history, self.create_cron_rule, self.create_calendar_rule]
+        base = [self.control_device, self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule]
         for tools in self._ext_tools.values():
             base.extend(tools)
         return base
@@ -708,7 +708,7 @@ class AgentCore:
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
-만약 집의 현재 센서 상태나 이력이 궁금하다고 한다면 `query_sensor_history` 도구를 활용하여 설명해 주세요.
+센서 상태 확인이나 환경 조건 판단이 필요하면 `analyze_sensor` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요.
 반복 자동화 일정 등록 요청 시:
 - 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
 - 종료일/횟수 한정 또는 '~동안', '~까지', '이번 주만' 등 기간 조건 → `create_calendar_rule` (RRULE)
@@ -992,81 +992,109 @@ class AgentCore:
         return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: {full_ical.replace(chr(10), ' ')})"
 
     @tool
-    def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> str:
-        """세대 내 특정 방(공간)의 센서(온도, 습도 등)의 최근 측정 이력(히스토리)을 조회합니다.
+    def analyze_sensor(space_id: str, metric: str, hours: int = 3) -> str:
+        """세대 내 특정 방(공간)의 센서 상태를 분석합니다.
+        최근 측정값의 평균·추세·이상 여부를 실외 날씨와 함께 종합하여 반환합니다.
+        기기 제어 여부를 판단하기 전 현재 환경 상태를 파악할 때 사용하세요.
         인수:
-        - space_id: 공간 ID (예: 'space-living' 등)
-        - metric: 측정 지표 ('temperature' 또는 'humidity')
-        - hours: 조회할 시간 범위 (기본 24시간)
+        - space_id: 공간 ID (예: 'space-living')
+        - metric: 측정 지표 ('temperature', 'humidity', 'co2', 'pm25', 'pm10',
+                  'illuminance', 'occupancy', 'air_quality', 'power')
+        - hours: 분석 시간 범위 (기본 3시간)
         """
-        log.info("query_sensor_history invoked", space_id=space_id, metric=metric, hours=hours)
+        log.info("analyze_sensor invoked", space_id=space_id, metric=metric, hours=hours)
         try:
             conn = duckdb.connect(DUCKDB_PATH)
-            # Virtual sensor_view 활용
-            # ts, space_id, metric, value
-            query = """
-                SELECT ts, value 
-                FROM sensor_view 
-                WHERE space_id = ? 
-                  AND metric = ? 
+
+            # 1. 실내 센서 집계 + 추세 (max_by/min_by로 최신·최초값 차이)
+            indoor_row = conn.execute("""
+                SELECT
+                    avg(value)                          AS avg_val,
+                    max(value)                          AS max_val,
+                    min(value)                          AS min_val,
+                    max_by(value, ts) - min_by(value, ts) AS trend_delta,
+                    count(*)                            AS cnt
+                FROM sensor_view
+                WHERE space_id = ?
+                  AND metric   = ?
                   AND ts >= now() - ? * INTERVAL '1 hour'
-                ORDER BY ts DESC 
-                LIMIT 50;
-            """
-            cursor = conn.execute(query, (space_id, metric, hours))
-            rows = cursor.fetchall()
+            """, (space_id, metric, hours)).fetchone()
+
+            if not indoor_row or indoor_row[4] == 0:
+                conn.close()
+                return f"최근 {hours}시간 동안 {space_id}의 {metric} 센서 데이터가 없습니다."
+
+            avg_val, max_val, min_val, trend_delta, _ = indoor_row
+
+            _unit_map = {
+                "temperature": "°C",  "humidity": "%",   "illuminance": "lux",
+                "occupancy":   "",    "co2":      "ppm", "pm25":        "µg/m³",
+                "pm10":        "µg/m³", "air_quality": "", "power":     "W",
+            }
+            _div_map     = {"temperature": 100.0, "humidity": 100.0}
+            _stable_thr  = {"temperature": 0.5, "humidity": 1.0, "co2": 20.0,
+                            "pm25": 5.0, "pm10": 5.0, "illuminance": 50.0, "power": 10.0}
+            unit     = _unit_map.get(metric, "")
+            div      = _div_map.get(metric, 1.0)
+            stable   = _stable_thr.get(metric, 0.5)
+
+            avg_d   = avg_val / div
+            max_d   = max_val / div
+            min_d   = min_val / div
+            trend_d = (trend_delta or 0) / div
+
+            if abs(trend_d) < stable:
+                trend_str = "안정"
+            elif trend_d > 0:
+                trend_str = f"+{trend_d:.1f}{unit} 상승"
+            else:
+                trend_str = f"{trend_d:.1f}{unit} 하강"
+
+            indoor_summary = (
+                f"실내 {metric}: 평균 {avg_d:.1f}{unit} "
+                f"(최고 {max_d:.1f} / 최저 {min_d:.1f}), 추세: {trend_str}"
+            )
+
+            # 2. 실외 날씨 이력 (extension_log kma, 동일 시간 윈도우)
+            ow_row = conn.execute("""
+                SELECT
+                    avg(TRY_CAST(json_extract(data, '$.temp')        AS DOUBLE)) AS avg_temp,
+                    max_by(TRY_CAST(json_extract(data, '$.temp')     AS DOUBLE), ts)
+                      - min_by(TRY_CAST(json_extract(data, '$.temp') AS DOUBLE), ts) AS trend_temp,
+                    max_by(json_extract(data, '$.pty_condition'), ts)               AS condition,
+                    max_by(TRY_CAST(json_extract(data, '$.humidityPct') AS DOUBLE), ts) AS humidity,
+                    count(*) AS cnt
+                FROM extension_log
+                WHERE service    = 'kma'
+                  AND event_type = 'current_updated'
+                  AND ts >= now() - ? * INTERVAL '1 hour'
+            """, (hours,)).fetchone()
             conn.close()
 
-            if not rows:
-                return f"최근 {hours}시간 동안 {space_id}의 {metric} 센서 이력이 기록되어 있지 않습니다."
-            
-            # 평균, 최고, 최저 분석
-            values = [r[1] for r in rows if r[1] is not None]
-            if not values:
-                return f"{space_id}의 {metric} 유효 센서 측정 데이터가 없습니다."
-                
-            avg_val = sum(values) / len(values)
-            max_val = max(values)
-            min_val = min(values)
+            if ow_row and ow_row[4] > 0:
+                ow_avg, ow_trend, ow_cond, ow_hum, _ = ow_row
+                ow_trend = ow_trend or 0
+                if abs(ow_trend) < 0.5:
+                    ow_trend_str = "안정"
+                elif ow_trend > 0:
+                    ow_trend_str = f"+{ow_trend:.1f}°C 상승"
+                else:
+                    ow_trend_str = f"{ow_trend:.1f}°C 하강"
+                outdoor_summary = (
+                    f"실외: {ow_avg:.1f}°C (추세: {ow_trend_str}), "
+                    f"습도 {int(ow_hum or 0)}%, {ow_cond or '불명'}"
+                )
+            else:
+                outdoor_summary = "실외 날씨 데이터 없음"
 
-            # Matter 스펙 스케일 및 단위 매핑
-            # temperature/humidity: raw값이 실제값×100 (예: 2250 → 22.50°C)
-            _unit_map = {
-                "temperature": "°C",
-                "humidity":    "%",
-                "illuminance": "lux",
-                "occupancy":   "",
-                "co2":         "ppm",
-                "pm25":        "µg/m³",
-                "pm10":        "µg/m³",
-                "air_quality": "",
-                "power":       "W",
-            }
-            _div_map = {
-                "temperature": 100.0,
-                "humidity":    100.0,
-            }
-            unit = _unit_map.get(metric, "")
-            div  = _div_map.get(metric, 1.0)
-
-            avg_display = avg_val / div
-            max_display = max_val / div
-            min_display = min_val / div
-
-            recent_display = []
-            for r in rows[:5]:
-                ts_str = r[0].strftime("%H:%M:%S")
-                recent_display.append(f"[{ts_str}] {r[1]/div:.1f}{unit}")
-
-            recent_str = ", ".join(recent_display)
-
-            return (f"=== {space_id} {metric} 센서 이력 (최근 {hours}시간) ===\n"
-                    f"평균: {avg_display:.1f}{unit}, 최고: {max_display:.1f}{unit}, 최저: {min_display:.1f}{unit}\n"
-                    f"최근 5개 측정값: {recent_str}")
+            return (
+                f"=== {space_id} {metric} 분석 (최근 {hours}시간) ===\n"
+                f"{indoor_summary}\n{outdoor_summary}"
+            )
 
         except Exception as e:
-            log.error("Failed to query sensor history from DuckDB", err=str(e))
-            return f"에러: 센서 이력을 조회하지 못했습니다: {str(e)}"
+            log.error("Failed to analyze sensor", space_id=space_id, metric=metric, err=str(e))
+            return f"에러: 센서 분석 중 오류가 발생했습니다: {str(e)}"
 
 
 def _infer_device_label(clusters: Dict[int, Any]) -> str:
