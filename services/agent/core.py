@@ -1029,20 +1029,32 @@ class AgentCore:
             max_val = max(values)
             min_val = min(values)
 
-            # 온도나 습도 포맷 복원 (온습도는 매터 스펙상 100배 곱해져 있을 수 있음)
-            # cl 1026(온도): 2250 -> 22.50 C / cl 1029(습도): 4500 -> 45.00 %
-            unit = "°C" if metric == "temperature" else "%"
-            div = 100.0 if metric in ("temperature", "humidity") else 1.0
-            
-            # raw value가 이미 simulator에 의해 2250 등으로 저장되었을 것
-            # float 변환 후 예쁘게 변환
+            # Matter 스펙 스케일 및 단위 매핑
+            # temperature/humidity: raw값이 실제값×100 (예: 2250 → 22.50°C)
+            _unit_map = {
+                "temperature": "°C",
+                "humidity":    "%",
+                "illuminance": "lux",
+                "occupancy":   "",
+                "co2":         "ppm",
+                "pm25":        "µg/m³",
+                "pm10":        "µg/m³",
+                "air_quality": "",
+                "power":       "W",
+            }
+            _div_map = {
+                "temperature": 100.0,
+                "humidity":    100.0,
+            }
+            unit = _unit_map.get(metric, "")
+            div  = _div_map.get(metric, 1.0)
+
             avg_display = avg_val / div
             max_display = max_val / div
             min_display = min_val / div
 
             recent_display = []
             for r in rows[:5]:
-                # r[0]은 datetime
                 ts_str = r[0].strftime("%H:%M:%S")
                 recent_display.append(f"[{ts_str}] {r[1]/div:.1f}{unit}")
 

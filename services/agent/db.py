@@ -149,15 +149,21 @@ def init_duckdb():
                 dl.ts,
                 dr.space_id,
                 CASE dl.cluster_id
-                    WHEN 1026 THEN 'temperature'
-                    WHEN 1029 THEN 'humidity'
-                    WHEN 1030 THEN 'occupancy'
+                    WHEN 1024  THEN 'occupancy'
+                    WHEN 1026  THEN 'temperature'
+                    WHEN 1029  THEN 'humidity'
+                    WHEN 1030  THEN 'illuminance'
+                    WHEN 1067  THEN 'co2'
+                    WHEN 681   THEN 'pm25'
+                    WHEN 682   THEN 'pm10'
+                    WHEN 64636 THEN 'air_quality'
+                    WHEN 144   THEN 'power'
                 END AS metric,
                 TRY_CAST(dl.value AS DOUBLE) AS value
             FROM device_state_log dl
             JOIN device_registrations_cache dr
                 ON dl.node_id = dr.node_id AND dl.endpoint_id = dr.endpoint_id
-            WHERE dl.cluster_id IN (1026, 1029, 1030);
+            WHERE dl.cluster_id IN (1024, 1026, 1029, 1030, 1067, 681, 682, 64636, 144);
         """)
         conn.commit()
     finally:
