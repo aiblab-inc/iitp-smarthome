@@ -27,7 +27,7 @@ message InvokeCommandRequest {
   google.protobuf.Struct params         = 5;
   string                 transaction_id = 6; // 트랜잭션 추적 및 순서 보장을 위한 UUID
 }
-message InvokeCommandResponse { bool ok = 1; string error = 2; }
+message InvokeCommandResponse { bool ok = 1; string error = 2; bool queued = 3; }
 
 message WriteAttributeRequest {
   string node_id   = 1;

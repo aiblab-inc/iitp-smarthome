@@ -339,8 +339,6 @@ const matterServiceHandlers = {
     reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
-      if (!node.isConnected) node.connect();
-      if (!node.initialized) await node.events.initialized;
 
       const device = node.getDeviceById(EndpointNumber(ep));
       if (!device) return callback(null, { ok: false, error: `Endpoint ${ep} not found on ${node_id}` });
@@ -352,8 +350,20 @@ const matterServiceHandlers = {
       if (typeof commandFn !== 'function') {
         return callback(null, { ok: false, error: `Command '${command}' not found on cluster ${cl}` });
       }
+
+      // ICD 슬리핑 장치: fire-and-forget — 즉시 응답, 명령은 check-in 시 전달
+      if (isIcdNode(node) && !node.isConnected) {
+        commandFn.call(cc, structToObj(params))
+          .catch(err => reqLog.error('ICD queued command failed', { node_id, command, err: err.message }));
+        reqLog.info('ICD command queued (fire-and-forget)', { node_id, command });
+        return callback(null, { ok: true, queued: true });
+      }
+
+      // 일반 상시연결 장치: 동기 처리
+      if (!node.isConnected) node.connect();
+      if (!node.initialized) await node.events.initialized;
       await commandFn.call(cc, structToObj(params));
-      callback(null, { ok: true });
+      callback(null, { ok: true, queued: false });
     } catch (err) {
       reqLog.error('InvokeCommand failed', { node_id, command, err: err.message });
       callback(null, { ok: false, error: err.message });

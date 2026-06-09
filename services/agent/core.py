@@ -843,7 +843,9 @@ class AgentCore:
                 transaction_id=str(uuid.uuid4())
             )
             response = core.home.matter_stub.InvokeCommand(req, timeout=5.0)
-            if response.ok:
+            if response.ok and response.queued:
+                return f"'{dev['label']}' 기기가 슬리핑 중입니다. '{command}' 명령이 전송됐으며 기기가 깨어날 때 실행됩니다."
+            elif response.ok:
                 return f"성공적으로 '{dev['label']}' 기기에 '{command}' 명령을 수행했습니다."
             else:
                 return f"제어 실패: {response.error}"
