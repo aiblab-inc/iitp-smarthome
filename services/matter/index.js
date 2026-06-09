@@ -179,16 +179,40 @@ async function publishCommissioningResult(success, nodeId, reason) {
   await redis.publish('omnihub:event:matter:commissioning_result', buf);
 }
 
-// DM2.1: 기기 오프라인/온라인 전환 시 모든 endpoint의 online 상태 갱신
-async function setNodeOnlineState(node, nodeId, online) {
-  const devices = node.getDevices();
-  await Promise.all(
-    devices.map(d =>
-      redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, 'online', String(online)),
-    ),
+// ICD Management cluster (Matter spec 0x0046 = 70) 보유 여부로 배터리 슬리핑 장치 판별
+const ICD_MANAGEMENT_CLUSTER_ID = 70;
+function isIcdNode(node) {
+  return node.getDevices().some(d =>
+    d.getAllClusterClients().some(cc => (cc.id ?? 0) === ICD_MANAGEMENT_CLUSTER_ID)
   );
-  await publishAttributeChange(nodeId, 0, 0, 'online', online ? 1 : 0, 'system', '');
-  log.info(online ? 'Node came online' : 'Node went offline', { nodeId });
+}
+
+// DM2.1: 기기 오프라인/온라인 전환 시 모든 endpoint의 online/sleeping 상태 갱신
+async function setNodeOnlineState(node, nodeId, online) {
+  const icd = isIcdNode(node);
+  const devices = node.getDevices();
+
+  if (icd && !online) {
+    // ICD 슬리핑: online 유지, sleeping=true 표시
+    await Promise.all(
+      devices.map(d => redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, 'sleeping', 'true'))
+    );
+    await publishAttributeChange(nodeId, 0, 0, 'sleeping', 1, 'system', '');
+    log.info('ICD node sleeping', { nodeId });
+  } else {
+    // 일반 오프라인 또는 복귀 (ICD 포함)
+    await Promise.all(
+      devices.map(d => {
+        const fields = online ? { online: 'true', sleeping: 'false' } : { online: 'false' };
+        return redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, fields);
+      })
+    );
+    if (online) {
+      await publishAttributeChange(nodeId, 0, 0, 'sleeping', 0, 'system', '');
+    }
+    await publishAttributeChange(nodeId, 0, 0, 'online', online ? 1 : 0, 'system', '');
+    log.info(online ? 'Node came online' : 'Node went offline', { nodeId });
+  }
 }
 
 // ── Dynamic Introspection (DM7) ───────────────────────────────────────────────

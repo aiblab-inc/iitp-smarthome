@@ -170,6 +170,7 @@ class HomeContext:
                         "label": reg.label,
                         "space_id": reg.space_id,
                         "online": True,
+                        "sleeping": False,
                         "clusters": {}
                     }
                 self.devices = temp_devices
@@ -196,6 +197,7 @@ class HomeContext:
                             "label": info.get("label", ""),
                             "space_id": info.get("space_id", ""),
                             "online": True,
+                            "sleeping": False,
                             "clusters": {}
                         }
                     except Exception as ex:
@@ -236,19 +238,24 @@ class HomeContext:
                         state_raw = await self.redis.hgetall(key)
                         clusters = {}
                         for cl_attr, val in state_raw.items():
-                            # cl_attr format: cl:(cluster_id):(attribute)
                             cl_attr_str = cl_attr.decode("utf-8") if isinstance(cl_attr, bytes) else cl_attr
                             val_str = val.decode("utf-8") if isinstance(val, bytes) else val
-                            subparts = cl_attr_str.split(":")
-                            if len(subparts) >= 3:
-                                try:
-                                    cl_id = int(subparts[1])
-                                except ValueError:
-                                    continue
-                                attr = subparts[2]
-                                if cl_id not in clusters:
-                                    clusters[cl_id] = {}
-                                clusters[cl_id][attr] = val_str
+                            if cl_attr_str == 'online':
+                                self.devices[(node_id, ep)]["online"] = val_str not in ('0', 'false', 'False')
+                            elif cl_attr_str == 'sleeping':
+                                self.devices[(node_id, ep)]["sleeping"] = val_str not in ('0', 'false', 'False')
+                            else:
+                                # cl_attr format: cl:(cluster_id):(attribute)
+                                subparts = cl_attr_str.split(":")
+                                if len(subparts) >= 3:
+                                    try:
+                                        cl_id = int(subparts[1])
+                                    except ValueError:
+                                        continue
+                                    attr = subparts[2]
+                                    if cl_id not in clusters:
+                                        clusters[cl_id] = {}
+                                    clusters[cl_id][attr] = val_str
                         self.devices[(node_id, ep)]["clusters"] = clusters
             log.info("Successfully populated real-time device states from Redis Cache")
         except Exception as e:
@@ -307,6 +314,14 @@ class HomeContext:
 
     def update_device_state(self, node_id: str, ep: int, cl: int, attribute: str, value: str, triggered_by: str = "user"):
         """GIL 원자적으로 인메모리 상태 갱신 및 DuckDB 영속화"""
+        # cl=0, ep=0: matter 서비스 발행 노드 레벨 시스템 이벤트 → 해당 노드의 모든 엔드포인트에 전파
+        if cl == 0 and ep == 0 and attribute in ('online', 'sleeping'):
+            bool_val = value not in ('0', 'false', 'False')
+            for (nid, ep_num), dev in self.devices.items():
+                if nid == node_id and ep_num != 0:
+                    dev[attribute] = bool_val
+            return
+
         key = (node_id, ep)
         if key not in self.devices:
             # 프로필에 없는 경우 자가 치유 예약 또는 임시 등록
@@ -314,13 +329,14 @@ class HomeContext:
                 "label": f"Unknown {node_id}:{ep}",
                 "space_id": "",
                 "online": True,
+                "sleeping": False,
                 "clusters": {}
             }
-        
+
         clusters = self.devices[key]["clusters"]
         if cl not in clusters:
             clusters[cl] = {}
-        
+
         # 1. 인메모리 상태 동기 갱신 (no await)
         clusters[cl][attribute] = value
 
@@ -790,7 +806,7 @@ class AgentCore:
             return f"에러: 등록된 기기 목록에 노드 {node_id} 엔드포인트 {ep}가 존재하지 않습니다."
         
         dev = core.home.devices[key]
-        if not dev["online"]:
+        if not dev["online"] and not dev.get("sleeping", False):
             return f"에러: '{dev['label']}' 기기가 현재 오프라인 상태입니다."
 
         log.info("control_device tool validated", node_id=node_id, ep=ep, action=action, value=value)
@@ -927,12 +943,21 @@ def _infer_device_label(clusters: Dict[int, Any]) -> str:
 
 def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]) -> None:
     """단일 기기를 프롬프트 라인으로 렌더링"""
-    status = "온라인" if dev.get("online", True) else "오프라인"
+    sleeping = dev.get("sleeping", False)
+    online = dev.get("online", True)
+    if sleeping:
+        status = "슬리핑 중"
+    elif online:
+        status = "온라인"
+    else:
+        status = "오프라인"
     label = dev["label"] or _infer_device_label(dev.get("clusters", {}))
     lines.append(f"• {label} (상태: {status}, ID: node={node_id} ep={ep})")
-    if not dev.get("online", True):
+    if not online and not sleeping:
         lines.append("  - (오프라인 — 조작 불가, 상태 정보 신뢰 불가)")
     else:
+        if sleeping:
+            lines.append("  - (슬리핑 중 — 명령 가능하나 수십 초 지연 있음. 아래는 마지막 알려진 상태)")
         clusters_desc = [
             f"  - {CLUSTER_NAMES[cl_id]} [cl={cl_id}]: {', '.join(f'{k}: {v}' for k, v in attrs.items())}"
             for cl_id, attrs in dev.get("clusters", {}).items()
