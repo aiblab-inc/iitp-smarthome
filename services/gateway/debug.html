@@ -66,6 +66,47 @@
 </head>
 <body class="text-gray-100 flex flex-col h-screen overflow-hidden p-6 gap-6">
 
+  <!-- Bootstrap Setup Overlay (최초 설정 시에만 표시) -->
+  <div id="bootstrap-overlay" class="fixed inset-0 z-[9999] flex items-center justify-center hidden" style="background: rgba(3,1,10,0.92); backdrop-filter: blur(8px);">
+    <div class="glass-card rounded-2xl p-8 w-full max-w-md shadow-2xl flex flex-col gap-6">
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-3 mb-2">
+          <div class="w-9 h-9 bg-gradient-to-tr from-brandPurple to-brandCyan rounded-lg flex items-center justify-center font-outfit font-extrabold text-xl text-white">O</div>
+          <h2 class="font-outfit font-bold text-lg text-white">OmniHub 최초 설정</h2>
+        </div>
+        <p class="text-xs text-gray-400">인증 서버가 초기화되지 않았습니다. 관리자 계정을 등록하여 시스템을 활성화합니다.</p>
+      </div>
+
+      <div class="flex flex-col gap-3 text-xs">
+        <div>
+          <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">Auth Server URL</label>
+          <input id="bs-auth-url" type="text" class="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="http://localhost:3000">
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">관리자 이름</label>
+          <input id="bs-name" type="text" class="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-brandPurple transition" placeholder="홍길동">
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">관리자 이메일</label>
+          <input id="bs-email" type="email" class="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" placeholder="admin@example.com">
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">관리자 비밀번호</label>
+          <input id="bs-password" type="password" class="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" placeholder="8자 이상, 영문+숫자+특수문자">
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <button onclick="runBootstrap()" class="w-full bg-gradient-to-r from-brandPurple to-brandCyan text-white font-extrabold py-3 rounded-xl font-outfit text-sm transition hover:opacity-90 active:scale-[0.98]">
+          OmniHub 초기 설정 시작
+        </button>
+        <p class="text-[10px] text-gray-500 text-center">SEED_FILE로 등록된 역할·스코프·그룹은 서버 시작 시 자동 적용됩니다.</p>
+      </div>
+
+      <div id="bs-status" class="hidden text-[10px] font-mono p-3 rounded-lg bg-black/40 border border-white/10 text-gray-300 break-all"></div>
+    </div>
+  </div>
+
   <!-- Top Bar -->
   <header class="flex items-center justify-between border-b border-white/10 pb-4 shrink-0">
     <div class="flex items-center gap-3">
@@ -96,8 +137,12 @@
         </h2>
         <div class="flex flex-col gap-3 text-xs">
           <div>
-            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">인증 서버 URL (Tyk Gateway 포트)</label>
-            <input id="auth-url" type="text" class="w-100 w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="http://localhost:8080">
+            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">Auth Server URL (직접 포트)</label>
+            <input id="auth-url" type="text" class="w-100 w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="http://localhost:3000">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-400 uppercase mb-1">Tyk Gateway URL (REST API 경유)</label>
+            <input id="tyk-url" type="text" class="w-100 w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-brandPurple transition" value="http://localhost:8080">
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
@@ -179,6 +224,56 @@
           </div>
         </div>
       </div>
+      <!-- 거주자 승인 관리 (Enterprise) -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+        <div class="flex items-center justify-between">
+          <h2 class="font-outfit font-bold text-sm tracking-wide text-yellow-400 uppercase flex items-center gap-2">
+            👥 거주자 승인 (Enterprise)
+          </h2>
+          <button onclick="fetchPendingUsers()" class="text-[10px] bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-500/30 text-yellow-300 rounded-lg px-2.5 py-1 font-bold transition">
+            새로고침
+          </button>
+        </div>
+        <div id="pending-users-list" class="flex flex-col gap-2 max-h-60 overflow-y-auto text-xs">
+          <span class="text-gray-500 text-[10px] text-center py-2 block">새로고침하여 대기 목록을 확인하세요.</span>
+        </div>
+      </div>
+
+      <!-- L3: 위험 작업 (Elevation 필요) -->
+      <div class="glass-card rounded-2xl p-5 flex flex-col gap-4 shadow-xl" style="border: 1px solid rgba(239,68,68,0.25);">
+        <h2 class="font-outfit font-bold text-sm tracking-wide text-red-400 uppercase flex items-center gap-2">
+          ⚠️ L3 위험 작업 (Elevation 필요)
+        </h2>
+
+        <!-- 권한 승격 폼 -->
+        <div class="flex flex-col gap-2 text-xs bg-red-500/5 p-3 rounded-xl border border-red-500/20">
+          <span class="block text-[10px] font-bold text-red-400 uppercase">권한 승격 (omnihub:admin:critical · 5분)</span>
+          <div class="flex gap-2">
+            <input id="elevate-password" type="password" class="flex-1 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono placeholder-gray-500 text-xs focus:outline-none focus:border-red-500 transition" placeholder="비밀번호 재입력">
+            <button onclick="elevatePrivilege()" class="bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white font-extrabold px-3 rounded-lg transition text-xs">
+              승격
+            </button>
+          </div>
+          <span id="elevate-status" class="text-[10px] font-mono text-gray-500">대기 중 — 승격 후 L3 작업이 활성화됩니다.</span>
+        </div>
+
+        <!-- L3 작업 목록 -->
+        <div class="flex flex-col gap-2 text-xs">
+          <div class="flex gap-2">
+            <input id="l3-space-id" type="text" class="flex-1 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-red-500 transition" placeholder="공간 ID">
+            <button onclick="deleteSpace()" class="bg-red-900/50 hover:bg-red-800/60 border border-red-500/30 text-red-300 font-bold px-3 rounded-lg transition">공간 삭제</button>
+          </div>
+          <div class="flex gap-2">
+            <input id="l3-device-id" type="text" class="flex-1 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-red-500 transition" placeholder="기기 ID">
+            <button onclick="deleteDevice()" class="bg-red-900/50 hover:bg-red-800/60 border border-red-500/30 text-red-300 font-bold px-3 rounded-lg transition">기기 삭제</button>
+          </div>
+          <div class="flex gap-2">
+            <input id="l3-revoke-id" type="text" class="flex-1 bg-black/30 border border-white/10 rounded-lg p-2 text-white font-mono placeholder-gray-500 focus:outline-none focus:border-red-500 transition" placeholder="사용자 ID (세션 폐기)">
+            <button onclick="revokeUserSession()" class="bg-red-900/50 hover:bg-red-800/60 border border-red-500/30 text-red-300 font-bold px-3 rounded-lg transition">세션 폐기</button>
+          </div>
+        </div>
+      </div>
+
     </section>
 
     <!-- Center Column: WebSocket Raw Logger Terminal (5 Columns) -->
@@ -283,6 +378,57 @@
     let ws = null;
     let cachedETag = "";
 
+    async function checkBootstrapStatus() {
+      const authUrl = document.getElementById("bs-auth-url").value;
+      try {
+        const resp = await fetch(`${authUrl}/api/setup/status`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data.bootstrapped) {
+          document.getElementById("bootstrap-overlay").classList.remove("hidden");
+        }
+      } catch {
+        // auth-server 미응답 시 오버레이 미표시 (선택적 초기화)
+      }
+    }
+
+    async function runBootstrap() {
+      const authUrl = document.getElementById("bs-auth-url").value.trim();
+      const name = document.getElementById("bs-name").value.trim();
+      const email = document.getElementById("bs-email").value.trim();
+      const password = document.getElementById("bs-password").value;
+      const statusEl = document.getElementById("bs-status");
+
+      if (!name || !email || !password) {
+        showToast("모든 필드를 입력하세요.", "error");
+        return;
+      }
+
+      statusEl.classList.remove("hidden");
+      statusEl.textContent = "초기 설정 요청 중...";
+
+      try {
+        const resp = await fetch(`${authUrl}/api/setup/bootstrap`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ admin: { name, email, password } })
+        });
+        if (!resp.ok) {
+          const body = await resp.text();
+          throw new Error(`${resp.status}: ${body}`);
+        }
+        statusEl.textContent = "완료!";
+        showToast("OmniHub 초기 설정이 완료되었습니다. 로그인해주세요.", "success");
+        document.getElementById("login-email").value = email;
+        document.getElementById("bootstrap-overlay").classList.add("hidden");
+      } catch (err) {
+        statusEl.textContent = `오류: ${err.message}`;
+        showToast("초기 설정 실패: " + err.message, "error");
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", checkBootstrapStatus);
+
     // Load port dynamically
     document.getElementById("gateway-port").innerText = window.location.port || "8083";
     document.getElementById("ws-url").value = `ws://${window.location.hostname}:${window.location.port || "8083"}/ws`;
@@ -356,19 +502,14 @@
         const body = await resp.json();
         const jwt = body.accessToken;
         document.getElementById("jwt-token").value = jwt;
-        
-        // Build WS URL automatically with URL-safe encoded token param to Tyk Port 8080
-        const wsTyk = `ws://${window.location.hostname}:8080/ws?token=${encodeURIComponent(jwt)}`;
-        document.getElementById("ws-url").value = wsTyk;
-        
-        showToast("인증망 JWT 획득 및 WebSocket URL 바인딩 성공!", "success");
+        showToast("JWT 획득 완료. OTT 티켓을 발급하세요.", "success");
       } catch (err) {
         logToTerminal("SYS", `Login API failed: ${err.message}`);
         showToast("사용자 로그인 실패", "error");
       }
     }
 
-    // Issue OTT WebSocket Ticket -> Relayed to local direct JWT Token mapping helper
+    // Issue OTT WebSocket Ticket via auth-server directly (Bearer JWT → 60s one-time ticket)
     async function issueOTTTicket() {
       const jwt = document.getElementById("jwt-token").value;
       if (!jwt) {
@@ -376,10 +517,25 @@
         return;
       }
 
-      showToast("Tyk JWT WebSocket URL 빌드 중...", "info");
-      const wsTyk = `ws://${window.location.hostname}:8080/ws?token=${encodeURIComponent(jwt)}`;
-      document.getElementById("ws-url").value = wsTyk;
-      showToast("WebSocket JWT URL 설정 완료!", "success");
+      const authUrl = document.getElementById("auth-url").value;
+      showToast("OTT 티켓 발급 중...", "info");
+      try {
+        const resp = await fetch(`${authUrl}/api/auth/ott/issue`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${jwt}` },
+          body: JSON.stringify({ scope: "websocket_handshake", tokenType: "UUID", ttlSeconds: 60 })
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const ott = data.token;
+        document.getElementById("ott-ticket").value = ott;
+        const tykOrigin = new URL(document.getElementById("tyk-url").value);
+        const wsUrl = `ws://${tykOrigin.hostname}:${tykOrigin.port}/ws?token=${encodeURIComponent(ott)}`;
+        document.getElementById("ws-url").value = wsUrl;
+        showToast("OTT 티켓 발급 완료. WebSocket URL 설정됨.", "success");
+      } catch (err) {
+        showToast("OTT 발급 실패: " + err.message, "error");
+      }
     }
 
     // Toggle WebSocket
@@ -493,21 +649,12 @@
     async function fetchSpaces() {
       showToast("공간 목록 조회 중...", "info");
       try {
-        const port = window.location.port || "8083";
         const headers = { 'Content-Type': 'application/json' };
-        
-        // Inject Bearer Token if present
         const jwt = document.getElementById("jwt-token").value;
-        if (jwt) {
-          headers['Authorization'] = `Bearer ${jwt}`;
-        }
-        
-        // Read ETag for conditional cache matching
-        if (cachedETag) {
-          headers['If-None-Match'] = cachedETag;
-        }
+        if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
+        if (cachedETag) headers['If-None-Match'] = cachedETag;
 
-        const resp = await fetch(`http://${window.location.hostname}:${port}/api/spaces`, {
+        const resp = await fetch(`${_apiBase()}/api/spaces`, {
           method: 'GET',
           headers: headers
         });
@@ -541,16 +688,11 @@
     async function fetchDevices() {
       showToast("기기 목록 조회 중...", "info");
       try {
-        const port = window.location.port || "8083";
         const headers = { 'Content-Type': 'application/json' };
-        
-        // Inject Bearer Token if present
         const jwt = document.getElementById("jwt-token").value;
-        if (jwt) {
-          headers['Authorization'] = `Bearer ${jwt}`;
-        }
+        if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
 
-        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices`, {
+        const resp = await fetch(`${_apiBase()}/api/devices`, {
           method: 'GET',
           headers: headers
         });
@@ -575,16 +717,11 @@
 
       showToast("기기 커미셔닝 비동기 요청 시작...", "info");
       try {
-        const port = window.location.port || "8083";
         const headers = { 'Content-Type': 'application/json' };
-        
-        // Inject Bearer Token if present
         const jwt = document.getElementById("jwt-token").value;
-        if (jwt) {
-          headers['Authorization'] = `Bearer ${jwt}`;
-        }
+        if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
 
-        const resp = await fetch(`http://${window.location.hostname}:${port}/api/devices/commission`, {
+        const resp = await fetch(`${_apiBase()}/api/devices/commission`, {
           method: 'POST',
           headers: headers,
           body: JSON.stringify({ pairing_code: code })
@@ -608,8 +745,7 @@
     }
 
     function _apiBase() {
-      const port = window.location.port || "8083";
-      return `http://${window.location.hostname}:${port}`;
+      return document.getElementById("tyk-url").value;
     }
 
     function renderSuggestions(list) {
@@ -655,6 +791,153 @@
       } catch (err) {
         showToast("승인 실패: " + err.message, "error");
       }
+    }
+
+    // ── 거주자 승인 (Enterprise) ──────────────────────────────────────────────
+    async function fetchPendingUsers() {
+      const authUrl = document.getElementById("auth-url").value;
+      const jwt = document.getElementById("jwt-token").value;
+      if (!jwt) { showToast("먼저 로그인하세요.", "error"); return; }
+      try {
+        const resp = await fetch(`${authUrl}/api/admin/users?take=100`, {
+          headers: { "Authorization": `Bearer ${jwt}` }
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const pending = (data.data || []).filter(u => u.status === "PENDING_ADMIN");
+        renderPendingUsers(pending);
+      } catch (err) {
+        showToast("대기 목록 조회 실패: " + err.message, "error");
+      }
+    }
+
+    function renderPendingUsers(list) {
+      const container = document.getElementById("pending-users-list");
+      if (!list.length) {
+        container.innerHTML = '<span class="text-gray-500 text-[10px] text-center py-2 block">대기 중인 가입 신청이 없습니다.</span>';
+        return;
+      }
+      const esc = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      container.innerHTML = list.map(u => `
+        <div class="bg-white/5 rounded-xl p-3 border border-white/10 flex flex-col gap-2">
+          <div class="flex flex-col gap-0.5">
+            <p class="text-[11px] text-gray-200 font-semibold">${esc(u.name)}</p>
+            <p class="text-[9px] text-gray-400 font-mono">${esc(u.email)}</p>
+            <p class="text-[9px] text-gray-500 font-mono">${esc(u.id)}</p>
+          </div>
+          <button onclick="approveUser('${esc(u.id)}')"
+            class="w-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-400 rounded-lg py-1.5 font-bold text-[10px] transition">
+            ✓ 거주자 승인
+          </button>
+        </div>`).join("");
+    }
+
+    async function approveUser(id) {
+      const authUrl = document.getElementById("auth-url").value;
+      const jwt = document.getElementById("jwt-token").value;
+      if (!jwt) { showToast("먼저 로그인하세요.", "error"); return; }
+      try {
+        // 계정 활성화 — OMNIHUB_RESIDENT 역할 및 omnihub-residents 그룹은
+        // seed의 assignOnActivation:true 로 자동 배정
+        const resp = await fetch(`${authUrl}/api/admin/users/${id}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${jwt}` }
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const body = await resp.json();
+        document.getElementById("rest-response").innerText = JSON.stringify(body, null, 2);
+        showToast(`승인 완료: ${body.user?.name || id}`, "success");
+        fetchPendingUsers();
+      } catch (err) {
+        showToast("승인 실패: " + err.message, "error");
+      }
+    }
+
+    // ── L3 Elevation ─────────────────────────────────────────────────────────
+    let elevatedToken = null;
+    let elevatedExpiry = 0;
+
+    function isElevated() {
+      return elevatedToken && Date.now() < elevatedExpiry;
+    }
+
+    async function elevatePrivilege() {
+      const jwt = document.getElementById("jwt-token").value;
+      if (!jwt) { showToast("먼저 로그인하세요.", "error"); return; }
+      const credential = document.getElementById("elevate-password").value;
+      if (!credential) { showToast("비밀번호를 입력하세요.", "error"); return; }
+
+      const authUrl = document.getElementById("auth-url").value;
+      const statusEl = document.getElementById("elevate-status");
+      showToast("권한 승격 요청 중...", "info");
+      try {
+        const resp = await fetch(`${authUrl}/api/auth/token/elevate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${jwt}` },
+          body: JSON.stringify({ auth_type: "PASSWORD", credential, requested_scopes: ["omnihub:admin:critical"] })
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.message || `HTTP ${resp.status}`);
+        }
+        const data = await resp.json();
+        elevatedToken = data.access_token;
+        elevatedExpiry = Date.now() + data.expires_in * 1000;
+        document.getElementById("elevate-password").value = "";
+        statusEl.textContent = `승격 완료 — ${data.expires_in}초 유효`;
+        statusEl.className = "text-[10px] font-mono text-emerald-400 font-bold";
+        showToast("권한 승격 완료. 5분간 유효합니다.", "success");
+        setTimeout(() => {
+          elevatedToken = null;
+          statusEl.textContent = "만료됨 — 재승격 필요";
+          statusEl.className = "text-[10px] font-mono text-red-400";
+          showToast("승격 권한이 만료되었습니다.", "info");
+        }, data.expires_in * 1000);
+      } catch (err) {
+        statusEl.textContent = `실패: ${err.message}`;
+        showToast("권한 승격 실패: " + err.message, "error");
+      }
+    }
+
+    function _l3Headers() {
+      if (!isElevated()) { showToast("먼저 권한 승격이 필요합니다.", "error"); return null; }
+      return { "Content-Type": "application/json", "Authorization": `Bearer ${elevatedToken}` };
+    }
+
+    async function deleteSpace() {
+      const id = document.getElementById("l3-space-id").value.trim();
+      if (!id) { showToast("공간 ID를 입력하세요.", "error"); return; }
+      const headers = _l3Headers(); if (!headers) return;
+      try {
+        const resp = await fetch(`${_apiBase()}/api/spaces/${id}`, { method: "DELETE", headers });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        document.getElementById("rest-response").innerText = JSON.stringify(await resp.json(), null, 2);
+        showToast("공간 삭제 완료", "success");
+      } catch (err) { showToast("공간 삭제 실패: " + err.message, "error"); }
+    }
+
+    async function deleteDevice() {
+      const id = document.getElementById("l3-device-id").value.trim();
+      if (!id) { showToast("기기 ID를 입력하세요.", "error"); return; }
+      const headers = _l3Headers(); if (!headers) return;
+      try {
+        const resp = await fetch(`${_apiBase()}/api/devices/${id}`, { method: "DELETE", headers });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        document.getElementById("rest-response").innerText = JSON.stringify(await resp.json(), null, 2);
+        showToast("기기 삭제 완료", "success");
+      } catch (err) { showToast("기기 삭제 실패: " + err.message, "error"); }
+    }
+
+    async function revokeUserSession() {
+      const userId = document.getElementById("l3-revoke-id").value.trim();
+      if (!userId) { showToast("사용자 ID를 입력하세요.", "error"); return; }
+      const headers = _l3Headers(); if (!headers) return;
+      try {
+        const resp = await fetch(`${_apiBase()}/api/auth/revoke/${userId}`, { method: "DELETE", headers });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        document.getElementById("rest-response").innerText = JSON.stringify(await resp.json(), null, 2);
+        showToast("세션 폐기 완료", "success");
+      } catch (err) { showToast("세션 폐기 실패: " + err.message, "error"); }
     }
 
     async function rejectSuggestion(id) {
