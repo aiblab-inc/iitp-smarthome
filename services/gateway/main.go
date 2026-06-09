@@ -138,6 +138,7 @@ func sendDeviceState(ws *SafeWebSocket, msg DeviceStateMsg) {
 
 // WSResponse represents outbound payload to client
 type WSResponse struct {
+	Type  string `json:"type"`
 	ReqID string `json:"req_id,omitempty"`
 	Token string `json:"token,omitempty"`
 	Done  bool   `json:"done,omitempty"`
@@ -1087,6 +1088,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 					}
 
 					var wsResp WSResponse
+					wsResp.Type = "chat"
 					wsResp.ReqID = resp.ReqId
 
 					switch p := resp.Payload.(type) {
@@ -1166,6 +1168,7 @@ func (s *GatewayServer) handleSync(ws *SafeWebSocket) {
 
 func (s *GatewayServer) sendWSError(ws *SafeWebSocket, code, details string) {
 	errResp := WSResponse{
+		Type:  "chat",
 		Error: fmt.Sprintf("[%s] %s", code, details),
 	}
 	bytes, _ := json.Marshal(errResp)
