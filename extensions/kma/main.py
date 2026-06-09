@@ -85,6 +85,21 @@ class WeatherForecast:
     temp_1h: float
     temp_3h: float
     temp_6h: float
+    humidity_1h: float
+    humidity_3h: float
+    humidity_6h: float
+    precipitation_1h: float
+    precipitation_3h: float
+    precipitation_6h: float
+    wind_1h: float
+    wind_3h: float
+    wind_6h: float
+    lgt_1h: int
+    lgt_3h: int
+    lgt_6h: int
+    sno_1h: float
+    sno_3h: float
+    sno_6h: float
 
 
 class RetryableError(Exception):
@@ -241,13 +256,29 @@ class KmaProvider:
         def temp_at(offset_h: int) -> float:
             return parse_float(slot_at(offset_h).get("T1H", "0"))
 
+        def humidity_at(offset_h: int) -> float:
+            return parse_float(slot_at(offset_h).get("REH", "0"))
+
+        def precip_at(offset_h: int) -> float:
+            return parse_float(slot_at(offset_h).get("RN1", "0"))
+
+        def wind_at(offset_h: int) -> float:
+            return parse_float(slot_at(offset_h).get("WSD", "0"))
+
+        def lgt_at(offset_h: int) -> int:
+            return int(parse_float(slot_at(offset_h).get("LGT", "0")))
+
+        def sno_at(offset_h: int) -> float:
+            return parse_float(slot_at(offset_h).get("SNO", "0"))
+
         return WeatherForecast(
-            condition_1h=condition_at(1),
-            condition_3h=condition_at(3),
-            condition_6h=condition_at(6),
-            temp_1h=temp_at(1),
-            temp_3h=temp_at(3),
-            temp_6h=temp_at(6),
+            condition_1h=condition_at(1),    condition_3h=condition_at(3),    condition_6h=condition_at(6),
+            temp_1h=temp_at(1),              temp_3h=temp_at(3),              temp_6h=temp_at(6),
+            humidity_1h=humidity_at(1),      humidity_3h=humidity_at(3),      humidity_6h=humidity_at(6),
+            precipitation_1h=precip_at(1),   precipitation_3h=precip_at(3),   precipitation_6h=precip_at(6),
+            wind_1h=wind_at(1),              wind_3h=wind_at(3),              wind_6h=wind_at(6),
+            lgt_1h=lgt_at(1),               lgt_3h=lgt_at(3),               lgt_6h=lgt_at(6),
+            sno_1h=sno_at(1),               sno_3h=sno_at(3),               sno_6h=sno_at(6),
         )
 
     async def _call_api(self, endpoint: str, base_date: str, base_time: str) -> list[dict]:
@@ -319,6 +350,21 @@ async def publish_forecast(redis: aioredis.Redis, forecast: WeatherForecast, log
         "temp_1h": forecast.temp_1h,
         "temp_3h": forecast.temp_3h,
         "temp_6h": forecast.temp_6h,
+        "humidity_1h": forecast.humidity_1h,
+        "humidity_3h": forecast.humidity_3h,
+        "humidity_6h": forecast.humidity_6h,
+        "precipitation_1h": forecast.precipitation_1h,
+        "precipitation_3h": forecast.precipitation_3h,
+        "precipitation_6h": forecast.precipitation_6h,
+        "wind_1h": forecast.wind_1h,
+        "wind_3h": forecast.wind_3h,
+        "wind_6h": forecast.wind_6h,
+        "lgt_1h": forecast.lgt_1h,
+        "lgt_3h": forecast.lgt_3h,
+        "lgt_6h": forecast.lgt_6h,
+        "sno_1h": forecast.sno_1h,
+        "sno_3h": forecast.sno_3h,
+        "sno_6h": forecast.sno_6h,
     }
     await redis.set("omnihub:kma:forecast", json.dumps(state, ensure_ascii=False))
     try:
