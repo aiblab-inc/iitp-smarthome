@@ -268,7 +268,7 @@ class HomeContext:
                 try:
                     manifest = json.loads(manifest_str)
                     if svc_name not in self.extensions:
-                        self.extensions[svc_name] = {"manifest": manifest, "cached_state": {}}
+                        self.extensions[svc_name] = {"manifest": manifest, "cached_states": {}}
                     else:
                         self.extensions[svc_name]["manifest"] = manifest
                 except Exception as ex:
@@ -322,20 +322,23 @@ class HomeContext:
         section_lines = []
         for name, ext_info in self.extensions.items():
             manifest = ext_info.get("manifest", {})
-            contrib = manifest.get("context_contributions")
-            if not contrib or not isinstance(contrib, dict):
+            contribs = manifest.get("context_contributions")
+            if not contribs or not isinstance(contribs, list):
                 continue
-            section_title = contrib.get("section_title")
-            format_template = contrib.get("format_template")
-            if not section_title or not format_template:
-                continue
-            state_dict = ext_info.get("cached_state", {})
-            rendered = _safe_formatter.format(format_template, **state_dict)
-            if len(rendered) > 1000:
-                rendered = rendered[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
-            section_lines.append(f"=== {section_title} ===")
-            section_lines.append(rendered)
-            section_lines.append("")
+            cached_states = ext_info.get("cached_states", {})
+            for contrib in contribs:
+                section_title = contrib.get("section_title")
+                format_template = contrib.get("format_template")
+                if not section_title or not format_template:
+                    continue
+                cache_key = contrib.get("redis_cache_key", "")
+                state_dict = cached_states.get(cache_key, {})
+                rendered = _safe_formatter.format(format_template, **state_dict)
+                if len(rendered) > 1000:
+                    rendered = rendered[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+                section_lines.append(f"=== {section_title} ===")
+                section_lines.append(rendered)
+                section_lines.append("")
         if not section_lines:
             return ""
         return "\n".join(["아래는 연동 서비스에서 제공하는 참고 정보입니다.", ""] + section_lines)

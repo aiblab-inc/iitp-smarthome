@@ -635,7 +635,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         if manifest_str:
                             manifest = json.loads(manifest_str)
                             if service_name not in home.extensions:
-                                home.extensions[service_name] = {"manifest": manifest, "cached_state": {}}
+                                home.extensions[service_name] = {"manifest": manifest, "cached_states": {}}
                             else:
                                 home.extensions[service_name]["manifest"] = manifest
 
@@ -648,17 +648,19 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 await pubsub.subscribe(*new_channels)
                                 log.info("Dynamically subscribed to extension events", service=service_name, channels=new_channels)
 
-                            # context_contributions.redis_cache_key → cached_state 즉시 로딩
-                            cache_key = manifest.get("context_contributions", {}).get("redis_cache_key")
-                            if cache_key:
+                            # context_contributions[].redis_cache_key → cached_states 즉시 로딩
+                            for contrib in manifest.get("context_contributions", []):
+                                cache_key = contrib.get("redis_cache_key")
+                                if not cache_key:
+                                    continue
                                 try:
                                     raw = await redis.get(cache_key)
                                     if raw:
                                         raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                                        home.extensions[service_name]["cached_state"] = json.loads(raw_str)
-                                        log.info("Initial cached_state loaded for extension", service=service_name)
+                                        home.extensions[service_name]["cached_states"][cache_key] = json.loads(raw_str)
+                                        log.info("Initial cached_states loaded for extension", service=service_name, key=cache_key)
                                 except Exception as ex:
-                                    log.error("Failed to load initial cached_state", service=service_name, err=str(ex))
+                                    log.error("Failed to load initial cached_states", service=service_name, key=cache_key, err=str(ex))
 
                             # tools[]가 있는 manifest → LangGraph 동적 Tool 등록 + 그래프 재빌드
                             if manifest.get("tools"):
@@ -720,14 +722,19 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         svc_name = parts[2]
                         ext_info = home.extensions.get(svc_name)
                         if ext_info:
-                            cache_key = ext_info.get("manifest", {}).get("context_contributions", {}).get("redis_cache_key")
-                            if cache_key:
+                            contribs = ext_info.get("manifest", {}).get("context_contributions", [])
+                            # events 필드로 이 채널을 담당하는 contribution을 찾아 해당 키만 갱신
+                            matched_key = next(
+                                (c["redis_cache_key"] for c in contribs if channel in c.get("events", [])),
+                                None
+                            )
+                            if matched_key:
                                 try:
-                                    raw = await redis.get(cache_key)
+                                    raw = await redis.get(matched_key)
                                     if raw:
                                         raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                                        home.extensions[svc_name]["cached_state"] = json.loads(raw_str)
-                                        log.info("Extension cached_state updated", service=svc_name, channel=channel)
+                                        home.extensions[svc_name]["cached_states"][matched_key] = json.loads(raw_str)
+                                        log.info("Extension cached_states updated", service=svc_name, key=matched_key)
                                         event_type = parts[3] if len(parts) >= 4 else "unknown"
                                         try:
                                             import duckdb as _duckdb
@@ -740,7 +747,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                         except Exception as le:
                                             log.warn("Failed to insert extension_log", service=svc_name, err=str(le))
                                 except Exception as e:
-                                    log.error("Failed to update extension cached_state", service=svc_name, err=str(e))
+                                    log.error("Failed to update extension cached_states", service=svc_name, key=matched_key, err=str(e))
 
         except Exception as e:
             log.error("Connection error in Redis Pub/Sub subscription loop, retrying in 5 seconds...", err=str(e))

@@ -1,6 +1,6 @@
-# Weather 서비스 설계
+# KMA 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
+> 최종 업데이트: 2026-06-08  
 > 기술 스택: Python · httpx · asyncio · pytz · redis.asyncio  
 > 참조 구현: `~/Documents/omnihome/omnihub/src/workers/weather/` (Node.js/TypeScript)  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md)  
@@ -11,7 +11,7 @@
 ## 1. 역할과 존재 이유
 
 기상청 KMA API를 주기적으로 폴링하여 현재 날씨 및 단기 예보를 Redis에 발행한다.  
-Agent `HomeContext.extensions["weather"]`에 날씨 정보를 공급하여 LLM이 실시간 날씨 상황을 인지하게 한다.
+Agent `HomeContext.extensions["kma"]`에 날씨 정보를 공급하여 LLM이 실시간 날씨 상황을 인지하게 한다.
 
 gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 
@@ -21,7 +21,8 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 
 | 방향 | 방식 | 내용 |
 |---|---|---|
-| 발행 | Redis PUBLISH | `omnihub:event:weather:current_updated` |
+| 발행 | Redis PUBLISH | `omnihub:event:kma:current_updated` (초단기실황 갱신) |
+| 발행 | Redis PUBLISH | `omnihub:event:kma:forecast_updated` (초단기예보 갱신) |
 | 등록 | Redis HSET + PUBLISH | `omnihub:services` manifest 등록 |
 
 ---
@@ -95,7 +96,7 @@ def lookup_grid(address: str, index: dict) -> GridCell:
     ...
 ```
 
-**CSV 경로:** `packages/shared-py/data/kma_grid.csv`  
+**CSV 경로:** `extensions/kma/data/kma_grid.csv`  
 **원본:** 기상청 격자 위경도 CSV (`기상청41_단기예보 조회서비스_오픈API활용가이드_격자_위경도(2510).csv`)
 
 ---
@@ -108,7 +109,7 @@ def lookup_grid(address: str, index: dict) -> GridCell:
 
 ```
 HH:10:00 KST 에 getUltraSrtNcst(base_time=HH00) 호출
-→ WeatherCurrentEvent 발행
+→ Redis 상태 갱신 후 이벤트 발행
 → 다음 (HH+1):10:00 까지 대기
 ```
 
@@ -117,7 +118,7 @@ HH:10:00 KST 에 getUltraSrtNcst(base_time=HH00) 호출
 ```
 HH:15:00 KST → getUltraSrtFcst(base_time=HH00) 호출
 HH:45:00 KST → getUltraSrtFcst(base_time=HH30) 호출
-→ WeatherCurrentEvent.forecast 갱신
+→ Redis 상태 갱신 후 이벤트 발행
 → 다음 발화까지 대기
 ```
 
@@ -150,67 +151,77 @@ async def initialize_cache(provider, redis_client):
 
 ---
 
-## 6. Redis 캐시 미러링 및 이벤트 발행 (Data Provider Specification)
+## 6. Redis 캐시 갱신 및 이벤트 발행
 
-Weather 서비스는 `extension-contract`를 준수하는 범용 확장 서비스이므로, 주기적으로 데이터를 수집할 때 **(1) 캐시 갱신을 최우선 수행**하고, **(2) 이벤트를 비동기 PUBLISH**하여 상태 변화를 알립니다.
+Agent는 extension 이벤트를 수신하면 payload를 파싱하지 않고, manifest의 `redis_cache_key`로
+Redis를 직접 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main.py` 참조).
+따라서 **캐시 갱신을 PUBLISH보다 반드시 먼저** 수행해야 한다.
 
-### 1. Redis 실시간 상태 캐시 갱신 (최우선 최신 정합 보장)
-- **저장 Key**: `omnihub:weather:state` (Redis String JSON 타입)
-- **JSON 스키마 구조**:
-  ```json
-  {
-    "condition": "맑음",
-    "temp": 18.5,
-    "feelsLikeC": 16.0,
-    "humidityPct": 82,
-    "precipitationMm": 0,
-    "wind_mps": 3.2
-  }
-  ```
+### 6.1 Redis 캐시 키 구성
 
-### 2. 비동기 이벤트 발행 및 파이썬 로직 스펙
+두 폴링 루프가 각자 독립된 Redis 키를 소유한다.
+
+| 키 | 소유 루프 | JSON 스키마 |
+|---|---|---|
+| `omnihub:kma:current` | 초단기실황 루프 | `temp`, `feelsLikeC`, `humidityPct`, `precipitationMm`, `wind_mps`, `pty_condition` |
+| `omnihub:kma:forecast` | 초단기예보 루프 | `forecast_1h`, `forecast_3h`, `forecast_6h` |
+
+**초단기실황 스키마:**
+```json
+{
+  "temp": 18.5,
+  "feelsLikeC": 16.0,
+  "humidityPct": 82,
+  "precipitationMm": 0.0,
+  "wind_mps": 3.2,
+  "pty_condition": "맑음"
+}
+```
+
+**초단기예보 스키마:**
+```json
+{
+  "forecast_1h": "구름많음",
+  "forecast_3h": "흐림",
+  "forecast_6h": "비"
+}
+```
+
+### 6.2 발행 로직
+
+각 폴링 루프가 자신의 키만 갱신하고 자신의 이벤트만 발행한다.
+
 ```python
-async def publish_event(redis_client, current: WeatherCurrent, forecast: WeatherForecast):
-    # 1. 캐시 갱신용 데이터 딕셔너리 생성 (습도, 강수량, 체감온도 포함)
-    state_data = {
-        "condition": current.condition,
+from omnihub_shared.logger import get_logger
+
+log = get_logger("kma")
+
+async def publish_current(redis_client, current: WeatherCurrent):
+    state = {
         "temp": current.temperature_c,
         "feelsLikeC": current.feels_like_c,
         "humidityPct": current.humidity_pct,
         "precipitationMm": current.precipitation_mm,
-        "wind_mps": current.wind_mps
+        "wind_mps": current.wind_mps,
+        "pty_condition": PTY_MAP.get(current.pty, "맑음"),
     }
-    
-    # 2. Redis 실시간 상태 캐시 갱신
-    await redis_client.set("omnihub:weather:state", json.dumps(state_data))
-    
-    # 3. 비동기 갱신 알림 이벤트 PUBLISH
-    event = WeatherCurrentEvent(
-        ts=current.observed_at,
-        temp=current.temperature_c,
-        condition=current.condition,
-        wind_mps=current.wind_mps,
-        forecast=[
-            WeatherForecast(
-                time=item.valid_at[11:16],
-                temp=item.temperature_c,
-                condition=item.condition,
-            )
-            for item in (forecast.items if forecast else [])
-        ],
-    )
-    await redis_client.publish(
-        "omnihub:event:weather:current_updated",
-        event.SerializeToString()
-    )
+    await redis_client.set("omnihub:kma:current", json.dumps(state, ensure_ascii=False))
+    await redis_client.publish("omnihub:event:kma:current_updated", "")
+    log.info("Current weather published", temp=current.temperature_c)
+
+async def publish_forecast(redis_client, forecast: WeatherForecast):
+    state = {
+        "forecast_1h": forecast.condition_1h,
+        "forecast_3h": forecast.condition_3h,
+        "forecast_6h": forecast.condition_6h,
+    }
+    await redis_client.set("omnihub:kma:forecast", json.dumps(state, ensure_ascii=False))
+    await redis_client.publish("omnihub:event:kma:forecast_updated", "")
+    log.info("Forecast published", forecast_1h=forecast.condition_1h)
 ```
 
-**WeatherCurrentEvent 미포함 필드** (KMA API에서 수집하나 proto 외부):
-- `feelsLikeC`: 체감온도 (바람 기반 Wind Chill / 열지수 Heat Index 계산)
-- `humidityPct`: 습도 (%)
-- `precipitationMm`: 1시간 강수량
-
-필요 시 proto 확장 검토. 현재 LLM 시스템 프롬프트에는 temp/condition/wind/forecast만 주입한다.
+**참고:** Agent extension 이벤트 핸들러는 payload를 파싱하지 않는다. 수신한 채널이 어느
+contribution의 `events`에 속하는지 확인하여 해당 `redis_cache_key`만 GET해 `cached_states`를 갱신한다.
 
 ---
 
@@ -226,11 +237,12 @@ async def fetch_with_retry(fn, label: str):
             return await fn()
         except RetryableError as e:
             if attempt < MAX_ATTEMPTS:
-                logger.warning("%s 시도 %d/%d 실패: %s. %d초 후 재시도",
-                               label, attempt, MAX_ATTEMPTS, e, RETRY_WAIT_S)
+                log.warning("fetch failed, retrying",
+                            label=label, attempt=attempt, max=MAX_ATTEMPTS,
+                            err=str(e), wait_s=RETRY_WAIT_S)
                 await asyncio.sleep(RETRY_WAIT_S)
             else:
-                logger.error("%s %d회 모두 실패", label, MAX_ATTEMPTS)
+                log.error("fetch exhausted all attempts", label=label, max=MAX_ATTEMPTS)
                 return None
 ```
 
@@ -245,12 +257,12 @@ async def fetch_with_retry(fn, label: str):
 ## 8. 설정 파일
 
 ```yaml
-# services/weather/config.yaml
+# extensions/kma/config.yaml
 kma:
   api_key: "${KMA_API_KEY}"         # 환경변수 주입
   base_url: "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0"
   address: "서울특별시 강남구 삼성동"  # 기상청 격자 탐색 기준 주소
-  grid_csv: "../../packages/shared-py/data/kma_grid.csv"
+  grid_csv: "data/kma_grid.csv"
 
 scheduler:
   timezone: "Asia/Seoul"
@@ -260,15 +272,32 @@ scheduler:
 
 ## 9. Service Manifest 등록
 
+Agent `HomeContext`는 `context_contributions.redis_cache_key`로 상태를 조회하고,
+`format_template`으로 LLM 시스템 프롬프트를 조립한다 (`services/agent/core.py` 참조).
+
 ```json
 {
-  "name": "weather",
+  "name": "kma",
   "version": "1.0.0",
   "tools": [],
-  "events": ["omnihub:event:weather:current_updated"],
-  "context_contributions": {
-    "inline": "weather"
-  }
+  "events": [
+    "omnihub:event:kma:current_updated",
+    "omnihub:event:kma:forecast_updated"
+  ],
+  "context_contributions": [
+    {
+      "section_title": "현재 야외 기상 실황",
+      "redis_cache_key": "omnihub:kma:current",
+      "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
+      "events": ["omnihub:event:kma:current_updated"]
+    },
+    {
+      "section_title": "야외 기상 단기 예보",
+      "redis_cache_key": "omnihub:kma:forecast",
+      "format_template": "1시간 후: {forecast_1h}, 3시간 후: {forecast_3h}, 6시간 후: {forecast_6h}",
+      "events": ["omnihub:event:kma:forecast_updated"]
+    }
+  ]
 }
 ```
 
@@ -277,14 +306,16 @@ scheduler:
 ## 10. Cold Start 절차
 
 ```
-Weather 서비스 기동
+KMA 서비스 기동
   1. config.yaml 로드 + KMA_API_KEY 환경변수 주입
   2. kma_grid.csv 로드 → 격자 인덱스 구축
   3. address → (nx, ny) 변환 (실패 시 즉시 종료)
   4. Redis 연결 수립 (지수 백오프, 최대 30초)
-  5. Redis HSET omnihub:services "weather" [manifest_json]
-  6. Redis PUBLISH omnihub:event:service:manifest "weather"
-  7. 캐시 초기화 (현재 시각 기준 즉시 폴링)
+  5. Redis HSET omnihub:services "kma" [manifest_json]
+  6. Redis PUBLISH omnihub:event:service:manifest "kma"
+  7. 캐시 초기화 (현재 시각 기준 즉시 폴링):
+       - 초단기실황 → Redis SET omnihub:kma:current → PUBLISH omnihub:event:kma:current_updated
+       - 초단기예보 → Redis SET omnihub:kma:forecast → PUBLISH omnihub:event:kma:forecast_updated
   8. 초단기실황 루프 + 초단기예보 루프 병렬 시작
 
 Redis 연결 유실 시:
@@ -305,24 +336,24 @@ address 변환 실패 시:
 
 **허용 가능한 데이터 유실:**
 - 단일 폴링 실패 시 해당 주기 데이터 유실 허용 (다음 주기에 자동 복구).
-- 5회 모두 실패 시 HomeContext `extensions["weather"]`가 마지막 성공값을 유지하므로 LLM은 이전 데이터를 계속 사용.
+- 5회 모두 실패 시 `HomeContext.extensions["kma"]["cached_states"]`의 해당 키가 마지막 성공값을 유지하므로 LLM은 이전 데이터를 계속 사용.
 
 ---
 
-## 12. systemd 구성
+## 12. 소스 위치
 
-```ini
-[Unit]
-Description=OmniHub Weather Service
-After=network-online.target omnihub-redis.service
-Requires=omnihub-redis.service
+**소스 위치:** `extensions/kma/`
 
-[Service]
-Type=simple
-User=omnihub
-Group=omnihub
-WorkingDirectory=/opt/omnihub/services/weather
-ExecStart=uv run python -m weather
-Restart=on-failure
-RestartSec=10
 ```
+extensions/
+└── kma/
+    ├── main.py
+    ├── config.yaml
+    ├── pyproject.toml
+    └── data/
+        └── kma_grid.csv   ← 기상청 격자 위경도 CSV (별도 배치 필요)
+```
+
+> 프로세스 기동/종료 = 서비스 활성화/비활성화.  
+> 기동 시 manifest를 Redis에 등록하고, 종료 시 Agent는 다음 self-heal 주기에 자연 소멸한다.  
+> 배포 구성(systemd, docker-compose 등)은 D12 배포 설계 문서에서 다룬다.
