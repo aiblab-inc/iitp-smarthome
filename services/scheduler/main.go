@@ -10,6 +10,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
+	rrule "github.com/teambition/rrule-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -30,9 +31,11 @@ var log = logger.New("scheduler")
 
 type Job struct {
 	RuleID     string `json:"rule_id"`
-	Type       string `json:"type"`      // "cron" | "datetime"
+	Type       string `json:"type"`       // "cron" | "datetime" | "rrule"
 	Expression string `json:"expression"` // cron type
 	At         string `json:"at"`         // datetime type ISO8601
+	Dtstart    string `json:"dtstart"`    // rrule type — UTC format "20060102T150405Z"
+	RRule      string `json:"rrule"`      // rrule type — e.g. "FREQ=DAILY;UNTIL=20261226T235959Z"
 }
 
 type Scheduler struct {
@@ -46,6 +49,8 @@ type TriggerEvent struct {
 	Expression         string `json:"expression,omitempty"`
 	At                 string `json:"at,omitempty"`
 	GracePeriodMinutes int    `json:"grace_period_minutes,omitempty"`
+	Dtstart            string `json:"dtstart,omitempty"` // rrule type
+	Rrule              string `json:"rrule,omitempty"`   // rrule type
 }
 
 func main() {
@@ -162,6 +167,34 @@ func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
 				newMap.Store(r.RuleId+":cron:"+ev.Expression, job)
 				log.Info("Registered cron trigger", "rule_id", r.RuleId, "expr", ev.Expression)
 
+			} else if ev.Type == "rrule" {
+				if ev.Dtstart == "" || ev.Rrule == "" {
+					log.Error("rrule trigger missing dtstart or rrule fields", "rule_id", r.RuleId)
+					continue
+				}
+				dtstart, parseErr := time.ParseInLocation("2006-01-02T15:04:05", ev.Dtstart, loc)
+				if parseErr != nil {
+					dtstart, parseErr = time.Parse(time.RFC3339, ev.Dtstart)
+					if parseErr != nil {
+						log.Error("Failed to parse rrule dtstart", "rule_id", r.RuleId, "dtstart", ev.Dtstart, "err", parseErr)
+						continue
+					}
+				}
+				dtstartUTC := dtstart.UTC().Format("20060102T150405Z")
+				fullRuleStr := fmt.Sprintf("DTSTART:%s\nRRULE:%s", dtstartUTC, ev.Rrule)
+				if _, parseErr = rrule.StrToRRule(fullRuleStr); parseErr != nil {
+					log.Error("Invalid rrule string", "rule_id", r.RuleId, "rrule", ev.Rrule, "err", parseErr)
+					continue
+				}
+				job := &Job{
+					RuleID:  r.RuleId,
+					Type:    "rrule",
+					Dtstart: dtstartUTC,
+					RRule:   ev.Rrule,
+				}
+				newMap.Store(r.RuleId+":rrule:"+ev.Rrule, job)
+				log.Info("Registered rrule trigger", "rule_id", r.RuleId, "dtstart", dtstartUTC, "rrule", ev.Rrule)
+
 			} else if ev.Type == "datetime" {
 				parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05", ev.At, loc)
 				if err != nil {
@@ -240,7 +273,23 @@ func (s *Scheduler) runTickerLoop() {
 				}
 			}
 
-			// 2. Handle recurring cron trigger
+			// 2. Handle rrule trigger
+			if job.Type == "rrule" {
+				fullRuleStr := fmt.Sprintf("DTSTART:%s\nRRULE:%s", job.Dtstart, job.RRule)
+				r, err := rrule.StrToRRule(fullRuleStr)
+				if err == nil {
+					nextTime := r.After(now.Add(-1*time.Minute), false)
+					if !nextTime.IsZero() && nextTime.In(loc).Format("2006-01-02T15:04") == currentMinuteStr {
+						cacheKey := job.RuleID + ":" + currentMinuteStr
+						if !firedCache[cacheKey] {
+							firedCache[cacheKey] = true
+							s.fireTrigger(job)
+						}
+					}
+				}
+			}
+
+			// 3. Handle recurring cron trigger
 			if job.Type == "cron" {
 				sched, err := cronParser.Parse(job.Expression)
 				if err == nil {

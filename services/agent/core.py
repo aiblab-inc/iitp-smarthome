@@ -603,7 +603,7 @@ class AgentCore:
         self.automation_graph = self._build_automation_graph()
 
     def _get_tools(self) -> list:
-        base = [self.control_device, self.query_sensor_history]
+        base = [self.control_device, self.query_sensor_history, self.create_cron_rule, self.create_calendar_rule]
         for tools in self._ext_tools.values():
             base.extend(tools)
         return base
@@ -708,6 +708,10 @@ class AgentCore:
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
 만약 집의 현재 센서 상태나 이력이 궁금하다고 한다면 `query_sensor_history` 도구를 활용하여 설명해 주세요.
+반복 자동화 일정 등록 요청 시:
+- 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
+- 종료일/횟수 한정 또는 '~동안', '~까지', '이번 주만' 등 기간 조건 → `create_calendar_rule` (RRULE)
+- 단 한 번만 실행 → `create_calendar_rule` (COUNT=1)
 {user_line}
 현재 시각: {datetime.now(KST).isoformat()}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
@@ -852,6 +856,130 @@ class AgentCore:
         except Exception as e:
             log.error("Matter Service RPC error in control_device tool", err=str(e))
             return f"에러: Matter 제어 서버 통신 중 오류가 발생했습니다: {e}"
+
+    @tool
+    def create_cron_rule(name: str, expression: str, action_description: str) -> str:
+        """무기한 반복 자동화 규칙을 cron 표현식으로 생성합니다.
+        종료 조건 없이 계속 반복되는 일정에만 사용하세요.
+        인수:
+        - name: 규칙 이름 (예: '매일 아침 거실 조명 켜기')
+        - expression: cron 표현식 (예: '0 9 * * *'=매일 오전 9시, '0 9 * * 1'=매주 월 오전 9시, '0 9 25 12 *'=매년 크리스마스 오전 9시)
+        - action_description: 실행할 동작 자연어 설명 (예: '거실 node-001 ep=1 OnOff 클러스터 on 명령을 실행하세요')
+        """
+        import uuid
+        import redis as _redis
+
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+
+        trigger_events = json.dumps([{"type": "cron", "expression": expression}], ensure_ascii=False)
+        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
+        now_str = datetime.now(timezone.utc).isoformat()
+
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, 'llm', ?, ?);",
+                (rule_id, name, trigger_events, action_description, now_str, now_str)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("create_cron_rule: SQLite insert failed", err=str(e))
+            return f"에러: 규칙 저장에 실패했습니다: {e}"
+
+        try:
+            rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
+            rdb.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            rdb.close()
+        except Exception as e:
+            log.warn("create_cron_rule: Redis publish failed", err=str(e))
+
+        log.info("create_cron_rule: rule created", rule_id=rule_id, name=name, expression=expression)
+        return f"'{name}' 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 트리거: {expression})"
+
+    @tool
+    def create_calendar_rule(
+        name: str,
+        freq: str,
+        dtstart: str,
+        action_description: str,
+        until: Optional[str] = None,
+        count: Optional[int] = None,
+        byday: Optional[str] = None,
+        bymonth: Optional[int] = None,
+        bymonthday: Optional[int] = None,
+    ) -> str:
+        """날짜 범위 한정, 횟수 제한, 또는 복합 조건 반복 자동화 규칙을 생성합니다.
+        '~동안', '~까지', '~번만', '이번 주 금요일만' 처럼 종료 조건이나 복합 날짜 조건이 있을 때 사용하세요.
+        인수:
+        - name: 규칙 이름 (예: '크리스마스 연휴 조명 장식')
+        - freq: 반복 주기 — 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
+        - dtstart: 시작 일시 ISO8601 (예: '2026-12-24T09:00:00')
+        - action_description: 실행할 동작 자연어 설명
+        - until: (선택) 종료 일시 ISO8601 (예: '2026-12-26T23:59:59')
+        - count: (선택) 총 실행 횟수 (예: 5)
+        - byday: (선택) 요일 목록 (예: 'MO,WE,FR')
+        - bymonth: (선택) 월 1~12 (예: 12)
+        - bymonthday: (선택) 날짜 1~31 (예: 25)
+        """
+        import uuid
+        import redis as _redis
+
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+
+        rrule_parts = [f"FREQ={freq.upper()}"]
+        if until:
+            try:
+                until_dt = datetime.fromisoformat(until)
+                rrule_parts.append(f"UNTIL={until_dt.strftime('%Y%m%dT%H%M%SZ')}")
+            except ValueError:
+                return f"에러: until 날짜 형식이 올바르지 않습니다: {until}"
+        if count is not None:
+            rrule_parts.append(f"COUNT={count}")
+        if byday:
+            rrule_parts.append(f"BYDAY={byday.upper()}")
+        if bymonth is not None:
+            rrule_parts.append(f"BYMONTH={bymonth}")
+        if bymonthday is not None:
+            rrule_parts.append(f"BYMONTHDAY={bymonthday}")
+        rrule_str = ";".join(rrule_parts)
+
+        trigger_events = json.dumps([{
+            "type": "rrule",
+            "dtstart": dtstart,
+            "rrule": rrule_str,
+        }], ensure_ascii=False)
+
+        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
+        now_str = datetime.now(timezone.utc).isoformat()
+
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, 'llm', ?, ?);",
+                (rule_id, name, trigger_events, action_description, now_str, now_str)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("create_calendar_rule: SQLite insert failed", err=str(e))
+            return f"에러: 규칙 저장에 실패했습니다: {e}"
+
+        try:
+            rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
+            rdb.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            rdb.close()
+        except Exception as e:
+            log.warn("create_calendar_rule: Redis publish failed", err=str(e))
+
+        log.info("create_calendar_rule: rule created", rule_id=rule_id, name=name, rrule=rrule_str, dtstart=dtstart)
+        return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: DTSTART={dtstart} RRULE={rrule_str})"
 
     @tool
     def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> str:
