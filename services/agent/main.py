@@ -727,28 +727,30 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         if ext_info:
                             contribs = ext_info.get("manifest", {}).get("context_contributions", [])
                             # events 필드로 이 채널을 담당하는 contribution을 찾아 해당 키만 갱신
-                            matched_key = next(
-                                (c["redis_cache_key"] for c in contribs if channel in c.get("events", [])),
+                            matched_contrib = next(
+                                (c for c in contribs if channel in c.get("events", [])),
                                 None
                             )
-                            if matched_key:
+                            if matched_contrib:
+                                matched_key = matched_contrib.get("redis_cache_key")
                                 try:
                                     raw = await redis.get(matched_key)
                                     if raw:
                                         raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
                                         home.extensions[svc_name]["cached_states"][matched_key] = json.loads(raw_str)
                                         log.info("Extension cached_states updated", service=svc_name, key=matched_key)
-                                        event_type = parts[3] if len(parts) >= 4 else "unknown"
-                                        try:
-                                            import duckdb as _duckdb
-                                            _conn = _duckdb.connect(DUCKDB_PATH)
-                                            _conn.execute(
-                                                "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
-                                                (svc_name, event_type, raw_str)
-                                            )
-                                            _conn.close()
-                                        except Exception as le:
-                                            log.warn("Failed to insert extension_log", service=svc_name, err=str(le))
+                                        if matched_contrib.get("analyze_log"):
+                                            event_type = parts[3] if len(parts) >= 4 else "unknown"
+                                            try:
+                                                import duckdb as _duckdb
+                                                _conn = _duckdb.connect(DUCKDB_PATH)
+                                                _conn.execute(
+                                                    "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
+                                                    (svc_name, event_type, raw_str)
+                                                )
+                                                _conn.close()
+                                            except Exception as le:
+                                                log.warn("Failed to insert extension_log", service=svc_name, err=str(le))
                                 except Exception as e:
                                     log.error("Failed to update extension cached_states", service=svc_name, key=matched_key, err=str(e))
 
