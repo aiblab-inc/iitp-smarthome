@@ -565,7 +565,7 @@ class AutomationEngine:
 
 class ChatState(TypedDict):
     messages: List[Any]
-    tool_call_count: int  # 2회 이상 시 강제 종료 (R12)
+    tool_call_count: int  # action 라운드 수 기준; 5라운드 초과 시 강제 종료 (R12)
     current_user_id: str
     current_user_name: str
     current_user_role: str
@@ -861,9 +861,8 @@ class AgentCore:
 
         _tool_lookup = {t.name: t for t in self._get_tools()}
         tool_messages = []
+        tool_call_count += 1  # action 라운드 1회 진입 = 1 카운트
         for tool_call in last_message.tool_calls:
-            # 툴 호출 횟수 누적
-            tool_call_count += 1
             tool_name = tool_call["name"]
             tool_args = tool_call["args"]
 
@@ -899,7 +898,7 @@ class AgentCore:
         last_message = state["messages"][-1]
         tool_call_count = state.get("tool_call_count", 0)
 
-        if tool_call_count >= 2:
+        if tool_call_count >= 5:
             return "limit_exceeded"
 
         if hasattr(last_message, "tool_calls") and last_message.tool_calls:
