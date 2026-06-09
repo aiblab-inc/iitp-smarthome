@@ -130,17 +130,9 @@ func (s *Scheduler) subscribeRulesUpdated() {
 	defer pubsub.Close()
 
 	ch := pubsub.Channel()
-	for msg := range ch {
-		log.Info("Received rules_updated event")
-
-		var event pbEvents.RulesUpdatedEvent
-		if err := proto.Unmarshal([]byte(msg.Payload), &event); err != nil {
-			log.Error("Failed to deserialize RulesUpdatedEvent", "err", err)
-			continue
-		}
-
-		log.Info("Rebuilding rules map", "rule_count", len(event.Rules))
-		s.rebuildRulesMap(event.Rules)
+	for range ch {
+		log.Info("Received rules_updated event, resyncing from Agent via gRPC")
+		s.syncInitialRules()
 	}
 }
 
