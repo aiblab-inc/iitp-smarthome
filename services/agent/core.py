@@ -570,6 +570,101 @@ class ChatState(TypedDict):
     current_user_name: str
     current_user_role: str
 
+
+def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str:
+    """analyze_log spec 기반으로 extension_log를 쿼리하고 포매팅된 결과를 반환한다."""
+    event_type = analyze_log.get("event_type", "")
+    fields = analyze_log.get("fields", [])
+    if not fields:
+        return ""
+
+    select_exprs = []
+    col_meta: list = []  # (field_spec, metric)
+
+    for f in fields:
+        name = f["name"]
+        for m in f.get("metrics", ["latest"]):
+            if m == "avg":
+                select_exprs.append(
+                    f"avg(TRY_CAST(json_extract(data, '$.{name}') AS DOUBLE))"
+                )
+            elif m == "trend":
+                select_exprs.append(
+                    f"max_by(TRY_CAST(json_extract(data, '$.{name}') AS DOUBLE), ts)"
+                    f" - min_by(TRY_CAST(json_extract(data, '$.{name}') AS DOUBLE), ts)"
+                )
+            elif m == "latest":
+                select_exprs.append(
+                    f"max_by(json_extract(data, '$.{name}'), ts)"
+                )
+            col_meta.append((f, m))
+    select_exprs.append("count(*)")
+
+    sql = (
+        "SELECT " + ", ".join(select_exprs) +
+        " FROM extension_log"
+        " WHERE service = ? AND event_type = ? AND ts >= now() - ? * INTERVAL '1 hour'"
+    )
+
+    try:
+        row = conn.execute(sql, (service, event_type, hours)).fetchone()
+    except Exception:
+        return ""
+
+    if not row or row[-1] == 0:
+        return ""
+
+    lines = []
+    col_idx = 0
+    for f in fields:
+        label = f.get("label", f["name"])
+        unit = f.get("unit", "")
+        optional = f.get("optional", False)
+        metrics = f.get("metrics", ["latest"])
+        stable_thr = f.get("stable_threshold", 0.5)
+
+        vals: dict = {}
+        for m in metrics:
+            vals[m] = row[col_idx]
+            col_idx += 1
+
+        if optional:
+            lat = vals.get("latest")
+            try:
+                skip = lat is None or float(str(lat).strip('"')) == 0.0
+            except (ValueError, TypeError):
+                skip = not lat or str(lat).strip('"') in ("", "null", "None")
+            if skip:
+                continue
+
+        parts = []
+        for m in metrics:
+            val = vals[m]
+            if m == "latest":
+                if isinstance(val, str):
+                    val = val.strip('"')
+                parts.append(f"{val}{unit}" if unit and val is not None else (str(val) if val is not None else "불명"))
+            elif m == "avg":
+                parts.append(f"{float(val):.1f}{unit}" if val is not None else "불명")
+            elif m == "trend":
+                t = float(val) if val is not None else 0.0
+                if abs(t) < stable_thr:
+                    parts.append("안정")
+                elif t > 0:
+                    parts.append(f"+{t:.1f}{unit} 상승")
+                else:
+                    parts.append(f"{t:.1f}{unit} 하강")
+
+        if not parts:
+            continue
+        if "avg" in metrics and "trend" in metrics and len(parts) >= 2:
+            lines.append(f"{label}: 평균 {parts[0]}, 추세 {parts[1]}")
+        else:
+            lines.append(f"{label}: {', '.join(parts)}")
+
+    return "\n".join(lines)
+
+
 class AgentCore:
     def __init__(self, home_context: HomeContext, checkpointer=None):
         self.home = home_context
@@ -1055,37 +1150,22 @@ class AgentCore:
                 f"(최고 {max_d:.1f} / 최저 {min_d:.1f}), 추세: {trend_str}"
             )
 
-            # 2. 실외 날씨 이력 (extension_log kma, 동일 시간 윈도우)
-            ow_row = conn.execute("""
-                SELECT
-                    avg(TRY_CAST(json_extract(data, '$.temp')        AS DOUBLE)) AS avg_temp,
-                    max_by(TRY_CAST(json_extract(data, '$.temp')     AS DOUBLE), ts)
-                      - min_by(TRY_CAST(json_extract(data, '$.temp') AS DOUBLE), ts) AS trend_temp,
-                    max_by(json_extract(data, '$.pty_condition'), ts)               AS condition,
-                    max_by(TRY_CAST(json_extract(data, '$.humidityPct') AS DOUBLE), ts) AS humidity,
-                    count(*) AS cnt
-                FROM extension_log
-                WHERE service    = 'kma'
-                  AND event_type = 'current_updated'
-                  AND ts >= now() - ? * INTERVAL '1 hour'
-            """, (hours,)).fetchone()
+            # 2. 실외/확장 서비스 이력 (analyze_log spec 기반)
+            ext_sections = []
+            _core = _get_global_agent_core()
+            if _core:
+                for svc_name, ext_info in _core.home.extensions.items():
+                    for contrib in ext_info.get("manifest", {}).get("context_contributions", []):
+                        analyze_log = contrib.get("analyze_log")
+                        if not analyze_log:
+                            continue
+                        section_text = _query_analyze_log(conn, svc_name, analyze_log, hours)
+                        if section_text:
+                            title = contrib.get("section_title", svc_name)
+                            ext_sections.append(f"[{title}]\n{section_text}")
             conn.close()
 
-            if ow_row and ow_row[4] > 0:
-                ow_avg, ow_trend, ow_cond, ow_hum, _ = ow_row
-                ow_trend = ow_trend or 0
-                if abs(ow_trend) < 0.5:
-                    ow_trend_str = "안정"
-                elif ow_trend > 0:
-                    ow_trend_str = f"+{ow_trend:.1f}°C 상승"
-                else:
-                    ow_trend_str = f"{ow_trend:.1f}°C 하강"
-                outdoor_summary = (
-                    f"실외: {ow_avg:.1f}°C (추세: {ow_trend_str}), "
-                    f"습도 {int(ow_hum or 0)}%, {ow_cond or '불명'}"
-                )
-            else:
-                outdoor_summary = "실외 날씨 데이터 없음"
+            outdoor_summary = "\n\n".join(ext_sections) if ext_sections else "실외 날씨 데이터 없음"
 
             return (
                 f"=== {space_id} {metric} 분석 (최근 {hours}시간) ===\n"
