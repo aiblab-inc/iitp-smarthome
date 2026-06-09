@@ -205,6 +205,7 @@ class FastPathParser:
                     return {
                         "node_id": node_id,
                         "ep": ep,
+                        "cl": self._get_required_cluster(cat),
                         "action": matched_action,
                         "value": value,
                         "target_label": dev["label"]
@@ -301,10 +302,11 @@ class FastPathParser:
         value = int(value_str) if value_str else None
 
         log.info("Fast-Path Bypass CONFIRMED", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value)
-        
+
         return {
             "node_id": node_id,
             "ep": ep,
+            "cl": self._get_required_cluster(matched_category),
             "action": matched_action,
             "value": value,
             "target_label": dev["label"]

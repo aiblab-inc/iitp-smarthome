@@ -149,11 +149,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     try:
                         dev = self.core.home.devices.get((node_id, ep))
                         if dev:
-                            from core import _find_cluster_for_action, apply_optimistic_state
-                            cl_id = _find_cluster_for_action(action, dev)
+                            from core import apply_optimistic_state
+                            cl_id = fast_path_result["cl"]
                             if cl_id not in dev["clusters"]:
                                 dev["clusters"][cl_id] = {}
-                            apply_optimistic_state(dev, action, value)
+                            apply_optimistic_state(dev, cl_id, action, value)
                         
                         control_success = True
                         control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
@@ -164,9 +164,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     if self.core.home.matter_stub:
                         try:
                             from omnihub_shared.proto import matter_pb2
-                            from core import _find_cluster_for_action
                             dev = self.core.home.devices.get((node_id, ep))
-                            cl_id = _find_cluster_for_action(action, dev) if dev else 6
+                            cl_id = fast_path_result["cl"]
                             params = Struct()
                             if action == "moveToLevel" and value is not None:
                                 params.update({"level": int(value)})
@@ -183,7 +182,10 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                             res = await self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
                             if res.ok:
                                 control_success = True
-                                control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
+                                if res.queued:
+                                    control_msg = f"'{target_label}' 기기가 슬리핑 중입니다. 깨어날 때 '{action}' 명령이 실행됩니다."
+                                else:
+                                    control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
                             else:
                                 control_msg = f"물리 제어 실패: {res.error}"
                         except Exception as rpc_ex:
