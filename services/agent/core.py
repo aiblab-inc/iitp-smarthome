@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from omnihub_shared.proto import gateway_pb2, gateway_pb2_grpc
 from omnihub_shared.proto import matter_pb2, matter_pb2_grpc
-from omnihub_shared.proto import exttools_pb2, exttools_pb2_grpc
+from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
 from omnihub_shared.logger import get_logger
 
 log = get_logger("agent-core")
@@ -68,10 +68,10 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     def _fn(**kwargs) -> str:
         channel = grpc.insecure_channel(f"unix:{socket_path}")
         try:
-            stub = exttools_pb2_grpc.ExtToolsServiceStub(channel)
+            stub = ext_tools_pb2_grpc.ExtToolsServiceStub(channel)
             args_struct = Struct()
             args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
-            req = exttools_pb2.CallToolRequest(method=name, args=args_struct)
+            req = ext_tools_pb2.CallToolRequest(method=name, args=args_struct)
             resp = stub.CallTool(req, timeout=10.0)
             if resp.ok:
                 return json.dumps(dict(resp.result), ensure_ascii=False)
