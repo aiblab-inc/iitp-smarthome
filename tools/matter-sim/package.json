@@ -1,0 +1,20 @@
+{
+  "name": "omnihub-matter-sim",
+  "version": "0.0.0-dev",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "start:living":  "MATTER_SIM_SPACES=living  node index.js",
+    "start:bedroom": "MATTER_SIM_SPACES=bedroom node index.js",
+    "start:kitchen": "MATTER_SIM_SPACES=kitchen node index.js",
+    "start:entrance":"MATTER_SIM_SPACES=entrance node index.js",
+    "start:bathroom":"MATTER_SIM_SPACES=bathroom node index.js"
+  },
+  "dependencies": {
+    "@matter/main": "^0.17.1",
+    "@matter/node": "^0.17.1",
+    "@project-chip/matter.js": "^0.17.1"
+  }
+}

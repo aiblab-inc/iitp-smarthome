@@ -4,7 +4,8 @@
   "private": true,
   "workspaces": [
     "services/matter",
-    "services/frontend"
+    "services/frontend",
+    "tools/matter-sim"
   ],
   "description": "",
   "main": "index.js",
