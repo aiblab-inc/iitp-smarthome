@@ -96,6 +96,79 @@ def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
     finally:
         conn.close()
 
+
+def _detect_device_patterns(home, now: datetime) -> list:
+    """device_state_log source='user' 에서 반복 제어 패턴을 감지해 제안 목록을 반환한다."""
+    import duckdb as _duckdb
+
+    # 기존 device_log 유형 제안 dedup — (node_id, ep, hour) 키로 중복 방지
+    existing_keys: set = set()
+    try:
+        conn = sqlite3.connect(SQLITE_DB_PATH)
+        rows = conn.execute(
+            "SELECT pattern_json FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
+            (now.isoformat(),)
+        ).fetchall()
+        conn.close()
+        for (pj,) in rows:
+            try:
+                p = json.loads(pj)
+                if p.get("source") == "device_log":
+                    existing_keys.add((p["node_id"], p["ep"], p["hour"]))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    try:
+        dconn = _duckdb.connect(DUCKDB_PATH)
+        pattern_rows = dconn.execute("""
+            SELECT node_id, endpoint_id, cluster_id, attribute, value,
+                   CAST(EXTRACT(hour FROM ts) AS INTEGER) AS hour,
+                   count(*) AS freq
+            FROM device_state_log
+            WHERE source = 'user'
+              AND ts >= now() - 14 * INTERVAL '1 day'
+            GROUP BY node_id, endpoint_id, cluster_id, attribute, value,
+                     EXTRACT(hour FROM ts)
+            HAVING count(*) >= 5
+            ORDER BY freq DESC
+            LIMIT 10
+        """).fetchall()
+        dconn.close()
+    except Exception:
+        return []
+
+    suggestions = []
+    for node_id, ep, cl, attr, val, hour, freq in pattern_rows:
+        key = (node_id, int(ep), int(hour))
+        if key in existing_keys:
+            continue
+
+        dev = home.devices.get((node_id, int(ep)), {})
+        label = dev.get("label") or node_id
+        space_id = dev.get("space_id", "")
+        space_name = next((s["name"] for s in home.spaces if s["id"] == space_id), "") if space_id else ""
+        prefix = f"{space_name} " if space_name else ""
+
+        freq_str = "매일" if freq >= 10 else "거의 매일"
+        suggestion_text = (
+            f"{prefix}{label}을(를) {int(hour)}시경에 {freq_str} 제어하시는 패턴이 있어요. "
+            f"자동화 규칙으로 만들까요?"
+        )
+        suggestions.append({
+            "pattern_json": {
+                "source": "device_log",
+                "node_id": node_id, "ep": int(ep), "cl": int(cl),
+                "attr": attr, "val": val,
+                "hour": int(hour), "freq": int(freq),
+                "space_id": space_id,
+            },
+            "suggestion_text": suggestion_text,
+        })
+
+    return suggestions
+
 RUNTIME_DIR = get_runtime_dir()
 AGENT_SOCKET = os.path.join(RUNTIME_DIR, "agent-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
@@ -938,6 +1011,28 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                     log.info("Automation suggestions created", user_id=user_id, count=len(suggestions))
                 except Exception as e:
                     log.error("Failed to analyze user", user_id=user_id, err=str(e))
+
+            # 4. device_state_log 패턴 기반 제안 (결정적, LLM 불필요)
+            device_suggestions = await asyncio.to_thread(_detect_device_patterns, home, now)
+            if device_suggestions:
+                expires = now + timedelta(days=SUGGESTION_EXPIRY_DAYS)
+                conn = sqlite3.connect(SQLITE_DB_PATH)
+                for s in device_suggestions:
+                    conn.execute(
+                        "INSERT INTO pending_suggestions "
+                        "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
+                        "VALUES (?, ?, ?, ?, 'pending', ?);",
+                        (
+                            f"sug-{uuid.uuid4().hex[:8]}",
+                            now.isoformat(),
+                            json.dumps(s["pattern_json"], ensure_ascii=False),
+                            s["suggestion_text"],
+                            expires.isoformat(),
+                        )
+                    )
+                conn.commit()
+                conn.close()
+                log.info("Device pattern suggestions created", count=len(device_suggestions))
         except Exception as e:
             log.error("Periodic analysis failed", err=str(e))
 

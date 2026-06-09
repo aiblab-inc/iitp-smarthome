@@ -699,7 +699,7 @@ class AgentCore:
         self.automation_graph = self._build_automation_graph()
 
     def _get_tools(self) -> list:
-        base = [self.control_device, self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule]
+        base = [self.control_device, self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
         for tools in self._ext_tools.values():
             base.extend(tools)
         return base
@@ -818,6 +818,27 @@ class AgentCore:
 동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
 최대 도구 호출 횟수는 2회입니다.
 """
+        # 대기 중 제안 조회 — 주 요청 완료 후 관련 있을 때만 자연스럽게 언급
+        try:
+            _sconn = sqlite3.connect(SQLITE_DB_PATH)
+            _srows = _sconn.execute(
+                "SELECT id, suggestion_text FROM pending_suggestions "
+                "WHERE status = 'pending' AND expires_at > ? LIMIT 5;",
+                (datetime.now(timezone.utc).isoformat(),)
+            ).fetchall()
+            _sconn.close()
+            if _srows:
+                sug_lines = "\n".join(f"- [{r[0]}] {r[1]}" for r in _srows)
+                system_instruction += (
+                    "\n\n[사용자에게 제안 가능한 항목]\n"
+                    "아래 제안은 주 요청 처리가 완료된 후, 현재 대화 내용과 관련이 있을 때만 자연스럽게 언급하세요. "
+                    "관련 없으면 절대 언급하지 마세요. "
+                    "사용자가 수락하면 자동화 규칙을 즉시 생성하고, 거부하면 `dismiss_suggestion` 도구를 호출하세요.\n"
+                    + sug_lines
+                )
+        except Exception:
+            pass
+
         # Inject system instructions as the very first message
         full_messages = [SystemMessage(content=system_instruction)] + messages
         
@@ -1175,6 +1196,26 @@ class AgentCore:
         except Exception as e:
             log.error("Failed to analyze sensor", space_id=space_id, metric=metric, err=str(e))
             return f"에러: 센서 분석 중 오류가 발생했습니다: {str(e)}"
+
+    @tool
+    def dismiss_suggestion(suggestion_id: str) -> str:
+        """사용자가 자동화 제안을 거부했을 때 호출합니다.
+        인수:
+        - suggestion_id: 거부할 제안 ID (예: 'sug-a1b2c3d4')
+        """
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "UPDATE pending_suggestions SET status = 'dismissed' WHERE id = ?;",
+                (suggestion_id,)
+            )
+            conn.commit()
+            conn.close()
+            log.info("Suggestion dismissed", suggestion_id=suggestion_id)
+            return "제안을 거부 처리했습니다."
+        except Exception as e:
+            log.error("Failed to dismiss suggestion", suggestion_id=suggestion_id, err=str(e))
+            return f"에러: {e}"
 
 
 def _infer_device_label(clusters: Dict[int, Any]) -> str:
