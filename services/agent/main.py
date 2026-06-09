@@ -1001,10 +1001,12 @@ async def serve():
     asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
 
     # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
-    from fast_path import FastPathParser
-    agent_core.fast_path = FastPathParser(home_context=home)
-    # 기동 시 초기 1회 Hot-Compile 수행
-    agent_core.fast_path.hot_compile()
+    try:
+        from fast_path import FastPathParser
+        agent_core.fast_path = FastPathParser(home_context=home)
+        agent_core.fast_path.hot_compile()
+    except Exception as e:
+        log.warn("FastPathParser initialization failed — fast-path disabled", err=str(e))
 
     # 7. Start Async gRPC Server over UDS
     server = grpc.aio.server()

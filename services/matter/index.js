@@ -97,9 +97,13 @@ function getStorageDirectory() {
 }
 
 const RUNTIME_DIR  = getRuntimeDirectory();
-const SOCKET_PATH  = path.join(RUNTIME_DIR, 'matter-grpc.sock');
-const REDIS_SOCKET = path.join(RUNTIME_DIR, 'redis.sock');
-const STORAGE_DIR  = getStorageDirectory();
+const SOCKET_PATH        = path.join(RUNTIME_DIR, 'matter-grpc.sock');
+const REDIS_SOCKET       = path.join(RUNTIME_DIR, 'redis.sock');
+const STORAGE_DIR        = getStorageDirectory();
+const COMMAND_TIMEOUT_MS = 15_000;
+
+const timeout = (ms, label) =>
+  new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms));
 
 log.info('Matter Service starting', { runtimeDir: RUNTIME_DIR, storageDir: STORAGE_DIR });
 
@@ -359,10 +363,10 @@ const matterServiceHandlers = {
         return callback(null, { ok: true, queued: true });
       }
 
-      // 일반 상시연결 장치: 동기 처리
+      // 일반 상시연결 장치: 동기 처리 (15초 타임아웃)
       if (!node.isConnected) node.connect();
-      if (!node.initialized) await node.events.initialized;
-      await commandFn.call(cc, structToObj(params));
+      if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
+      await Promise.race([commandFn.call(cc, structToObj(params)), timeout(COMMAND_TIMEOUT_MS, command)]);
       callback(null, { ok: true, queued: false });
     } catch (err) {
       reqLog.error('InvokeCommand failed', { node_id, command, err: err.message });
@@ -376,8 +380,6 @@ const matterServiceHandlers = {
     reqLog.info('gRPC WriteAttribute', { node_id, ep, cl, attribute });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
-      if (!node.isConnected) node.connect();
-      if (!node.initialized) await node.events.initialized;
 
       const device = node.getDeviceById(EndpointNumber(ep));
       if (!device) return callback(null, { ok: false, error: `Endpoint ${ep} not found on ${node_id}` });
@@ -391,7 +393,19 @@ const matterServiceHandlers = {
       if (typeof setter !== 'function') {
         return callback(null, { ok: false, error: `Attribute '${attribute}' not writable on cluster ${cl}` });
       }
-      await setter.call(cc, rawValue);
+
+      // ICD 슬리핑 장치: fire-and-forget — 즉시 응답, 속성 쓰기는 check-in 시 전달
+      if (isIcdNode(node) && !node.isConnected) {
+        setter.call(cc, rawValue)
+          .catch(err => reqLog.error('ICD queued WriteAttribute failed', { node_id, attribute, err: err.message }));
+        reqLog.info('ICD WriteAttribute queued (fire-and-forget)', { node_id, attribute });
+        return callback(null, { ok: true });
+      }
+
+      // 일반 상시연결 장치: 동기 처리 (15초 타임아웃)
+      if (!node.isConnected) node.connect();
+      if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
+      await Promise.race([setter.call(cc, rawValue), timeout(COMMAND_TIMEOUT_MS, attribute)]);
       callback(null, { ok: true });
     } catch (err) {
       reqLog.error('WriteAttribute failed', { node_id, attribute, err: err.message });
