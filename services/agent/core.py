@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import asyncio
@@ -578,11 +579,13 @@ def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str
     if not fields:
         return ""
 
+    # SELECT 컬럼 순서와 아래 결과 파싱의 col_idx 순서는 이 루프 한 곳에서만 결정된다.
     select_exprs = []
-    col_meta: list = []  # (field_spec, metric)
 
     for f in fields:
         name = f["name"]
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
         for m in f.get("metrics", ["latest"]):
             if m == "avg":
                 select_exprs.append(
@@ -597,8 +600,8 @@ def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str
                 select_exprs.append(
                     f"max_by(json_extract(data, '$.{name}'), ts)"
                 )
-            col_meta.append((f, m))
     select_exprs.append("count(*)")
+    count_col_idx = len(select_exprs) - 1
 
     sql = (
         "SELECT " + ", ".join(select_exprs) +
@@ -611,7 +614,7 @@ def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str
     except Exception:
         return ""
 
-    if not row or row[-1] == 0:
+    if not row or row[count_col_idx] == 0:
         return ""
 
     lines = []
@@ -930,7 +933,7 @@ class AgentCore:
         if not dev["online"] and not dev.get("sleeping", False):
             return f"에러: '{dev['label']}' 기기가 현재 오프라인 상태입니다."
 
-        log.info("control_device tool validated", node_id=node_id, ep=ep, action=action, value=value)
+        log.info("control_device tool validated", node_id=node_id, ep=ep, command=command, value=value)
 
         # 2. Invoke Matter UDS gRPC command
         if os.getenv("MOCK_MATTER", "false").lower() == "true":
@@ -1118,6 +1121,7 @@ class AgentCore:
         - hours: 분석 시간 범위 (기본 3시간)
         """
         log.info("analyze_sensor invoked", space_id=space_id, metric=metric, hours=hours)
+        conn = None
         try:
             conn = duckdb.connect(DUCKDB_PATH)
 
@@ -1136,7 +1140,6 @@ class AgentCore:
             """, (space_id, metric, hours)).fetchone()
 
             if not indoor_row or indoor_row[4] == 0:
-                conn.close()
                 return f"최근 {hours}시간 동안 {space_id}의 {metric} 센서 데이터가 없습니다."
 
             avg_val, max_val, min_val, trend_delta, _ = indoor_row
@@ -1183,7 +1186,6 @@ class AgentCore:
                         if section_text:
                             title = contrib.get("section_title", svc_name)
                             ext_sections.append(f"[{title}]\n{section_text}")
-            conn.close()
 
             outdoor_summary = "\n\n".join(ext_sections) if ext_sections else "실외 날씨 데이터 없음"
 
@@ -1195,6 +1197,9 @@ class AgentCore:
         except Exception as e:
             log.error("Failed to analyze sensor", space_id=space_id, metric=metric, err=str(e))
             return f"에러: 센서 분석 중 오류가 발생했습니다: {str(e)}"
+        finally:
+            if conn:
+                conn.close()
 
     @tool
     def dismiss_suggestion(suggestion_id: str) -> str:
@@ -1204,12 +1209,16 @@ class AgentCore:
         """
         try:
             conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE pending_suggestions SET status = 'dismissed' WHERE id = ?;",
                 (suggestion_id,)
             )
             conn.commit()
+            affected = cursor.rowcount
             conn.close()
+            if affected == 0:
+                log.warn("Suggestion dismiss matched no rows", suggestion_id=suggestion_id)
+                return f"에러: 제안 ID '{suggestion_id}'를 찾을 수 없습니다."
             log.info("Suggestion dismissed", suggestion_id=suggestion_id)
             return "제안을 거부 처리했습니다."
         except Exception as e:

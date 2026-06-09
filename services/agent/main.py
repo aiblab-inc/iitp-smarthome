@@ -101,6 +101,12 @@ def _detect_device_patterns(home, now: datetime) -> list:
     """device_state_log source='user' 에서 반복 제어 패턴을 감지해 제안 목록을 반환한다."""
     import duckdb as _duckdb
 
+    if now.tzinfo is None:
+        raise ValueError("_detect_device_patterns: now는 timezone-aware datetime이어야 합니다.")
+
+    if not home.spaces:
+        log.warn("_detect_device_patterns: home.spaces가 비어 있어 제안 텍스트에 방 이름이 포함되지 않습니다.")
+
     # 기존 device_log 유형 제안 dedup — (node_id, ep, hour) 키로 중복 방지
     existing_keys: set = set()
     try:
@@ -806,6 +812,8 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             )
                             if matched_contrib:
                                 matched_key = matched_contrib.get("redis_cache_key")
+                                if not matched_key:
+                                    continue
                                 try:
                                     raw = await redis.get(matched_key)
                                     if raw:
@@ -1017,22 +1025,24 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
             if device_suggestions:
                 expires = now + timedelta(days=SUGGESTION_EXPIRY_DAYS)
                 conn = sqlite3.connect(SQLITE_DB_PATH)
-                for s in device_suggestions:
-                    conn.execute(
-                        "INSERT INTO pending_suggestions "
-                        "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
-                        "VALUES (?, ?, ?, ?, 'pending', ?);",
-                        (
-                            f"sug-{uuid.uuid4().hex[:8]}",
-                            now.isoformat(),
-                            json.dumps(s["pattern_json"], ensure_ascii=False),
-                            s["suggestion_text"],
-                            expires.isoformat(),
+                try:
+                    for s in device_suggestions:
+                        conn.execute(
+                            "INSERT INTO pending_suggestions "
+                            "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
+                            "VALUES (?, ?, ?, ?, 'pending', ?);",
+                            (
+                                f"sug-{uuid.uuid4().hex[:8]}",
+                                now.isoformat(),
+                                json.dumps(s["pattern_json"], ensure_ascii=False),
+                                s["suggestion_text"],
+                                expires.isoformat(),
+                            )
                         )
-                    )
-                conn.commit()
-                conn.close()
-                log.info("Device pattern suggestions created", count=len(device_suggestions))
+                    conn.commit()
+                    log.info("Device pattern suggestions created", count=len(device_suggestions))
+                finally:
+                    conn.close()
         except Exception as e:
             log.error("Periodic analysis failed", err=str(e))
 
