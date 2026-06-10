@@ -19,10 +19,15 @@ import { WindowCoveringDevice }     from '@matter/main/devices/window-covering';
 
 import { ElectricalEnergyMeasurementServer, ElectricalPowerMeasurementServer } from '@matter/main/behaviors';
 import { CarbonDioxideConcentrationMeasurementServer } from '@matter/main/behaviors/carbon-dioxide-concentration-measurement';
+import { ColorControlServer }                          from '@matter/main/behaviors/color-control';
+import { DoorLockServer }                              from '@matter/main/behaviors/door-lock';
+import { LevelControlServer }                          from '@matter/main/behaviors/level-control';
+import { OnOffServer }                                 from '@matter/main/behaviors/on-off';
 import { Pm10ConcentrationMeasurementServer }          from '@matter/main/behaviors/pm10-concentration-measurement';
 import { Pm25ConcentrationMeasurementServer }          from '@matter/main/behaviors/pm25-concentration-measurement';
 import { RelativeHumidityMeasurementServer }           from '@matter/main/behaviors/relative-humidity-measurement';
 import { ThermostatServer }                            from '@matter/main/behaviors/thermostat';
+import { ValveConfigurationAndControlServer }          from '@matter/main/behaviors/valve-configuration-and-control';
 import { WindowCoveringServer }                        from '@matter/main/behaviors/window-covering';
 
 import { ElectricalEnergyMeasurement, ElectricalPowerMeasurement } from '@matter/main/clusters';
@@ -60,6 +65,79 @@ const DEVICES = [
   { id: 'bathroom-valve',  label: '급수밸브',     space: 'bathroom', type: 'water-valve',     port: 5554, disc: 3854, pass: 20202035 },
 ];
 
+// ─── 로그 헬퍼 ────────────────────────────────────────────────────────────────
+const LABEL = Object.fromEntries(DEVICES.map(d => [d.id, `[${d.space}/${d.label}]`]));
+
+function simLog(tag, msg) {
+  const ts = new Date().toISOString().slice(11, 23);
+  console.log(`${ts} ${tag.padEnd(18)} ${msg}`);
+}
+
+// ─── 로깅 Behavior 팩토리 ─────────────────────────────────────────────────────
+function loggingOnOffLight(tag) {
+  return class extends OnOffServer.with('Lighting') {
+    async on()     { simLog(tag, 'CMD OnOff → ON');     return super.on(); }
+    async off()    { simLog(tag, 'CMD OnOff → OFF');    return super.off(); }
+    async toggle() { simLog(tag, 'CMD OnOff → TOGGLE'); return super.toggle(); }
+  };
+}
+
+function loggingOnOff(tag) {
+  return class extends OnOffServer {
+    async on()     { simLog(tag, 'CMD OnOff → ON');     return super.on(); }
+    async off()    { simLog(tag, 'CMD OnOff → OFF');    return super.off(); }
+    async toggle() { simLog(tag, 'CMD OnOff → TOGGLE'); return super.toggle(); }
+  };
+}
+
+function loggingLevel(tag) {
+  return class extends LevelControlServer.with('OnOff', 'Lighting') {
+    async moveToLevel(req)          { simLog(tag, `CMD Level → ${req.level}`);         return super.moveToLevel(req); }
+    async moveToLevelWithOnOff(req) { simLog(tag, `CMD Level(onoff) → ${req.level}`);  return super.moveToLevelWithOnOff(req); }
+  };
+}
+
+function loggingColorTemp(tag) {
+  return class extends ColorControlServer.with('ColorTemperature') {
+    async moveToColorTemperature(req) {
+      simLog(tag, `CMD ColorTemp → ${req.colorTemperatureMireds} mireds`);
+      return super.moveToColorTemperature(req);
+    }
+  };
+}
+
+function loggingThermostat(tag) {
+  return class extends ThermostatServer.with('Heating', 'Cooling') {
+    async setpointRaiseLower(req) {
+      simLog(tag, `CMD Setpoint mode=${req.mode} amount=${req.amount}`);
+      return super.setpointRaiseLower(req);
+    }
+  };
+}
+
+function loggingWindowCovering(tag) {
+  return class extends WindowCoveringServer.with('Lift', 'PositionAwareLift') {
+    async upOrOpen()              { simLog(tag, 'CMD Covering → OPEN');                                  return super.upOrOpen(); }
+    async downOrClose()           { simLog(tag, 'CMD Covering → CLOSE');                                 return super.downOrClose(); }
+    async stopMotion()            { simLog(tag, 'CMD Covering → STOP');                                  return super.stopMotion(); }
+    async goToLiftPercentage(req) { simLog(tag, `CMD Covering → ${req.liftPercent100thsValue / 100}%`); return super.goToLiftPercentage(req); }
+  };
+}
+
+function loggingDoorLock(tag) {
+  return class extends DoorLockServer {
+    async lockDoor(req)   { simLog(tag, 'CMD DoorLock → LOCK');   return super.lockDoor(req); }
+    async unlockDoor(req) { simLog(tag, 'CMD DoorLock → UNLOCK'); return super.unlockDoor(req); }
+  };
+}
+
+function loggingValve(tag) {
+  return class extends ValveConfigurationAndControlServer {
+    async open(req)  { simLog(tag, 'CMD Valve → OPEN');  return super.open(req); }
+    async close(req) { simLog(tag, 'CMD Valve → CLOSE'); return super.close(req); }
+  };
+}
+
 // ─── Endpoint 팩토리 ──────────────────────────────────────────────────────────
 const MEAS_ACCURACY = {
   measured: true,
@@ -69,9 +147,12 @@ const MEAS_ACCURACY = {
 };
 
 function makeEndpoint(cfg) {
+  const tag = LABEL[cfg.id];
   switch (cfg.type) {
     case 'color-light':
-      return new Endpoint(ColorTemperatureLightDevice, {
+      return new Endpoint(ColorTemperatureLightDevice.with(
+        loggingOnOffLight(tag), loggingLevel(tag), loggingColorTemp(tag),
+      ), {
         id: cfg.id,
         onOff:        { onOff: false },
         levelControl: { currentLevel: 254 },
@@ -86,6 +167,7 @@ function makeEndpoint(cfg) {
 
     case 'plug-energy': {
       const MeasuredPlug = OnOffPlugInUnitDevice.with(
+        loggingOnOff(tag),
         ElectricalPowerMeasurementServer.with(ElectricalPowerMeasurement.Feature.AlternatingCurrent),
         ElectricalEnergyMeasurementServer.with(
           ElectricalEnergyMeasurement.Feature.ImportedEnergy,
@@ -150,7 +232,7 @@ function makeEndpoint(cfg) {
       );
 
     case 'dimmable-light':
-      return new Endpoint(DimmableLightDevice, {
+      return new Endpoint(DimmableLightDevice.with(loggingOnOffLight(tag), loggingLevel(tag)), {
         id: cfg.id,
         onOff:        { onOff: false },
         levelControl: { currentLevel: 254 },
@@ -164,7 +246,7 @@ function makeEndpoint(cfg) {
       });
 
     case 'thermostat':
-      return new Endpoint(ThermostatDevice.with(ThermostatServer.with('Heating', 'Cooling')), {
+      return new Endpoint(ThermostatDevice.with(loggingThermostat(tag)), {
         id: cfg.id,
         thermostat: {
           systemMode: 0,                 // Off
@@ -180,7 +262,7 @@ function makeEndpoint(cfg) {
       });
 
     case 'window-covering':
-      return new Endpoint(WindowCoveringDevice.with(WindowCoveringServer.with('Lift', 'PositionAwareLift')), {
+      return new Endpoint(WindowCoveringDevice.with(loggingWindowCovering(tag)), {
         id: cfg.id,
         windowCovering: {
           type: 0, // Rollershutter
@@ -200,7 +282,7 @@ function makeEndpoint(cfg) {
       });
 
     case 'onoff-light':
-      return new Endpoint(OnOffLightDevice, {
+      return new Endpoint(OnOffLightDevice.with(loggingOnOffLight(tag)), {
         id: cfg.id,
         onOff: { onOff: false },
       });
@@ -224,7 +306,7 @@ function makeEndpoint(cfg) {
       });
 
     case 'door-lock':
-      return new Endpoint(DoorLockDevice, {
+      return new Endpoint(DoorLockDevice.with(loggingDoorLock(tag)), {
         id: cfg.id,
         doorLock: {
           lockState: DoorLock.LockState.Locked,
@@ -243,7 +325,7 @@ function makeEndpoint(cfg) {
       });
 
     case 'water-valve':
-      return new Endpoint(WaterValveDevice, {
+      return new Endpoint(WaterValveDevice.with(loggingValve(tag)), {
         id: cfg.id,
         valveConfigurationAndControl: {
           currentState: ValveConfigurationAndControl.ValveState.Closed,
@@ -259,29 +341,29 @@ function makeEndpoint(cfg) {
 // ─── 시뮬레이션 타이머 ────────────────────────────────────────────────────────
 function setupSimulation(cfg, endpoint) {
   const timers = [];
+  const tag = LABEL[cfg.id];
 
   if (cfg.type === 'temp-humidity') {
-    // 30초마다 온도/습도 소폭 변동
     timers.push(setInterval(async () => {
-      const temp = 2200 + Math.round((Math.random() - 0.5) * 200);  // 20~24°C
-      const hum  = 5500 + Math.round((Math.random() - 0.5) * 1000); // 50~60%
+      const temp = 2200 + Math.round((Math.random() - 0.5) * 200);
+      const hum  = 5500 + Math.round((Math.random() - 0.5) * 1000);
       await endpoint.set({ temperatureMeasurement:      { measuredValue: temp } }).catch(() => {});
       await endpoint.set({ relativeHumidityMeasurement: { measuredValue: hum  } }).catch(() => {});
+      simLog(tag, `SIM 온도=${(temp/100).toFixed(1)}°C 습도=${(hum/100).toFixed(1)}%`);
     }, 30_000));
   }
 
   if (cfg.type === 'occupancy') {
-    // 45초마다 40% 확률로 재실 상태 전환
     timers.push(setInterval(async () => {
       if (Math.random() < 0.4) {
         const prev = endpoint.state.occupancySensing.occupancy.occupied;
         await endpoint.set({ occupancySensing: { occupancy: { occupied: !prev } } }).catch(() => {});
+        simLog(tag, `SIM 재실=${!prev ? '감지' : '없음'}`);
       }
     }, 45_000));
   }
 
   if (cfg.type === 'air-quality') {
-    // 60초마다 공기질 수치 변동
     timers.push(setInterval(async () => {
       const pm25 = Math.round(5  + Math.random() * 30);
       const pm10 = Math.round(10 + Math.random() * 40);
@@ -290,36 +372,39 @@ function setupSimulation(cfg, endpoint) {
                : pm25 < 25 ? AirQuality.AirQualityEnum.Fair
                             : AirQuality.AirQualityEnum.Poor;
       await endpoint.set({
-        airQuality:                          { airQuality: aq },
-        pm25ConcentrationMeasurement:        { measuredValue: pm25 },
-        pm10ConcentrationMeasurement:        { measuredValue: pm10 },
+        airQuality:                            { airQuality: aq },
+        pm25ConcentrationMeasurement:          { measuredValue: pm25 },
+        pm10ConcentrationMeasurement:          { measuredValue: pm10 },
         carbonDioxideConcentrationMeasurement: { measuredValue: co2 },
       }).catch(() => {});
+      const aqLabel = aq === AirQuality.AirQualityEnum.Good ? 'Good' : aq === AirQuality.AirQualityEnum.Fair ? 'Fair' : 'Poor';
+      simLog(tag, `SIM PM2.5=${pm25} PM10=${pm10} CO2=${co2}ppm (${aqLabel})`);
     }, 60_000));
   }
 
   if (cfg.type === 'plug-energy') {
-    // 10초마다 소비전력 갱신 (on 상태일 때만)
     timers.push(setInterval(async () => {
       const on    = endpoint.state.onOff?.onOff ?? false;
-      const power = on ? Math.round(50 + Math.random() * 200) * 1000 : 0; // 50~250W (mW)
+      const power = on ? Math.round(50 + Math.random() * 200) * 1000 : 0;
       await endpoint.set({
         electricalPowerMeasurement: {
           activePower:   power,
-          activeCurrent: on ? Math.round(power / 220) : 0, // mA
+          activeCurrent: on ? Math.round(power / 220) : 0,
           voltage:       on ? 220_000 : 0,
           frequency:     on ? 60_000  : 0,
         },
       }).catch(() => {});
+      if (on) simLog(tag, `SIM 소비전력=${(power/1000).toFixed(0)}W`);
     }, 10_000));
   }
 
   if (cfg.type === 'washer') {
-    // 60초 후 2분 세탁 사이클 시작, 5분마다 반복
     const runCycle = async () => {
+      simLog(tag, 'SIM 세탁 시작 (2분)');
       await endpoint.set({ operationalState: { operationalState: 1, countdownTime: 120 } }).catch(() => {});
       await new Promise(r => setTimeout(r, 120_000));
       await endpoint.set({ operationalState: { operationalState: 0, countdownTime: null } }).catch(() => {});
+      simLog(tag, 'SIM 세탁 완료');
     };
     const t = setTimeout(() => {
       runCycle();
@@ -329,14 +414,15 @@ function setupSimulation(cfg, endpoint) {
   }
 
   if (cfg.type === 'contact-sensor') {
-    // 모션센서: 30초마다 25% 확률로 감지 / 누수센서: 5분마다 5% 확률로 감지
     const interval    = cfg.id === 'entrance-motion' ? 30_000 : 300_000;
     const probability = cfg.id === 'entrance-motion' ? 0.25   : 0.05;
     timers.push(setInterval(async () => {
       if (Math.random() < probability) {
-        await endpoint.set({ booleanState: { stateValue: false } }).catch(() => {}); // 이벤트 발생
+        simLog(tag, 'SIM 감지 발생');
+        await endpoint.set({ booleanState: { stateValue: false } }).catch(() => {});
         setTimeout(async () => {
-          await endpoint.set({ booleanState: { stateValue: true } }).catch(() => {}); // 3초 후 복귀
+          await endpoint.set({ booleanState: { stateValue: true } }).catch(() => {});
+          simLog(tag, 'SIM 감지 해제');
         }, 3_000);
       }
     }, interval));
@@ -374,6 +460,12 @@ for (let i = 0; i < active.length; i++) {
 
   await server.add(endpoint);
   await server.start();
+
+  const tag = LABEL[cfg.id];
+  try {
+    server.lifecycle.commissioned.on(()   => simLog(tag, '커미셔닝 완료'));
+    server.lifecycle.decommissioned.on(() => simLog(tag, '커미셔닝 해제'));
+  } catch {}
 
   const timers = setupSimulation(cfg, endpoint);
   entries.push({ cfg, server, endpoint, timers });
