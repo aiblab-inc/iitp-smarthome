@@ -68,7 +68,17 @@ services:
     depends_on:
       redis: { condition: service_healthy }
 
+  # Stage 2 — Matter 시뮬레이터(기기 측). matter 서비스가 mDNS 로 발견·커미셔닝.
+  matter-sim:
+    build: { context: tools/matter-sim, dockerfile: Dockerfile }
+    environment:
+      MATTER_SIM_SPACES: "living"
+      DATA_DIR: "/data"
+    ports: ["5600:5600"]   # pairing code 조회용 HTTP
+    volumes: ["sim-data:/data"]
+
 volumes:
   gateway-data:
   agent-data:
   matter-data:
+  sim-data:
