@@ -125,7 +125,20 @@ wait_health() {
 }
 
 # ── 커맨드 ────────────────────────────────────────────────────────────────────
+require_service() {
+  local s
+  for s in "${SERVICES[@]}"; do [[ "$s" == "$1" ]] && return 0; done
+  err "알 수 없는 서비스: $1  (가능: ${SERVICES[*]})"; exit 1
+}
+
 cmd_up() {
+  local svc="${1:-}"
+  if [[ -n "$svc" ]]; then
+    require_service "$svc"
+    echo "${B}■ ${svc} 기동${N}"; start_one "$svc"
+    [[ "$svc" == gateway ]] && { echo "${B}■ 헬스 체크${N}"; wait_health || true; }
+    return 0
+  fi
   echo "${B}■ 인프라 점검${N}"
   check_redis
   check_ollama
@@ -144,6 +157,12 @@ cmd_up() {
 }
 
 cmd_down() {
+  local svc="${1:-}"
+  if [[ -n "$svc" ]]; then
+    require_service "$svc"
+    echo "${B}■ ${svc} 종료${N}"; stop_one "$svc"
+    return 0
+  fi
   echo "${B}■ 서비스 종료${N}"
   # 역순 종료 (agent 먼저)
   for ((i=${#SERVICES[@]}-1; i>=0; i--)); do stop_one "${SERVICES[$i]}"; done
@@ -172,11 +191,28 @@ cmd_logs() {
   fi
 }
 
+cmd_restart() {
+  local svc="${1:-}"
+  if [[ -n "$svc" ]]; then
+    require_service "$svc"
+    # gateway 를 건드리지 않으면 debug.html 의 WebSocket 연결이 유지된다.
+    echo "${B}■ ${svc} 재기동${N}"
+    stop_one "$svc"; start_one "$svc"
+    [[ "$svc" == gateway ]] && { echo "${B}■ 헬스 체크${N}"; wait_health || true; }
+    return 0
+  fi
+  cmd_down; echo; cmd_up
+}
+
 case "${1:-up}" in
-  up)      cmd_up ;;
-  down)    cmd_down ;;
-  restart) cmd_down; echo; cmd_up ;;
+  up)      cmd_up "${2:-}" ;;
+  down)    cmd_down "${2:-}" ;;
+  restart) cmd_restart "${2:-}" ;;
   status)  cmd_status ;;
   logs)    cmd_logs "${2:-}" ;;
-  *) echo "사용법: $0 {up|down|restart|status|logs [svc]}"; exit 1 ;;
+  *)
+    echo "사용법: $0 {up|down|restart} [svc] | status | logs [svc]"
+    echo "  svc: ${SERVICES[*]}"
+    echo "  예: $0 restart matter   # gateway 유지 → debug.html WS 안 끊김"
+    exit 1 ;;
 esac
