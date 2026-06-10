@@ -29,6 +29,8 @@ const (
 	timezone     = "Asia/Seoul"
 	// 미설정 시 Agent gRPC 기본값 (개발환경 UDS 경로)
 	defaultAgentGRPC = "unix:/tmp/omnihub/agent-grpc.sock"
+	// events-only manifest (gRPC 서버 없음 → sockets 생략, extension-contract §3.2)
+	schedulerManifest = `{"name":"scheduler","version":"1.0.0","tools":[],"events":["omnihub:event:scheduler:trigger_fired"],"context_contributions":{}}`
 )
 
 var log = logger.New("scheduler")
@@ -81,6 +83,16 @@ func main() {
 	}
 	cancel()
 
+	// 1.5. Manifest 등록 (events-only — extension-contract §3.2). HSET 먼저, PUBLISH 이후(DM4).
+	regCtx, regCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := rdb.HSet(regCtx, "omnihub:services", "scheduler", schedulerManifest).Err(); err != nil {
+		log.Warn("Manifest HSET failed", "err", err)
+	} else {
+		_ = rdb.Publish(regCtx, "omnihub:event:service:manifest", "scheduler").Err()
+		log.Info("Manifest registered", "store", "omnihub:services", "field", "scheduler")
+	}
+	regCancel()
+
 	// 2. Connect to Agent Service over gRPC (UDS 기본 / TCP 옵션)
 	agentGRPC := os.Getenv("OMNIHUB_AGENT_GRPC")
 	if agentGRPC == "" {
@@ -120,6 +132,11 @@ func main() {
 	go func() {
 		sig := <-sigChan
 		log.Info("Termination signal received, shutting down", "signal", sig)
+		// graceful: manifest HDEL + service:down PUBLISH (matter/kma 동일 패턴)
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = rdb.HDel(dctx, "omnihub:services", "scheduler").Err()
+		_ = rdb.Publish(dctx, "omnihub:event:service:down", "scheduler").Err()
+		dcancel()
 		hbStop() // DEL omnihub:health:scheduler
 		os.Exit(0)
 	}()

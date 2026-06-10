@@ -623,14 +623,13 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
             pubsub = redis.pubsub()
 
             # 고정 채널 (코어 서비스)
-            # 인프라 고정 채널만 하드코딩. matter 채널은 omnihub:services manifest 의
+            # 메타 채널 + gateway(edge, manifest 미등록) 만 하드코딩.
+            # matter·scheduler 등 omnihub:services 에 manifest 를 등록하는 서비스의 이벤트는
             # events[] 로 동적 구독한다(self_heal→ext_channels, service:manifest 핸들러).
-            # → core_channels 와 manifest events[] 중복 제거(모든 서비스 동급 패턴).
             core_channels = [
                 "omnihub:event:gateway:profile_updated",
                 "omnihub:event:service:manifest",
                 "omnihub:event:service:down",
-                "omnihub:event:scheduler:trigger_fired",
                 "omnihub:event:config:fast_path_updated",
             ]
             # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[] 기반 동적 추가
