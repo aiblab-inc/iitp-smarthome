@@ -118,7 +118,9 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     ArgsModel = create_model(f"_Ext_{service_name}_{name}", **field_defs)
 
     def _fn(**kwargs) -> str:
-        channel = grpc.insecure_channel(f"unix:{socket_path}")
+        # manifest sockets.grpc 자기서술 규약: 절대경로=UDS, host:port=TCP
+        target = f"unix:{socket_path}" if socket_path.startswith("/") else socket_path
+        channel = grpc.insecure_channel(target)
         try:
             stub = ext_tools_pb2_grpc.ExtToolsServiceStub(channel)
             args_struct = Struct()

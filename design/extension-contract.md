@@ -77,7 +77,7 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 |---|---|---|
 | `name` | ✅ | 서비스 고유 식별자 |
 | `version` | ✅ | 서비스 버전 |
-| `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. `/var/run/omnihub/{name}-grpc.sock` |
+| `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **절대경로=UDS** (`/var/run/omnihub/{name}-grpc.sock`), **`host:port`=TCP** (개발환경 옵션). Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
 | `events[]` | 조건부 | 발행하는 Redis 이벤트 토픽 목록. 없으면 빈 배열 |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
@@ -125,7 +125,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ### 3.3 공통 확장 도구 gRPC 프로토콜 (Common Tool Protocol - 확정)
 - 도구(`tools[]`)를 노출하여 gRPC 서버를 가동하는 모든 확장 서비스는 개별 `.proto` 인터페이스를 독립적으로 작성하지 않고 배제합니다.
-- 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 UDS gRPC 소켓에 그대로 상속 구현하여 제공**해야 합니다.
+- 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 gRPC 소켓(운영 기본 UDS, 개발환경 TCP 옵션)에 그대로 상속 구현하여 제공**해야 합니다. 확장 서비스가 bind한 실제 target을 `sockets.grpc`에 광고하며, Agent는 절대경로=UDS / `host:port`=TCP 규약으로 해석한다.
 - **이점**: Agent는 확장 서비스의 종류와 관계없이 동일한 범용 `ExtToolsServiceClient` Stub 단 하나만을 인메모리에 생성하여 모든 동적 외부 도구 실행 및 파라미터 전달을 완수하므로, 에이전트 내부의 통신 Stub 복잡성이 극단적으로 단순화 및 격리됩니다.
 
 ---
@@ -324,7 +324,7 @@ Agent가 먼저 기동되어 `HGETALL omnihub:services`로 기존 manifest를 �
 
 ## 7. 아키텍처 제약
 
-- **소켓 경로 규칙:** gRPC 소켓은 반드시 `/var/run/omnihub/{name}-grpc.sock` 형식을 따른다.
+- **소켓/주소 규칙:** 운영 기본은 UDS로 `/var/run/omnihub/{name}-grpc.sock` 형식을 따른다. 개발환경에서는 루프백 TCP(`host:port`)도 허용하며, 확장 서비스는 bind한 실제 target을 `sockets.grpc`에 광고한다 (절대경로=UDS / `host:port`=TCP).
 - **이벤트 토픽 규칙:** `omnihub:event:{service}:{event_type}` 형식을 따르며, `ipc-contracts.md`의 events.proto에 정의된 토픽만 사용한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
 - **기동 및 Manifest 등록 엄격 시점 규칙**: 확장 서비스는 기동 시 gRPC 소켓 바인딩 및 Listening 상태가 **100% 완료된 직후**에 `HSET` 및 `PUBLISH`를 원자적으로 수행해야 합니다. (불완전 바인딩 상태에서의 Agent 연결 오류 차단)
