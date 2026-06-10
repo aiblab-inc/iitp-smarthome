@@ -1,0 +1,185 @@
+# OmniHub 풀스택 — aib-auth(Tyk+auth-server) + OmniHub 코어 통합
+#
+# Redis 분리(설계 D-네트워크 격리 반영):
+#   - auth-redis (auth-net)   : Tyk 세션 + auth-server 토큰 스토어 전용
+#   - omnihub-redis (control-net): OmniHub 제어망(이벤트/캐시) 전용
+# gateway 는 양 네트워크에 걸쳐 Tyk(auth-net)·auth-server(auth-net)·제어망(control-net)을 잇는다.
+# 진입점: Tyk http://localhost:8080  (→ gateway:8080 로 프록시)
+#
+# 전제: aib-auth 이미지 pull 권한(GitLab registry) — starter-kit 와 동일.
+
+services:
+  # ───────────────────────── 인증 평면 (auth-net) ─────────────────────────
+  auth-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      auth-net:
+        aliases: [redis]   # tyk.conf 가 host="redis" 를 참조하므로 별칭 제공
+
+  mailpit:
+    image: axllent/mailpit
+    ports: ["8025:8025"]
+    expose: ["1025"]
+    networks: [auth-net]
+
+  auth-server:
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.7.0
+    environment:
+      DATABASE_URL: "file:/app/data/dev.db"
+      PORT: "3000"
+      BASE_PATH: "/api"
+      AUTH_EDITION: "enterprise"
+      ENTERPRISE_PORTAL_URL: "http://www.aiblab.co.kr"
+      JWT_ACCESS_EXPIRY: "15m"
+      JWT_REFRESH_EXPIRY: "7d"
+      JWT_ISSUER: "urn:aiblab:auth"
+      JWT_AUDIENCE: "myauthclient"
+      JWT_POLICY: "default-policy"
+      PRIVATE_KEY_PATH: "/app/keys/private.pem"
+      PUBLIC_KEY_PATH: "/app/keys/public.pem"
+      TOKEN_STORE: "redis"
+      REDIS_URL: "redis://auth-redis:6379/1"          # ← auth 전용 redis
+      MFA_TOTP_ENABLED: "true"
+      MFA_TOTP_REQUIRED: "false"
+      TOTP_ISSUER: "AIBLab"
+      MFA_PASSKEY_ENABLED: "true"
+      PASSKEY_RP_ID: "localhost"
+      PASSKEY_ORIGIN: "http://localhost:8080"
+      SMTP_HOST: "mailpit"
+      SMTP_PORT: "1025"
+      SMTP_SECURE: "false"
+      SMTP_FROM: "no-reply@aiblab.com"
+      PROFILE_DEFINITIONS_PATH: "/app/config/profile-definitions.json"
+      SEED_FILE: "/app/config/omnihub-seed.json"
+      GATEWAY_S2S_CLIENT_ID: "gateway-s2s"
+      GATEWAY_S2S_CLIENT_SECRET: "dev-gateway-secret-change-in-prod"
+    volumes:
+      - ./starter-kit/keys:/app/keys
+      - dev-auth-db:/app/data
+      - ./starter-kit/config:/app/config
+    depends_on:
+      auth-redis: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "bash", "-c", "cat /dev/null > /dev/tcp/localhost/3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [auth-net]
+
+  tyk:
+    image: tykio/tyk-gateway:v5.8.14
+    ports: ["8080:8080"]   # 외부 진입점
+    volumes:
+      - ./starter-kit/tyk/tyk.conf:/opt/tyk-gateway/tyk.conf:ro
+      - ./deploy/tyk-apps:/opt/tyk-gateway/apps:ro          # ← 컨테이너 변형(gateway:8080 타깃)
+      - ./starter-kit/tyk/policies:/opt/tyk-gateway/policies:ro
+    depends_on:
+      auth-redis: { condition: service_healthy }
+      auth-server: { condition: service_healthy }
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
+
+  # ───────────────────── 제어 평면 (control-net) ─────────────────────
+  omnihub-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    networks: [control-net]
+
+  gateway:
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    environment:
+      MOCK_AUTH: "false"                                # 실제 Tyk 주입 헤더 사용
+      REDIS_ADDR: "omnihub-redis:6379"                  # ← 제어망 redis
+      OMNIHUB_GATEWAY_GRPC: "gateway:50051"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      DB_PATH: "/data/gateway.db"
+      AUTH_SERVER_URL: "http://auth-server:3000"        # S2S 직접
+      S2S_CLIENT_ID: "gateway-s2s"
+      S2S_CLIENT_SECRET: "dev-gateway-secret-change-in-prod"
+    volumes: ["gateway-data:/data"]
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+      auth-server: { condition: service_healthy }
+    networks: [auth-net, control-net]                   # 양 평면 브리지
+
+  agent:
+    build: { context: ., dockerfile: services/agent/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      OMNIHUB_GATEWAY_GRPC: "gateway:50051"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      LLM_BASE_URL: "http://host.docker.internal:11434/v1"
+      TZ: "Asia/Seoul"
+    volumes: ["agent-data:/tmp/omnihub"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [control-net]
+
+  matter:
+    build: { context: ., dockerfile: services/matter/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      OMNIHUB_VAR_DIR: "/data"
+      MATTER_DISABLE_BLE: "true"
+    volumes: ["matter-data:/data"]
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [control-net]
+
+  scheduler:
+    build: { context: ., dockerfile: services/scheduler/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      TZ: "Asia/Seoul"
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [control-net]
+
+  kma:
+    build: { context: ., dockerfile: extensions/kma/Dockerfile }
+    environment:
+      REDIS_URL: "redis://omnihub-redis:6379"
+      TZ: "Asia/Seoul"
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [control-net]
+
+  matter-sim:
+    build: { context: tools/matter-sim, dockerfile: Dockerfile }
+    environment:
+      MATTER_SIM_SPACES: "living"
+      DATA_DIR: "/data"
+    ports: ["5600:5600"]
+    volumes: ["sim-data:/data"]
+    networks: [control-net]
+
+volumes:
+  dev-auth-db:
+  gateway-data:
+  agent-data:
+  matter-data:
+  sim-data:
+
+networks:
+  auth-net:
+    driver: bridge
+  control-net:
+    driver: bridge
