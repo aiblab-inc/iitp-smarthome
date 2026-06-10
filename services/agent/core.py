@@ -66,6 +66,14 @@ def uds_path(target: str) -> str:
 # gRPC 엔드포인트: OMNIHUB_*_GRPC 미설정 시 UDS 소켓 경로를 기본값으로 한다.
 GATEWAY_GRPC = os.getenv("OMNIHUB_GATEWAY_GRPC") or f"unix:{GATEWAY_SOCKET}"
 MATTER_GRPC = os.getenv("OMNIHUB_MATTER_GRPC") or f"unix:{MATTER_SOCKET}"
+
+# 서비스 liveness(self-heartbeat + 멀티 리더) 공통 규약.
+HEALTH_TTL = 15       # 키 만료(초) — 3회 누락=사망
+HEALTH_INTERVAL = 5   # heartbeat 주기(초)
+
+
+def health_key(svc: str) -> str:
+    return f"omnihub:health:{svc}"
 LOCAL_TZ = zoneinfo.ZoneInfo(os.getenv("TZ", "Asia/Seoul"))
 
 # Matter 클러스터 ID → 표시명 (DM3 기준 21개)
@@ -701,6 +709,9 @@ class AgentCore:
         self.home = home_context
         self._checkpointer = checkpointer
         self._ext_tools: Dict[str, list] = {}
+        # 의존 서비스 liveness (백그라운드 태스크가 omnihub:health:* 로 갱신, 게이팅은 메모리만 읽음).
+        # fail-open: 미관측(키 없음) 시 True 로 간주해 가용성 우선.
+        self.service_health: Dict[str, bool] = {}
 
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
@@ -729,8 +740,26 @@ class AgentCore:
         self.chat_graph       = self._build_chat_graph()
         self.automation_graph = self._build_automation_graph()
 
+    def is_dep_alive(self, svc: str) -> bool:
+        """의존 서비스 생존 여부(인메모리). 미관측 시 True(fail-open)."""
+        return self.service_health.get(svc, True)
+
+    def _build_health_notes(self) -> str:
+        """다운된 의존 서비스에 대한 정직한 capability 안내(프롬프트 주입)."""
+        notes = []
+        if not self.is_dep_alive("matter"):
+            notes.append("⚠️ 현재 기기 제어(Matter) 서비스가 중단되어 **기기 제어가 불가**합니다. "
+                         "control_device 도구는 비활성화됐으니, 제어 요청 시 서비스 일시 중단을 정직하게 안내하세요.")
+        if not self.is_dep_alive("scheduler"):
+            notes.append("⚠️ 현재 스케줄러가 중단되어 **등록한 예약이 설정 시각에 동작하지 않을 수 있습니다**(스케줄러 복구 시 활성화). "
+                         "규칙 등록 자체는 가능하니, 등록 후 이 사실을 함께 안내하세요.")
+        return ("\n\n[서비스 가용성 경고]\n" + "\n".join(notes)) if notes else ""
+
     def _get_tools(self) -> list:
-        base = [self.control_device, self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
+        # matter 다운 시 control_device 제외(즉시-의존). create_*_rule 은 deferred 라 유지(프롬프트로 경고).
+        base = [self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
+        if self.is_dep_alive("matter"):
+            base.insert(0, self.control_device)
         for tools in self._ext_tools.values():
             base.extend(tools)
         return base
@@ -818,7 +847,10 @@ class AgentCore:
 현재 집안 기기 상태(HomeContext):
 {self.home.get_prompt_context()}
 
-[제약 사항] 최대 도구 호출 횟수는 2회입니다."""
+[제약 사항] 최대 도구 호출 횟수는 5회입니다."""
+        # 의존 서비스 다운 시 안내 주입 — 자동화는 무인 실행이므로 도구 제외만 하면
+        # confabulation(미실행을 성공으로 오인) 위험. note 로 비가용을 명시(chat 과 동일).
+        system_instruction += self._build_health_notes()
         full_messages = [SystemMessage(content=system_instruction)] + messages
         tools_list = self._get_tools()
         response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
@@ -853,8 +885,11 @@ class AgentCore:
 
 [도구 사용 제약 사항]
 동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
-최대 도구 호출 횟수는 2회입니다.
+최대 도구 호출 횟수는 5회입니다.
 """
+        # 의존 서비스 다운 시 정직한 capability 안내 주입(B 목적)
+        system_instruction += self._build_health_notes()
+
         # 대기 중 제안 조회 — 주 요청 완료 후 관련 있을 때만 자연스럽게 언급
         try:
             _sconn = sqlite3.connect(SQLITE_DB_PATH)

@@ -29,6 +29,7 @@ import (
 	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
 	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
 	"google.golang.org/protobuf/proto"
@@ -350,6 +351,7 @@ func main() {
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
+	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -433,6 +435,9 @@ func main() {
 		}
 	}()
 
+	// 9. Self-heartbeat (omnihub:health:gateway) — 멀티 리더 liveness 모델
+	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
+
 	// Graceful OS signal handling
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -452,6 +457,7 @@ func main() {
 
 	sig := <-sigChan
 	log.Info("Termination signal received, shutting down gracefully", "signal", sig)
+	hbStop()  // DEL omnihub:health:gateway (즉시 사망 신호)
 	cancel() // Cancels UDS gRPC Server and stops goroutines
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -866,6 +872,37 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 		"status":  "commissioning_started",
 		"details": "Commissioning initiated. Results will propagate asynchronously via Redis Pub/Sub events.",
 	})
+}
+
+// handleHealthServices aggregates the self-heartbeat liveness of all known
+// services (core + registered extensions) from the omnihub:health:* registry.
+func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	// 코어 + 등록된 확장(omnihub:services HKEYS) — KEYS 스캔 회피
+	svcs := []string{"gateway", "agent", "matter", "scheduler"}
+	seen := map[string]bool{"gateway": true, "agent": true, "matter": true, "scheduler": true}
+	if extKeys, err := GlobalRedis.client.HKeys(ctx, "omnihub:services").Result(); err == nil {
+		for _, k := range extKeys {
+			if !seen[k] {
+				svcs = append(svcs, k)
+				seen[k] = true
+			}
+		}
+	}
+
+	statuses := health.Statuses(ctx, GlobalRedis.client, svcs)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(statuses)
 }
 
 // handleAuthRevoke invokes auth-core S2S API to enforce emergency session revoking (D9 Session Killswitch)

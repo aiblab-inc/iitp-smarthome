@@ -4,6 +4,8 @@ import time
 import json
 import sqlite3
 import asyncio
+import contextlib
+import signal
 import uuid
 import grpc
 from datetime import datetime, timedelta, timezone
@@ -29,6 +31,9 @@ from core import (
     resolve_grpc_target,
     is_uds_target,
     uds_path,
+    health_key,
+    HEALTH_TTL,
+    HEALTH_INTERVAL,
 )
 
 ANALYSIS_MAX_SESSIONS = 50
@@ -1129,6 +1134,36 @@ async def serve():
     analysis_graph = AnalysisGraph()
     asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
 
+    # 6.3. Self-heartbeat (omnihub:health:agent) — 멀티 리더 liveness 모델
+    async def heartbeat_loop():
+        key = health_key("agent")
+        while True:
+            try:
+                await redis_client.set(key, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
+            except Exception as e:
+                log.warn("health heartbeat write failed", service="agent", err=str(e))
+            await asyncio.sleep(HEALTH_INTERVAL)
+    asyncio.create_task(heartbeat_loop())
+
+    # 6.4. 의존 서비스 liveness 갱신 → agent_core.service_health (게이팅은 이 인메모리 맵만 읽음).
+    #      매 LLM 요청 Redis 조회 금지(extension-contract 인메모리 캐시 원칙) → 백그라운드 폴링.
+    async def liveness_refresh_loop():
+        deps = ["matter", "scheduler"]
+        while True:
+            try:
+                pipe = redis_client.pipeline()
+                for d in deps:
+                    pipe.exists(health_key(d))
+                results = await pipe.execute()
+                new_health = {d: bool(r) for d, r in zip(deps, results)}
+                if new_health != agent_core.service_health:
+                    log.info("Dependency liveness changed", health=new_health)
+                agent_core.service_health = new_health
+            except Exception as e:
+                log.warn("liveness refresh failed", err=str(e))
+            await asyncio.sleep(HEALTH_INTERVAL)
+    asyncio.create_task(liveness_refresh_loop())
+
     # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
     try:
         from fast_path import FastPathParser
@@ -1169,9 +1204,18 @@ async def serve():
         except Exception as e:
             log.warn("Failed to set gRPC socket permissions, this is expected in non-posix or restricted runtimes", err=str(e))
 
+    # graceful 종료: SIGTERM/SIGINT 시 health 키 DEL(즉시 신호) 후 서버 정지
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop_event.set)
     try:
-        await server.wait_for_termination()
-    except KeyboardInterrupt:
+        await stop_event.wait()
+    finally:
+        log.info("Termination signal received, deleting health key")
+        with contextlib.suppress(Exception):
+            await redis_client.delete(health_key("agent"))
         await server.stop(0)
 
 

@@ -126,6 +126,18 @@ const redis = fs.existsSync(REDIS_SOCKET)
       return new Redis({ host: '127.0.0.1', port: 6379 });
     })();
 
+// ── Self-heartbeat (omnihub:health:matter) ──────────────────────────────────────
+const HEALTH_TTL_S = 15;
+const HEALTH_INTERVAL_MS = 5000;
+let healthTimer = null;
+function startHealthHeartbeat() {
+  const key = 'omnihub:health:matter';
+  const beat = () => redis.set(key, new Date().toISOString(), 'EX', HEALTH_TTL_S)
+    .catch(e => log.warn('health heartbeat write failed', { err: e.message }));
+  beat(); // 즉시 1회
+  healthTimer = setInterval(beat, HEALTH_INTERVAL_MS);
+}
+
 // ── Protobuf ──────────────────────────────────────────────────────────────────
 const protoRoot = new protobuf.Root();
 protoRoot.resolvePath = (_origin, target) =>
@@ -587,6 +599,7 @@ function startServer() {
         .then(() => redis.publish('omnihub:event:service:manifest', 'matter'))
         .then(() => log.info('Manifest registered', { store: 'omnihub:services', field: 'matter' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
+      startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
     },
   );
 
@@ -597,6 +610,8 @@ const server = startServer();
 
 // matter.js runtime 종료 완료 시 gRPC 서버와 Redis 연결 정리
 Environment.default.get(RuntimeService).stopped.on(async () => {
+  if (healthTimer) clearInterval(healthTimer);
+  await redis.del('omnihub:health:matter').catch(() => {}); // 즉시 사망 신호
   await new Promise(res => server.tryShutdown(res));
   await redis.quit();
   log.info('gRPC server and Redis connection closed');

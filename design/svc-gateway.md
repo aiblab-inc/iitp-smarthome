@@ -85,6 +85,12 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 | `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:owner` | 제안 승인 → 규칙 생성 |
 | `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:owner` | 제안 거절 |
 
+### 서비스 상태
+
+| 메서드 | 경로 | 요구 scope | 설명 |
+|---|---|---|---|
+| `GET` | `/api/health/services` | `omnihub:owner` | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:health:*` self-heartbeat 기반, pipelined EXISTS) |
+
 ### 인증 관련
 
 | 메서드 | 경로 | 요구 scope | 설명 |

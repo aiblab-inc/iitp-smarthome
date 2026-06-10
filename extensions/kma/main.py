@@ -336,10 +336,22 @@ async def register_manifest(redis: aioredis.Redis, log) -> None:
 
 async def shutdown_manifest(redis: aioredis.Redis, log) -> None:
     """Graceful shutdown: manifest 엔트리(HDEL=durable)와 down 이벤트(PUBLISH=live notify)를 함께 발행.
-    Agent 가 다운돼 publish 를 놓쳐도 HDEL 이 영속되어 startup self-heal(HGETALL)에서 누락 처리된다."""
+    Agent 가 다운돼 publish 를 놓쳐도 HDEL 이 영속되어 startup self-heal(HGETALL)에서 누락 처리된다.
+    health 키도 함께 DEL 하여 즉시 사망 신호(TTL 백스톱)."""
     await redis.hdel("omnihub:services", "kma")
+    await redis.delete("omnihub:health:kma")
     await redis.publish("omnihub:event:service:down", "kma")
-    log.info("Manifest 해제 및 service:down 발행 완료")
+    log.info("Manifest 해제, health DEL 및 service:down 발행 완료")
+
+
+async def heartbeat_loop(redis: aioredis.Redis, log) -> None:
+    """omnihub:health:kma self-heartbeat (멀티 리더 liveness 모델). 간격 5초 / TTL 15초."""
+    while True:
+        try:
+            await redis.set("omnihub:health:kma", "alive", ex=15)
+        except Exception as e:
+            log.warning("health heartbeat write 실패", err=str(e))
+        await asyncio.sleep(5)
 
 
 async def publish_current(redis: aioredis.Redis, current: WeatherCurrent, log) -> None:
@@ -568,6 +580,7 @@ async def main() -> None:
                 worker = asyncio.gather(
                     loop_current(provider, redis, log),
                     loop_forecast(provider, redis, log),
+                    heartbeat_loop(redis, log),
                 )
                 stopper = asyncio.create_task(stop.wait())
                 await asyncio.wait({worker, stopper}, return_when=asyncio.FIRST_COMPLETED)

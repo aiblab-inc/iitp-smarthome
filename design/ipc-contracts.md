@@ -466,6 +466,19 @@ message WeatherForecast {
 
 ---
 
+## 8.3 서비스 Liveness (self-heartbeat + 멀티 리더)
+
+| 키 | 형식 | 쓰기 | 읽기 |
+|---|---|---|---|
+| `omnihub:health:{service}` | 타임스탬프 문자열, **EX 15초** | 각 서비스가 5초 간격 SET, graceful 종료 시 DEL | Agent(의존 게이팅), Gateway(집계) |
+
+- **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
+- 대상: gateway·agent·matter·scheduler·확장(자기 자신을 기록). 외부 auth-server·Redis 자체는 별도 판단.
+- **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule` 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
+- **Gateway 집계**: `GET /api/health/services` — 코어+등록 확장(`omnihub:services` HKEYS)의 생존을 pipelined EXISTS로 반환.
+
+---
+
 ## 9. gRPC 소켓 경로 요약
 
 | 서비스 | 소켓 경로 |

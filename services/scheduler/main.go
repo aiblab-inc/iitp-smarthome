@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -16,6 +18,7 @@ import (
 
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
 	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
 )
@@ -110,7 +113,18 @@ func main() {
 	// 4. Cold start initial rules sync
 	s.syncInitialRules()
 
-	// 5. Run the core Ticker Loop (10-second polling scan)
+	// 5. Self-heartbeat (omnihub:health:scheduler) + graceful 종료 시 DEL
+	hbStop := health.StartHeartbeat(context.Background(), rdb, "scheduler", log)
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-sigChan
+		log.Info("Termination signal received, shutting down", "signal", sig)
+		hbStop() // DEL omnihub:health:scheduler
+		os.Exit(0)
+	}()
+
+	// 6. Run the core Ticker Loop (10-second polling scan)
 	s.runTickerLoop()
 }
 

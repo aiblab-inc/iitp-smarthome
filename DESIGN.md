@@ -189,6 +189,7 @@ omnihub/
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
 | **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
+| **서비스 Liveness** | self-heartbeat + 멀티 리더. 각 서비스가 `omnihub:health:{svc}`를 5초 간격 SET(EX 15s), graceful 종료 시 DEL(TTL=하드크래시 백스톱). Agent는 의존(matter/scheduler) 생존을 인메모리 폴링해 LLM 도구 게이팅(matter↓→`control_device` 제외+안내, scheduler↓→예약 경고), Gateway는 `GET /api/health/services`로 집계. 상세 `design/ipc-contracts.md §8.3` |
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
 | **프론트엔드 레이아웃** | **싱글 캔버스 와이드 그리드** (월패드/태블릿 특화 올인원 뷰 - 좌측 채팅, 중앙 기기제어, 우측 가족상태 + 모바일 1열 스택 반응형 지원) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
