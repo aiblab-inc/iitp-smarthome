@@ -40,7 +40,7 @@ services:
       - PORT=3000
       - BASE_PATH=/api
       - AUTH_EDITION=enterprise        # "general" | "enterprise"
-      - ENTERPRISE_PORTAL_URL=http://localhost:8080/debug
+      - ENTERPRISE_PORTAL_URL=http://www.aiblab.co.kr
 
       # --- JWT ---
       - JWT_ACCESS_EXPIRY=15m
