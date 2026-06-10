@@ -79,7 +79,7 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 | `version` | ✅ | 서비스 버전 |
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **절대경로=UDS** (`/var/run/omnihub/{name}-grpc.sock`), **`host:port`=TCP** (개발환경 옵션). Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
-| `events[]` | 조건부 | 발행하는 Redis 이벤트 토픽 목록. 없으면 빈 배열 |
+| `events[]` | 조건부 | **Agent 가 구독·소비할** Redis 이벤트 토픽 목록(Agent 가 manifest 의 events[] 전부를 구독). 서비스가 발행하더라도 Agent 가 아닌 다른 소비자(예: Gateway) 전용 이벤트는 포함하지 않는다. 발행 이벤트 전체 카탈로그는 `ipc-contracts.md §8.1` 참조. 없으면 빈 배열 |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
 | `context_contributions[].section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
 | `context_contributions[].redis_cache_key` | ✅ | 실시간 상태 JSON 데이터가 캐싱되어 있는 Redis String Key |

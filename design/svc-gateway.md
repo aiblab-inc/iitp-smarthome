@@ -163,16 +163,18 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 POST /api/devices/commission { pairing_code }
   → MatterService.Commission(CommissionRequest) gRPC 호출
   → CommissionResponse.ok = true (즉시 ACK)
-  → HTTP 202 Accepted 반환
+  → HTTP 202 Accepted 반환 ("commissioning_started" — 결과 아님)
 
-비동기 결과 수신 (의도된 설계):
-  Redis SUBSCRIBE omnihub:event:matter:commissioning_result
-  → CommissioningResultEvent.success:
-      true  → omnihub:event:gateway:unassigned_new 발행 + Redis 캐시 갱신
-      false → 실패 로그 기록
+비동기 결과 → 사용자 통지:
+  Gateway: Redis SUBSCRIBE omnihub:event:matter:commissioning_result
+  → CommissioningResultEvent → 전 WS 클라이언트로 push:
+      { "type":"commissioning_result", "success":true,  "node_id":"..." }   # 성공
+      { "type":"commissioning_result", "success":false, "reason":"..." }    # 실패
+  성공 시 신규 기기는 Matter 가 이미 omnihub:unassigned_devices 에 HSET +
+  omnihub:event:matter:catalog 발행 → 브라우저는 GET /api/devices 로 확인.
 ```
 
-> ⚠️ **구현 현황: 미연결** — 현재 Gateway 코드는 `omnihub:event:matter:attribute_changed`만 구독한다(`main.go`). `commissioning_result` 채널 구독과 `unassigned_new` 발행은 **아직 배선되지 않았다**. 관련 Redis 헬퍼(`HSetUnassignedDevice` / `PublishUnassignedNew` / `PublishUserRoleUpdated`)는 정의만 존재하고 호출되지 않는 dead code 상태다. (`commissioning_result` 자체는 Matter 서비스가 발행하나, 이를 받아 미할당 캐시에 반영하는 Gateway 측 소비자가 없다.)
+> **구현 메모:** Gateway 가 `commissioning_result` 를 구독해 WS 로 직접 push 한다(`main.go`). 성공/실패(특히 실패 사유)가 이 경로로만 사용자에게 도달한다. 과거 설계의 `unassigned_new` 간접 경로(`HSetUnassignedDevice`/`PublishUnassignedNew`)는 Matter 의 unassigned HSET + catalog 발행과 중복이라 **제거**됐다.
 
 ---
 

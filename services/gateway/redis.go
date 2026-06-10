@@ -11,9 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
-	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
 	pbGateway "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway"
-	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
 )
 
 // Redis keys as defined in DESIGN.md & db-schema.md
@@ -24,7 +22,6 @@ const (
 
 	RedisChannelProfileUpdated  = "omnihub:event:gateway:profile_updated"
 	RedisChannelUserRoleUpdated = "omnihub:event:gateway:user_role_updated"
-	RedisChannelUnassignedNew   = "omnihub:event:gateway:unassigned_new"
 )
 
 type RedisService struct {
@@ -150,15 +147,6 @@ func (r *RedisService) HDelDeviceReg(ctx context.Context, nodeID string, ep int3
 	return r.client.HDel(ctx, RedisKeyDeviceRegs, regKey).Err()
 }
 
-// HSetUnassignedDevice mirrors catalog data of an unassigned device to Redis
-func (r *RedisService) HSetUnassignedDevice(ctx context.Context, nodeID string, catalogJSON string) error {
-	if r == nil || r.client == nil {
-		return fmt.Errorf("control network Redis client is not initialized or offline")
-	}
-	log.Info("HSET Redis unassigned_devices", "node_id", nodeID)
-	return r.client.HSet(ctx, RedisKeyUnassignedDevice, nodeID, catalogJSON).Err()
-}
-
 // HDelUnassignedDevice removes unassigned device entry from Redis mirror upon assignment
 func (r *RedisService) HDelUnassignedDevice(ctx context.Context, nodeID string) error {
 	if r == nil || r.client == nil {
@@ -201,22 +189,3 @@ func (r *RedisService) PublishUserRoleUpdated(ctx context.Context, userID, role 
 	return r.client.Publish(ctx, RedisChannelUserRoleUpdated, bytes).Err()
 }
 
-// PublishUnassignedNew broadcasts new device notification (upon Matter commissioning)
-func (r *RedisService) PublishUnassignedNew(ctx context.Context, nodeID string, ep int32, clusters []*pbTypes.NodeCluster) error {
-	if r == nil || r.client == nil {
-		return fmt.Errorf("control network Redis client is not initialized or offline")
-	}
-	evt := &pbEvents.UnassignedDeviceEvent{
-		NodeId:   nodeID,
-		Ep:       ep,
-		Clusters: clusters,
-	}
-
-	data, err := proto.Marshal(evt)
-	if err != nil {
-		return fmt.Errorf("failed to marshal UnassignedDeviceEvent: %w", err)
-	}
-
-	log.Info("PUBLISH unassigned_new event", "channel", RedisChannelUnassignedNew, "node_id", nodeID, "ep", ep)
-	return r.client.Publish(ctx, RedisChannelUnassignedNew, data).Err()
-}

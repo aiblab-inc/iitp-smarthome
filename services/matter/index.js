@@ -567,19 +567,25 @@ function startServer() {
         try { fs.chmodSync(GRPC_ENDPOINT.path, 0o770); } catch { /* ignore */ }
       }
       log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind });
-      redis.set('omnihub:manifest:matter', JSON.stringify({
+      // 정규 매니페스트 등록: omnihub:services 해시 (모든 서비스 동급 패턴, 설계 D7).
+      // HSET 먼저, PUBLISH 이후 — Agent 가 service:manifest 수신 후 HGET 시 최신 보장(DM4).
+      const manifest = JSON.stringify({
         name: 'matter',
         version: '1.0.0',
         sockets: { grpc: GRPC_ENDPOINT.uds ? GRPC_ENDPOINT.path : GRPC_ENDPOINT.addr },
         tools: [],
+        // events[] = Agent 가 구독·소비할 채널. commissioning_result 는 Gateway 가
+        // 직접 구독(→WS push)하므로 여기 포함하지 않는다(matter 는 계속 발행함).
         events: [
           'omnihub:event:matter:attribute_changed',
           'omnihub:event:matter:catalog',
           'omnihub:event:matter:node_removed',
-          'omnihub:event:matter:commissioning_result',
         ],
         context_contributions: {},
-      })).then(() => log.info('Manifest registered', { key: 'omnihub:manifest:matter' }))
+      });
+      redis.hset('omnihub:services', 'matter', manifest)
+        .then(() => redis.publish('omnihub:event:service:manifest', 'matter'))
+        .then(() => log.info('Manifest registered', { store: 'omnihub:services', field: 'matter' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
     },
   );

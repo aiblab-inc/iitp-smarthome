@@ -106,6 +106,16 @@ type DeviceStateMsg struct {
 	Value     any    `json:"value"`
 }
 
+// CommissioningResultMsg is the WS payload pushed to clients when a Matter
+// device commissioning completes (success/failure). 'device_state'와 동일하게
+// type 디스크리미네이터 기반 flat JSON.
+type CommissioningResultMsg struct {
+	Type    string `json:"type"` // "commissioning_result"
+	Success bool   `json:"success"`
+	NodeID  string `json:"node_id,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 // parseRedisValue converts a Redis hash field string value to a typed Go value.
 // Used in the sync path where values are stored as plain strings.
 func parseRedisValue(raw string) any {
@@ -388,6 +398,37 @@ func main() {
 					Attribute: evt.Attribute,
 					Value:     value,
 				})
+			}
+		}
+	}()
+
+	// 8.1 Subscribe to Matter commissioning_result and push outcome to WS clients.
+	// 신규 기기 페어링 성공/실패를 사용자에게 전달(특히 실패는 이 경로가 유일).
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:matter:commissioning_result")
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				var evt pbEvents.CommissioningResultEvent
+				if err := proto.Unmarshal([]byte(msg.Payload), &evt); err != nil {
+					log.Warn("Failed to decode CommissioningResultEvent, skipping broadcast", "err", err)
+					continue
+				}
+				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason)
+				b, _ := json.Marshal(CommissioningResultMsg{
+					Type:    "commissioning_result",
+					Success: evt.Success,
+					NodeID:  evt.NodeId,
+					Reason:  evt.Reason,
+				})
+				broadcastToAll(b)
 			}
 		}
 	}()

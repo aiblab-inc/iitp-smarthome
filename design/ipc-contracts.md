@@ -363,7 +363,7 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:matter:attribute_changed` | `AttributeChangedEvent` | Matter Service |
 | `omnihub:event:matter:catalog` | `CatalogEvent` | Matter Service |
 | `omnihub:event:matter:node_removed` | `NodeRemovedEvent` | Matter Service |
-| `omnihub:event:matter:commissioning_result` | `CommissioningResultEvent` | Matter Service |
+| `omnihub:event:matter:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
 | `omnihub:event:gateway:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
 | `omnihub:event:gateway:unassigned_new` | `UnassignedDeviceEvent` | Gateway |
 | `omnihub:event:agent:notification` | `NotificationEvent` | Agent |
