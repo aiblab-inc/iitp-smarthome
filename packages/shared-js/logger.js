@@ -3,33 +3,56 @@
 /**
  * OmniHub 공유 로거 (Node.js / pino).
  * JSON 포맷: ts, level, service, trace.{request_id, correlation_id}, msg
+ *
+ * API 규약: **message-first** (`log.info('메시지', { 필드 })`).
+ * Go(slog) · Python(structlog) 와 동일한 호출 스타일을 맞춘다.
+ * pino 네이티브는 object-first(`info(obj, msg)`)이므로 아래에서 래핑하여
+ * 인자 순서를 뒤집어 호출한다. (래핑하지 않으면 두 번째 객체 인자가
+ * 메시지 interpolation 값으로 취급되어 구조화 필드가 통째로 드롭된다.)
  */
 const pino = require('pino');
 
+const LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
+
 /**
- * 서비스 이름을 바인딩한 pino 로거를 생성한다.
+ * pino 로거를 message-first 인터페이스로 래핑한다.
+ * @param {import('pino').Logger} pinoLogger
+ */
+function wrap(pinoLogger) {
+  const wrapper = { _pino: pinoLogger };
+  for (const level of LEVELS) {
+    wrapper[level] = (msg, obj) =>
+      obj !== undefined ? pinoLogger[level](obj, msg) : pinoLogger[level](msg);
+  }
+  // trace IDs 등 바인딩용 child — 자식도 동일하게 래핑하여 반환한다.
+  wrapper.child = (bindings) => wrap(pinoLogger.child(bindings));
+  return wrapper;
+}
+
+/**
+ * 서비스 이름을 바인딩한 로거를 생성한다.
  * @param {string} service
- * @returns {import('pino').Logger}
  */
 function createLogger(service) {
-  return pino({
-    level: 'info',
-    timestamp: () => `,"ts":"${new Date().toISOString()}"`,
-    base: { service },
-    messageKey: 'msg',
-    formatters: {
-      level: (label) => ({ level: label.toUpperCase() }),
-    },
-  });
+  return wrap(
+    pino({
+      level: 'info',
+      timestamp: () => `,"ts":"${new Date().toISOString()}"`,
+      base: { service },
+      messageKey: 'msg',
+      formatters: {
+        level: (label) => ({ level: label.toUpperCase() }),
+      },
+    }),
+  );
 }
 
 /**
  * trace IDs를 바인딩한 자식 로거를 반환한다.
  * gRPC 핸들러 시작 시 호출하여 이후 로그에 trace 필드를 자동 포함시킨다.
- * @param {import('pino').Logger} logger
+ * @param {ReturnType<typeof createLogger>} logger
  * @param {string} requestId
  * @param {string} correlationId
- * @returns {import('pino').Logger}
  */
 function withTrace(logger, requestId, correlationId) {
   return logger.child({
