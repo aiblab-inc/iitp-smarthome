@@ -42,6 +42,30 @@ RUNTIME_DIR = get_runtime_dir()
 GATEWAY_SOCKET = os.path.join(RUNTIME_DIR, "gateway-grpc.sock")
 MATTER_SOCKET = os.path.join(RUNTIME_DIR, "matter-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+
+
+def resolve_grpc_target(target: str) -> str:
+    """env target("unix:/path" | "host:port") → grpcio 채널/포트 문자열.
+
+    grpcio는 "unix:/abs/path"(UDS)와 "host:port"(TCP)를 그대로 받는다.
+    """
+    if target.startswith("unix:"):
+        return "unix:/" + target[len("unix:"):].lstrip("/")
+    return target
+
+
+def is_uds_target(target: str) -> bool:
+    return target.startswith("unix:")
+
+
+def uds_path(target: str) -> str:
+    """UDS target에서 소켓 파일 절대경로 추출."""
+    return "/" + target[len("unix:"):].lstrip("/")
+
+
+# gRPC 엔드포인트: OMNIHUB_*_GRPC 미설정 시 UDS 소켓 경로를 기본값으로 한다.
+GATEWAY_GRPC = os.getenv("OMNIHUB_GATEWAY_GRPC") or f"unix:{GATEWAY_SOCKET}"
+MATTER_GRPC = os.getenv("OMNIHUB_MATTER_GRPC") or f"unix:{MATTER_SOCKET}"
 LOCAL_TZ = zoneinfo.ZoneInfo(os.getenv("TZ", "Asia/Seoul"))
 
 # Matter 클러스터 ID → 표시명 (DM3 기준 21개)
@@ -142,12 +166,14 @@ class HomeContext:
         }
         options = [("grpc.service_config", json.dumps(retry_policy))]
         
-        log.info("Connecting to Gateway Service UDS", socket=GATEWAY_SOCKET)
-        gw_channel = grpc.insecure_channel(f"unix:{GATEWAY_SOCKET}", options=options)
+        gw_target = resolve_grpc_target(GATEWAY_GRPC)
+        log.info("Connecting to Gateway Service", target=gw_target)
+        gw_channel = grpc.insecure_channel(gw_target, options=options)
         self.gateway_stub = gateway_pb2_grpc.GatewayServiceStub(gw_channel)
 
-        log.info("Connecting to Matter Service UDS", socket=MATTER_SOCKET)
-        mat_channel = grpc.insecure_channel(f"unix:{MATTER_SOCKET}", options=options)
+        mat_target = resolve_grpc_target(MATTER_GRPC)
+        log.info("Connecting to Matter Service", target=mat_target)
+        mat_channel = grpc.insecure_channel(mat_target, options=options)
         self.matter_stub = matter_pb2_grpc.MatterServiceStub(mat_channel)
 
     async def self_heal(self):

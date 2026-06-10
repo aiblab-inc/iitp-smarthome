@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -18,13 +17,15 @@ import (
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
 	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
 )
 
 const (
-	agentSocket  = "/tmp/omnihub/agent-grpc.sock"
 	redisSocket  = "/tmp/omnihub/redis.sock"
 	redisTCPAddr = "127.0.0.1:6379"
 	timezone     = "Asia/Seoul"
+	// 미설정 시 Agent gRPC 기본값 (개발환경 UDS 경로)
+	defaultAgentGRPC = "unix:/tmp/omnihub/agent-grpc.sock"
 )
 
 var log = logger.New("scheduler")
@@ -77,10 +78,15 @@ func main() {
 	}
 	cancel()
 
-	// 2. Connect to Agent Service over UDS gRPC
-	log.Info("Connecting to Agent Service over UDS", "socket", agentSocket)
+	// 2. Connect to Agent Service over gRPC (UDS 기본 / TCP 옵션)
+	agentGRPC := os.Getenv("OMNIHUB_AGENT_GRPC")
+	if agentGRPC == "" {
+		agentGRPC = defaultAgentGRPC
+	}
+	agentTarget := transport.Resolve(agentGRPC).DialTarget()
+	log.Info("Connecting to Agent Service", "target", agentTarget)
 	conn, err := grpc.NewClient(
-		fmt.Sprintf("unix://%s", agentSocket),
+		agentTarget,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	var agentClient pbAgent.AgentServiceClient

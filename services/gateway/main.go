@@ -30,6 +30,7 @@ import (
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
 	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -213,10 +214,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 4. Dial Agent Service over UDS with robust connection retry policy (D8 / grpcRetryConfig)
-	log.Info("Connecting to Agent Service over UDS", "socket", GlobalConfig.AgentSocket)
+	// 4. Dial Agent Service with robust connection retry policy (D8 / grpcRetryConfig)
+	agentTarget := transport.Resolve(GlobalConfig.AgentGRPC).DialTarget()
+	log.Info("Connecting to Agent Service", "target", agentTarget)
 	agentConn, err := grpc.NewClient(
-		fmt.Sprintf("unix://%s", GlobalConfig.AgentSocket),
+		agentTarget,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(grpcRetryConfig),
 	)
@@ -227,10 +229,11 @@ func main() {
 	defer agentConn.Close()
 	agentClient := pbAgent.NewAgentServiceClient(agentConn)
 
-	// 5. Dial Matter Service over UDS with robust connection retry policy (D8 / grpcRetryConfig)
-	log.Info("Connecting to Matter Service over UDS", "socket", GlobalConfig.MatterSocket)
+	// 5. Dial Matter Service with robust connection retry policy (D8 / grpcRetryConfig)
+	matterTarget := transport.Resolve(GlobalConfig.MatterGRPC).DialTarget()
+	log.Info("Connecting to Matter Service", "target", matterTarget)
 	matterConn, err := grpc.NewClient(
-		fmt.Sprintf("unix://%s", GlobalConfig.MatterSocket),
+		matterTarget,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(grpcRetryConfig),
 	)

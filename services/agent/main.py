@@ -26,6 +26,9 @@ from core import (
     DUCKDB_PATH,
     get_runtime_dir,
     LOCAL_TZ,
+    resolve_grpc_target,
+    is_uds_target,
+    uds_path,
 )
 
 ANALYSIS_MAX_SESSIONS = 50
@@ -178,6 +181,8 @@ def _detect_device_patterns(home, now: datetime) -> list:
 RUNTIME_DIR = get_runtime_dir()
 AGENT_SOCKET = os.path.join(RUNTIME_DIR, "agent-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+# gRPC listen 엔드포인트: OMNIHUB_AGENT_GRPC 미설정 시 UDS 소켓 경로를 기본값으로 한다.
+AGENT_GRPC = os.getenv("OMNIHUB_AGENT_GRPC") or f"unix:{AGENT_SOCKET}"
 
 class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     def __init__(self, core: AgentCore):
@@ -1126,27 +1131,30 @@ async def serve():
         server
     )
 
-    if os.path.exists(AGENT_SOCKET):
-        try:
-            os.unlink(AGENT_SOCKET)
-            log.info("Obsolete gRPC socket removed", socket=AGENT_SOCKET)
-        except OSError as e:
-            log.error("Failed to remove obsolete gRPC socket", socket=AGENT_SOCKET, err=str(e))
-            sys.exit(1)
+    # UDS 모드에서만 잔존 소켓 정리 및 디렉토리 생성 (TCP는 해당 없음)
+    if is_uds_target(AGENT_GRPC):
+        sock = uds_path(AGENT_GRPC)
+        if os.path.exists(sock):
+            try:
+                os.unlink(sock)
+                log.info("Obsolete gRPC socket removed", socket=sock)
+            except OSError as e:
+                log.error("Failed to remove obsolete gRPC socket", socket=sock, err=str(e))
+                sys.exit(1)
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
 
-    socket_dir = os.path.dirname(AGENT_SOCKET)
-    os.makedirs(socket_dir, exist_ok=True)
-
-    server.add_insecure_port(f"unix:{AGENT_SOCKET}")
+    port_target = resolve_grpc_target(AGENT_GRPC)
+    server.add_insecure_port(port_target)
     await server.start()
-    log.info("Async gRPC Agent Service started", socket=AGENT_SOCKET)
+    log.info("Async gRPC Agent Service started", target=port_target)
 
-    # UDS 소켓 0770 권한 부여 (보안 사양 준수 R04/D9)
-    try:
-        os.chmod(AGENT_SOCKET, 0o770)
-        log.info("gRPC Socket permissions set to 0770", socket=AGENT_SOCKET)
-    except Exception as e:
-        log.warn("Failed to set gRPC socket permissions, this is expected in non-posix or restricted runtimes", err=str(e))
+    # UDS 소켓 0770 권한 부여 (보안 사양 준수 R04/D9) — UDS 모드에서만
+    if is_uds_target(AGENT_GRPC):
+        try:
+            os.chmod(uds_path(AGENT_GRPC), 0o770)
+            log.info("gRPC Socket permissions set to 0770", socket=uds_path(AGENT_GRPC))
+        except Exception as e:
+            log.warn("Failed to set gRPC socket permissions, this is expected in non-posix or restricted runtimes", err=str(e))
 
     try:
         await server.wait_for_termination()

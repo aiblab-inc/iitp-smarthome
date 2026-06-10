@@ -475,6 +475,21 @@ message WeatherForecast {
 | ExtToolsService | `/var/run/omnihub/ext-tools-grpc.sock` |
 | Redis (제어망) | `/var/run/omnihub/redis.sock` |
 
+### 9.1 gRPC 트랜스포트 전환 (UDS / TCP)
+
+운영 기본은 UDS이나, 개발환경 편의를 위해 엔드포인트별 환경변수로 루프백 TCP를 선택할 수 있다(CLAUDE.md IPC 예외 규약). 서버(bind)와 클라이언트(dial)가 **동일 변수를 공유**한다.
+
+| 환경변수 | bind 주체 | dial 주체 | 미설정 기본값 |
+|---|---|---|---|
+| `OMNIHUB_GATEWAY_GRPC` | Gateway | Agent | `unix:<runtime>/gateway-grpc.sock` |
+| `OMNIHUB_AGENT_GRPC` | Agent | Gateway, Scheduler | `unix:<runtime>/agent-grpc.sock` |
+| `OMNIHUB_MATTER_GRPC` | Matter | Gateway, Agent | `unix:<runtime>/matter-grpc.sock` |
+
+- 값 형식: `unix:/abs/path` → UDS, `host:port` → TCP (예: `127.0.0.1:50551`).
+- 미설정 시 기존 UDS 소켓 경로를 그대로 사용하여 운영 동작을 보존한다.
+- chmod 0770·잔존 소켓 정리 등 UDS 전용 처리는 UDS 모드에서만 수행한다.
+- 동적 Ext-Tool 소켓(`make_ext_tool`, manifest 주도)은 본 전환 대상이 아니며 UDS 유지 (후속 과제).
+
 ---
 
 ## 10. 사용 예시 — 채팅 스트리밍 (D2 플로우 1)

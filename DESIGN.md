@@ -178,6 +178,7 @@ omnihub/
 |---|---|
 | **통신 인프라** | **gRPC over UDS** (동기식 RPC) + **Redis UDS** (비동기 이벤트 및 공유 캐시) |
 | **UDS 경로 규칙** | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
+| **gRPC 트랜스포트 전환** | 운영 기본 UDS. 개발환경은 엔드포인트별 env(`OMNIHUB_{GATEWAY,AGENT,MATTER}_GRPC`)로 루프백 TCP 선택 가능 (`unix:/path`=UDS, `host:port`=TCP, 미설정 시 UDS). Redis 비동기 채널과 동일하게 개발환경 TCP 예외를 충족한다. 상세는 `design/ipc-contracts.md §9.1` |
 | **영속 DB 경로 규칙** | 기본: `/var/lib/omnihub/{db_name}` / 로컬 개발 폴백: `~/.omnihub/{db_name}` (FHS 영구 보존 규격) |
 | **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |

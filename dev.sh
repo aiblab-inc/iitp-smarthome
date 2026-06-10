@@ -10,6 +10,13 @@
 #
 # 전제: redis(6379) · ollama(11434, gemma4:latest) 가 떠 있어야 한다.
 #       redis 가 없으면 이 스크립트가 자동 기동한다. ollama 는 점검만 한다.
+#
+# gRPC 트랜스포트: 미설정 시 UDS(기본). 루프백 TCP 로 띄우려면 기동 전 export 한다
+# (env 가 4개 서비스 전부에 상속되어 bind/dial 이 일치해야 함):
+#   export OMNIHUB_GATEWAY_GRPC=127.0.0.1:50553
+#   export OMNIHUB_AGENT_GRPC=127.0.0.1:50551
+#   export OMNIHUB_MATTER_GRPC=127.0.0.1:50552
+#   ./dev.sh up
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"

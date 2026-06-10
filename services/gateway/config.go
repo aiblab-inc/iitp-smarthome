@@ -8,13 +8,15 @@ import (
 
 // Config holds all configurations for the Gateway service
 type Config struct {
-	Port           string
-	MockAuth       bool
-	DBPath         string
-	RedisSocket    string
-	GatewaySocket  string
-	AgentSocket    string
-	MatterSocket   string
+	Port        string
+	MockAuth    bool
+	DBPath      string
+	RedisSocket string
+	// gRPC 엔드포인트 target 문자열. "unix:/path"=UDS, "host:port"=TCP.
+	// 미설정 시 runtimeDir 하위 UDS 소켓을 기본값으로 사용한다.
+	GatewayGRPC string // 본 서비스가 listen 하는 주소
+	AgentGRPC   string // Agent 서비스 dial 주소
+	MatterGRPC  string // Matter 서비스 dial 주소
 }
 
 // GlobalConfig is the global configuration instance
@@ -49,29 +51,30 @@ func LoadConfig() {
 		redisSocket = filepath.Join(runtimeDir, "redis.sock")
 	}
 
-	gatewaySocket := os.Getenv("GATEWAY_SOCKET")
-	if gatewaySocket == "" {
-		gatewaySocket = filepath.Join(runtimeDir, "gateway-grpc.sock")
+	// gRPC 엔드포인트: OMNIHUB_*_GRPC 미설정 시 runtimeDir UDS 소켓을 기본값으로 한다.
+	gatewayGRPC := os.Getenv("OMNIHUB_GATEWAY_GRPC")
+	if gatewayGRPC == "" {
+		gatewayGRPC = "unix:" + filepath.Join(runtimeDir, "gateway-grpc.sock")
 	}
 
-	agentSocket := os.Getenv("AGENT_SOCKET")
-	if agentSocket == "" {
-		agentSocket = filepath.Join(runtimeDir, "agent-grpc.sock")
+	agentGRPC := os.Getenv("OMNIHUB_AGENT_GRPC")
+	if agentGRPC == "" {
+		agentGRPC = "unix:" + filepath.Join(runtimeDir, "agent-grpc.sock")
 	}
 
-	matterSocket := os.Getenv("MATTER_SOCKET")
-	if matterSocket == "" {
-		matterSocket = filepath.Join(runtimeDir, "matter-grpc.sock")
+	matterGRPC := os.Getenv("OMNIHUB_MATTER_GRPC")
+	if matterGRPC == "" {
+		matterGRPC = "unix:" + filepath.Join(runtimeDir, "matter-grpc.sock")
 	}
 
 	GlobalConfig = &Config{
-		Port:          port,
-		MockAuth:      mockAuth,
-		DBPath:        dbPath,
-		RedisSocket:   redisSocket,
-		GatewaySocket: gatewaySocket,
-		AgentSocket:   agentSocket,
-		MatterSocket:  matterSocket,
+		Port:        port,
+		MockAuth:    mockAuth,
+		DBPath:      dbPath,
+		RedisSocket: redisSocket,
+		GatewayGRPC: gatewayGRPC,
+		AgentGRPC:   agentGRPC,
+		MatterGRPC:  matterGRPC,
 	}
 
 	log.Info("Configurations loaded",
@@ -79,9 +82,9 @@ func LoadConfig() {
 		"mock_auth", GlobalConfig.MockAuth,
 		"db_path", GlobalConfig.DBPath,
 		"redis_socket", GlobalConfig.RedisSocket,
-		"gateway_socket", GlobalConfig.GatewaySocket,
-		"agent_socket", GlobalConfig.AgentSocket,
-		"matter_socket", GlobalConfig.MatterSocket,
+		"gateway_grpc", GlobalConfig.GatewayGRPC,
+		"agent_grpc", GlobalConfig.AgentGRPC,
+		"matter_grpc", GlobalConfig.MatterGRPC,
 	)
 }
 

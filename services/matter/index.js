@@ -102,6 +102,17 @@ const REDIS_SOCKET       = path.join(RUNTIME_DIR, 'redis.sock');
 const STORAGE_DIR        = getStorageDirectory();
 const COMMAND_TIMEOUT_MS = 15_000;
 
+// gRPC listen 엔드포인트: OMNIHUB_MATTER_GRPC 미설정 시 UDS 소켓 경로를 기본값으로 한다.
+// "unix:/path"=UDS, "host:port"=TCP (개발환경 옵션).
+function resolveGrpcEndpoint(target) {
+  if (target.startsWith('unix:')) {
+    const p = '/' + target.slice('unix:'.length).replace(/^\/+/, '');
+    return { uds: true, path: p, bind: `unix:${p}` };
+  }
+  return { uds: false, addr: target, bind: target };
+}
+const GRPC_ENDPOINT = resolveGrpcEndpoint(process.env.OMNIHUB_MATTER_GRPC || `unix:${SOCKET_PATH}`);
+
 const timeout = (ms, label) =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms));
 
@@ -538,24 +549,28 @@ function startServer() {
   const server = new grpc.Server();
   server.addService(matterProto.MatterService.service, matterServiceHandlers);
 
-  if (fs.existsSync(SOCKET_PATH)) {
-    try { fs.unlinkSync(SOCKET_PATH); } catch { /* ignore */ }
+  // UDS 모드에서만 잔존 소켓 정리 (TCP는 해당 없음)
+  if (GRPC_ENDPOINT.uds && fs.existsSync(GRPC_ENDPOINT.path)) {
+    try { fs.unlinkSync(GRPC_ENDPOINT.path); } catch { /* ignore */ }
   }
 
   server.bindAsync(
-    `unix:${SOCKET_PATH}`,
+    GRPC_ENDPOINT.bind,
     grpc.ServerCredentials.createInsecure(),
     err => {
       if (err) {
-        log.error('Failed to bind Matter gRPC server', { socket: SOCKET_PATH, err: err.message });
+        log.error('Failed to bind Matter gRPC server', { bind: GRPC_ENDPOINT.bind, err: err.message });
         process.exit(1);
       }
-      try { fs.chmodSync(SOCKET_PATH, 0o770); } catch { /* ignore */ }
-      log.info('Matter Hub Service running', { socket: SOCKET_PATH });
+      // UDS 모드에서만 소켓 권한 0770 적용
+      if (GRPC_ENDPOINT.uds) {
+        try { fs.chmodSync(GRPC_ENDPOINT.path, 0o770); } catch { /* ignore */ }
+      }
+      log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind });
       redis.set('omnihub:manifest:matter', JSON.stringify({
         name: 'matter',
         version: '1.0.0',
-        sockets: { grpc: SOCKET_PATH },
+        sockets: { grpc: GRPC_ENDPOINT.uds ? GRPC_ENDPOINT.path : GRPC_ENDPOINT.addr },
         tools: [],
         events: [
           'omnihub:event:matter:attribute_changed',

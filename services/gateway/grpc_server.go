@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 
 	pbGateway "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
 )
 
 type GatewayGRPCServer struct {
@@ -58,30 +59,35 @@ func (s *GatewayGRPCServer) AssignDevice(ctx context.Context, req *pbGateway.Ass
 
 // StartGRPCServer initializes and runs the Gateway gRPC UDS server
 func StartGRPCServer(ctx context.Context, db *sql.DB) (*grpc.Server, error) {
-	socketPath := GlobalConfig.GatewaySocket
-	log.Info("Starting Gateway gRPC server over UDS", "socket", socketPath)
+	ep := transport.Resolve(GlobalConfig.GatewayGRPC)
+	network, address := ep.Listen()
+	log.Info("Starting Gateway gRPC server", "network", network, "address", address)
 
-	// Clean up pre-existing socket file if it exists to avoid address-in-use errors
-	if _, err := os.Stat(socketPath); err == nil {
-		log.Info("Removing stale Gateway gRPC UDS socket file")
-		_ = os.Remove(socketPath)
+	// UDS 모드에서만 잔존 소켓 파일 정리 (TCP는 해당 없음)
+	if ep.UDS {
+		if _, err := os.Stat(address); err == nil {
+			log.Info("Removing stale Gateway gRPC UDS socket file")
+			_ = os.Remove(address)
+		}
 	}
 
-	lis, err := net.Listen("unix", socketPath)
+	lis, err := net.Listen(network, address)
 	if err != nil {
-		return nil, fmt.Errorf("failed to listen on UDS socket %s: %w", socketPath, err)
+		return nil, fmt.Errorf("failed to listen on %s %s: %w", network, address, err)
 	}
 
-	// Apply OS Unix file security group & permission constraints (D9 / chmod 770)
-	if err := os.Chmod(socketPath, 0770); err != nil {
-		log.Warn("Failed to set UDS socket permissions (0770)", "socket", socketPath, "err", err)
+	// UDS 모드에서만 Unix 파일 권한 적용 (D9 / chmod 770)
+	if ep.UDS {
+		if err := os.Chmod(address, 0770); err != nil {
+			log.Warn("Failed to set UDS socket permissions (0770)", "socket", address, "err", err)
+		}
 	}
 
 	grpcServer := grpc.NewServer()
 	pbGateway.RegisterGatewayServiceServer(grpcServer, NewGatewayGRPCServer(db))
 
 	go func() {
-		log.Info("Gateway gRPC server is listening", "socket", socketPath)
+		log.Info("Gateway gRPC server is listening", "network", network, "address", address)
 		if err := grpcServer.Serve(lis); err != nil {
 			log.Error("Gateway gRPC server stopped serving", "err", err)
 		}
@@ -92,7 +98,9 @@ func StartGRPCServer(ctx context.Context, db *sql.DB) (*grpc.Server, error) {
 		<-ctx.Done()
 		log.Info("Stopping Gateway gRPC server gracefully")
 		grpcServer.GracefulStop()
-		_ = os.Remove(socketPath)
+		if ep.UDS {
+			_ = os.Remove(address)
+		}
 	}()
 
 	return grpcServer, nil
