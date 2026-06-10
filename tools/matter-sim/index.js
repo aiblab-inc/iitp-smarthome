@@ -22,6 +22,7 @@ import { CarbonDioxideConcentrationMeasurementServer } from '@matter/main/behavi
 import { ColorControlServer }                          from '@matter/main/behaviors/color-control';
 import { DoorLockServer }                              from '@matter/main/behaviors/door-lock';
 import { LevelControlServer }                          from '@matter/main/behaviors/level-control';
+import { OccupancySensingServer }                      from '@matter/main/behaviors/occupancy-sensing';
 import { OnOffServer }                                 from '@matter/main/behaviors/on-off';
 import { Pm10ConcentrationMeasurementServer }          from '@matter/main/behaviors/pm10-concentration-measurement';
 import { Pm25ConcentrationMeasurementServer }          from '@matter/main/behaviors/pm25-concentration-measurement';
@@ -36,6 +37,14 @@ import { ConcentrationMeasurement }     from '@matter/main/clusters/concentratio
 import { DoorLock }                     from '@matter/main/clusters/door-lock';
 import { ValveConfigurationAndControl } from '@matter/main/clusters/valve-configuration-and-control';
 
+// ─── 전역 예외 방어 ───────────────────────────────────────────────────────────
+// 시뮬레이터는 15개 ServerNode 를 한 프로세스에서 돌린다. 특정 기기의 커미셔닝
+// (PASE 등) 중 matter.js 가 타이머 콜백에서 던지는 동기 오류(MatterFlowError 등)는
+// try/catch 로 잡을 수 없어 프로세스 전체를 죽인다 → 나머지 기기까지 전부 다운.
+// 개별 오류는 로깅만 하고 프로세스는 유지하여 다른 기기 서비스가 끊기지 않게 한다.
+process.on('uncaughtException',  (err)    => console.error(`[uncaughtException] ${err?.stack ?? err}`));
+process.on('unhandledRejection', (reason) => console.error(`[unhandledRejection] ${reason?.stack ?? reason}`));
+
 // ─── 환경 설정 ────────────────────────────────────────────────────────────────
 const DATA_DIR  = process.env.DATA_DIR  ?? '/tmp/omnihub-sim';
 const HTTP_PORT = parseInt(process.env.HTTP_PORT ?? '5600');
@@ -46,23 +55,27 @@ Environment.default.vars.set('storage.path', DATA_DIR);
 
 // ─── 기기 정의 테이블 ─────────────────────────────────────────────────────────
 // 거실(4) 안방(4) 주방(2) 현관(3) 욕실(2) = 총 15개
-// disc/pass는 고정값 → 재시작 후에도 동일 코드로 commissioning 가능
+// disc/pass는 고정값 → 재시작 후에도 동일 코드로 commissioning 가능.
+// ★ disc 는 상위 4비트(short discriminator = disc>>8)가 기기마다 유일해야 한다.
+//   Manual pairing code 는 short discriminator(4비트)만 담으므로, 상위 니블이
+//   겹치면 commissioner 가 한 코드로 여러 기기를 발견해 PASE 가 충돌한다.
+//   따라서 disc = (i+1)<<8 로 두어 short = 1..15 가 전부 다르게 한다.
 const DEVICES = [
-  { id: 'living-light',    label: '거실등',       space: 'living',   type: 'color-light',     port: 5540, disc: 3840, pass: 20202021 },
-  { id: 'living-plug',     label: 'TV콘센트',     space: 'living',   type: 'plug-energy',     port: 5541, disc: 3841, pass: 20202022 },
-  { id: 'living-occ',      label: '재실센서',     space: 'living',   type: 'occupancy',       port: 5542, disc: 3842, pass: 20202023 },
-  { id: 'living-air',      label: '공기청정기',   space: 'living',   type: 'air-quality',     port: 5543, disc: 3843, pass: 20202024 },
-  { id: 'bedroom-light',   label: '안방등',       space: 'bedroom',  type: 'dimmable-light',  port: 5544, disc: 3844, pass: 20202025 },
-  { id: 'bedroom-sensor',  label: '온습도센서',   space: 'bedroom',  type: 'temp-humidity',   port: 5545, disc: 3845, pass: 20202026 },
-  { id: 'bedroom-ac',      label: '에어컨',       space: 'bedroom',  type: 'thermostat',      port: 5546, disc: 3846, pass: 20202027 },
-  { id: 'bedroom-blind',   label: '전동블라인드', space: 'bedroom',  type: 'window-covering', port: 5547, disc: 3847, pass: 20202028 },
-  { id: 'kitchen-light',   label: '주방등',       space: 'kitchen',  type: 'onoff-light',     port: 5548, disc: 3848, pass: 20202029 },
-  { id: 'kitchen-washer',  label: '세탁기',       space: 'kitchen',  type: 'washer',          port: 5549, disc: 3849, pass: 20202030 },
-  { id: 'entrance-lock',   label: '도어락',       space: 'entrance', type: 'door-lock',       port: 5550, disc: 3850, pass: 20202031 },
-  { id: 'entrance-light',  label: '현관등',       space: 'entrance', type: 'onoff-light',     port: 5551, disc: 3851, pass: 20202032 },
-  { id: 'entrance-motion', label: '모션센서',     space: 'entrance', type: 'contact-sensor',  port: 5552, disc: 3852, pass: 20202033 },
-  { id: 'bathroom-leak',   label: '누수센서',     space: 'bathroom', type: 'contact-sensor',  port: 5553, disc: 3853, pass: 20202034 },
-  { id: 'bathroom-valve',  label: '급수밸브',     space: 'bathroom', type: 'water-valve',     port: 5554, disc: 3854, pass: 20202035 },
+  { id: 'living-light',    label: '거실등',       space: 'living',   type: 'color-light',     port: 5540, disc: 0x100, pass: 20202021 },
+  { id: 'living-plug',     label: 'TV콘센트',     space: 'living',   type: 'plug-energy',     port: 5541, disc: 0x200, pass: 20202022 },
+  { id: 'living-occ',      label: '재실센서',     space: 'living',   type: 'occupancy',       port: 5542, disc: 0x300, pass: 20202023 },
+  { id: 'living-air',      label: '공기청정기',   space: 'living',   type: 'air-quality',     port: 5543, disc: 0x400, pass: 20202024 },
+  { id: 'bedroom-light',   label: '안방등',       space: 'bedroom',  type: 'dimmable-light',  port: 5544, disc: 0x500, pass: 20202025 },
+  { id: 'bedroom-sensor',  label: '온습도센서',   space: 'bedroom',  type: 'temp-humidity',   port: 5545, disc: 0x600, pass: 20202026 },
+  { id: 'bedroom-ac',      label: '에어컨',       space: 'bedroom',  type: 'thermostat',      port: 5546, disc: 0x700, pass: 20202027 },
+  { id: 'bedroom-blind',   label: '전동블라인드', space: 'bedroom',  type: 'window-covering', port: 5547, disc: 0x800, pass: 20202028 },
+  { id: 'kitchen-light',   label: '주방등',       space: 'kitchen',  type: 'onoff-light',     port: 5548, disc: 0x900, pass: 20202029 },
+  { id: 'kitchen-washer',  label: '세탁기',       space: 'kitchen',  type: 'washer',          port: 5549, disc: 0xA00, pass: 20202030 },
+  { id: 'entrance-lock',   label: '도어락',       space: 'entrance', type: 'door-lock',       port: 5550, disc: 0xB00, pass: 20202031 },
+  { id: 'entrance-light',  label: '현관등',       space: 'entrance', type: 'onoff-light',     port: 5551, disc: 0xC00, pass: 20202032 },
+  { id: 'entrance-motion', label: '모션센서',     space: 'entrance', type: 'contact-sensor',  port: 5552, disc: 0xD00, pass: 20202033 },
+  { id: 'bathroom-leak',   label: '누수센서',     space: 'bathroom', type: 'contact-sensor',  port: 5553, disc: 0xE00, pass: 20202034 },
+  { id: 'bathroom-valve',  label: '급수밸브',     space: 'bathroom', type: 'water-valve',     port: 5554, disc: 0xF00, pass: 20202035 },
 ];
 
 // ─── 로그 헬퍼 ────────────────────────────────────────────────────────────────
@@ -194,7 +207,7 @@ function makeEndpoint(cfg) {
     }
 
     case 'occupancy':
-      return new Endpoint(OccupancySensorDevice, {
+      return new Endpoint(OccupancySensorDevice.with(OccupancySensingServer), {
         id: cfg.id,
         occupancySensing: {
           occupancy: { occupied: false },
