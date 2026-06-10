@@ -41,9 +41,13 @@ func InitRedis() (*RedisService, error) {
 			Addr:    GlobalConfig.RedisSocket,
 		})
 	} else {
-		log.Warn("Control Network Redis UDS socket not found, falling back to localhost TCP", "socket", GlobalConfig.RedisSocket)
+		addr := os.Getenv("REDIS_ADDR")
+		if addr == "" {
+			addr = "127.0.0.1:6379"
+		}
+		log.Warn("Control Network Redis UDS socket not found, falling back to TCP", "socket", GlobalConfig.RedisSocket, "addr", addr)
 		rdb = redis.NewClient(&redis.Options{
-			Addr: "127.0.0.1:6379",
+			Addr: addr,
 		})
 	}
 

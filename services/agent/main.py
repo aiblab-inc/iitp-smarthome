@@ -29,6 +29,7 @@ from core import (
     get_runtime_dir,
     LOCAL_TZ,
     resolve_grpc_target,
+    grpc_bind_target,
     is_uds_target,
     uds_path,
     health_key,
@@ -188,6 +189,12 @@ AGENT_SOCKET = os.path.join(RUNTIME_DIR, "agent-grpc.sock")
 REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
 # gRPC listen 엔드포인트: OMNIHUB_AGENT_GRPC 미설정 시 UDS 소켓 경로를 기본값으로 한다.
 AGENT_GRPC = os.getenv("OMNIHUB_AGENT_GRPC") or f"unix:{AGENT_SOCKET}"
+
+
+def _redis_tcp() -> tuple[str, int]:
+    """제어망 Redis TCP 주소 (REDIS_ADDR=host:port, 미설정 시 127.0.0.1:6379)."""
+    h, _, p = os.getenv("REDIS_ADDR", "127.0.0.1:6379").partition(":")
+    return h or "127.0.0.1", int(p or 6379)
 
 class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     def __init__(self, core: AgentCore):
@@ -617,8 +624,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 log.info("Connecting to Control Redis Pub/Sub via UDS", socket=REDIS_SOCKET)
                 redis = aioredis.Redis(unix_socket_path=REDIS_SOCKET)
             else:
-                log.warn("Redis UDS not found, falling back to TCP Pub/Sub", socket=REDIS_SOCKET)
-                redis = aioredis.Redis(host="127.0.0.1", port=6379)
+                _h, _p = _redis_tcp()
+                log.warn("Redis UDS not found, falling back to TCP Pub/Sub", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
+                redis = aioredis.Redis(host=_h, port=_p)
 
             pubsub = redis.pubsub()
 
@@ -1097,8 +1105,9 @@ async def serve():
         log.info("Connecting to Core Control Redis via UDS", socket=REDIS_SOCKET)
         redis_client = aioredis.Redis(unix_socket_path=REDIS_SOCKET)
     else:
-        log.warn("Redis UDS not found, falling back to localhost TCP", socket=REDIS_SOCKET)
-        redis_client = aioredis.Redis(host="127.0.0.1", port=6379)
+        _h, _p = _redis_tcp()
+        log.warn("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
+        redis_client = aioredis.Redis(host=_h, port=_p)
 
     # 3. Initialize HomeContext & AutomationEngine
     home = HomeContext(redis_client)
@@ -1190,7 +1199,7 @@ async def serve():
                 sys.exit(1)
         os.makedirs(os.path.dirname(sock), exist_ok=True)
 
-    port_target = resolve_grpc_target(AGENT_GRPC)
+    port_target = grpc_bind_target(AGENT_GRPC)
     server.add_insecure_port(port_target)
     await server.start()
     log.info("Async gRPC Agent Service started", target=port_target)

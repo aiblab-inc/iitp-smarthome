@@ -8,7 +8,10 @@
 // 미설정 시 각 서비스가 기존 UDS 소켓 경로를 기본값으로 주입한다.
 package transport
 
-import "strings"
+import (
+	"net"
+	"strings"
+)
 
 // Endpoint is a resolved gRPC endpoint.
 type Endpoint struct {
@@ -30,6 +33,11 @@ func Resolve(target string) Endpoint {
 func (e Endpoint) Listen() (network, address string) {
 	if e.UDS {
 		return "unix", e.Path
+	}
+	// TCP: 전 인터페이스 bind (":port"). dial 은 host:port 그대로(DialTarget) 사용 —
+	// 멀티컨테이너에서 bind=:port / dial=peer:port 로 분리돼야 한다.
+	if _, port, err := net.SplitHostPort(e.Addr); err == nil {
+		return "tcp", ":" + port
 	}
 	return "tcp", e.Addr
 }

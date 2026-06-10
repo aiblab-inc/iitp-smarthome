@@ -54,6 +54,14 @@ def resolve_grpc_target(target: str) -> str:
     return target
 
 
+def grpc_bind_target(target: str) -> str:
+    """server bind 용. UDS=unix:/path 그대로, TCP=0.0.0.0:port(전 인터페이스).
+    dial(resolve_grpc_target)은 host:port 유지 — 멀티컨테이너 bind/dial 분리."""
+    if target.startswith("unix:"):
+        return resolve_grpc_target(target)
+    return "0.0.0.0:" + target.rsplit(":", 1)[-1]
+
+
 def is_uds_target(target: str) -> bool:
     return target.startswith("unix:")
 

@@ -109,7 +109,9 @@ function resolveGrpcEndpoint(target) {
     const p = '/' + target.slice('unix:'.length).replace(/^\/+/, '');
     return { uds: true, path: p, bind: `unix:${p}` };
   }
-  return { uds: false, addr: target, bind: target };
+  // TCP: bind 는 전 인터페이스(0.0.0.0:port), addr(=dial/manifest 광고)는 host:port 유지.
+  const port = target.slice(target.lastIndexOf(':') + 1);
+  return { uds: false, addr: target, bind: `0.0.0.0:${port}` };
 }
 const GRPC_ENDPOINT = resolveGrpcEndpoint(process.env.OMNIHUB_MATTER_GRPC || `unix:${SOCKET_PATH}`);
 
@@ -122,8 +124,10 @@ log.info('Matter Service starting', { runtimeDir: RUNTIME_DIR, storageDir: STORA
 const redis = fs.existsSync(REDIS_SOCKET)
   ? new Redis({ path: REDIS_SOCKET })
   : (() => {
-      log.warn('Redis UDS socket not found, falling back to localhost TCP', { socket: REDIS_SOCKET });
-      return new Redis({ host: '127.0.0.1', port: 6379 });
+      const addr = process.env.REDIS_ADDR || '127.0.0.1:6379';
+      const [h, p] = addr.split(':');
+      log.warn('Redis UDS socket not found, falling back to TCP', { addr });
+      return new Redis({ host: h, port: Number(p) || 6379 });
     })();
 
 // ── Self-heartbeat (omnihub:health:matter) ──────────────────────────────────────

@@ -1,0 +1,74 @@
+# OmniHub 코어 스택 — OrbStack/Docker 통합 구동
+# gRPC 는 TCP 스위치(OMNIHUB_*_GRPC=<service>:port), Redis 는 REDIS_ADDR/REDIS_URL.
+# 주의: matter 커미셔닝(mDNS 멀티캐스트)은 기본 브리지에서 제한적 — Stage 2 별도.
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  gateway:
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    ports: ["8088:8080"]
+    environment:
+      MOCK_AUTH: "true"
+      REDIS_ADDR: "redis:6379"
+      OMNIHUB_GATEWAY_GRPC: "gateway:50051"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      DB_PATH: "/data/gateway.db"
+      AUTH_SERVER_URL: "http://auth.invalid"   # MOCK_AUTH 시 bootstrap 은 warn 후 진행
+    volumes: ["gateway-data:/data"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  agent:
+    build: { context: ., dockerfile: services/agent/Dockerfile }
+    environment:
+      REDIS_ADDR: "redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      OMNIHUB_GATEWAY_GRPC: "gateway:50051"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      LLM_BASE_URL: "http://host.docker.internal:11434/v1"
+      TZ: "Asia/Seoul"
+    volumes: ["agent-data:/tmp/omnihub"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  matter:
+    build: { context: ., dockerfile: services/matter/Dockerfile }
+    environment:
+      REDIS_ADDR: "redis:6379"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+      OMNIHUB_VAR_DIR: "/data"
+      MATTER_DISABLE_BLE: "true"
+    volumes: ["matter-data:/data"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  scheduler:
+    build: { context: ., dockerfile: services/scheduler/Dockerfile }
+    environment:
+      REDIS_ADDR: "redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      TZ: "Asia/Seoul"
+    depends_on:
+      redis: { condition: service_healthy }
+
+  kma:
+    build: { context: ., dockerfile: extensions/kma/Dockerfile }
+    environment:
+      REDIS_URL: "redis://redis:6379"
+      TZ: "Asia/Seoul"
+    depends_on:
+      redis: { condition: service_healthy }
+
+volumes:
+  gateway-data:
+  agent-data:
+  matter-data:

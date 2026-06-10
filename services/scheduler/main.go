@@ -69,9 +69,13 @@ func main() {
 			Network: "unix",
 		})
 	} else {
-		log.Warn("Redis UDS socket not found, falling back to TCP", "socket", redisSocket, "tcp", redisTCPAddr)
+		addr := os.Getenv("REDIS_ADDR")
+		if addr == "" {
+			addr = redisTCPAddr
+		}
+		log.Warn("Redis UDS socket not found, falling back to TCP", "socket", redisSocket, "tcp", addr)
 		rdb = redis.NewClient(&redis.Options{
-			Addr: redisTCPAddr,
+			Addr: addr,
 		})
 	}
 	defer rdb.Close()
