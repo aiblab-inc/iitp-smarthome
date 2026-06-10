@@ -92,22 +92,6 @@ func applyMigrations(db *sql.DB) error {
 				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-pantry', '팬트리');
 				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-alpha', '알파룸');
 				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-kitchen', '주방');
-
-				-- Seed Device Registrations (device_registrations)
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0001', 1, '거실 메인조명', 'space-living');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0002', 1, '안방 멀티센서', 'space-room-main');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0003', 1, '알파룸 PC콘센트', 'space-alpha');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0004', 1, '세탁실 건조기', 'space-utility');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0005', 1, '세대 현관도어락', 'space-living');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0005', 2, '세탁기 급수밸브', 'space-utility');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0006', 1, '침실1 공부방등', 'space-room-sub1');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0007', 1, '거실베란다등', 'space-balcony-front');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0007', 2, '화단 급수밸브', 'space-balcony-front');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0008', 1, '안방욕실 환풍기', 'space-bath-main');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0008', 2, '안방욕실 센서', 'space-bath-main');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0009', 1, '주방 쿡탑콘센트', 'space-kitchen');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0009', 2, '주방 공기질센서', 'space-kitchen');
-				INSERT OR IGNORE INTO device_registrations (node_id, ep, label, space_id) VALUES ('node-0010', 1, '거실 전동블라인드', 'space-living');
 			`,
 		},
 	}
@@ -193,11 +177,11 @@ func TriggerProfileUpdateEvent(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("failed to create snapshot for update: %w", err)
 	}
-	
+
 	// Timeout 2s for Redis publish
 	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	
+
 	return GlobalRedis.PublishProfileUpdated(pubCtx, snapshot)
 }
 
@@ -417,4 +401,3 @@ func DeleteDeviceTx(ctx context.Context, db *sql.DB, nodeID string) error {
 
 	return nil
 }
-
