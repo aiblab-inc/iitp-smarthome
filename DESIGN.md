@@ -282,7 +282,7 @@ Gateway ──────────────┼── gRPC Chat(Request) �
 4.  추론 및 제어가 모두 완료되면, Agent가 스트리밍 채널에 `done = true` 메시지를 반환하고 연결을 정상 종료(Close)합니다.
 
 ### 플로우 2 — 기기 이벤트 → Redis 공유 캐시 → 자동화
-ZMQ의 비동기 상태 유실 위험이 완벽히 해결되는 흐름입니다.
+Redis HSET 원자적 상태 갱신과 PUBLISH 통지를 분리하여 이벤트 유실·정합성 문제를 원천 차단하는 흐름입니다.
 
 ```
 Matter Service                 Redis Cache                     Agent (Automation Engine)
@@ -413,7 +413,7 @@ class HomeContext:
         # spaces, devices, member_profiles 원자적 적재
 ```
 
-*   **이점**: ZMQ 비동기 복제에만 의존하던 기존의 구조적 취약점(Split-Brain)이 완전히 소멸하고, Redis 메모리 정합성을 기준으로 원자적 자가 치유가 가능해집니다.
+*   **이점**: Redis HGETALL 동기식 복구를 통해 Split-Brain 취약점을 원천 제거하고, 기동·장애 시 Redis 메모리 캐시를 정본으로 원자적 자가 치유가 가능합니다.
 *   **토큰 절약 필터링**: 제어/센서 클러스터가 전혀 존재하지 않는 Root Node(endpoint 0)는 시스템 프롬프트 주입 대상에서 영구적으로 필터링하여 LLM 토큰 비용을 최소화합니다.
 
 ---
@@ -508,7 +508,7 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
 Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UDS Client 생성 및 툴 동적 갱신
 ```
 
-*   **ZMQ Slow Joiner 우회 해결**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기식 획득하여 manifest를 완전 복구할 수 있으므로 시퀀스 꼬임이 원천 방어됩니다.
+*   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
     - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 실시간 상태 캐시 키(`redis_cache_key`), 자연어 포맷(`format_template`)을 선언합니다.
     - **가드레일 및 최적화 (Fail-Safe & High Performance)**:

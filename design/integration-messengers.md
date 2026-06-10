@@ -3,6 +3,9 @@
 > 최종 업데이트: 2026-05-26  
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
+> ⚠️ **구현 현황: 전체 미구현 (계획 단계)**  
+> 메신저 서비스 코드(`services/messenger/` 등)가 존재하지 않는다. Redis 채널 `omnihub:event:agent:notification` 및 `omnihub:event:gateway:user_role_updated`는 어디서도 발행/구독되지 않는다. 아래 내용은 설계 계획 문서다.
+
 ---
 
 ## 1. 아키텍처 개요

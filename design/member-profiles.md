@@ -102,6 +102,8 @@ Redis: omnihub:presence:{user_id}
 
 ## 4. aib-auth 동적 프로필 연동 설계 (확정)
 
+> ⚠️ **구현 현황**: 이 섹션에서 기술하는 aib-auth S2S 직접 연동(60s TTL 인메모리 캐시, ETag, `getUserProfile()` 호출)은 **Agent 서비스에 미구현** 상태다. 현재 Agent는 프로필을 Gateway가 Redis Shared Cache(`omnihub:profiles` Hash)에 기록한 데이터를 `self_heal()` 시점에 `HGETALL`로 읽어 `HomeContext.user_profiles`에 적재하는 방식으로 수신한다 (`core.py` `HomeContext.self_heal()` 참조). 아래 설계는 향후 구현 목표 사양으로 유지한다.
+
 OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 기능을 전면 연동하여 세대원 프로필 데이터를 통합 관리한다. 
 서버 기동 중에 소스 코드 수정 없이도 신규 데이터 수집 스키마 확장이 가능한 실시간 핫리로드 특징을 활용한다.
 

@@ -86,7 +86,7 @@ graph TD
 
 ### 단계 3: automation_graph 실행 (LangGraph)
 *   **추론 제약 조건**: 온도 0.0의 고정형(Deterministic)에 가까운 추론 모드로 실행하여 지연 시간을 최소화합니다.
-*   **무한 루프 차단**: 툴 호출 횟수(`tool_call_count`)가 3회 이상 발생 시 예기치 못한 명령 반복으로 판단하여 추론을 즉각 강제 중단하고 에러 처리합니다.
+*   **무한 루프 차단**: 툴 호출 횟수(`tool_call_count`)가 5회 이상 발생 시 예기치 못한 명령 반복으로 판단하여 추론을 즉각 강제 중단하고 에러 처리합니다. (chat_graph·automation_graph 공유 `_should_continue()` 기준)
 *   **단일 추상화 도구 사용**: `control_device` 단일 API를 통해서만 기기 명령을 전송하여 예외 안전성을 확보합니다.
 
 ### 단계 4: 이력 기록 및 사후 복구

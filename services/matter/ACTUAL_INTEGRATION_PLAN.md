@@ -6,11 +6,11 @@
 
 ## 1. 1단계: 패키지 의존성 세팅
 
-`services/matter/package.json` 의존성에 `@matter/main` 및 `@matter/node` v0.17.0 공식 NPM 레지스트리 패키지가 전격 추가되었으며, 모노레포 루트 수준에서의 의존성 설치가 이미 에러 없이 완료되었습니다.
+`services/matter/package.json` 의존성에 `@matter/main` 및 `@matter/node` v0.17.1 공식 NPM 레지스트리 패키지가 전격 추가되었으며, 모노레포 루트 수준에서의 의존성 설치가 이미 에러 없이 완료되었습니다.
 
 - **추가된 주요 의존성**:
-  - `@matter/main`: `^0.17.0` (핵심 Matter 스펙 및 클러스터 도메인)
-  - `@matter/node`: `^0.17.0` (Node.js 전용 UDS, 네트워킹 및 SQLite 스토리지 드라이버 포함)
+  - `@matter/main`: `^0.17.1` (핵심 Matter 스펙 및 클러스터 도메인)
+  - `@matter/node`: `^0.17.1` (Node.js 전용 UDS, 네트워킹 및 SQLite 스토리지 드라이버 포함)
 
 ---
 

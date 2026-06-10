@@ -31,12 +31,14 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks
 | 헤더 | 값 |
 |---|---|
 | `X-User-Id` | 사용자 고유 ID (JWT `sub` 클레임) |
+| `X-User-Name` | 사용자 표시 이름 (Tyk가 해석 가능 시 주입, 선택적) |
 | `X-User-Role` | `SYSTEM_ADMIN` \| `USER` (JWT `role` 클레임) |
 | `X-User-Email` | 사용자 이메일 (JWT `email` 클레임) |
 | `X-User-Groups` | 사용자 소속 그룹 목록 (JWT `groups` 클레임, JSON 배열) |
+| `X-User-Scopes` | 사용자 보유 scope 목록 (JWT `scopes` 클레임, **JSON 배열**) — **인가 판단의 단일 근거** |
 | `X-Request-Id` | Tyk 발급 물리 Trace ID |
 
-> **role 매핑:** auth-server JWT의 `role` 값은 `SYSTEM_ADMIN` 또는 `USER`이다. OmniHub는 `SYSTEM_ADMIN` 그대로를 관리자로 인식하고, `USER`를 `member`로 취급한다. 헤더에서 `SYSTEM_ADMIN` / 그 외 모두를 이분법으로 처리한다.
+> **인가 근거는 scope:** OmniHub의 인가는 `X-User-Scopes` 헤더(JSON 배열)를 단일 근거로 한다. `X-User-Role`(`SYSTEM_ADMIN`/`USER`)은 여전히 신원 표시용으로 전달되지만 **더 이상 인가 판단의 기준이 아니다**. 권한 게이팅은 §2.5의 scope 모델(`omnihub:owner` / `omnihub:admin:critical`)을 따른다.
 
 > **중요:** Tyk 헤더 주입은 **Tyk를 경유하는 웹/모바일 클라이언트 경로에 한정**된다. Telegram/Discord 메신저 봇은 Tyk를 거치지 않으므로 인바운드 경로에 `X-User-*` 헤더가 존재하지 않는다. 메신저 봇 신원 확인은 §2.3을 참조한다.
 
@@ -80,22 +82,22 @@ JWT를 Query Parameter에 그대로 실으면 서버 액세스 로그·프록시
 따라서 **OTT `websocket_handshake` scope**를 사용하여 마스터 JWT를 URL에서 분리한다.
 
 ```
-① [Browser] → Gateway REST API
-   POST /auth/ws-ticket
+① [Browser] → auth-server (직접)
+   POST /api/auth/ott/issue
    Authorization: Bearer <JWT>        ← 일반 REST 헤더 경로 (안전)
-   → Gateway → auth-server:
-     POST /api/auth/ott/issue
-     { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
+   { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
    → 201: { "ticket": "<OTT UUID>" }
 
+   ※ OTT 발급은 auth-server가 직접 처리한다. Gateway에는 OTT 발급 핸들러가 없으며,
+     Gateway는 ③의 검증(verify)만 담당한다.
+
 ② [Browser] → Tyk Gateway
-   wss://gateway/ws?ticket=<OTT>      ← 마스터 JWT URL 비노출
+   wss://gateway/ws?token=<OTT>       ← 마스터 JWT URL 비노출 (쿼리 파라미터 키: token)
 
 ③ [OmniHub Gateway] → auth-server S2S
-   POST /api/auth/ott/internal/verify
-   { "token": "<OTT>", "expectedScope": "websocket_handshake" }
-   → 200: { "active": true, "user": { "id": ..., "role": ... } }  + OTT 즉시 소멸
-   → 실패: 410 Gone / 403 Forbidden → WebSocket 연결 거부
+   s2sClient.VerifyOneTimeToken(token, "websocket_handshake")
+   → active: true, user { id, role }  + OTT 즉시 소멸
+   → 실패: WebSocket 연결 거부 (403 Forbidden)
 
 ④ 검증 성공 → user 정보를 세션 컨텍스트에 바인딩
    → 이후 프레임은 바인딩 정보로 처리
@@ -164,58 +166,54 @@ Redis SUBSCRIBE omnihub:event:agent:notification
 
 OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
-- **인가**: Tyk 주입 헤더(`X-User-Role`)를 100% 신뢰하여 즉각 수행한다.
+- **인가**: Tyk 주입 헤더(`X-User-Scopes`, JSON 배열)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
 - **메신저 페어링 정보** (`telegramId`, `discordId`): Messenger 서비스 자체 SQLite `messenger_links` 테이블에서 관리. auth-core 프로필에 저장하지 않는다.
 
-### 2.5 가족 역할(Role) 정의
+### 2.5 Scope 기반 인가 모델 (D9 — 확정)
 
-| 역할 | 권한 |
-|---|---|
-| `SYSTEM_ADMIN` | 공간 관리, 기기 할당, 자동화 규칙 CRUD, 사용자 추가/삭제, 강제 세션 폐기, 가족 프로필 관리 |
-| `member` | 실시간 기기 제어, 기기/자동화 조회, UI 브로드캐스트 수신 |
+인가는 Tyk가 주입한 `X-User-Scopes` 헤더(JWT `scopes` 클레임, JSON 배열)를 단일 근거로 한다. Gateway는 각 엔드포인트마다 `authorize(w, r, requiredScope)` 헬퍼로 게이팅한다. `role` 헤더는 신원 표시 용도로만 남으며 인가에 사용하지 않는다.
+
+#### Scope 종류
+
+| Scope | 의미 | 부여 방식 |
+|---|---|---|
+| `omnihub:owner` | 세대 거주자 기본 권한 (member). 조회·실시간 제어 baseline | `OMNIHUB_RESIDENT` 역할의 autoGrant scope |
+| `omnihub:admin:critical` | 관리자 등급. 파괴적/되돌리기 어려운 작업 elevation | 관리자에게만 부여 |
+
+#### `authorize()` 3-레이어 게이팅
+
+`authorize(w, r, requiredScope)`는 다음 순서로 검증한다.
+
+1. **L1 — 신원 검증**: `authenticate()`로 Tyk 주입 헤더에서 세션을 추출한다. 실패 시 `401 Unauthorized`.
+2. **L1 — 거주자 확인**: `omnihub:owner` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 즉 모든 보호 엔드포인트는 최소한 세대 거주자여야 접근 가능하다.
+3. **L2/L3 — 요구 scope 확인**: 엔드포인트가 요구하는 `requiredScope`를 보유하지 않으면 `403 Forbidden: insufficient scope`.
+
+baseline(member) 엔드포인트는 `requiredScope == "omnihub:owner"`이므로 L1과 L2가 동일하다. 관리자 전용 엔드포인트는 `requiredScope == "omnihub:admin:critical"`을 요구한다.
+
+#### 엔드포인트별 요구 scope (의도된 매트릭스)
+
+| 분류 | 해당 엔드포인트 | 의도된 요구 scope |
+|---|---|---|
+| **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions` | `omnihub:owner` |
+| **기기 제어** | WebSocket → Agent → Matter | `omnihub:owner` (WS 핸드셰이크 OTT 검증) |
+| **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:admin:critical` |
+| **기기 할당** | PUT `/api/devices/{node_id}/{ep}` | `omnihub:admin:critical` |
+| **자동화 편집** | POST `/api/automation/rules`, PATCH/DELETE `/api/automation/rules/{id}` | `omnihub:admin:critical` |
+| **자동화 제안 처리** | POST `/api/automation/suggestions/{id}/approve` · `/reject` | `omnihub:owner` |
+| **기기 추가(커미셔닝)** | POST `/api/devices/commission` | `omnihub:admin:critical` |
+| **파괴적 작업** | DELETE `/api/devices/{node_id}`, DELETE `/api/spaces/{id}`, POST `/api/auth/revoke/{user_id}` | `omnihub:admin:critical` |
+
+> 🔴 **보안 미시정:** 위 매트릭스는 **의도된** 요구사항이다. 현재 코드는 공간 변경(POST/PUT `/api/spaces`), 기기 할당(PUT `/api/devices`), 자동화 편집(POST/PATCH/DELETE `/api/automation/rules`)을 기본 멤버 scope(`omnihub:owner`)로만 게이팅하고 있다 — 관리자 scope(`omnihub:admin:critical`)로 **상향 필요**. (DELETE `/api/spaces`·`/api/devices`, 커미셔닝, revoke는 이미 `omnihub:admin:critical`로 올바르게 게이팅됨.)
 
 ### 2.6 Groups 기반 권한 세분화 — 확장 포인트 (미구현)
 
-Groups는 `role`과 직교하는 수평적 권한 그룹이다. Tyk가 JWT `groups` 클레임을 `X-User-Groups` 헤더로 주입하면 Gateway Go 코드에서 직접 파싱하여 활용한다. OPA 불필요.
+Groups는 scope와 직교하는 수평적 권한 그룹이다. Tyk가 JWT `groups` 클레임을 `X-User-Groups` 헤더로 주입하면 Gateway Go 코드에서 직접 파싱하여 활용한다. OPA 불필요. 현재는 파싱만 하며 인가 게이팅에는 사용하지 않는다.
 
-```go
-// Gateway 미들웨어 예시
-groups := parseGroups(r.Header.Get("X-User-Groups"))
-if role == "SYSTEM_ADMIN" || slices.Contains(groups, "automation_editors") {
-    // 허용
-}
-```
-
-#### Gateway 명령 위험도 분류
-
-현재 SYSTEM_ADMIN 전용 명령들의 실제 위험도는 동일하지 않다.  
-이 분류가 Groups 도입 우선순위의 근거가 된다.
-
-| 분류 | 해당 명령 | 위험도 | 현재 권한 | Group 위임 |
-|---|---|---|---|---|
-| **읽기** | GET /spaces, /devices, /automation/rules | 없음 | member+ | 불필요 |
-| **기기 제어** | WebSocket → Agent → Matter | 없음 | member+ | 불필요 |
-| **자동화 편집** | POST/PUT/DELETE /automation/rules | **낮음** — 실수해도 삭제로 복구 | SYSTEM_ADMIN | ✅ `automation_editors` |
-| **기기 할당** | PUT /devices/{node_id}/{ep} | **낮음** — 레이블/위치 변경 | SYSTEM_ADMIN | 보류 — 발생 빈도 낮음 |
-| **기기 추가** | POST /devices/commission | **중간** — 네트워크에 기기 추가 | SYSTEM_ADMIN | ❌ 유지 |
-| **파괴적 작업** | DELETE /devices, DELETE /spaces, POST /auth/revoke | **높음** — 되돌리기 어려움 | SYSTEM_ADMIN | ❌ 유지 |
-
-#### 도입 후보 Groups
-
-| Group 이름 | 위임 명령 | 도입 근거 | 도입 조건 |
-|---|---|---|---|
-| `automation_editors` | POST/PUT/DELETE `/automation/rules` | 자녀/구성원이 자기 방 자동화를 자율 관리. 복구 가능하여 위임 리스크 낮음 | 관리 UI 완성 시 |
-| `guest` | GET 전체, WebSocket 제한 | 게스트 모드의 유일한 구현 수단 | 게스트 모드 기능 구현 시 |
-
-> **`device_managers`는 현재 목록에서 제외한다.** 기기 할당은 신규 기기 추가 시점에만 필요한 드문 작업이며,  
-> 세대주가 직접 처리하는 것이 자연스럽다. 별도 Group을 운영할 만큼 빈도가 높지 않다.
-
-> 현재 단계에서 Groups는 구현하지 않는다. 이진법 Role(SYSTEM_ADMIN / member)이 단일 세대 규모에 충분하다.  
-> 관리 UI 설계 시 그룹 배정 화면을 확장 포인트로 예약해둔다.
+> 현재 단계에서 Groups 기반 게이팅은 구현하지 않는다. §2.5의 2단계 scope 모델(`omnihub:owner` / `omnihub:admin:critical`)이 단일 세대 규모에 충분하다. 향후 게스트 모드 등 수평 권한이 필요해지면 Group을 확장 포인트로 도입한다. 관리 UI 설계 시 그룹 배정 화면을 예약해둔다.
 
 ### 2.7 세션 킬스위치 (Session Killswitch)
 
-단말 분실이나 구성원 자격 박탈 시 `SYSTEM_ADMIN`이 즉각 물리적 제어를 실행할 수 있다.
+단말 분실이나 구성원 자격 박탈 시 관리자(`omnihub:admin:critical` scope 보유자)가 즉각 물리적 제어를 실행할 수 있다. Gateway는 `POST /api/auth/revoke/{user_id}`를 `omnihub:admin:critical` scope로 게이팅한다(§2.5).
 
 ```
 SYSTEM_ADMIN: [구성원 강제 로그아웃] → Gateway → auth-server S2S API:
@@ -301,7 +299,7 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
                                   Tyk Gateway (8080): JWT RS256 검증 + X-User-* 주입
                                         │
                                         ▼
-                                  OmniHub Gateway: X-User-Role 헤더로 즉각 인가
+                                  OmniHub Gateway: X-User-Scopes 헤더로 scope 기반 인가 (§2.5)
 ```
 
 ### 5.2 기업 에디션 가입 (`AUTH_EDITION=enterprise`)

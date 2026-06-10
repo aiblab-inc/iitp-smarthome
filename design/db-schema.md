@@ -20,6 +20,8 @@
 
 **중복 소유 금지:** 같은 데이터를 두 곳에서 관리하지 않는다. Redis와 DuckDB `device_registrations_cache`는 Gateway SQLite 정본의 파생 캐시이며, Agent가 직접 쓰거나 수정하지 않는다.
 
+> 🔴 **구현 현황 불일치(미시정)**: 현재 코드는 설계와 다른 경로 사용 — Agent: /tmp/omnihub (db.py:6-7, 재부팅 시 소실), Gateway: /var/run/omnihub→/tmp 폴백 (config.go:34-44). /var/lib/omnihub→~/.omnihub 영속 폴백으로 시정 필요. 또한 Gateway는 IPC 소켓(/var/run)과 영속 DB(/var/lib)를 분리해야 함.
+
 ---
 
 ## 2. Gateway SQLite (`gateway.db`)

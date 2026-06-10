@@ -85,6 +85,29 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 | `context_contributions[].redis_cache_key` | ✅ | 실시간 상태 JSON 데이터가 캐싱되어 있는 Redis String Key |
 | `context_contributions[].format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
 | `context_contributions[].events` | ✅ | 이 항목의 캐시를 갱신하는 Redis 이벤트 채널 목록. Agent는 이 목록으로 어느 `redis_cache_key`를 갱신할지 결정한다 |
+| `context_contributions[].analyze_log` | 선택 | **[분석 로그 기여 규격]** Agent가 이 기여 항목의 상태 데이터를 DuckDB `extension_log` 테이블에 기록할 때 사용하는 메타데이터. 생략 시 해당 항목은 로깅되지 않는다 |
+| `context_contributions[].analyze_log.event_type` | ✅ (analyze_log 내) | DuckDB `extension_log` 테이블에 기록되는 이벤트 타입 식별자 문자열 |
+| `context_contributions[].analyze_log.fields[]` | ✅ (analyze_log 내) | 기록할 필드 목록. 각 항목은 `name`(캐시 JSON 키), `label`(한국어 표시명), `unit`(단위 문자열, 선택), `metrics`(집계 방식 목록: `"avg"`, `"trend"`, `"latest"` 중 하나 이상) 로 구성 |
+
+#### analyze_log 스키마 예시 (extensions/kma/main.py MANIFEST 참조)
+
+```json
+{
+  "section_title": "현재 야외 기상 실황",
+  "redis_cache_key": "omnihub:kma:current",
+  "format_template": "기온: {temp}°C ...",
+  "events": ["omnihub:event:kma:current_updated"],
+  "analyze_log": {
+    "event_type": "current_updated",
+    "fields": [
+      { "name": "temp",          "label": "기온",    "unit": "°C",  "metrics": ["avg", "trend"] },
+      { "name": "humidityPct",   "label": "습도",    "unit": "%",   "metrics": ["avg"] },
+      { "name": "pty_condition", "label": "강수형태",               "metrics": ["latest"] },
+      { "name": "wind_mps",      "label": "풍속",    "unit": "m/s", "metrics": ["latest"] }
+    ]
+  }
+}
+```
 
 ### 3.2 gRPC 없는 서비스 (이벤트 발행 전용)
 
@@ -130,7 +153,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
     {
       "section_title": "야외 기상 단기 예보",
       "redis_cache_key": "omnihub:kma:forecast",
-      "format_template": "1시간 후: {forecast_1h}, 3시간 후: {forecast_3h}, 6시간 후: {forecast_6h}",
+      "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
       "events": ["omnihub:event:kma:forecast_updated"]
     }
   ]

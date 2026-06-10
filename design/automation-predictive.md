@@ -35,23 +35,23 @@ matter:attribute_changed 이벤트
 
 ```sql
 -- 시간대별 빈도 높은 (node_id, endpoint_id, attribute, value) 조합 추출
--- 최근 4주, 동일 시간대(±30분), 3회 이상 반복
+-- 최근 2주(14일), 동일 시간대(hour 기준), 5회 이상 반복
 SELECT
     node_id,
     endpoint_id,
     cluster_id,
     attribute,
     value,
-    (EXTRACT(HOUR FROM ts) * 60 + EXTRACT(MINUTE FROM ts)) / 30 AS time_slot,
-    COUNT(*) AS freq,
-    STDDEV(EXTRACT(EPOCH FROM ts) % 86400) AS time_variance
+    CAST(EXTRACT(hour FROM ts) AS INTEGER) AS hour,
+    count(*) AS freq
 FROM device_state_log
 WHERE source = 'user'
-  AND ts > NOW() - INTERVAL '28 days'
-GROUP BY node_id, endpoint_id, cluster_id, attribute, value, time_slot
-HAVING freq >= 3 AND time_variance < 3600  -- 1시간 이내 편차
+  AND ts >= now() - 14 * INTERVAL '1 day'
+GROUP BY node_id, endpoint_id, cluster_id, attribute, value,
+         EXTRACT(hour FROM ts)
+HAVING count(*) >= 5
 ORDER BY freq DESC
-LIMIT 20
+LIMIT 10
 ```
 
 ---
@@ -109,7 +109,7 @@ AutomationState = {
   → Scheduler가 새 cron 규칙 수신 및 등록
 ```
 
-거절 시 `pending_rules` 레코드를 `dismissed` 상태로 전환하고 동일 패턴을 4주간 재제안하지 않는다.
+거절 시 `pending_suggestions` 레코드를 `rejected` 상태로 전환한다. 기동 시 `startup_cleanup()`이 만료(`expires_at < now`) 또는 `rejected` 상태의 레코드를 삭제한다. 동일 패턴의 4주간 재제안 차단 로직은 현재 미구현 상태이며, 향후 버전에서 추가 예정이다.
 
 ---
 
@@ -130,7 +130,7 @@ CREATE TABLE pending_suggestions (
     created_at  TEXT NOT NULL,
     pattern_json TEXT NOT NULL,   -- 패턴 쿼리 결과 JSON
     suggestion_text TEXT NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | dismissed
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
     expires_at  TEXT NOT NULL    -- 보존 기간 → DESIGN.md D6 참조
 );
 ```
@@ -142,7 +142,7 @@ CREATE TABLE pending_suggestions (
 | 항목 | 값 |
 |---|---|
 | 분석 주기 | 매주 일요일 23:00 KST (Scheduler cron) |
-| 분석 대상 기간 | 최근 28일 |
+| 분석 대상 기간 | 최근 14일 (2주) |
 | 최대 제안 수 | 회당 5개 (freq 상위) |
 | DuckDB 쿼리 예상 시간 | < 1초 (device_state_log 1년 기준 ~수백만 행, 컬럼형 압축) |
 | LLM 호출 | 패턴당 1회 (automation_graph) |

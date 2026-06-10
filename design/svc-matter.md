@@ -43,7 +43,7 @@ matter.js는 스펙 진화 속도가 빠르므로 업그레이드 시 다음을 
 
 *   **스토리지 디렉토리 자동 탐색 로직**:
     1. 환경 변수 `OMNIHUB_VAR_DIR`이 주입되었다면 최우선으로 해당 디렉토리에 스토리지를 설정합니다.
-    2. 환경 변수가 없을 때 기본 경로인 `/var/lib/omnihub`에 대해 쓰기 및 디렉토리 생성 권한이 있는지 체크(`fs.accessSync`)합니다.
+    2. 환경 변수가 없을 때 기본 경로인 `/var/lib/omnihub`에 대해 쓰기 권한을 실제로 탐침(probe)합니다. 구체적으로는 디렉토리를 생성(`fs.mkdirSync`)한 뒤 임시 파일(`path.join(dir, '.write_test')`)을 `fs.writeFileSync`로 생성하고 즉시 `fs.unlinkSync`로 삭제하여 쓰기 가능 여부를 확인합니다.
     3. 만약 권한이 부족하여 쓰기가 실패할 경우(로컬 개발 등 일반 계정 구동 시), 자동으로 사용자 홈 디렉토리 하위의 `~/.omnihub`을 생성하여 폴백 사용함으로써 영구 보존성을 유지합니다.
 *   **휘발성 소켓 경로 격리**:
     - UDS 통신 소켓 파일(`*.sock`)은 기존대로 시스템 런타임 휘발성 경로인 `/var/run/omnihub/`에 생성하여 관리하며 영구 데이터와 물리 격리합니다.
@@ -197,15 +197,20 @@ assign_device 완료 시:
 | `GetNodeState` | `GetNodeStateRequest` | `GetNodeStateResponse` | 특정 노드 실시간 상태 조회 |
 | `GetNodes` | `GetNodesRequest` | `GetNodesResponse` | 전체 커미셔닝 노드 목록 |
 | `RemoveNode` | `RemoveNodeRequest` | `RemoveNodeResponse` | 기기 삭제 (Decommission) |
+| `OpenCommissioningWindow` | `OpenCommissioningWindowRequest` | `OpenCommissioningWindowResponse` | 타 플랫폼 공유용 임시 페어링 코드 발급 |
 
 ### 타임아웃 (D8 기준)
 
 | 호출 경로 | 타임아웃 | 초과 시 gRPC Status |
 |---|---|---|
-| Agent → MatterService.InvokeCommand | 5초 | `UNAVAILABLE` |
-| Agent → MatterService.WriteAttribute | 5초 | `UNAVAILABLE` |
+| Agent → MatterService.InvokeCommand | **15초** (`COMMAND_TIMEOUT_MS = 15_000`) | `UNAVAILABLE` |
+| Agent → MatterService.WriteAttribute | **15초** (`COMMAND_TIMEOUT_MS = 15_000`) | `UNAVAILABLE` |
 
 초과 시 Agent는 LLM에 에러를 반환하고, 사용자에게 "기기 응답 없음"을 안내한다.
+
+### InvokeCommandResponse `queued` 필드
+
+`InvokeCommandResponse`에는 `queued: bool` 필드가 있다. ICD(Intermittently Connected Device — 배터리 슬리핑 기기)에 명령을 내릴 때, 기기가 현재 오프라인(슬리핑) 상태이면 Matter Service는 명령을 fire-and-forget으로 즉시 응답하고 `queued: true`를 반환한다. 상시 연결 장치는 동기 처리 후 `queued: false`를 반환한다. ICD 판별 기준은 `ICD Management` 클러스터(ID `0x0046` = 70) 보유 여부다.
 
 ---
 

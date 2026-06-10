@@ -46,8 +46,8 @@ class HomeContext:
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
         # key: user_id string → value: {birthdate, dependency_level, preferred_temp_min, ...} (aib-auth 동적 프로필 미러)
-        self.member_profiles: dict[str, dict] = {}
-        # key: service_name string → value: {"manifest": {...}, "cached_state": {...}}
+        self.user_profiles: dict[str, dict] = {}
+        # key: service_name string → value: {"manifest": {...}, "cached_states": {...}}
         self.extensions: dict[str, dict] = {}
 
     def build_dynamic_extension_context(self) -> str:
@@ -59,7 +59,7 @@ class HomeContext:
             if not contrib:
                 continue
                 
-            state_dict = ext_info.get("cached_state", {})
+            state_dict = ext_info.get("cached_states", {})
             template = contrib["format_template"]
             rendered_text = safe_formatter.format(template, **state_dict)
             
@@ -100,7 +100,7 @@ Agent 기동
 이후 실시간 갱신:
   Redis SUBSCRIBE omnihub:event:gateway:profile_updated
   → HomeProfileResponse 역직렬화 및 Redis Hash `omnihub:profiles` 동기 재스캔(self_heal)
-  → HomeContext.spaces, devices, member_profiles 갱신
+  → HomeContext.spaces, devices, user_profiles 갱신
   → device_registrations_cache DuckDB upsert (sensor_view JOIN 정합)
 ```
 
@@ -133,7 +133,7 @@ Redis SUBSCRIBE omnihub:event:service:manifest
   Redis SUBSCRIBE omnihub:event:{service_name}:{event_type}
   → 특정 이벤트 수신 시 즉시 manifest에 선언된 `redis_cache_key`를 타겟팅
   → Redis GET/HGETALL [redis_cache_key] 실행 (최신 캐시 로딩)
-  → 읽어온 JSON 상태 데이터를 HomeContext.extensions[service_name]["cached_state"]에 GIL 원자적으로 적재 갱신
+  → 읽어온 JSON 상태 데이터를 HomeContext.extensions[service_name]["cached_states"]에 GIL 원자적으로 적재 갱신
   → 크래시/연결 끊김 감지 시 extensions[service_name] 목록 자동 격리 및 복구
 ```
 
@@ -163,12 +163,12 @@ profile_updated 수신 시:
 ### Tool Call 에러 피드백 및 무한 루프 차단 (R12, D4)
 
 - `ToolNode(handle_tool_error=True)`: Tool 예외를 LLM이 `ToolMessage`로 수신하여 보완 추론 유도
-- `tool_call_count` 카운터: 누적 **2회 이상** 시 추론 강제 종료 후 사용자에게 에러 메시지 반환 (Fail-Fast 정책으로 토큰 비용을 최소화하고 사용자 지연을 단축)
+- `tool_call_count` 카운터: 누적 **5회 이상** 시 추론 강제 종료 후 사용자에게 에러 메시지 반환 (Fail-Fast 정책으로 토큰 비용을 최소화하고 사용자 지연을 단축)
 
 ```python
 class ChatState(TypedDict):
     messages: Annotated[list, add_messages]
-    tool_call_count: int   # 2 이상이면 강제 종료
+    tool_call_count: int   # 5 이상이면 강제 종료
 
 class AutomationState(TypedDict):
     rule_id: str
@@ -178,29 +178,28 @@ class AutomationState(TypedDict):
 ```
 
 ### LangGraph 조건부 라우팅 및 폭주 차단 상세 설계 (Fail-Safe)
-LLM이 잘못된 인자로 도구를 호출해 오류를 겪을 때, 최초 1회의 보완 추론(Self-Correction) 기회만 부여하고 연속 실패 시 즉각 강제 종료 노드로 우회합니다.
+LLM이 잘못된 인자로 도구를 호출해 오류를 겪을 때 최대 4회의 보완 추론(Self-Correction) 기회를 부여하고, 5회에 도달하면 즉각 강제 종료 노드로 우회합니다.
 
-*   **조건부 라우터 함수 (`should_continue`)**:
+*   **조건부 라우터 함수 (`_should_continue`)**:
     ```python
-    def should_continue(state: ChatState):
-        messages = state["messages"]
-        last_message = messages[-1]
-        
-        # LLM의 Tool Call 의사가 없는 경우 정상 종료
-        if not last_message.tool_calls:
-            return "__end__"
-            
-        # Tool Call 시도 횟수가 누적 2회 이상에 도달한 경우 폭주 차단 노드로 강제 전환
-        if state.get("tool_call_count", 0) >= 2:
-            return "handle_limit_exceeded"
-            
-        # 정상 제어 범위 내인 경우 Tool Node 실행으로 분기
-        return "tools"
+    def _should_continue(state: ChatState):
+        last_message = state["messages"][-1]
+        tool_call_count = state.get("tool_call_count", 0)
+
+        if tool_call_count >= 5:
+            return "limit_exceeded"
+
+        if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+            return "continue"
+
+        return "end"
     ```
 
+> **참고:** `automation_graph`의 LLM 시스템 프롬프트 텍스트에는 현재 "최대 도구 호출 횟수는 2회입니다"라는 안내 문구가 포함되어 있습니다. 실제 그래프 강제 종료 임계값은 `_should_continue()`의 `tool_call_count >= 5` 로직이며, 프롬프트 문구와 불일치합니다. (코드 기준 5회가 실제 적용값)
+
 *   **카운팅 및 에러 핸들러 노드**:
-    - `tools` 노드 진입 전 또는 실행 직후 `tool_call_count` 상태 변수를 1씩 누적 증가시킵니다.
-    - `handle_limit_exceeded` 노드에서는 추가적인 LLM 추론을 중단하고 즉시 정중한 사용자 실패 안내문("죄송합니다. 현재 스마트홈 기기 제어 도구와의 연동 재시도 횟수가 초과되어 제어 요청을 완수할 수 없습니다.")을 생성하여 대화를 즉각 종결(`__end__`)합니다.
+    - `action` 노드 진입 시 `tool_call_count` 상태 변수를 1씩 누적 증가시킵니다.
+    - `handle_limit_exceeded` 노드에서는 추가적인 LLM 추론을 중단하고 즉시 정중한 사용자 실패 안내문("죄송합니다. 내부 제어 명령 재시도 횟수가 초과되어 요청을 완수할 수 없습니다.")을 생성하여 대화를 즉각 종결(`END`)합니다.
 
 ---
 
@@ -242,6 +241,50 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
     return StructuredTool.from_function(_run, name=tool_def["name"],
                                         description=tool_def["description"])
 ```
+
+---
+
+## Fast-Path 바이패스 파서 (D18)
+
+단순 1단계 기기 제어 발화(예: "거실 불 켜줘")에 대해 LLM 추론 그래프를 완전히 우회하고 Matter gRPC를 직접 호출하는 초고속 경로다.
+
+### 동작 원리
+
+```
+사용자 발화 수신 (AgentService.Chat)
+  → FastPathParser.parse(utterance) 시도
+      ├─ 매칭 성공 → Matter.InvokeCommand gRPC 직접 호출 → ACK 스트림 반환 (조기 종료)
+      └─ 매칭 실패 / 모호 → chat_graph Slow-Path 폴백
+```
+
+파서는 두 단계 전략으로 기기를 특정한다.
+
+1. **정확 라벨 포함 검사 (우선)**: 발화에 HomeContext 기기 라벨명이 통째로 포함되어 있으면 즉시 단일 기기로 확정한다.
+2. **컴파일된 정규식 매칭 (폴백)**: 공간명·기기 지칭어·동사를 결합한 단일 정규식으로 1홉 매칭한다.
+
+두 경우 모두 **다중 기기 모호성 가드레일**을 통과해야 한다: 매칭 후보가 2개 이상이면 `None`을 반환하여 Slow-Path로 넘긴다.
+
+### Hot-Compile
+
+`FastPathParser.hot_compile()`은 HomeContext의 공간·기기 목록과 `fast_path_config.json` 정적 사전을 합성하여 단일 정규식을 (재)컴파일한다. 다음 시점에 자동 실행된다.
+
+- 서비스 기동 직후 (`serve()`에서 초기화)
+- `omnihub:event:gateway:profile_updated` 수신 후 self-heal 완료 시
+- `omnihub:event:matter:catalog` 수신 후
+- `omnihub:event:config:fast_path_updated` 수신 시 (Redis 커스텀 키워드 오버라이드 변경)
+- 확장 서비스 manifest 처리 완료 후
+
+### Redis 커스텀 키워드 오버라이드
+
+`omnihub:config:fast_path` Redis Hash에 단어→카테고리:액션 매핑을 저장하면 `merge_redis_override()`가 정적 사전에 병합하고 `hot_compile()`이 재컴파일한다. 코드 변경 없이 사용자 정의 발화 패턴을 추가할 수 있다.
+
+### 정적 사전 (`fast_path_config.json`)
+
+기기 유형별 지칭 키워드와 액션 동사 목록을 관리한다. 지원 카테고리: `lighting` (OnOff cl=6), `doorlock` (DoorLock cl=257), `valve` (Valve cl=129), `blind` (WindowCovering cl=259).
+
+### 클러스터·값 추출
+
+파서는 발화에서 수치(`\d+`)를 추출하여 `value` 필드로 전달하고, `_get_required_cluster(category)` 로 Matter 클러스터 ID를 결정한다. 반환 페이로드: `{node_id, ep, cl, action, value, target_label}`.
 
 ---
 

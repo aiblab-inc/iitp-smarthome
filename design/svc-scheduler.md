@@ -55,6 +55,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 |---|---|---|
 | `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | Go 네이티브 `robfig/cron` v3 라이브러리로 파싱, 반복 발화 |
 | `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 }` | 1회 발화 후 제거. 스케줄러 재시작 시 유예 시간 내 소급 가능 |
+| `rrule` | `{ "type": "rrule", "rrule": "DTSTART;TZID=Asia/Seoul:20260601T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR" }` | RFC 5545 iCal 문자열. `github.com/teambition/rrule-go` 라이브러리로 파싱, 반복 발화 |
 
 그 외 타입(`attribute_changed`, `weather`, `presence`, `extension_event`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
 
@@ -67,10 +68,12 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `rule_id` | string | 발화 대상 자동화 규칙 ID |
-| `triggered_by` | string | `"cron"` \| `"datetime"` |
+| `triggered_by` | string | `"cron"` \| `"datetime"` \| `"rrule"` |
 | `expression` | string | cron 표현식 (cron 타입만) |
 | `at` | string | 예약 시각 ISO 8601 (datetime 타입만) |
 | `fired_at` | string | 실제 발화 시각 ISO 8601 |
+
+> **참고:** `events.proto`의 `TriggerFiredEvent.triggered_by` 필드 주석에는 현재 `"cron" | "datetime"`만 열거되어 있으나, `"rrule"`도 유효한 값이다. 해당 주석은 추후 업데이트가 필요하다.
 
 **Agent의 수신 처리 (Graceful ignore):**
 ```
@@ -108,17 +111,19 @@ delta 계산이나 복잡한 동시성 인터럽트(Timer Stop) 없이 규칙 �
 
 ## 7. Timezone 설정
 
-모든 cron/datetime 트리거의 기준 시간대를 `config.yaml`에 명시한다. 서버 localtime에 의존하지 않는다 (R10).
+모든 cron/datetime/rrule 트리거의 기준 시간대는 환경 변수 `TZ`로 지정한다. 서버 localtime에 의존하지 않는다.
 
-```yaml
-# services/scheduler/config.yaml
-scheduler:
-  timezone: "Asia/Seoul"
+- `TZ` 환경 변수가 설정되어 있으면 해당 값을 사용한다.
+- `TZ`가 설정되지 않은 경우 `"Asia/Seoul"`을 하드코딩 기본값으로 사용한다.
+- `config.yaml`은 사용하지 않는다.
+
+```
+TZ=America/New_York  # 예시: 서울 외 지역 배포 시
 ```
 
 - `cron` 표현식: `robfig/cron` v3 표준 스펙 준수 (5필드 또는 옵션에 따라 초 단위 지원). 파싱 시 설정된 시간대(`configured_tz`)를 주입하여 동작.
 - `datetime.at` 필드: offset이 없는 값은 `configured_tz` 기준으로 로컬 타임 해석.
-- 서버 timezone 변경 시에도 Scheduler 동작에 영향 없음
+- 서버 timezone 변경 시에도 Scheduler 동작에 영향 없음 (`TZ` 환경 변수로 제어)
 
 ---
 
@@ -197,7 +202,7 @@ func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job
 				return true
 			})
 
-			// 오래된 중복 발화 방지 캐시 수시 청소 (메모리 누수 방지, 지난 10분 이전 캐시 제거)
+			// 오래된 중복 발화 방지 캐시 수시 청소 (메모리 누수 방지, 지난 5분 이전 캐시 제거)
 			cleanExpiredCache(firedCache, now)
 		}
 	}
@@ -222,9 +227,10 @@ func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job
 
 ```
 Scheduler 기동
-  1. Redis 연결 수립 (exponential backoff, 최대 30초)
+  1. Redis 연결 수립 (5초 Ping 타임아웃, 실패 시 즉시 종료)
   2. Redis SUBSCRIBE omnihub:event:agent:rules_updated (유실 방지를 위해 gRPC 전에 먼저)
   3. Redis HSET omnihub:services [manifest_json] + PUBLISH omnihub:event:service:manifest "scheduler"
+     > ⚠️ 구현 현황: 미구현
   4. AgentService.GetScheduledRules gRPC 호출 → 타이머 힙 초기화
   5. 타이머 루프 시작
 

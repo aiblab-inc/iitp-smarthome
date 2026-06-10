@@ -76,7 +76,7 @@ def to_condition(sky: int, pty: int) -> str:
 ## 4. 격자 좌표 변환 (Grid Lookup)
 
 기상청 KMA API는 위경도가 아닌 격자 좌표(nx, ny)를 사용한다.  
-격자 CSV 파일(`packages/shared-py/data/kma_grid.csv`)에서 주소 문자열로 셀을 탐색한다.
+격자 CSV 파일(`extensions/kma/data/kma_grid.csv`)에서 주소 문자열로 셀을 탐색한다.
 
 ```python
 def load_grid(csv_path: str) -> dict[str, GridCell]:
@@ -164,7 +164,7 @@ Redis를 직접 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main
 | 키 | 소유 루프 | JSON 스키마 |
 |---|---|---|
 | `omnihub:kma:current` | 초단기실황 루프 | `temp`, `feelsLikeC`, `humidityPct`, `precipitationMm`, `wind_mps`, `pty_condition` |
-| `omnihub:kma:forecast` | 초단기예보 루프 | `forecast_1h`, `forecast_3h`, `forecast_6h` |
+| `omnihub:kma:forecast` | 초단기예보 루프 | `forecast_1h`, `forecast_3h`, `forecast_6h`, `temp_1h`, `temp_3h`, `temp_6h`, `humidity_1h`, `humidity_3h`, `humidity_6h`, `precipitation_1h`, `precipitation_3h`, `precipitation_6h`, `wind_1h`, `wind_3h`, `wind_6h`, `lgt_1h`, `lgt_3h`, `lgt_6h`, `sno_1h`, `sno_3h`, `sno_6h` |
 
 **초단기실황 스키마:**
 ```json
@@ -183,7 +183,25 @@ Redis를 직접 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main
 {
   "forecast_1h": "구름많음",
   "forecast_3h": "흐림",
-  "forecast_6h": "비"
+  "forecast_6h": "비",
+  "temp_1h": 18.5,
+  "temp_3h": 17.0,
+  "temp_6h": 15.5,
+  "humidity_1h": 80.0,
+  "humidity_3h": 85.0,
+  "humidity_6h": 90.0,
+  "precipitation_1h": 0.0,
+  "precipitation_3h": 0.5,
+  "precipitation_6h": 2.0,
+  "wind_1h": 2.1,
+  "wind_3h": 3.0,
+  "wind_6h": 4.5,
+  "lgt_1h": 0,
+  "lgt_3h": 0,
+  "lgt_6h": 1,
+  "sno_1h": 0.0,
+  "sno_3h": 0.0,
+  "sno_6h": 0.0
 }
 ```
 
@@ -270,6 +288,8 @@ scheduler:
 
 ---
 
+> 🔴 **보안 미시정**: `extensions/kma/config.yaml` 에 실제 API 키가 평문 커밋됨 — D9 자격증명 격리 원칙 위반. 환경변수(`${KMA_API_KEY}`)로 치환 및 키 폐기/재발급 필요.
+
 ## 9. Service Manifest 등록
 
 Agent `HomeContext`는 `context_contributions.redis_cache_key`로 상태를 조회하고,
@@ -294,7 +314,7 @@ Agent `HomeContext`는 `context_contributions.redis_cache_key`로 상태를 조�
     {
       "section_title": "야외 기상 단기 예보",
       "redis_cache_key": "omnihub:kma:forecast",
-      "format_template": "1시간 후: {forecast_1h}, 3시간 후: {forecast_3h}, 6시간 후: {forecast_6h}",
+      "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
       "events": ["omnihub:event:kma:forecast_updated"]
     }
   ]

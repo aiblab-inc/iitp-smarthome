@@ -71,14 +71,14 @@ pip install requests
 ### 기본 실행
 
 ```bash
-python eval/run_eval.py --model qwen2.5:7b
+python eval/run_eval.py --model gemma4:latest
 ```
 
 ### 옵션
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
-| `--model` | `qwen2.5:7b` | 평가할 Ollama 모델명 |
+| `--model` | `gemma4:latest` | 평가할 Ollama 모델명 |
 | `--url` | `http://localhost:11434` | Ollama 서버 URL |
 | `--category` | (전체) | 특정 카테고리만 실행 |
 | `--verbose` | `false` | 오답 케이스 기대/실제 상세 출력 |

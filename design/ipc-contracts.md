@@ -55,6 +55,7 @@ message DeviceRegistration {
 
 message NodeCluster {
   int32           cl                  = 1;
+  string          cl_name             = 5;   // 사람이 읽을 수 있는 클러스터 이름
   repeated string commands            = 2;
   repeated WritableAttribute writable_attributes = 3;
 }
@@ -102,6 +103,7 @@ service MatterService {
   rpc GetNodeState(GetNodeStateRequest) returns (GetNodeStateResponse);
   rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+  rpc OpenCommissioningWindow(OpenCommissioningWindowRequest) returns (OpenCommissioningWindowResponse);
 }
 
 message CommissionRequest  { string pairing_code = 1; }
@@ -115,7 +117,7 @@ message InvokeCommandRequest {
   google.protobuf.Struct params         = 5;
   string                 transaction_id = 6; // 트랜잭션 추적 및 순서 보장을 위한 UUID
 }
-message InvokeCommandResponse { bool ok = 1; string error = 2; }
+message InvokeCommandResponse { bool ok = 1; string error = 2; bool queued = 3; } // queued=true: ICD/비동기 큐잉됨
 
 message WriteAttributeRequest {
   string node_id   = 1;
@@ -147,6 +149,16 @@ message NodeSummary {
 
 message RemoveNodeRequest  { string node_id = 1; }
 message RemoveNodeResponse { bool ok = 1; string error = 2; }
+
+message OpenCommissioningWindowRequest {
+  string node_id          = 1;
+  int32  timeout_seconds  = 2;
+}
+message OpenCommissioningWindowResponse {
+  bool   ok           = 1;
+  string pairing_code = 2; // 일회용 페어링 코드/QR 문자열
+  string error        = 3;
+}
 ```
 
 ---
@@ -173,6 +185,11 @@ service AgentService {
   rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
+
+  // 자동화 제안 조회 / 승인 / 거절
+  rpc GetPendingSuggestions(GetPendingSuggestionsRequest) returns (GetPendingSuggestionsResponse);
+  rpc ApproveSuggestion(ApproveSuggestionRequest) returns (ApproveSuggestionResponse);
+  rpc RejectSuggestion(RejectSuggestionRequest) returns (RejectSuggestionResponse);
 }
 
 message ChatRequest {
@@ -232,6 +249,35 @@ message DeleteAutomationRuleRequest {
 }
 
 message DeleteAutomationRuleResponse {
+  bool ok = 1;
+}
+
+// Automation Suggestions
+message PendingSuggestionMsg {
+  string id              = 1;
+  string pattern_json    = 2;
+  string suggestion_text = 3;
+  string created_at      = 4;
+  string expires_at      = 5;
+}
+
+message GetPendingSuggestionsRequest {}
+message GetPendingSuggestionsResponse {
+  repeated PendingSuggestionMsg suggestions = 1;
+}
+
+message ApproveSuggestionRequest {
+  string suggestion_id = 1;
+}
+message ApproveSuggestionResponse {
+  bool   ok      = 1;
+  string rule_id = 2;
+}
+
+message RejectSuggestionRequest {
+  string suggestion_id = 1;
+}
+message RejectSuggestionResponse {
   bool ok = 1;
 }
 ```
@@ -307,6 +353,8 @@ message CallToolResponse {
 ## 8. Redis Pub/Sub 이벤트 명세 (`events.proto`)
 
 Redis Topic 이름 자체가 이벤트 타입 식별자다.
+
+> ⚠️ **구현 현황: weather proto 미정의** — 아래 `omnihub:event:weather:current_updated` 토픽과 `WeatherCurrentEvent` / `WeatherForecast` 메시지는 현재 `events.proto`에 정의되어 있지 않다(파일은 `TriggerFiredEvent`에서 종료). 이는 아직 proto에 반영되지 않은 **Phase-2 계획 계약**이며, 설계는 유지한다.
 
 ### 8.1 토픽 목록
 

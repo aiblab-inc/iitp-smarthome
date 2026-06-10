@@ -88,6 +88,15 @@ Matter Service는 비동기식 Thread 네트워크 특성상 명령 요청 시�
      * `"user"` $\rightarrow$ `source="user"`
      * `"rule:*"` $\rightarrow$ `source="rule"`
 
+> ⚠️ **구현 현황: 미구현** — 위 §3.1에서 설계된 `caller` gRPC Metadata 기반 호출자 추적은 현재 구현되어 있지 않습니다. 실제 코드의 동작은 다음과 같습니다.
+>
+> - Matter Service의 실제 RPC 이름은 `control_device`가 아닌 `InvokeCommand`입니다 (`matter.proto` 기준).
+> - `InvokeCommandRequest`에는 `caller` 메타데이터 헤더 대신 proto 필드 `transaction_id: string`(필드 번호 6)이 있으며, 이는 호출자가 생성한 UUID를 요청 본문에 포함하는 방식입니다.
+> - `AttributeChangedEvent`의 `triggered_by` 필드는 Matter Service 내부에서 콜백 맥락(기기 자체 변화 → `"device"`, 연결 상태 변화 → `"system"`)에 따라 직접 설정되며, 호출자 메타데이터에서 파생되지 않습니다. 사용자/규칙 구분을 위한 `caller` 정보는 현재 `triggered_by`에 반영되지 않습니다.
+> - FIFO 제어 트랜잭션 큐도 구현되어 있지 않습니다.
+>
+> `transaction_id`는 현재 `AttributeChangedEvent`에 pass-through되어 적재되므로 제어 명령과 이벤트를 UUID로 사후 결합하는 것은 가능하나, `triggered_by` 기반 `source` 분류는 향후 구현이 필요한 backlog 항목입니다.
+
 ---
 
 ## 4. 기동 시 상태 동기화 및 온디맨드 자가 치유 (On-demand Self-Healing)
@@ -121,3 +130,5 @@ graph TD
 *   **동작 시점**: 런타임 제어 실패, 타임아웃이 연속 감지되거나 특정 디바이스의 데이터 불일치가 의심될 때.
 *   **복구 로직**: Agent가 Matter Service에 동기식 gRPC 호출인 `ScanDeviceState(node_id, ep)`를 요청합니다.
 *   Matter Service는 해당 기기 속성을 직접 강제 읽기(Read Attribute)하여 리프레시된 실제 값을 반환하고 Redis 캐시를 갱신합니다. 이를 통해 폴링 부하 없이 불일치 상황을 온디맨드로 자가 치유합니다.
+
+> ⚠️ **구현 현황: 미구현** — `ScanDeviceState(node_id, ep)` RPC는 현재 `matter.proto`에 정의되어 있지 않으며 코드에도 구현되지 않았습니다. 현재 proto에 존재하는 메서드는 `Commission`, `InvokeCommand`, `WriteAttribute`, `GetNodeState`, `GetNodes`, `RemoveNode`, `OpenCommissioningWindow` 7개입니다. 온디맨드 단일 노드 상태 조회에 가장 가까운 기존 메서드는 `GetNodeState`이며, 이는 서비스 기동 시 commissioned 노드 복원 용도로 사용됩니다. `ScanDeviceState`는 향후 구현이 필요한 backlog 항목입니다.

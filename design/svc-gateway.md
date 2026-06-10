@@ -1,7 +1,7 @@
 # Gateway 서비스 설계
 
 > 최종 업데이트: 2026-05-29  
-> 기술 스택: Go (Golang) · chi / gin · Gorilla WebSocket · gRPC Server/Client · go-redis  
+> 기술 스택: Go (Golang) · 표준 `net/http` (`http.HandleFunc` 라우팅) · Gorilla WebSocket · gRPC Server/Client · go-redis  
 > 관련 문서: [auth.md](auth.md), [db-schema.md](db-schema.md), [ipc-contracts.md](ipc-contracts.md)
 
 ---
@@ -33,7 +33,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
   Tyk API Gateway (Port 8080)
         │ RS256 JWT 검증 + X-User-* 헤더 주입
         ▼
-  Gateway Service (Go App - Port 8081)
+  Gateway Service (Go App - Port 8080, PORT 미설정 시 기본값)
         │ gRPC / Redis UDS
         ├──► Agent (agent-grpc.sock)
         ├──► Matter (matter-grpc.sock)
@@ -46,44 +46,54 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 ## REST API 엔드포인트
 
-모든 엔드포인트는 Tyk가 검증한 신뢰 헤더(`X-User-Id`, `X-User-Role`)를 사용한다.
+모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(JSON 배열)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다.
 
 ### 공간 관리
 
-| 메서드 | 경로 | 권한 | 설명 |
+| 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/spaces` | member+ | 공간 목록 조회 |
-| `POST` | `/spaces` | SYSTEM_ADMIN | 공간 추가 |
-| `PUT` | `/spaces/{space_id}` | SYSTEM_ADMIN | 공간 이름 변경 |
-| `DELETE` | `/spaces/{space_id}` | SYSTEM_ADMIN | 공간 삭제 |
+| `GET` | `/api/spaces` | `omnihub:owner` | 공간 목록 조회 |
+| `POST` | `/api/spaces` | `omnihub:admin:critical` 🔴 | 공간 추가 |
+| `PUT` | `/api/spaces/{space_id}` | `omnihub:admin:critical` 🔴 | 공간 이름 변경 |
+| `DELETE` | `/api/spaces/{space_id}` | `omnihub:admin:critical` | 공간 삭제 |
 
 ### 기기 관리
 
-| 메서드 | 경로 | 권한 | 설명 |
+| 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/devices` | member+ | 전체 기기 목록 (할당 + 미할당) |
-| `POST` | `/devices/commission` | SYSTEM_ADMIN | 신규 기기 커미셔닝 시작 |
-| `PUT` | `/devices/{node_id}/{ep}` | SYSTEM_ADMIN | 기기 레이블/공간 할당 |
-| `DELETE` | `/devices/{node_id}` | SYSTEM_ADMIN | 기기 삭제 |
+| `GET` | `/api/devices` | `omnihub:owner` | 전체 기기 목록 (할당 + 미할당) |
+| `POST` | `/api/devices/commission` | `omnihub:admin:critical` | 신규 기기 커미셔닝 시작 |
+| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:admin:critical` 🔴 | 기기 레이블/공간 할당 |
+| `DELETE` | `/api/devices/{node_id}` | `omnihub:admin:critical` | 기기 삭제 |
 
 ### 자동화 규칙
 
-| 메서드 | 경로 | 권한 | 설명 |
+| 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/automation/rules` | member+ | 규칙 목록 조회 |
-| `POST` | `/automation/rules` | SYSTEM_ADMIN¹ | 규칙 생성 |
-| `PUT` | `/automation/rules/{rule_id}` | SYSTEM_ADMIN¹ | 규칙 수정 |
-| `DELETE` | `/automation/rules/{rule_id}` | SYSTEM_ADMIN¹ | 규칙 삭제 |
+| `GET` | `/api/automation/rules` | `omnihub:owner` | 규칙 목록 조회 |
+| `POST` | `/api/automation/rules` | `omnihub:admin:critical` 🔴 | 규칙 생성 |
+| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:admin:critical` 🔴 | 규칙 활성/비활성 토글 (`{ "enabled": bool }`만 변경) |
+| `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:admin:critical` 🔴 | 규칙 삭제 |
 
-> ¹ **위임 가능 (미구현):** `automation_editors` Group 도입 시 해당 그룹 구성원도 허용. 상세 근거는 [auth.md §2.6](auth.md) 참조.
+### 자동화 제안
+
+Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다. 모두 Agent gRPC로 프록시된다.
+
+| 메서드 | 경로 | 요구 scope | 설명 |
+|---|---|---|---|
+| `GET` | `/api/automation/suggestions` | `omnihub:owner` | 대기 중 제안 목록 조회 |
+| `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:owner` | 제안 승인 → 규칙 생성 |
+| `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:owner` | 제안 거절 |
 
 ### 인증 관련
 
-| 메서드 | 경로 | 권한 | 설명 |
+| 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `POST` | `/auth/ott` | member+ | 메신저 페어링용 OTT 발급 (`device_pairing` scope) |
-| `POST` | `/auth/ws-ticket` | member+ | WebSocket 연결용 단기 OTT 발급 (`websocket_handshake` scope, TTL 60초) |
-| `POST` | `/auth/revoke/{user_id}` | SYSTEM_ADMIN | 특정 사용자 세션 강제 폐기 |
+| `POST` | `/api/auth/revoke/{user_id}` | `omnihub:admin:critical` | 특정 사용자 세션 강제 폐기 |
+
+> **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`websocket_handshake`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
+
+> 🔴 **보안 미시정**: 현재 코드는 위 변경 엔드포인트(POST/PUT `/api/spaces`, PUT `/api/devices/{node_id}/{ep}`, POST/PATCH/DELETE `/api/automation/rules`, 🔴 표시)를 기본 멤버 스코프(`omnihub:owner`)로만 게이팅함 — 관리자 스코프(`omnihub:admin:critical`)로 상향 필요. (DELETE `/api/spaces`·`/api/devices`, 커미셔닝, revoke는 이미 올바르게 관리자 스코프로 게이팅됨.)
 
 ---
 
@@ -93,12 +103,12 @@ Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Str
 
 ```
 WebSocket 연결 요청 (OTT ticket)
-  ① 클라이언트: POST /auth/ws-ticket → { "ticket": "<OTT>" } 수신
-  ② 클라이언트: wss://gateway/ws?ticket=<OTT> 요청
-  ③ Gateway → auth-server S2S: POST /api/auth/ott/internal/verify
-            { "token": "<OTT>", "expectedScope": "websocket_handshake" }
-            → 200: user { id, role }  + OTT 즉시 소멸
-            → 실패(410/403): 401 반환 후 연결 종료
+  ① 클라이언트: auth-server에 직접 OTT 발급 요청 → { "ticket": "<OTT>" } 수신
+                (POST /api/auth/ott/issue — Gateway 미경유)
+  ② 클라이언트: wss://gateway/ws?token=<OTT> 요청 (쿼리 파라미터 키: token)
+  ③ Gateway → auth-server S2S: s2sClient.VerifyOneTimeToken(token, "websocket_handshake")
+            → active: true, user { id, role }  + OTT 즉시 소멸
+            → 실패(만료/소모/scope 불일치): 403 Forbidden 반환 후 연결 종료
   ④ 성공: user 정보를 WebSocket 세션 컨텍스트에 바인딩 (Goroutine 시작)
 
 메시지 수신 (클라이언트 → Gateway)
@@ -150,17 +160,19 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 ## 기기 커미셔닝 흐름
 
 ```
-POST /devices/commission { pairing_code }
+POST /api/devices/commission { pairing_code }
   → MatterService.Commission(CommissionRequest) gRPC 호출
   → CommissionResponse.ok = true (즉시 ACK)
   → HTTP 202 Accepted 반환
 
-비동기 결과 수신:
+비동기 결과 수신 (의도된 설계):
   Redis SUBSCRIBE omnihub:event:matter:commissioning_result
   → CommissioningResultEvent.success:
       true  → omnihub:event:gateway:unassigned_new 발행 + Redis 캐시 갱신
       false → 실패 로그 기록
 ```
+
+> ⚠️ **구현 현황: 미연결** — 현재 Gateway 코드는 `omnihub:event:matter:attribute_changed`만 구독한다(`main.go`). `commissioning_result` 채널 구독과 `unassigned_new` 발행은 **아직 배선되지 않았다**. 관련 Redis 헬퍼(`HSetUnassignedDevice` / `PublishUnassignedNew` / `PublishUserRoleUpdated`)는 정의만 존재하고 호출되지 않는 dead code 상태다. (`commissioning_result` 자체는 Matter 서비스가 발행하나, 이를 받아 미할당 캐시에 반영하는 Gateway 측 소비자가 없다.)
 
 ---
 
@@ -170,7 +182,7 @@ POST /devices/commission { pairing_code }
 |---|---|---|
 | Gateway → Agent Chat | 60초 | 클라이언트에 스트림 중단 고지 |
 | Gateway → Redis HSET/PUBLISH | 2초 | DB 롤백 후 HTTP 500 |
-| WebSocket OTT 검증 (auth-server S2S) | 2초 | 401 Unauthorized 후 연결 종료 |
+| WebSocket OTT 검증 (auth-server S2S) | 2초 | 403 Forbidden 후 연결 종료 |
 
 ---
 

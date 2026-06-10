@@ -4,6 +4,10 @@
 > 기술 스택: Python · grpcio · httpx · asyncio  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md), [auth.md](auth.md)
 
+> ⚠️ **구현 현황: 서비스 미구현**  
+> `packages/proto/ext-tools.proto` proto 계약과 `services/agent/core.py`의 Agent 클라이언트 스텁(`make_ext_tool`)만 존재한다.  
+> 서버(`services/external-tools/`) 자체가 존재하지 않으므로 어댑터 레지스트리, webhook 실행, MCP 통합, SSRF 방어, 레이트리밋 등 아래 설계 내용은 전부 미구현 상태다.
+
 ---
 
 ## 1. 역할과 존재 이유
