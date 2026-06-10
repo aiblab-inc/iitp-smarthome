@@ -18,6 +18,7 @@ import { WaterValveDevice }         from '@matter/main/devices/water-valve';
 import { WindowCoveringDevice }     from '@matter/main/devices/window-covering';
 
 import { ElectricalEnergyMeasurementServer, ElectricalPowerMeasurementServer } from '@matter/main/behaviors';
+import { AirQualityServer }                            from '@matter/main/behaviors/air-quality';
 import { CarbonDioxideConcentrationMeasurementServer } from '@matter/main/behaviors/carbon-dioxide-concentration-measurement';
 import { ColorControlServer }                          from '@matter/main/behaviors/color-control';
 import { DoorLockServer }                              from '@matter/main/behaviors/door-lock';
@@ -33,6 +34,7 @@ import { WindowCoveringServer }                        from '@matter/main/behavi
 
 import { ElectricalEnergyMeasurement, ElectricalPowerMeasurement } from '@matter/main/clusters';
 import { AirQuality }                   from '@matter/main/clusters/air-quality';
+import { OccupancySensing }             from '@matter/main/clusters/occupancy-sensing';
 import { ConcentrationMeasurement }     from '@matter/main/clusters/concentration-measurement';
 import { DoorLock }                     from '@matter/main/clusters/door-lock';
 import { ValveConfigurationAndControl } from '@matter/main/clusters/valve-configuration-and-control';
@@ -207,18 +209,31 @@ function makeEndpoint(cfg) {
     }
 
     case 'occupancy':
-      return new Endpoint(OccupancySensorDevice.with(OccupancySensingServer), {
-        id: cfg.id,
-        occupancySensing: {
-          occupancy: { occupied: false },
-          occupancySensorType: 0,                   // PIR
-          occupancySensorTypeBitmap: { pir: true },
+      // OccupancySensing rev5+ 는 감지 타입 feature 선언을 요구한다(미선언 시 에러).
+      // 본 sim 은 PIR 센서이므로 PassiveInfrared feature 선언.
+      return new Endpoint(
+        OccupancySensorDevice.with(OccupancySensingServer.with(OccupancySensing.Feature.PassiveInfrared)),
+        {
+          id: cfg.id,
+          occupancySensing: {
+            occupancy: { occupied: false },
+            occupancySensorType: 0,                   // PIR
+            occupancySensorTypeBitmap: { pir: true },
+          },
         },
-      });
+      );
 
     case 'air-quality':
       return new Endpoint(
         AirQualitySensorDevice.with(
+          // AirQualityEnum 의 Fair/Moderate/VeryPoor/ExtremelyPoor 값은 해당 feature 선언이
+          // 있어야 conformance 허용됨(Good/Poor 은 baseline). 미선언 시 set 이 rollback 됨.
+          AirQualityServer.with(
+            AirQuality.Feature.Fair,
+            AirQuality.Feature.Moderate,
+            AirQuality.Feature.VeryPoor,
+            AirQuality.Feature.ExtremelyPoor,
+          ),
           Pm25ConcentrationMeasurementServer.with(ConcentrationMeasurement.Feature.NumericMeasurement),
           Pm10ConcentrationMeasurementServer.with(ConcentrationMeasurement.Feature.NumericMeasurement),
           CarbonDioxideConcentrationMeasurementServer.with(ConcentrationMeasurement.Feature.NumericMeasurement),
