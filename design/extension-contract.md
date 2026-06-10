@@ -123,6 +123,8 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 }
 ```
 
+> **엣지·허브는 manifest 미등록 (확정):** `omnihub:services`는 **Agent가 발견·소비하는 백엔드 서비스**(matter·scheduler·확장)만 등록한다. **Gateway(엣지)** 와 **Agent(허브)** 는 등록하지 않는다 — Gateway는 manifest의 *리더*(health 집계 `GET /api/health/services`)이자 외부 경계이고, Agent는 manifest *소비자* 본체이기 때문이다. 따라서 Gateway가 발행하는 `omnihub:event:gateway:profile_updated`는 manifest events[]가 아니라 Agent의 고정 구독 채널(`core_channels`)로 유지하는 것이 정본이다. (이는 "모든 서비스 동급" 원칙 — 확장/백엔드를 특별취급하지 않는다 — 과 충돌하지 않는다. 그 대상은 백엔드·확장이지 엣지·허브가 아니다.)
+
 ### 3.3 공통 확장 도구 gRPC 프로토콜 (Common Tool Protocol - 확정)
 - 도구(`tools[]`)를 노출하여 gRPC 서버를 가동하는 모든 확장 서비스는 개별 `.proto` 인터페이스를 독립적으로 작성하지 않고 배제합니다.
 - 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 gRPC 소켓(운영 기본 UDS, 개발환경 TCP 옵션)에 그대로 상속 구현하여 제공**해야 합니다. 확장 서비스가 bind한 실제 target을 `sockets.grpc`에 광고하며, Agent는 절대경로=UDS / `host:port`=TCP 규약으로 해석한다.
