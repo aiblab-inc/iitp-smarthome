@@ -371,6 +371,7 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:scheduler:trigger_fired` | `TriggerFiredEvent` | Scheduler |
 | `omnihub:event:weather:current_updated` | `WeatherCurrentEvent` | Weather Service |
 | `omnihub:event:service:manifest` | 서비스명 문자열 | 모든 확장 서비스 |
+| `omnihub:event:service:down` | 서비스명 문자열 | 모든 확장 서비스 (graceful 종료 시) |
 
 ### 8.2 메시지 정의
 

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
+import signal
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -332,6 +334,14 @@ async def register_manifest(redis: aioredis.Redis, log) -> None:
     log.info("Manifest 등록 완료")
 
 
+async def shutdown_manifest(redis: aioredis.Redis, log) -> None:
+    """Graceful shutdown: manifest 엔트리(HDEL=durable)와 down 이벤트(PUBLISH=live notify)를 함께 발행.
+    Agent 가 다운돼 publish 를 놓쳐도 HDEL 이 영속되어 startup self-heal(HGETALL)에서 누락 처리된다."""
+    await redis.hdel("omnihub:services", "kma")
+    await redis.publish("omnihub:event:service:down", "kma")
+    log.info("Manifest 해제 및 service:down 발행 완료")
+
+
 async def publish_current(redis: aioredis.Redis, current: WeatherCurrent, log) -> None:
     state = {
         "temp": current.temperature_c,
@@ -539,21 +549,47 @@ async def main() -> None:
     redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
     outer_delay = REDIS_CONNECT_BASE_S
 
-    while True:
-        try:
-            redis = await connect_redis(redis_url, log)
-            outer_delay = REDIS_CONNECT_BASE_S
-            await register_manifest(redis, log)
-            await initialize_cache(provider, redis, log)
-            log.info("폴링 루프 시작")
-            await asyncio.gather(
-                loop_current(provider, redis, log),
-                loop_forecast(provider, redis, log),
-            )
-        except Exception as e:
-            log.warning("서비스 루프 오류, 재시작 대기", err=str(e), wait_s=outer_delay)
-            await asyncio.sleep(outer_delay)
-            outer_delay = min(outer_delay * 2, REDIS_OUTER_RETRY_MAX_S)
+    # SIGTERM/SIGINT → stop 이벤트. worker(폴링)를 cancel 한 뒤 finally 에서 graceful 정리.
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError):  # 비-POSIX 플랫폼 방어
+            loop.add_signal_handler(sig, stop.set)
+
+    redis = None
+    try:
+        while not stop.is_set():
+            try:
+                redis = await connect_redis(redis_url, log)
+                outer_delay = REDIS_CONNECT_BASE_S
+                await register_manifest(redis, log)
+                await initialize_cache(provider, redis, log)
+                log.info("폴링 루프 시작")
+                worker = asyncio.gather(
+                    loop_current(provider, redis, log),
+                    loop_forecast(provider, redis, log),
+                )
+                stopper = asyncio.create_task(stop.wait())
+                await asyncio.wait({worker, stopper}, return_when=asyncio.FIRST_COMPLETED)
+                if stop.is_set():
+                    worker.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await worker
+                    break
+                # stop 아님 → worker 가 끝났다는 것은 예외 의미. 정리 후 재throw 하여 재시도.
+                stopper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stopper
+                await worker  # 보유 예외 재발생 → 아래 except 로
+            except Exception as e:
+                log.warning("서비스 루프 오류, 재시작 대기", err=str(e), wait_s=outer_delay)
+                await asyncio.sleep(outer_delay)
+                outer_delay = min(outer_delay * 2, REDIS_OUTER_RETRY_MAX_S)
+    finally:
+        if redis is not None:
+            log.info("종료 신호 수신, graceful shutdown 수행")
+            with contextlib.suppress(Exception):
+                await shutdown_manifest(redis, log)
 
 
 if __name__ == "__main__":

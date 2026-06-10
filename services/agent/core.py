@@ -762,6 +762,12 @@ class AgentCore:
         log.info("Extension tools loaded", service=service_name, total_tools=len(self._get_tools()))
         return True
 
+    def unregister_ext_tools(self, service_name: str) -> int:
+        """서비스 다운 시 등록 도구 해제. 제거된 도구 수 반환.
+        _get_tools()가 lazy 해소하므로 별도 그래프 리빌드 불필요. 미지/중복 down에도 안전(idempotent)."""
+        tools = self._ext_tools.pop(service_name, None)
+        return len(tools) if tools else 0
+
     def _build_chat_graph(self):
         from langgraph.checkpoint.memory import MemorySaver
         checkpointer = self._checkpointer if self._checkpointer is not None else MemorySaver()

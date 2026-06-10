@@ -624,6 +624,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 "omnihub:event:matter:catalog",
                 "omnihub:event:matter:node_removed",
                 "omnihub:event:service:manifest",
+                "omnihub:event:service:down",
                 "omnihub:event:scheduler:trigger_fired",
                 "omnihub:event:config:fast_path_updated",
             ]
@@ -759,6 +760,18 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             log.info("Extension manifest processed", service=service_name)
                     except Exception as e:
                         log.error("Failed to process extension manifest", service=service_name, err=str(e))
+
+                # 6.2. Service Extension Down — 도구 해제 및 컨텍스트 정리
+                # NOTE: graceful shutdown 가정. 구(舊)/신(新) 인스턴스가 겹치는 동시 재기동에서는
+                #       down 이 늦게 도착해 살아있는 서비스를 일시 해제할 수 있음(다음 manifest 재발행 시 복구).
+                elif channel == "omnihub:event:service:down":
+                    service_name = payload.decode("utf-8")
+                    log.info("Service down event received", service=service_name)
+                    removed = agent_core.unregister_ext_tools(service_name)
+                    home.extensions.pop(service_name, None)
+                    if hasattr(agent_core, "fast_path"):
+                        agent_core.fast_path.hot_compile()
+                    log.info("Extension deregistered on service down", service=service_name, tools_removed=removed)
 
                 # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
                 elif channel == "omnihub:event:config:fast_path_updated":

@@ -297,15 +297,26 @@ def build_dynamic_extension_context(self) -> str:
 ```
 ```
 
-### 5.2 서비스 크래시 복구
+### 5.2 서비스 다운/재시작 처리
+
+확장 서비스는 graceful 종료(SIGTERM/SIGINT) 시 **자신의 manifest 엔트리를 HDEL 하고 `omnihub:event:service:down`(payload=서비스명)을 발행해야 한다** (필수 규약, 참조 구현: `extensions/kma`).
 
 ```
-서비스 크래시 감지 (gRPC UNAVAILABLE 또는 이벤트 타임아웃)
-  → extensions[service_name] 제거
-  → Tool 등록 해제
-  → 서비스 재시작 → manifest 재등록
-  → Agent: manifest 수신 → gRPC Client 재생성 + Tool 재등록
+graceful 종료(SIGTERM/SIGINT)
+  → 확장: HDEL omnihub:services [service_name]            (durable)
+        + PUBLISH omnihub:event:service:down [service_name] (live notify)
+  → Agent: down 수신 → unregister_ext_tools(도구 해제)
+                     + extensions[service_name] 제거(HomeContext 컨텍스트 정리)
+                     + Fast-Path hot-compile
+
+재시작
+  → 확장: manifest 재등록(HSET + PUBLISH service:manifest)
+  → Agent: manifest 수신 → Tool 재등록 (gRPC 채널은 호출 시점 생성이라 새 주소로 자동 복구)
 ```
+
+- **크래시 일관성**: `HDEL`(영속) + `PUBLISH`(통지)를 함께 수행한다. Agent 가 다운 중이어도 HDEL 이 남아 startup self-heal(`HGETALL omnihub:services`)에서 자연히 누락 처리된다.
+- **한계 — 하드 크래시**: SIGKILL/OOM 등으로 down 이벤트를 발행하지 못하면 자동 감지되지 않으며 stale manifest/tool 이 잔존한다. 능동 헬스체크/하트비트(TTL)는 **미구현(후속 과제)**.
+- **한계 — 재기동 레이스**: 구 인스턴스가 완전히 종료되기 전 신 인스턴스가 manifest 를 재발행하는 **동시 재기동**에서는, 늦게 도착한 down 이 살아있는 서비스를 일시 해제할 수 있다(다음 manifest 재발행 시 복구). 순차 재시작(`dev.sh restart`, systemd 기본)에서는 발생하지 않는다.
 
 ---
 
