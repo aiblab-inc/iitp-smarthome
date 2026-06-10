@@ -126,4 +126,7 @@ services/gateway/gateway
 services/gateway/gateway_test_build
 services/scheduler/scheduler
 
+# matter-sim Docker 이미지 빌드 산출물 (docker save)
+tools/matter-sim/*.tar
+
 .gstack/
