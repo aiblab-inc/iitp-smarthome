@@ -258,7 +258,9 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                                 command=action,
                                 params=params,
                             )
-                            res = await self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
+                            # matter_stub 은 동기(grpc.insecure_channel) 스텁이므로 await 하지 않는다.
+                            # (await 시 'object InvokeCommandResponse can't be used in await' 오류)
+                            res = self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
                             if res.ok:
                                 control_success = True
                                 if res.queued:
