@@ -611,8 +611,12 @@ const server = startServer();
 // matter.js runtime 종료 완료 시 gRPC 서버와 Redis 연결 정리
 Environment.default.get(RuntimeService).stopped.on(async () => {
   if (healthTimer) clearInterval(healthTimer);
-  await redis.del('omnihub:health:matter').catch(() => {}); // 즉시 사망 신호
+  // graceful: manifest HDEL + health DEL(durable) → service:down PUBLISH(live notify).
+  // 모든 서비스 동급 패턴(kma 와 동일). 영구 종료 시 omnihub:services 의 stale matter 방지.
+  await redis.hdel('omnihub:services', 'matter').catch(() => {});
+  await redis.del('omnihub:health:matter').catch(() => {});
+  await redis.publish('omnihub:event:service:down', 'matter').catch(() => {});
   await new Promise(res => server.tryShutdown(res));
   await redis.quit();
-  log.info('gRPC server and Redis connection closed');
+  log.info('Manifest/health 정리 및 service:down 발행, gRPC·Redis 연결 종료');
 });
