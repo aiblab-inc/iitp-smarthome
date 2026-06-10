@@ -119,8 +119,12 @@ const redis = fs.existsSync(REDIS_SOCKET)
 const protoRoot = new protobuf.Root();
 protoRoot.resolvePath = (_origin, target) =>
   path.resolve(__dirname, '../../packages/proto', target);
+// keepCase:true — protobufjs 기본값(camelCase)을 쓰면 publish* 의 snake_case
+// payload 키(node_id, int32_val, triggered_by 등)가 .proto 필드(camelCase nodeId..)와
+// 어긋나 통째로 드롭된다(node_id="" / value=null). proto 정의대로 snake_case 유지.
 const eventsProto = protoRoot.loadSync(
   path.resolve(__dirname, '../../packages/proto/events.proto'),
+  { keepCase: true },
 );
 const AttributeChangedEvent    = eventsProto.lookupType('omnihub.events.AttributeChangedEvent');
 const CommissioningResultEvent = eventsProto.lookupType('omnihub.events.CommissioningResultEvent');
@@ -273,8 +277,15 @@ function setupNodeSubscription(node, matterNodeId) {
 // ── CommissioningController 초기화 ────────────────────────────────────────────
 Environment.default.vars.set('storage.path', STORAGE_DIR);
 
+// matter.js 의 sqlite 스토리지 드라이버는 FileStorageDriver 와 달리 namespace
+// 디렉토리를 생성하지 않는다. 따라서 컨트롤러 storage 경로(STORAGE_DIR/<id>)를
+// 미리 만들어 두지 않으면 fresh 설치나 storage 초기화 직후
+// 'unable to open database file' (SQLITE_CANTOPEN) 로 크래시한다.
+const CONTROLLER_ID = 'omnihub-controller';
+fs.mkdirSync(path.join(STORAGE_DIR, CONTROLLER_ID), { recursive: true });
+
 const controller = new CommissioningController({
-  environment: { environment: Environment.default, id: 'omnihub-controller' },
+  environment: { environment: Environment.default, id: CONTROLLER_ID },
   autoConnect: false,
   adminFabricLabel: 'OmniHub',
 });
@@ -355,9 +366,15 @@ const matterServiceHandlers = {
         return callback(null, { ok: false, error: `Command '${command}' not found on cluster ${cl}` });
       }
 
+      // 무인자(void) 커맨드(on/off/toggle/lock 등)에 빈 객체 {} 를 넘기면 matter.js 가
+      // ValidationDatatypeMismatchError("Expected void, got object") 로 거부한다.
+      // params 가 비어 있으면 인자 없이 호출한다.
+      const cmdArgs = structToObj(params);
+      const cmdArg = Object.keys(cmdArgs).length > 0 ? cmdArgs : undefined;
+
       // ICD 슬리핑 장치: fire-and-forget — 즉시 응답, 명령은 check-in 시 전달
       if (isIcdNode(node) && !node.isConnected) {
-        commandFn.call(cc, structToObj(params))
+        commandFn.call(cc, cmdArg)
           .catch(err => reqLog.error('ICD queued command failed', { node_id, command, err: err.message }));
         reqLog.info('ICD command queued (fire-and-forget)', { node_id, command });
         return callback(null, { ok: true, queued: true });
@@ -366,7 +383,7 @@ const matterServiceHandlers = {
       // 일반 상시연결 장치: 동기 처리 (15초 타임아웃)
       if (!node.isConnected) node.connect();
       if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
-      await Promise.race([commandFn.call(cc, structToObj(params)), timeout(COMMAND_TIMEOUT_MS, command)]);
+      await Promise.race([commandFn.call(cc, cmdArg), timeout(COMMAND_TIMEOUT_MS, command)]);
       callback(null, { ok: true, queued: false });
     } catch (err) {
       reqLog.error('InvokeCommand failed', { node_id, command, err: err.message });
