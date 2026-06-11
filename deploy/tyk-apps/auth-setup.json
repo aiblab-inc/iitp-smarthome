@@ -9,7 +9,7 @@
   },
   "proxy": {
     "listen_path": "/api/setup/",
-    "target_url": "http://auth-server:3000/api/setup/",
+    "target_url": "http://auth-server:3000/setup/",
     "strip_listen_path": true
   },
   "CORS": {

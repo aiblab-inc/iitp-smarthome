@@ -9,7 +9,7 @@
   },
   "proxy": {
     "listen_path": "/api/admin/",
-    "target_url": "http://auth-server:3000/api/admin/",
+    "target_url": "http://auth-server:3000/admin/",
     "strip_listen_path": true
   },
   "CORS": {
