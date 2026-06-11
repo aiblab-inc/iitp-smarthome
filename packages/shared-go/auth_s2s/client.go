@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -44,6 +46,27 @@ type OttVerifyResponse struct {
 type OttUser struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
+}
+
+// SearchParams holds the optional filters for SearchUsers. Zero-value fields are omitted.
+type SearchParams struct {
+	Email        string
+	Role         string
+	Group        string
+	Status       string
+	ProfileKey   string
+	ProfileValue string
+	Page         int
+	Take         int
+}
+
+// SearchResponse is the paginated user search result. Each entry is a full profile.
+type SearchResponse struct {
+	Data       []S2sUserProfile `json:"data"`
+	Total      int64            `json:"total"`
+	TotalPages int64            `json:"totalPages"`
+	Page       int              `json:"page"`
+	Take       int              `json:"take"`
 }
 
 // PeerUser is a user entry returned by the peers endpoint.
@@ -143,7 +166,7 @@ func (c *AuthS2sClient) GetValidToken() (string, error) {
 		return "", err
 	}
 
-	resp, err := c.httpClient.Post(c.baseURL+"/api/auth/token", "application/json", bytes.NewReader(body))
+	resp, err := c.httpClient.Post(c.baseURL+"/auth/token", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("S2S token request failed: %w", err)
 	}
@@ -237,7 +260,7 @@ func (c *AuthS2sClient) GetUserProfile(ctx context.Context, id string) (*S2sUser
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/api/auth/internal/users/%s/profile", c.baseURL, id), nil)
+		fmt.Sprintf("%s/internal/users/%s/profile", c.baseURL, id), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +314,7 @@ func (c *AuthS2sClient) GetUserProfile(ctx context.Context, id string) (*S2sUser
 
 // GetUserScopes returns the user's active (autoGrant) and elevatable scopes.
 func (c *AuthS2sClient) GetUserScopes(ctx context.Context, id string) (*UserScopesResponse, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/auth/internal/users/"+id+"/scopes", nil)
+	resp, err := c.do(ctx, http.MethodGet, "/internal/users/"+id+"/scopes", nil)
 	if err != nil {
 		return nil, fmt.Errorf("getUserScopes failed: %w", err)
 	}
@@ -309,7 +332,7 @@ func (c *AuthS2sClient) BatchGetUsers(ctx context.Context, ids []string) ([]S2sU
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, http.MethodPost, "/api/auth/internal/users/batch", body)
+	resp, err := c.do(ctx, http.MethodPost, "/internal/users/batch", body)
 	if err != nil {
 		return nil, fmt.Errorf("batchGetUsers failed: %w", err)
 	}
@@ -323,9 +346,54 @@ func (c *AuthS2sClient) BatchGetUsers(ctx context.Context, ids []string) ([]S2sU
 	return result.Users, json.NewDecoder(resp.Body).Decode(&result)
 }
 
+// SearchUsers queries users by field filters with pagination. Each result is a full profile.
+func (c *AuthS2sClient) SearchUsers(ctx context.Context, params SearchParams) (*SearchResponse, error) {
+	q := url.Values{}
+	if params.Email != "" {
+		q.Set("email", params.Email)
+	}
+	if params.Role != "" {
+		q.Set("role", params.Role)
+	}
+	if params.Group != "" {
+		q.Set("group", params.Group)
+	}
+	if params.Status != "" {
+		q.Set("status", params.Status)
+	}
+	if params.ProfileKey != "" {
+		q.Set("profileKey", params.ProfileKey)
+	}
+	if params.ProfileValue != "" {
+		q.Set("profileValue", params.ProfileValue)
+	}
+	if params.Page > 0 {
+		q.Set("page", strconv.Itoa(params.Page))
+	}
+	if params.Take > 0 {
+		q.Set("take", strconv.Itoa(params.Take))
+	}
+
+	path := "/internal/users/search"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+
+	resp, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("searchUsers failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := checkStatus(resp); err != nil {
+		return nil, err
+	}
+	var result SearchResponse
+	return &result, json.NewDecoder(resp.Body).Decode(&result)
+}
+
 // GetPeers retrieves users sharing the same group as id. Pass group="" for all groups.
 func (c *AuthS2sClient) GetPeers(ctx context.Context, id, group string) (*PeersResponse, error) {
-	path := "/api/auth/internal/users/" + id + "/peers"
+	path := "/internal/users/" + id + "/peers"
 	if group != "" {
 		path += "?group=" + group
 	}
@@ -343,7 +411,7 @@ func (c *AuthS2sClient) GetPeers(ctx context.Context, id, group string) (*PeersR
 
 // GetGroupMembers retrieves all members of a group.
 func (c *AuthS2sClient) GetGroupMembers(ctx context.Context, groupID string) (*GroupMembersResponse, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/auth/internal/groups/"+groupID+"/members", nil)
+	resp, err := c.do(ctx, http.MethodGet, "/internal/groups/"+groupID+"/members", nil)
 	if err != nil {
 		return nil, fmt.Errorf("getGroupMembers failed: %w", err)
 	}
@@ -364,7 +432,7 @@ func (c *AuthS2sClient) VerifyOneTimeToken(ctx context.Context, token, expectedS
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, http.MethodPost, "/api/auth/ott/internal/verify", body)
+	resp, err := c.do(ctx, http.MethodPost, "/internal/ott/verify", body)
 	if err != nil {
 		return nil, fmt.Errorf("verifyOTT failed: %w", err)
 	}

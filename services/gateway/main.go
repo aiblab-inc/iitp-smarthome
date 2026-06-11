@@ -346,7 +346,6 @@ func main() {
 	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
-	http.HandleFunc("/api/auth/revoke/", loggingMiddleware(cors(server.handleAuthRevoke)))
 	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
@@ -903,44 +902,6 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 	statuses := health.Statuses(ctx, GlobalRedis.client, svcs)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(statuses)
-}
-
-// handleAuthRevoke invokes auth-core S2S API to enforce emergency session revoking (D9 Session Killswitch)
-func (s *GatewayServer) handleAuthRevoke(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// L3: omnihub:admin:critical scope (elevation 필요)
-	if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
-		return
-	}
-
-	parts := strings.Split(r.URL.Path, "/")
-	if len(parts) < 5 || parts[4] == "" {
-		http.Error(w, "Bad Request: user_id path parameter is required", http.StatusBadRequest)
-		return
-	}
-	targetUserID := parts[4]
-
-	log.Info("Emergency Revoke initiated by SYSTEM_ADMIN", "target_user", targetUserID)
-
-	if s.s2sClient == nil {
-		http.Error(w, "S2S Client not initialized", http.StatusInternalServerError)
-		return
-	}
-
-	// Call RevokeUserSessions (Client Credentials Flow & Trace ID Relay automatically applied)
-	err := s.s2sClient.RevokeUserSessions(r.Context(), targetUserID)
-	if err != nil {
-		log.Error("S2S Revoke API call failed", "target_user", targetUserID, "err", err)
-		http.Error(w, "S2S Backchannel Auth Call failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	log.Info("Successfully revoked all active tokens and sessions", "target_user", targetUserID)
-	jsonResponse(w, http.StatusOK, map[string]string{"status": "session revoked", "user_id": targetUserID})
 }
 
 // -----------------------------------------------------------------------------

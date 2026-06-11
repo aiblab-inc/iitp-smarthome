@@ -1,66 +1,25 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"time"
 
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
 )
 
-// AuthS2SClient handles secure backchannel S2S HTTP requests to auth-server.
-// 최신 client_credentials (OAuth2 S2S Access Token) 규격 및 HTTP ETag 캐싱을 준수하기 위해, Go S2S SDK 패키지를 완벽 연동합니다.
+// AuthS2SClient handles secure backchannel S2S requests to auth-server.
+// 모든 토큰 캐시·ETag 조건부 캐시·트레이스 릴레이는 공통 Go S2S SDK(auth_s2s)에 일임한다.
 type AuthS2SClient struct {
-	sdkClient     *auth_s2s.AuthS2sClient
-	httpClient    *http.Client
-	authServerURL string
-	clientID      string
-	clientSecret  string
+	sdkClient *auth_s2s.AuthS2sClient
 }
 
-// NewAuthS2SClient initializes a new secure server-to-server client based on aib-auth SDK with client_credentials.
+// NewAuthS2SClient initializes a new secure server-to-server client based on the aib-auth Go S2S SDK.
 func NewAuthS2SClient(authServerURL, clientID, clientSecret string) *AuthS2SClient {
 	return &AuthS2SClient{
-		sdkClient:     auth_s2s.NewClient(authServerURL, clientID, clientSecret),
-		httpClient:    &http.Client{Timeout: 10 * time.Second},
-		authServerURL: authServerURL,
-		clientID:      clientID,
-		clientSecret:  clientSecret,
+		sdkClient: auth_s2s.NewClient(authServerURL, clientID, clientSecret),
 	}
-}
-
-// CreateRequest creates an HTTP Request with injected OAuth2 S2S Bearer Token and traced headers.
-// JWT access token은 직접 임의 디코딩(인터셉트)하지 않고, SDK에 일임하여 Bearer 토큰 릴레이 방식으로 통신합니다.
-func (c *AuthS2SClient) CreateRequest(ctx context.Context, method, urlPath string, body io.Reader) (*http.Request, error) {
-	// SDK의 Double-Checked Locking 캐시 토큰 획득
-	token, err := c.sdkClient.GetValidToken()
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve valid S2S access token: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/%s", c.authServerURL, urlPath), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token)) // Bearer 토큰 주입
-
-	// Inject Distributed Tracing Headers (Trace ID Relay)
-	if reqID, ok := ctx.Value("x-request-id").(string); ok && reqID != "" {
-		req.Header.Set("X-Request-Id", reqID)
-		corrID, _ := ctx.Value("x-correlation-id").(string)
-		if corrID == "" {
-			corrID = reqID
-		}
-		req.Header.Set("X-Correlation-Id", corrID)
-	}
-
-	return req, nil
 }
 
 // GetUserProfile retrieves user profile with in-memory TTL 60s and If-None-Match ETag 304 conditional cache.
@@ -113,46 +72,6 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	}
 }
 
-// RevokeUserSessions invokes backchannel S2S token revocation (D9 Session Killswitch)
-func (c *AuthS2SClient) RevokeUserSessions(ctx context.Context, userID string) error {
-	reqBody, err := json.Marshal(map[string]string{
-		"userId": userID,
-	})
-	if err != nil {
-		return err
-	}
-
-	req, err := c.CreateRequest(ctx, http.MethodPost, "api/auth/internal/token/revoke", bytes.NewBuffer(reqBody))
-	if err != nil {
-		return err
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("POST revoke returned status [%d]: %s", resp.StatusCode, string(body))
-	}
-
-	// Remove from SDK in-memory cache
-	c.sdkClient.InvalidateUser(userID)
-
-	// Remove from Redis cache
-	if GlobalRedis != nil && GlobalRedis.client != nil {
-		go func() {
-			rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = GlobalRedis.client.HDel(rCtx, "omnihub:profiles", userID).Err()
-		}()
-	}
-
-	return nil
-}
-
 // VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (D9 WebSocket OTT verify)
 func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (string, string, error) {
 	res, err := c.sdkClient.VerifyOneTimeToken(ctx, ticket, "websocket_handshake")
@@ -171,41 +90,19 @@ func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (
 
 // BootstrapProfiles scans auth-server users list and populates Redis profiles cache at boot time
 func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
-	req, err := c.CreateRequest(ctx, http.MethodGet, "api/auth/internal/users/search?take=50", nil)
+	res, err := c.sdkClient.SearchUsers(ctx, auth_s2s.SearchParams{Take: 50})
 	if err != nil {
-		return err
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("search users returned non-200 status [%d]: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Data []struct {
-			ID          string          `json:"id"`
-			Email       string          `json:"email"`
-			ProfileData json.RawMessage `json:"profileData"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return err
+		return fmt.Errorf("bootstrap search users failed: %w", err)
 	}
 
 	pipe := GlobalRedis.client.Pipeline()
 	count := 0
 	for _, u := range res.Data {
-		var jsonString string
-		if len(u.ProfileData) > 0 && string(u.ProfileData) != "null" {
-			jsonString = string(u.ProfileData)
-		} else {
-			jsonString = "{}"
+		jsonString := "{}"
+		if len(u.ProfileData) > 0 {
+			if b, err := json.Marshal(u.ProfileData); err == nil {
+				jsonString = string(b)
+			}
 		}
 		pipe.HSet(ctx, "omnihub:profiles", u.ID, jsonString)
 		count++
