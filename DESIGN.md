@@ -128,6 +128,7 @@ graph TD
 *   **[ipc-contracts.md](design/ipc-contracts.md)**: gRPC over UDS 인터페이스 및 프로토콜 버퍼 직렬화 규약 정의
 *   **[db-schema.md](design/db-schema.md)**: Gateway/Agent의 SQLite 및 DuckDB 스키마, 데이터 소유권 분리 원칙
 *   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
+*   **[extension-lifecycle.md](design/extension-lifecycle.md)** (D20): 확장 서비스 생명주기 — Supervisor·relay 코어, 컨테이너 패키징, enable/disable 인가, 데이터 격리
 
 ### 2. 마이크로서비스 개별 설계 (Microservices)
 *   **[svc-gateway.md](design/svc-gateway.md)**: FastAPI 기반 WebSocket 클라이언트 인터페이스 및 API 라우터 설계
@@ -176,15 +177,15 @@ omnihub/
 
 | 항목 | 결정 |
 |---|---|
-| **통신 인프라** | **gRPC over UDS** (동기식 RPC) + **Redis UDS** (비동기 이벤트 및 공유 캐시) |
-| **UDS 경로 규칙** | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
-| **gRPC 트랜스포트 전환** | 운영 기본 UDS. 개발환경은 엔드포인트별 env(`OMNIHUB_{GATEWAY,AGENT,MATTER}_GRPC`)로 루프백 TCP 선택 가능 (`unix:/path`=UDS, `host:port`=TCP, 미설정 시 UDS). Redis 비동기 채널과 동일하게 개발환경 TCP 예외를 충족한다. 상세는 `design/ipc-contracts.md §9.1` |
+| **통신 인프라** | **gRPC** (동기식 RPC) + **Redis** (비동기 이벤트 및 공유 캐시). gRPC 전송은 '트랜스포트' 행 참조(컨테이너 운영=내부망 TCP). Redis는 UDS 기준(컨테이너 전송은 후속 검토) |
+| **UDS 경로 규칙** (비컨테이너 동일호스트·Redis) | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
+| **gRPC 트랜스포트** | **컨테이너 운영(기본): 격리된 내부 네트워크 TCP** (service-name DNS, 외부 미바인딩 — D9 외부노출 차단 의도 충족, 신뢰경계=내부망 격리+Supervisor 네트워크 정책). **비컨테이너 동일호스트: UDS** (`/var/run/omnihub/{service}-grpc.sock`). **개발: 루프백 TCP**. manifest `sockets.grpc` 자기서술(`host:port`=TCP / 절대경로=UDS). 상세 `design/ipc-contracts.md §9.1` |
 | **영속 DB 경로 규칙** | 기본: `/var/lib/omnihub/{db_name}` / 로컬 개발 폴백: `~/.omnihub/{db_name}` (FHS 영구 보존 규격) |
 | **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
-| **Gateway SQLite** | spaces, device_registrations(label+space_id) (※ users 테이블 전면 제거) |
+| **Gateway SQLite** | spaces, device_registrations(label+space_id), household(세대명·주소·타임존), member_profiles(auth user id 키), setup_state (※ users 테이블 전면 제거) |
 | **Agent SQLite** | automation_rules, execution_history(6개월), pending_suggestions(30일), thread_registry, checkpoints/writes (LangGraph, 1년) |
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
@@ -195,6 +196,7 @@ omnihub/
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go 단일 스케줄러(10초 주기 인메모리 맵 틱 폴링)**로 설계 극대 단순화 및 Redis 실시간 동기화 |
+| **확장 서비스 생명주기** | 통합사업자 공급 + 사용자 enable/disable. 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(rootless 런타임 제어) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). 최초 enable=L3 consent. 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
 
 ---
 
@@ -372,26 +374,17 @@ Gateway는 Tyk가 주입하는 `X-User-Groups` 헤더로 멤버십을 검증한�
 |---|---|---|
 | **L1 기본** | `X-User-Groups` ∋ `omnihub-residents` | 기기 제어(on/off), 상태·공간·자동화 조회 |
 | **L2 관리** | JWT scope ∋ `omnihub:owner` | 공간/기기/자동화 CRUD, 구성원 추가/제거 |
-| **L3 고위험** | JWT scope ∋ `omnihub:admin:critical` | 킬스위치 (세션 강제 폐기) |
+| **L3 고위험** | JWT scope ∋ `omnihub:admin:critical` | (현재 소비자 없음 — 킬스위치는 v0.8.0에서 제거. elevation 메커니즘은 향후 고위험 작업 대비 보존) |
 
 **aib-auth RP 전제 사항 (2건)**
 1.  **User-level scope grant**: Admin이 특정 user에게 scope를 부여하면 이후 발급되는 로그인 JWT에 해당 scope가 자동 포함됨.
-2.  **S2S 그룹 멤버 관리 API**: Gateway S2S 클라이언트(Client Credentials)가 그룹 멤버 추가/제거를 직접 호출 가능한 내부 API 제공 (예: `POST /api/auth/internal/groups/:id/members`).
+2.  **S2S 그룹 멤버 관리 API**: Gateway S2S 클라이언트(Client Credentials)가 그룹 멤버 추가/제거를 직접 호출 가능한 내부 API 제공 (예: `POST /internal/groups/:id/members` — auth-server 직접 백채널, v0.8.0 native 경로).
 
-#### 3. 세션 킬스위치 (Session Killswitch)
-단말 분실이나 보안 사고 발생 시 `owner`는 **L3 권한 상승(elevation)** 후 즉각적인 세션 파괴를 실행할 수 있습니다.
+#### 3. 세션 킬스위치 (Session Killswitch) — ⚠️ v0.8.0에서 제거됨
 
-```
-owner: [킬스위치 실행]
-  → POST /api/auth/token/elevate (PIN/MFA 입력 → omnihub:admin:critical scope 획득, 5분 유효)
-  → OmniHub Gateway (omnihub:admin:critical scope 검증)
-  → auth-core S2S SDK revokeToken(userId) 백채널 호출
-  → Tyk JWKS 세션 무효화 → 이후 모든 AccessToken 요청 401 거부
-```
-
-1.  `owner`가 킬스위치 UI에서 PIN/MFA를 입력하여 `omnihub:admin:critical` scope를 획득합니다.
-2.  Gateway가 scope를 검증 후 **`auth-core` S2S SDK의 `revokeToken(userId)`** API를 백채널로 호출합니다.
-3.  `auth-core`가 즉시 해당 사용자의 RefreshToken과 액티브 세션을 무효화하며, Tyk API Gateway 수준에서 이후의 모든 AccessToken 요청이 즉시 거부(`401 Unauthorized`)됩니다.
+> **제거 결정 (2026-06):** aib-auth v0.8.0 S2S API에 토큰 revoke 백채널 엔드포인트가 더 이상 존재하지 않는다(`/internal` 그룹에 revoke 라우트 부재). 이에 따라 OmniHub D9 세션 킬스위치 관련 코드(`RevokeUserSessions`, `handleAuthRevoke`, `/api/auth/revoke/` 라우트)와 S2S `revokeToken(userId)` 호출은 전면 제거되었다.
+>
+> v0.8.0에서 가능한 세션 폐기 수단: `/auth/logout`(사용자 본인 세션), `PATCH /admin/users/{id}/status`(관리자 계정 비활성화), 운영 플레이북의 직접 DB UPDATE. **S2S service 토큰으로 특정 사용자 전체 세션을 강제 폐기하는 엔드포인트는 부재**한다. 킬스위치 재도입이 필요하면 별도 설계 주제로 다룬다(L3 elevation 메커니즘은 위 매트릭스에 보존).
 
 ---
 
@@ -917,6 +910,113 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 ### 3. 예외 및 Fallback 가드레일 (Fail-Safe)
 *   **다중 매칭 모호성 방어**: "거실에 불 켜줘" 발화 시 거실에 복수의 조명 기기가 존재할 경우, 단일 제어 Target 지정이 불가능하므로 즉각 Fast-Path를 기각하고 **Slow-Path (LangGraph 7B LLM)**로 Fallback하여 보완 질문 처리를 유도합니다.
 *   **의도 분류 실패 방어**: 정규식 및 딕셔너리 매칭 조건이 단 1개라도 불완전하거나 매치되지 않을 경우, 즉각 **무중단 Slow-Path 추론망**으로 포워딩합니다.
+
+---
+
+## D19 — 세대 부트스트랩 & 초기 설정 (Household Bootstrap & Onboarding) ✅
+
+> 결정일: 2026-06-11. aib-auth seed가 인증 도메인(admin·role·group·scope)을 자동 구성한다는 전제 위에서, OmniHub 자체의 세대(Household) 초기 설정 소유 모델과 온보딩 흐름을 확정한다.
+
+### 1. 설정 소유 모델 — 성격별 분리 (D1)
+
+설치 직후 OmniHub는 자기 집이 어디인지(주소·타임존), 방 구성(공간), 외부 서비스 자격을 모르는 "집 없는 두뇌" 상태다. 초기 설정 항목을 **성격에 따라 소유를 분리**한다.
+
+| 분류 | 항목 | 소유/위치 | 편집 주체 |
+|---|---|---|---|
+| **거주자 설정** | 세대명, 주소, 타임존, 공간, 기기 라벨, 구성원 프로필 | **Gateway SQLite → Redis 미러** | 세대주/구성원 (웰패드) |
+| **운영 비밀** | KMA_API_KEY, BRAVE_SEARCH_API_KEY, WEBHOOK_SIGNING_SECRET, S2S client_id/secret | **배포시점 env** | 운영자 (웰패드 비노출) |
+
+원칙: 같은 데이터를 두 곳에서 관리하지 않는다. 주소·타임존이 서비스별 `config.yaml`에 흩어져 있던 정합성 위반을 Gateway 단일 소유로 해소한다. 자격증명은 거주자 화면에 노출하지 않는다(D9 자격증명 격리).
+
+### 2. 주소 파생값의 도출 위치 (D2)
+
+Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공은 소비자가 수행한다(단일 책임).
+
+- **주소** → Gateway `omnihub:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 Redis 구독으로 자동 재도출.
+- **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:household.timezone` 소비.
+
+### 3. 데이터 모델
+
+```
+[ Gateway SQLite ]                          [ Redis 미러 ]
+  household (단일행)                          omnihub:household ──────► {household_name, address, timezone}
+    household_name, address, timezone         omnihub:spaces ─────────► (기존)
+  spaces (기존)                               omnihub:member_profiles ─► {"<auth_user_id>": "{...}"}
+  device_registrations (기존)
+  member_profiles                            [ 소비자 ]
+    user_id(auth uuid PK), wake_time,         weather  ─► household.address → kma_grid.csv → nx/ny
+    pref_temp, pref_lux, ...                  scheduler ─► household.timezone
+  setup_state: setup_completed(bool)
+```
+
+구성원 프로필(D4)은 Gateway 소유 별도 도메인(`omnihub:member_profiles`, auth user id 키)이다. 프로필이 없어도 시스템은 기본값으로 완전 동작한다(개인화는 점진적).
+
+### 4. 온보딩 마법사 — 단일 흐름 (D3·D4·D5)
+
+세대주가 웰패드에서 진행하는 **단일 온보딩**이다. 사용자 관점에서는 하나의 흐름이며 내부적으로만 단계가 있다.
+
+```
+웰패드 First-Run 마법사  (세대주 진행)
+  ├─[감지] GET /api/setup/status → configured? ── 예 ──► 일반 홈 화면
+  │            │ 아니오 (missing[] 단계부터 재개)
+  ├─① 관리자 생성   POST /setup/bootstrap   (aib-auth, keyless) → admin + RBAC seed
+  ├─② 로그인        POST /auth/login → JWT(omnihub:owner)        (이후 인증 호출)
+  ├─③ 주소·타임존    PUT /api/household       (owner)
+  ├─④ 공간          POST /api/spaces  ← 기본 아파트 템플릿 제안 후 편집 (D3)
+  ├─⑤ owner 프로필   PUT /api/member-profiles/me  (D4, 건너뛰기 가능)
+  └─► 설정 완료 ───► 일반 홈 화면
+```
+
+- **first-run 감지 (D5)**: Gateway `GET /api/setup/status`(keyless)가 aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간)를 **복합 집계**하여 `{configured, missing:[admin|address|spaces]}` 반환. 웰패드는 한 번 호출로 마법사 재개 지점을 안다(resumable). 프론트는 얇게 유지(로직은 Gateway).
+- **완료 조건**: `bootstrapped(aib-auth)` ∧ `address` ∧ `spaces>0`. owner 프로필은 선택.
+- **인증 전환**: ①은 토큰 전이라 keyless. ①은 토큰을 반환하지 않으므로 ②에서 별도 로그인해 owner scope JWT 획득 후 ③부터 인증 호출.
+
+### 5. API 표면
+
+| 엔드포인트 | 인증 | 용도 |
+|---|---|---|
+| `GET /api/setup/status` | keyless | auth+household 복합 readiness |
+| `PUT /api/household` | owner | 세대명·주소·타임존 |
+| `POST /api/spaces` | owner | 공간 (기존 + 템플릿) |
+| `PUT /api/member-profiles/me` | owner/member | 본인 프로필 |
+
+### 6. 떨어지는 구현 작업
+
+- weather: `config.yaml`의 `address` 제거 → Redis `omnihub:household.address` 구독 (격자 도출은 자체 CSV 유지)
+- scheduler: `config.yaml`의 `timezone` → Redis `omnihub:household.timezone`
+- 🔴 보안: weather `config.yaml`의 `KMA_API_KEY` 평문 제거 → env 전용 (svc-weather.md §보안 미시정 해소)
+
+### 7. NOT in scope / 후속
+
+- **웰패드 UI 화면·상태 설계** (프론트 최하위 정책, 별도 주제)
+- 다른 가족 구성원 프로필 — 합류 후 자가 설정
+- `omnihub:household` 정확한 필드 스키마, Redis 미존재 시 fallback 순서 — 구현 직전 확정
+- 운영 비밀 런타임 회전/관리 UI
+
+---
+
+## D20 — 확장 서비스 생명주기 (Extension Lifecycle) ✅
+
+> 결정일: 2026-06-11. 사용자가 도메인 확장 서비스(입차·엘리베이터·헬스케어 등)를 select·enable·disable 하는 생명주기. **전체 상세는 [design/extension-lifecycle.md](design/extension-lifecycle.md)** 참조.
+
+**확장 서비스 정의**: 외부 도메인을 LLM Agent에 연결하는 어댑터(① 정보 제공 ② 명령 수행). 판별 기준 = **교체 가능한 도메인 공급자 vs 고정 플랫폼/인프라**. 코어 = `gateway`(엣지)·`matter`(프로토콜)·`scheduler`(시간)·**`ext-tools`(외부 도구 호스트)**. 확장 = `kma`(기상)·입차·엘리베이터·헬스케어.
+
+**신뢰 티어**: **Tier 1**(1st-party 기본 확장, 예 KMA) = 베이스 배포·기본활성·L3 불요. **Tier 2**(3rd-party 도메인 확장) = Supervisor 게이트 컨테이너·최초 enable L3 consent. **둘 다 relay로 Redis 격리**. (아래 D1~D6은 Tier 2 기준)
+
+| # | 결정 | 요지 |
+|---|---|---|
+| D1 | 공급/신뢰 | **통합사업자 공급 + 사용자 enable/disable** (마켓플레이스 아님, 신뢰=통합사업자) |
+| D2 | 패키징 | **독립 OCI 컨테이너** (벤더가 런타임·의존성 패키징) |
+| D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (rootless 런타임 독점, narrow API, reconcile, 샌드박스 강제) |
+| D4 | 인가 | **최초 enable=L3**(consent), 이후 토글·disable=L2 (킬스위치 제거로 빈 L3 소비) |
+| D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크·자원 컨테이너 강제 |
+| D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth |
+| — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독). 인터넷 인바운드 포트 금지 |
+| — | gRPC 주소 | Supervisor가 신원에서 service-name+포트 할당 → manifest `sockets.grpc` → Agent 내부TCP 직접 dial |
+
+**신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
+
+**후속 미결**: 카탈로그 등록·서명, relay 프로토콜 API, Supervisor 런타임 선택, R16 코어/확장 분리, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9)
 
 
 

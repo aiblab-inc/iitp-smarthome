@@ -94,6 +94,8 @@ Agent gRPC Client → ext-tools-grpc.sock → ExtToolsService
 └── McpAdapter     → MCP SDK (stdio/SSE). tool 목록을 manifest tools[]에 자동 노출
 ```
 
+> `HttpAdapter` 구체 레퍼런스 사례는 **§9 카카오 로컬 지역검색(`KakaoLocalAdapter`)** 참조.
+
 ```python
 class AdapterRegistry:
     _adapters: dict[str, BaseAdapter]
@@ -207,3 +209,144 @@ Redis 연결 실패 시:
 Agent 재시작 감지 시:
   manifest 재등록 → Agent가 Tool 재등록 → 자동 복구
 ```
+
+---
+
+## 9. 어댑터 사례: 카카오 로컬 지역검색 (`KakaoLocalAdapter`)
+
+> ext-tools **첫 구현 레퍼런스 어댑터**. `HttpAdapter` 계열의 구체 사례.
+> 한국 로컬 장소검색(약국·병원·마트·식당 등)을 LLM에 pull형 도구로 제공한다.
+> 키 발급/쿼터: 카카오 developers 로컬 API(무료 티어, 단일 세대는 쿼터 미달).
+
+### 9.1 개요
+
+| 항목 | 값 |
+|---|---|
+| 외부 API | 카카오 로컬 키워드 장소검색 `GET https://dapi.kakao.com/v2/local/search/keyword.json` |
+| 호출 경로 | Agent `CallTool(method="search_local_places")` → AdapterRegistry → `KakaoLocalAdapter` |
+| 자격증명 | `KAKAO_REST_API_KEY` (ext-tools `.env`, 운영자 배포시점 — D9/D19) |
+| 성격 | 명령 수행(pull), context_contributions 없음 |
+
+### 9.2 노출 툴 (manifest `tools[]` 항목)
+
+```json
+{
+  "name": "search_local_places",
+  "description": "세대 주소 주변의 장소(약국·병원·마트·식당·카페 등)를 검색한다. 장소명·주소·전화·거리·지도링크를 반환. ※영업시간은 제공하지 않음 — 지도링크 참고.",
+  "input_schema": {
+    "query": "string",
+    "category": "string (선택: 약국|병원|마트|편의점|카페|음식점|주유소|은행)",
+    "radius_m": "integer (선택, 기본 2000, 최대 20000)"
+  }
+}
+```
+
+### 9.3 입력 검증(Pydantic) + 카테고리 매핑
+
+```python
+class KakaoSearchArgs(BaseModel):
+    query: str = Field(min_length=1, max_length=80)
+    category: str | None = None
+    radius_m: int | None = Field(default=None, ge=1, le=20000)
+
+# 친화명 → 카카오 category_group_code
+CATEGORY = {"약국":"PM9","병원":"HP8","마트":"MT1","편의점":"CS2",
+            "카페":"CE7","음식점":"FD6","주유소":"OL7","은행":"BK9"}
+```
+
+### 9.4 카카오 요청 매핑
+
+```
+GET /v2/local/search/keyword.json
+Header: Authorization: KakaoAK ${KAKAO_REST_API_KEY}
+Query:
+  query  = args.query
+  size   = 5                         # 상위 5건만 (LLM 컨텍스트 절약)
+  x, y   = 세대 좌표                  # household 주소 지오코딩 결과 (있으면 "근처")
+  radius = args.radius_m or 2000      # 좌표 있을 때만
+  sort   = distance(좌표 有) / accuracy(無)
+  category_group_code = CATEGORY[args.category]   # 있으면
+```
+
+### 9.5 응답 매핑 (`documents[]` → 결과)
+
+```json
+{
+  "ok": true,
+  "result": {
+    "places": [
+      { "name":"온누리약국", "category":"약국", "phone":"02-...",
+        "address":"서울 강남구 …(도로명 우선)", "distance_m":230,
+        "map_url":"http://place.map.kakao.com/…" }
+    ],
+    "total": 12
+  }
+}
+```
+규칙: `address`=`road_address_name`→`address_name`, `distance_m`=`distance`(좌표 有일 때 정수), `total`=`meta.total_count`.
+
+### 9.6 에러·타임아웃·재시도
+
+| 상황 | 처리 |
+|---|---|
+| HTTP 8초 초과 | `{ok:false, error:"timeout"}` (gRPC 상위 10초) |
+| 401 | `error:"auth_failed"` |
+| 429 | `error:"rate_limited"` |
+| 결과 0건 | `ok:true, places:[], total:0` (에러 아님) |
+| 재시도 | GET 멱등 → 최대 1회 |
+
+### 9.7 좌표("근처") 처리
+
+- 출처: Redis `omnihub:household.address`(D19) → 카카오 주소검색으로 1회 지오코딩 → `(x=경도,y=위도)` 캐시.
+- 갱신: `omnihub:household` 변경 이벤트 구독 시 재지오코딩.
+- 좌표 없으면: x/y 생략 → 전국 키워드 검색(graceful degrade).
+
+### 9.8 보안·약관
+
+- **SSRF**: 호스트 `dapi.kakao.com` 고정(사용자 입력은 query 파라미터만, 호스트 주입 불가) → 위험 없음. httpx가 파라미터 URL-인코딩.
+- **🔴 약관**: 카카오 로컬 결과를 Redis에 **장기 저장 금지**(캐싱 제한 약관 가능성). 결과는 즉석 조회→LLM 전달용 **ephemeral**. 좌표 지오코딩 캐시만 예외(착수 시 약관 확인).
+
+### 9.9 어댑터 코드 스케치
+
+```python
+class KakaoLocalAdapter(BaseAdapter):
+    BASE = "https://dapi.kakao.com/v2/local/search/keyword.json"
+
+    def __init__(self, api_key: str, home_xy: tuple[float, float] | None):
+        self._key, self._home = api_key, home_xy
+
+    async def execute(self, args: dict) -> dict:
+        p = KakaoSearchArgs(**args)
+        q = {"query": p.query, "size": 5, "sort": "accuracy"}
+        if self._home:
+            q |= {"x": self._home[0], "y": self._home[1],
+                  "radius": p.radius_m or 2000, "sort": "distance"}
+        if p.category and (code := CATEGORY.get(p.category)):
+            q["category_group_code"] = code
+        try:
+            r = await self._client.get(self.BASE, params=q, timeout=8.0,
+                    headers={"Authorization": f"KakaoAK {self._key}"})
+        except httpx.TimeoutException:
+            return {"ok": False, "error": "timeout"}
+        if r.status_code == 401: return {"ok": False, "error": "auth_failed"}
+        if r.status_code == 429: return {"ok": False, "error": "rate_limited"}
+        if r.status_code != 200: return {"ok": False, "error": f"http_{r.status_code}"}
+        body = r.json()
+        places = [{
+            "name": d["place_name"],
+            "category": d.get("category_group_name") or d.get("category_name", ""),
+            "phone": d.get("phone", ""),
+            "address": d.get("road_address_name") or d.get("address_name", ""),
+            "distance_m": int(d["distance"]) if d.get("distance") else None,
+            "map_url": d.get("place_url", ""),
+        } for d in body.get("documents", [])]
+        return {"ok": True, "result": {"places": places,
+                "total": body.get("meta", {}).get("total_count", 0)}}
+```
+
+### 9.10 한계 / 후속
+
+- **영업시간 미제공**(카카오 로컬 API에 없음) → "문 연" 판정 불가, 지도링크 안내. 필요 시 별도 약국/응급의료 공공데이터 어댑터.
+- 좌표 지오코딩 1회 + 캐시는 부가 구현(주소검색 API).
+- 카테고리 친화명 매핑 확장 가능.
+- 이 어댑터 구현 전제로 ext-tools 서버 골격(AdapterRegistry·CallTool gRPC·manifest 등록)도 함께 필요(현재 미구현).

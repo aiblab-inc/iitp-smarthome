@@ -144,7 +144,12 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ## R16 — manifest 등록 인증 없음 🟢
 
-**결정:** Redis `omnihub:services` manifest 등록 시, 서비스명이 사전 인가된 화이트리스트(`gateway`, `matter`, `weather`, `scheduler`, `ext-tools`)에 존재할 때만 등록 승인.
+**결정(갱신 2026-06-11, D20 확장 생명주기 반영):** 등급별 이원 인가. (기존 하드코딩 5개 목록 `gateway,matter,weather,scheduler,ext-tools`은 폐기 — 코어/확장 혼재 + 동적 확장 불가)
+
+- **코어 서비스** (`gateway`·`matter`·`scheduler`·`ext-tools`): **정적 인가**. `omnihub:services` 직접 등록 허용(고정 인프라·배포 신뢰). 단 `gateway`(엣지)·`agent`(허브)는 미등록 — extension-contract §3.2.
+- **확장 서비스** (`kma` 및 3rd-party 도메인 확장): **relay 경유 동적 인가**. 확장 컨테이너는 Redis 직접 접근이 없고(D5), `relay`만 호출한다. relay가 확장 신원(Tier 1=베이스 배포 번들 / Tier 2=Supervisor가 띄운 카탈로그 컨테이너)을 검증하고 **프로비저닝+enabled 카탈로그 항목과 일치할 때만** `register()`를 승인·등록한다.
+
+→ 확장은 `omnihub:services`에 **직접 쓰지 못하므로**(relay만 등록) "인증 없음" 리스크가 구조적으로 제거되고, 동시에 동적 확장 등록이 가능해진다. 상세 `design/extension-lifecycle.md` §5·§9, `DESIGN.md` D20.
 
 ---
 
