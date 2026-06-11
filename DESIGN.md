@@ -196,7 +196,7 @@ omnihub/
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go 단일 스케줄러(10초 주기 인메모리 맵 틱 폴링)**로 설계 극대 단순화 및 Redis 실시간 동기화 |
-| **확장 서비스 생명주기** | 통합사업자 공급 + 사용자 enable/disable. 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(rootless 런타임 제어) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). 최초 enable=L3 consent. 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
+| **확장 서비스 생명주기** | 통합사업자 공급 + 사용자 enable/disable. 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(런타임 제어, 하드닝 컨테이너) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). 최초 enable=L3 consent. 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
 
 ---
 
@@ -1007,7 +1007,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 |---|---|---|
 | D1 | 공급/신뢰 | **통합사업자 공급 + 사용자 enable/disable** (마켓플레이스 아님, 신뢰=통합사업자) |
 | D2 | 패키징 | **독립 OCI 컨테이너** (벤더가 런타임·의존성 패키징) |
-| D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (rootless 런타임 독점, narrow API, reconcile, 샌드박스 강제) |
+| D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
 | D4 | 인가 | **최초 enable=L3**(consent), 이후 토글·disable=L2 (킬스위치 제거로 빈 L3 소비) |
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크·자원 컨테이너 강제 |
 | D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth |
@@ -1016,7 +1016,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 
-**후속 미결**: 카탈로그 등록·서명, relay 프로토콜 API, Supervisor 런타임 선택, R16 코어/확장 분리, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9)
+**후속 미결**: 카탈로그 등록·서명, relay 프로토콜 API, Supervisor 런타임 능력 요건·하드닝 셋 확정+스파이크, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9) — R16 코어/확장 분리는 완료(risks.md).
 
 
 

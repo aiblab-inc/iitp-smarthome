@@ -60,7 +60,8 @@
 
 **신규 코어 서비스 `omnihub-supervisor`가 컨테이너 런타임을 독점**한다.
 
-- **rootless 런타임 권장**(Podman/Docker rootless — §9 선택). 컨테이너 제어 특권(docker socket=root급)을 감사 가능한 단일 컴포넌트에 국한.
+- **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §6 샌드박스·§7.3 주소 모델을 깎을 수 있어 능력을 우선한다.
+- 컨테이너 제어 특권(docker socket=root 인접)은 **감사 가능한 단일 컴포넌트(Supervisor)에 국한**. 잔여 위험(rootful 데몬=root 인접 → Supervisor 침해 시 host root)은 Supervisor가 작고·narrow API·1st-party·소켓 접근 엄격 제한으로 완화(D1=A 신뢰 티어 하 수용).
 - **narrow API**(Redis/gRPC): `enable / disable / remove / status`. Gateway가 인증(§4) 후 호출.
 - **desired↔actual reconcile**: DESIRED(Gateway 소유)와 ACTUAL(컨테이너 running)이 다르면 start/stop. health 감시.
 - **샌드박스 강제점**(§6): 이미지 카탈로그 allowlist 검증 + 네트워크 egress allowlist + 자원한도 + 자격증명 env 주입 + gRPC 주소 할당(§7).
@@ -146,7 +147,7 @@ Supervisor 강제 수준(**B안**):
      │
 [Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · enable/disable API · L3 인증 · consent 화면
      │ (narrow 호출)
-[Supervisor] 특권·콜드패스 — rootless 런타임 독점 · reconcile · 샌드박스(네트워크·자원·주소·자격증명) 강제
+[Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스(네트워크·자원·주소·자격증명) 강제
      │
 [확장 컨테이너] Redis 접근 없음. ┌ 동기: gRPC CallTool 서버(Agent가 내부TCP dial) — 명령
      │                          └ 비동기: relay API(register/publish_state/emit_event) — 정보
@@ -185,7 +186,7 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
 |---|---|
 | 카탈로그 등록·서명 | 통합사업자가 카탈로그 항목을 등록/검증하는 상세 절차 |
 | relay 프로토콜 API 스펙 | `register/publish_state/emit_event` 메시지·전송(gRPC over 내부TCP) 규격 |
-| Supervisor 런타임 | Podman rootless vs Docker rootless 선택 |
+| Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(네트워크 정책·DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후 |
 | Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |
 | inter-service mTLS | 내부망 평문 TCP의 방어심도 강화 옵션 |
