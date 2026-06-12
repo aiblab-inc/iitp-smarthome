@@ -87,18 +87,18 @@
 
 ## 5. 데이터 격리 — Relay 중계 (D5)
 
-**확장 컨테이너는 Redis UDS를 받지 않는다.** 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다. **register는 능력(capability)만 싣고 주소는 싣지 않는다**(주소 소유권은 §7.3).
+**확장 컨테이너는 Redis UDS를 받지 않는다.** 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다. **`sys:services` 레코드는 서비스당 단일 writer가 manifest 통째를 기록**한다 — Tier-1(주소 없음)=relay.register, Tier-2(주소 필요)=Supervisor(배포 시 정적 manifest+주소, §7.3).
 
 ```
-확장 → relay.register(capability)        → relay가 HSET omnihub:services:{name} [tools·context(slot→redis_cache_key 도출)·events] + SET omnihub:sys:health:{name}(EX 15s, 등록=생존) + PUBLISH service:manifest
+확장 → relay.register(manifest)          → relay가 HSET omnihub:sys:services {name} <manifest> + SET omnihub:sys:health:{name}(EX 15s, 등록=생존) + PUBLISH service:manifest   (Tier-1 경로)
 확장 → relay.publish_state(slot, state)   → relay가 omnihub:state:ext:{name}:{slot} 기록 (다중 슬롯 지원; {name}=토큰 권위, {slot}=확장 지정·charset 검증)
 확장 → relay.emit_event(type, payload)    → relay가 PUBLISH omnihub:event:ext:{name}:{type}
 확장 → relay.heartbeat()                  → relay가 omnihub:sys:health:{name} SET(EX 15s) 갱신 — 확장 liveness 대행(ipc-contracts §8.3)
-확장 → relay.deregister()  (graceful)     → relay가 omnihub:services:{name} HDEL + omnihub:sys:health:{name} DEL + PUBLISH service:down (best-effort; 진짜 backstop은 health TTL)
+확장 → relay.deregister()  (graceful)     → relay가 HDEL omnihub:sys:services {name} + omnihub:sys:health:{name} DEL + PUBLISH service:down (best-effort; 진짜 backstop은 health TTL)
 ```
 
 **신원·키 도출 (토큰 기반)**:
-- 확장은 **모든 relay 쓰기 호출에 Supervisor 발급 신원 토큰을 첨부**(gRPC metadata). relay가 토큰 서명을 검증하고 **claim의 canonical `service_name`으로 키를 도출**한다(`omnihub:services:{name}` 등).
+- 확장은 **모든 relay 쓰기 호출에 Supervisor 발급 신원 토큰을 첨부**(gRPC metadata). relay가 토큰 서명을 검증하고 **claim의 canonical `service_name`으로 키를 도출**한다(`sys:services`의 `{name}` 필드 등).
 - **키를 확장이 정하지 않고 relay가 인증된 신원에서 도출** → 범위 밖 키를 **이름조차 댈 수 없음**(구조적 격리, Redis ACL보다 강함, ACL 계정 운영 부담 없음). 확장이 페이로드에 이름을 적어도 무시된다 — 이름의 권위는 Supervisor(§7.3).
 - relay 부트스트랩: 검증키(Supervisor 서명 공개키/공유 시크릿) 하나만 공유 → **per-확장 핸드셰이크 없음**.
 
@@ -113,7 +113,7 @@
 - 입/출차 같은 휘발성 사건은 **상태(context)가 아니라 이벤트**다 → `publish_state` 아님, HomeContext 미오염.
 - **거주자 알림(2단 경계)**: manifest `events[].notify`로 선언. **확장은 도메인 필드(plate/dir)만** 싣고 사람을 모른다 → **Agent notify 액션이 audience(household/역할)를 `profiles`로 user_id 집합으로 전개**해 기존 정본 `NotificationEvent{target_user_id, message}`를 발행(다중 구성원=N건, 계약 무변경) → **Messenger가 `messenger_links`로 user_id→전송수단을 해석**(`integration-messengers.md §2.2`). 확장은 사람을, Agent는 전송수단을 모른다(상호 비복제, §1 경계 유지). `notify.default=true`는 enable 시 기본 notify 룰로 시드(거주자 커스터마이즈 가능, 시드 생명주기 §9).
 
-> 비특권 relay와 특권 Supervisor는 별도 서비스(콜드/핫 패스·단일책임 분리). relay는 **능력 필드**를, Supervisor는 **주소 필드**를 *같은* `omnihub:services:{name}` 해시에 각자 쓴다 — 같은 신원 → 같은 키가 곧 조인, 병합·핸드셰이크 불요(§7.3).
+> 비특권 relay와 특권 Supervisor는 별도 서비스(콜드/핫 패스·단일책임 분리). **`sys:services` 레코드는 서비스당 단일 writer**가 기록한다 — Tier-1=relay(manifest), Tier-2=Supervisor(정적 manifest+주소). manifest가 배포 시점에 정적이라 2-writer 병합이 불필요(§7.3).
 
 ---
 
@@ -158,10 +158,10 @@ Supervisor 강제 수준:
 - 인바운드: **외부(인터넷·LAN) 0.** ext-net 내부에서 Agent(CallTool) 및 피어 확장이 도달 가능.
 
 **gRPC 주소 & 부트스트랩 (주소 소유권 = Supervisor)**:
-- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, **`sockets.grpc="{name}:{port}"`를 `omnihub:services:{name}` 해시에 직접 HSET**한다(능력 필드는 relay가 쓰는 *같은* 해시의 disjoint 필드 — §5). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial 로직 무변경**(D7).
+- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, 배포 시 정적 manifest(tools·context·events)에 **`sockets.grpc="{name}:{port}"`를 더해 `sys:services`의 `{name}` 필드에 통째로 HSET**한다(Tier-2 단독 writer — §5). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial 로직 무변경**(D7).
 - **부트스트랩(컨테이너 생성 시 env 주입)**: ① 신원 토큰(claim=canonical `service_name`, relay 인증용) ② relay gRPC 엔드포인트 ③ 자기 listen 포트(소켓 바인딩용) ④ 운영 비밀(§7.1).
-- **순서(안전)**: Supervisor 주소 HSET(생성 시)이 확장 기동·register보다 happens-before. Agent는 `service:manifest` PUBLISH(나중 이벤트)에 트리거 → 그때 주소+능력 모두 존재. register = readiness 신호(능력 없으면 dial 안 함).
-- **teardown 소유권(등급별)**: **Tier 2**(Supervisor 관리)는 stop/remove(및 reconcile 크래시 감지) 시 **Supervisor가 `omnihub:services:{name}` 전체를 DEL + `service:down` 발행**(relay는 삭제 안 함 — 능력 필드 orphan 방지). **Tier 1**(kma, Supervisor 부재)은 graceful 시 **relay가 `relay.deregister()`로 DEL+down**(best-effort), 크래시는 **health TTL이 backstop**. 상세 `extension-contract.md §5.2`.
+- **순서(안전)**: Tier-2는 Supervisor가 컨테이너 생성 시 레코드(manifest+주소)를 기록한 뒤 확장을 기동한다. Agent는 `service:manifest` PUBLISH에 트리거 → 그때 레코드 완비. 확장 readiness는 health(heartbeat)로 표시(미생존이면 dial 안 함).
+- **teardown 소유권(등급별)**: **Tier 2**(Supervisor 관리)는 stop/remove(및 reconcile 크래시 감지) 시 **Supervisor가 `sys:services`의 `{name}` 필드를 HDEL + `service:down` 발행**(Tier-2 레코드는 Supervisor 단독 소유). **Tier 1**(kma, Supervisor 부재)은 graceful 시 **relay가 `relay.deregister()`로 HDEL+down**(best-effort), 크래시는 **health TTL이 backstop**. 상세 `extension-contract.md §5.2`.
 - Agent는 컨테이너 DNS service-name으로 직접 dial(기존 `host:port`→TCP 로직 무변경).
 
 **CallTool 경로 인증 (현재 무인증)**:
@@ -180,7 +180,7 @@ Supervisor 강제 수준:
 [Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · enable/disable API · L3 인증 · consent 화면
      │ (narrow 호출)
 [Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스 강제
-     │           · 신원 토큰 발급 · 주소(sockets.grpc) HSET → omnihub:services:{name}
+     │           · 신원 토큰 발급 · Tier-2 레코드(manifest+주소) HSET → sys:services {name}
      │
 [확장 컨테이너] Redis 접근 없음. ┌ 동기: gRPC CallTool 서버(Agent가 내부TCP dial) — 명령
      │                          └ 비동기: relay API(register/publish_state/emit_event, +토큰) — 정보
@@ -207,9 +207,9 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
   → 승인 → DESIRED=enabled (Gateway SQLite→Redis)
   → Supervisor: reconcile → 이미지 카탈로그 검증 → 컨테이너 생성
        (자원한도 + env[신원토큰·relay엔드포인트·listen포트·운영비밀] + service-name·포트 할당
-        + sockets.grpc HSET→omnihub:services:{name} + ext-net 합류 — 코어 격리)
-  → 확장 기동 → relay.register(capability, +토큰) → relay가 능력 필드를 같은 해시에 HSET + PUBLISH
-  → Agent: service:manifest 수신 → 주소(Supervisor 기록)+능력(relay 기록) 한 레코드로 dial·툴 등록
+        + 레코드(정적 manifest+주소) HSET→sys:services {name} + PUBLISH service:manifest + ext-net 합류 — 코어 격리)
+  → 확장 기동 → relay.heartbeat(+토큰) → relay가 sys:health SET(liveness)
+  → Agent: service:manifest 수신 → 단일 레코드로 dial·툴 등록
   → 활성: "엘리베이터 호출"(명령, gRPC) + "도착 알림"(정보, 아웃바운드 구독→relay.emit_event→자동화)
 ```
 

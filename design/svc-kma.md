@@ -28,9 +28,9 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 | 발행 | `relay.emit_event("current_updated", {})` | relay가 `omnihub:event:ext:kma:current_updated` PUBLISH (무파싱 갱신 신호) |
 | 상태 | `relay.publish_state("forecast", …)` | relay가 `omnihub:state:ext:kma:forecast` 기록 |
 | 발행 | `relay.emit_event("forecast_updated", {})` | relay가 `omnihub:event:ext:kma:forecast_updated` PUBLISH |
-| 등록 | `relay.register(capability)` | relay가 `omnihub:services:kma` HSET + `omnihub:sys:health:kma` SET + manifest PUBLISH |
+| 등록 | `relay.register(manifest)` | relay가 `HSET omnihub:sys:services kma <manifest>` + `omnihub:sys:health:kma` SET + manifest PUBLISH |
 | liveness | `relay.heartbeat()` | relay가 `omnihub:sys:health:kma` SET(EX 15s) 갱신 |
-| 종료 | `relay.deregister()` (graceful, best-effort) | relay가 services HDEL + health DEL + `service:down` PUBLISH. 누락 시 health TTL이 backstop |
+| 종료 | `relay.deregister()` (graceful, best-effort) | relay가 `HDEL sys:services kma` + health DEL + `service:down` PUBLISH. 누락 시 health TTL이 backstop |
 
 ---
 
@@ -340,7 +340,7 @@ KMA 서비스 기동
   2. kma_grid.csv 로드 → 격자 인덱스 구축
   3. address → (nx, ny) 변환 (실패 시 즉시 종료)
   4. env 부트스트랩 수신: 신원 토큰 · relay gRPC 엔드포인트 (Redis 직접 연결 없음)
-  5. relay.register(capability)        → relay가 omnihub:services:kma HSET + manifest PUBLISH
+  5. relay.register(manifest)          → relay가 HSET omnihub:sys:services kma <manifest> + manifest PUBLISH
   6. 캐시 초기화 (현재 시각 기준 즉시 폴링; 각 루프 publish_state → emit_event 순서):
        - 초단기실황 → relay.publish_state("current", …) → relay.emit_event("current_updated", {})
        - 초단기예보 → relay.publish_state("forecast", …) → relay.emit_event("forecast_updated", {})

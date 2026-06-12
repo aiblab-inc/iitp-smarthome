@@ -30,11 +30,13 @@ manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백�
 
 **(B) 확장 서비스** (kma 포함 — Redis 미접근, relay 경유, `extension-lifecycle.md §5`):
 ```
-확장 기동
-  ① relay.register(capability)  ── relay가 토큰 신원에서 키 도출 →
-       HSET omnihub:services:{name} [tools·context(slot→redis_cache_key 도출)·events]
+Tier-1 확장 기동 (주소 없음 — 예: kma)
+  ① relay.register(manifest)  ── relay가 토큰 신원에서 키 도출 →
+       HSET omnihub:sys:services {name} <manifest>      (단일 해시, field={name})
        + PUBLISH omnihub:event:sys:service_manifest {name}
-  (주소 sockets.grpc가 필요한 확장은 Supervisor가 같은 해시에 HSET — §7.3. kma는 tools=[] 정보전용이라 주소 없음)
+
+Tier-2 확장 (주소 필요 — Supervisor 관리)
+  배포 시 Supervisor가 정적 manifest+주소(sockets.grpc)를 통째로 HSET sys:services {name} → 단독 writer (§7.3)
 ```
 
 Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수신하면 즉시 gRPC Client 생성 및 Tool 동적 등록, top-level `events[]` 채널 동적 구독을 처리한다(경로 A·B 무관 동일).
@@ -368,12 +370,12 @@ graceful 종료(SIGTERM/SIGINT)
         + PUBLISH omnihub:event:sys:service_down [name]                  (live notify)
 ```
 
-**(B) Tier 2 확장**(Supervisor 관리): Supervisor가 stop/remove(및 reconcile로 크래시 감지) 시 **`omnihub:services:{name}` 전체 DEL + `service:down` PUBLISH**. 확장 자신은 아무것도 안 한다(§7.3).
+**(B) Tier 2 확장**(Supervisor 관리): Supervisor가 stop/remove(및 reconcile로 크래시 감지) 시 **`HDEL omnihub:sys:services {name}` + `service:down` PUBLISH**. 확장 자신은 아무것도 안 한다(§7.3).
 
 **(C) Tier 1 확장**(kma — Supervisor 없음, Redis 미접근):
 ```
 graceful 종료(SIGTERM)
-  → 확장: relay.deregister()   (best-effort) → relay가 omnihub:services:{name} HDEL
+  → 확장: relay.deregister()   (best-effort) → relay가 HDEL omnihub:sys:services {name}
                                               + omnihub:sys:health:{name} DEL
                                               + PUBLISH service:down {name}
   ※ SIGTERM 핸들러의 네트워크 왕복이라 컨테이너 kill과 경합 → 실패 가능. 그래서 **health TTL이 진짜 backstop**.

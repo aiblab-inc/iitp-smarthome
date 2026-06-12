@@ -142,7 +142,7 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 
 | 키 | 타입 | 인덱스 | owner | 비고 |
 |---|---|---|---|---|
-| `sys:services` | Hash {name→manifest} | **HKEYS** | 각 서비스(코어=직접 / 확장=relay) | 자가등록, 동급, SCAN-free |
+| `sys:services` | Hash {name→manifest} | **HKEYS** | 각 서비스 단일 writer(코어=직접 / 확장 Tier-1=relay / Tier-2=Supervisor) | 자가등록, 동급, SCAN-free |
 | `sys:health:{name}` | per-service liveness | = `sys:services` HKEYS 재사용 | 각 서비스(코어=직접 / 확장=relay) | self-heartbeat, 종료 시 DEL |
 | `sys:extensions` | Hash {ext→{desired,actual,status}} | — | Gateway(DESIRED)/Supervisor(ACTUAL) | 배포 카탈로그, **확장 전용** |
 | `event:sys:service_manifest` | event | — | 각 서비스 | 등록 알림 |
