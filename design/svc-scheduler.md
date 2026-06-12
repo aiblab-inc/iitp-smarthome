@@ -1,6 +1,5 @@
 # Scheduler 서비스 설계
 
-> 최종 업데이트: 2026-06-01  
 > 기술 스택: Go (Golang) 단일 데몬 아키텍처 (`github.com/robfig/cron/v3` 패키지 사용) · Redis Pub/Sub · gRPC Client  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [flow-scheduling.md](flow-scheduling.md)
 

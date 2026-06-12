@@ -1,6 +1,5 @@
 # 단계별 구현 로드맵 및 변동성 유연화 전략 (Implementation Plan)
 
-> 최종 업데이트: 2026-05-29  
 > 기술 스택: Go · Python · Node.js · gRPC UDS · Redis UDS  
 > 관련 문서: [DESIGN.md](../DESIGN.md), [flow-scheduling.md](flow-scheduling.md), [flow-device-event.md](flow-device-event.md), [automation-engine.md](automation-engine.md)
 

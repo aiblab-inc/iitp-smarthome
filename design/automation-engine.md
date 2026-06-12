@@ -1,6 +1,5 @@
 # 자동화 판단 엔진 설계 (Automation Engine)
 
-> 최종 업데이트: 2026-05-29  
 > 기술 스택: Python · Redis Pub/Sub · SQLite · DuckDB · asyncio  
 > 관련 문서: [db-schema.md](db-schema.md), [svc-agent.md](svc-agent.md), [svc-scheduler.md](svc-scheduler.md), [flow-scheduling.md](flow-scheduling.md)
 
@@ -21,9 +20,9 @@ OmniHub 스마트홈의 **자동화 판단 엔진(Automation Engine)**은 집 �
 ```mermaid
 graph TD
     %% 이벤트 소스
-    Matter[Matter Service] -->|Redis Pub: matter:attribute_changed| EventQueue[Agent Event Queue]
+    Matter[Matter Service] -->|Redis Pub: device:attribute_changed| EventQueue[Agent Event Queue]
     KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:ext:kma:current_updated| EventQueue
-    Sched[Scheduler Service] -->|Redis Pub: scheduler:trigger_fired| EventQueue
+    Sched[Scheduler Service] -->|Redis Pub: automation:trigger_fired| EventQueue
     Ext[확장 서비스 ext:name] -->|Redis Pub: ext:name:event_type| EventQueue
 
     %% 엔진 처리 파이프라인
@@ -94,7 +93,7 @@ graph TD
 
 매칭된 룰은 **같은 Matcher**를 거치지만 `action_type`에 따라 실행·타이밍이 갈린다.
 
-| | **`control`** (기존) | **`notify`** (신규) |
+| | **`control`** | **`notify`** |
 |---|---|---|
 | 실행 | `automation_graph`(LangGraph, **LLM**) → `control_device` | 템플릿 렌더 → **notify 이벤트 PUBLISH**(LLM 미경유) |
 | 목적 | 기기 제어 | 거주자 알림 |

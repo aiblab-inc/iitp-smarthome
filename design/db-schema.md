@@ -1,6 +1,5 @@
 # DB 스키마 설계
 
-> 최종 업데이트: 2026-05-26  
 > 관련 문서: [svc-gateway.md](svc-gateway.md), [svc-agent.md](svc-agent.md)
 
 ---
@@ -240,7 +239,6 @@ CREATE TABLE messenger_links (
   provider    TEXT NOT NULL,   -- 'telegram' | 'discord'
   external_id TEXT NOT NULL,   -- telegramId 또는 discordId (문자열)
   user_id     TEXT NOT NULL,   -- auth-core user UUID
-  role        TEXT NOT NULL,   -- 'SYSTEM_ADMIN' | 'member' (페어링 시점 캐시)
   linked_at   TEXT NOT NULL,
   UNIQUE(provider, external_id),
   UNIQUE(provider, user_id)    -- 사용자당 provider별 1개 계정
@@ -249,7 +247,7 @@ CREATE TABLE messenger_links (
 
 - **페어링 시 INSERT**: OTT 검증(`verifyOneTimeToken`) 성공 후 즉시 INSERT.
 - **재페어링**: 동일 `(provider, user_id)` 레코드가 있으면 REPLACE.
-- **role 캐시**: 페어링 시점의 role을 저장한다. Gateway가 사용자 역할을 변경할 때 Redis Pub/Sub `omnihub:event:gateway:user_role_updated` 채널로 갱신 이벤트를 발행하며, Messenger 서비스가 이를 구독하여 `messenger_links` 테이블의 `role` 값을 즉시 실시간으로 업데이트한다.
+- **역할 인가**: role을 캐시하지 않는다. owner/member 인가가 필요하면 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다.
 
 ---
 

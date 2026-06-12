@@ -1,6 +1,5 @@
 # Agent 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
 > 기술 스택: Python · LangGraph · gRPC Server/Client · Redis Client · SQLite · DuckDB  
 > 관련 문서: [db-schema.md](db-schema.md), [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md)
 

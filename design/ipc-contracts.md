@@ -1,6 +1,5 @@
 # IPC 계약 명세 (Protobuf & gRPC & Redis Pub/Sub)
 
-> 최종 업데이트: 2026-05-26  
 > 아키텍처: Redis UDS (비동기 이벤트/공유 캐시) + gRPC over UDS (동기식 RPC)  
 > 관련 문서: [extension-contract.md](extension-contract.md), [db-schema.md](db-schema.md)
 

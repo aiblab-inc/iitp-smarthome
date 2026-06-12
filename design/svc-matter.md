@@ -1,6 +1,5 @@
 # Matter Hub 서비스 설계
 
-> 최종 업데이트: 2026-06-09  
 > 기술 스택: Node.js · matter.js v0.17.1 · gRPC Server · Redis Publisher  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [db-schema.md](db-schema.md)
 

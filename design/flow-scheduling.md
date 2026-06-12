@@ -1,6 +1,5 @@
 # 예약 및 자동화 데이터 흐름 (Flow & Scheduling)
 
-> 최종 업데이트: 2026-05-29  
 > 기술 스택: Python · Redis Pub/Sub · gRPC over UDS · SQLite  
 > 관련 문서: [db-schema.md](db-schema.md), [svc-scheduler.md](svc-scheduler.md), [svc-agent.md](svc-agent.md), [automation-predictive.md](automation-predictive.md)
 
@@ -47,7 +46,7 @@ graph TD
     
     %% 동기화 경로
     AG -->|gRPC: GetScheduledRules| SCH
-    AG -->|Redis Pub: agent:rules_updated| SCH
+    AG -->|Redis Pub: automation:rules_updated| SCH
     SCH -->|Timer Fired Redis Pub: trigger_fired| AE
     AE -->|Execute Automation| AG
 ```

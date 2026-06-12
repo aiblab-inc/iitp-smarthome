@@ -1,6 +1,5 @@
 # KMA 서비스 설계
 
-> 최종 업데이트: 2026-06-08  
 > 기술 스택: Python · httpx · asyncio · pytz · gRPC(relay 클라이언트 — Redis 직접 미사용, D20)  
 > 참조 구현: `~/Documents/omnihome/omnihub/src/workers/weather/` (Node.js/TypeScript)  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md)  

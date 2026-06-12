@@ -1,6 +1,5 @@
 # Gateway 서비스 설계
 
-> 최종 업데이트: 2026-05-29  
 > 기술 스택: Go (Golang) · 표준 `net/http` (`http.HandleFunc` 라우팅) · Gorilla WebSocket · gRPC Server/Client · go-redis  
 > 관련 문서: [auth.md](auth.md), [db-schema.md](db-schema.md), [ipc-contracts.md](ipc-contracts.md)
 

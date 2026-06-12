@@ -1,6 +1,5 @@
 # 인증 & 보안 설계
 
-> 최종 업데이트: 2026-05-26  
 > 관련 문서: [svc-gateway.md](svc-gateway.md), [integration-messengers.md](integration-messengers.md)
 
 ---

@@ -1,6 +1,5 @@
 # OmniHub 스마트홈 LLM Agent 설계 문서 (v3.0)
 
-> 최종 업데이트: 2026-05-25  
 > 상태: Redis UDS + gRPC over UDS 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)  
 > **Redis 키 계약(단일 출처)**: [`design/redis-keys.md`](design/redis-keys.md) — 모든 키/채널의 명명·구조·소비 규약. 키 불일치는 이 문서 기준.
 
@@ -565,7 +564,7 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
     *   OmniHub Gateway SQLite DB 내에서 `users` 테이블을 완전히 삭제하여 데이터 중복 소유권 및 동기화 오류 리스크를 원천 차단합니다.
     *   가족 구성원의 스마트홈 인가는 Tyk Gateway가 주입하는 `X-User-Groups` 헤더(그룹 멤버십)와 JWT 내 scope 클레임(`omnihub:owner`, `omnihub:admin:critical`)을 100% 신뢰하여 동기식으로 즉각 처리합니다. 상세 매핑은 [Group & Scope 3계층 설계](#2-가족-접근-제어--group--scope-3계층-설계) 참조.
     *   알림 전송을 위한 메신저 페어링 정보(`telegramId`, `discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장한다. auth-core 동적 프로필에 저장하지 않으며, Messenger 서비스가 단일 관리 지점이다.
-    *   **메신저 역할(Role) 캐시 실시간 동기화**: 사용자의 owner/member 상태 변경 시(scope 부여/제거, 그룹 멤버십 변경), Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 이벤트를 발행한다. Messenger 서비스는 이를 구독하여 `messenger_links` 테이블의 캐시된 `role` 필드를 즉시 실시간으로 갱신한다.
+    *   **역할 인가**: Messenger는 역할을 캐시·동기화하지 않는다. owner/member 인가가 필요한 경로는 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다(role 캐시 컬럼·동기화 채널 불요).
 
 ### 3. 이중 Redis 인스턴스 물리적 격리 체계 구축
 Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) 위험을 원천 방어하기 위해, Redis 프로세스를 두 종류로 완벽 격리합니다.
@@ -843,19 +842,15 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
 *   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `member_profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`member_profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
 
-### 2. LLM Agent의 가상 시맨틱 센서(Semantic Sensor) 트리거 구동
-*   LLM Agent가 추론한 사용자의 상황/맥락 정보(`user_context_state`, `user_mood` 등)를 가상 기기의 속성처럼 Redis Pub/Sub(`omnihub:event:agent:semantic_changed`) 채널로 실시간 발행하여, 일반 물리 센서와 100% 동일한 비동기 루프 내에서 가볍고 고성능으로 발화시킵니다.
-*   무한 루프 방지를 위해 동일 값 상태 천이 시 이벤트 중복 발행 전면 차단 및 60초 Cooldown 필터링을 결합합니다.
-
-### 1. 200ms Debounce (반응형 이벤트 대상)
+### 2. 200ms Debounce (반응형 이벤트 대상)
 *   아날로그 센서 데이터의 짧은 연속 튐이나 기상 데이터의 짧은 반복 변경에 따른 중복 LLM 추론 부하를 제거하기 위해 **반응형 이벤트에 한해 200ms Debounce 필터링**을 적용합니다. 
 *   동작 중 추가 이벤트 유입 시 이전 대기 타이머를 즉시 취소하고 최신 값 기준으로 루프를 재설정하여 안정성을 높입니다.
 
-### 2. 60초 Cooldown (모든 규칙 공통 대상)
+### 3. 60초 Cooldown (모든 규칙 공통 대상)
 *   자동화 액션 실행 결과로 인한 센서 변화가 다시 자기 자신을 트리거하는 **무한 순환 연쇄 루프(Cascading Loop)를 완벽히 격리 및 방지**합니다.
 *   실행 완료 후 60초 이내에 동일한 `rule_id`가 트리거되는 경우, 평가가 일치하더라도 실행을 즉시 스킵하고 SQLite `execution_history`에 `skipped_cooldown` 상태로 이력을 남깁니다.
 
-### 3. 일관된 LangGraph 추론 제어
+### 4. 일관된 LangGraph 추론 제어
 *   `automation_graph` 구동 시 `temperature=0.0`으로 정밀 제어하여 지연을 최소화합니다.
 *   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 **2회 이상** 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
 

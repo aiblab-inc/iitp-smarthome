@@ -1,6 +1,5 @@
 # Frontend 설계 (스켈레톤)
 
-> 최종 업데이트: 2026-05-26  
 > 기술 스택: Vite + React + Vanilla CSS (SPA)  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [auth.md](auth.md), [svc-gateway.md](svc-gateway.md)
 

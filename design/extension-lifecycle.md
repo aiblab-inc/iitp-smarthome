@@ -1,6 +1,5 @@
 # 확장 서비스 생명주기 설계 (Extension Lifecycle)
 
-> 최종 업데이트: 2026-06-11
 > 관련 문서: [extension-contract.md](extension-contract.md), [svc-ext-tools.md](svc-ext-tools.md), [ipc-contracts.md](ipc-contracts.md), [DESIGN.md](../DESIGN.md) D9·D19
 > 상태: 설계 확정(D1~D6), 일부 항목 후속(§9)
 

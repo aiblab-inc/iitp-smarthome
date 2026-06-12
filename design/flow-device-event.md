@@ -1,6 +1,5 @@
 # 기기 제어 및 실시간 상태 동기화 피드백 루프 (Device Control & Event Loop)
 
-> 최종 업데이트: 2026-05-29  
 > 기술 스택: Node.js (Matter) · Python (Agent, Gateway) · gRPC over UDS · Redis Pub/Sub · SQLite · DuckDB  
 > 관련 문서: [db-schema.md](db-schema.md), [svc-matter.md](svc-matter.md), [svc-agent.md](svc-agent.md), [svc-gateway.md](svc-gateway.md), [ipc-contracts.md](ipc-contracts.md)
 

@@ -1,6 +1,5 @@
 # External Tools 서비스 설계
 
-> 최종 업데이트: 2026-05-26  
 > 기술 스택: Python · grpcio · httpx · asyncio  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md), [auth.md](auth.md)
 

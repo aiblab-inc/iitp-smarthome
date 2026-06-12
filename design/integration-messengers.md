@@ -1,10 +1,9 @@
 # 메신저 통합 설계 (Telegram & Discord)
 
-> 최종 업데이트: 2026-05-26  
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
 > ⚠️ **구현 현황: 전체 미구현 (계획 단계)**  
-> 메신저 서비스 코드(`services/messenger/` 등)가 존재하지 않는다. Redis 채널 `omnihub:event:notify:dispatch` 및 `omnihub:event:gateway:user_role_updated`는 어디서도 발행/구독되지 않는다. 아래 내용은 설계 계획 문서다.
+> 메신저 서비스 코드(`services/messenger/` 등)가 존재하지 않는다. Redis 채널 `omnihub:event:notify:dispatch`는 어디서도 발행/구독되지 않는다. 아래 내용은 설계 계획 문서다.
 
 ---
 
@@ -80,20 +79,9 @@ s2s_client = AuthS2sClient(base_url="http://localhost:3000")  # auth-core TCP �
 
 메신저의 `chat_id` 또는 채널 ID를 Agent의 `session_id`(=`thread_id`)와 매핑하여 대화 맥락을 유지한다.
 
-### 2.5 역할(Role) 실시간 동기화
+### 2.5 역할(Role) 인가
 
-사용자 역할(SYSTEM_ADMIN ↔ member) 변경 시, Gateway는 Redis Pub/Sub 채널 `omnihub:event:gateway:user_role_updated`로 아래의 직렬화된 이벤트를 발행한다. Messenger 서비스는 이를 실시간으로 구독(SUBSCRIBE)하여 캐시된 `role` 정보를 갱신한다.
-
-* **발행 토픽**: `omnihub:event:gateway:user_role_updated`
-* **페이로드**:
-  ```json
-  {
-    "user_id": "auth-core-user-uuid",
-    "role": "SYSTEM_ADMIN" or "member",
-    "updated_at": "ISO-8601-timestamp"
-  }
-  ```
-* **동작**: Messenger 서비스는 수신된 `user_id`를 기반으로 `messenger_links` 테이블의 `role` 필드를 즉시 `UPDATE`하여 실시간 인가 정합성을 유지한다.
+Messenger는 역할을 캐시·동기화하지 않는다. owner/member 인가가 필요한 경로는 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다(role 캐시 컬럼·동기화 채널 불요).
 
 ---
 
@@ -244,12 +232,10 @@ async def handle_notification(event: NotificationEvent):
 
 웹 UI 대시보드와 메신저 봇의 두 인터페이스 채널 간에 발생하는 상태 불일치, 조작 지연, 동일 알림 동시 폭격에 의한 혼동을 예방하기 위해 아래의 조율 메커니즘을 강제한다.
 
-### 6.1 인라인 키보드 강제 무효화 및 동적 갱신 (Telegram/Discord Edit API)
-1. **상태 변경 이벤트 감지**: 사용자가 웹 UI 또는 메신저 중 어느 곳에서든 자동화 제안(`sug-001`)이나 특정 제어에 대해 승인/거절을 수행하면, Agent는 `agent.db` SQLite의 제안 상태를 즉시 `approved` 또는 `dismissed` 상태로 갱신하고 Redis 채널 `omnihub:event:agent:suggestion_updated`로 상태 업데이트 이벤트를 발행한다.
-2. **인라인 버튼 강제 소거**: 
-   * Messenger 서비스는 이 이벤트를 즉시 수신하여 텔레그램 API인 **`editMessageReplyMarkup`** 또는 **`editMessageText`**를 백채널로 동기 호출한다.
-   * 이미 발송된 텔레그램 메시지 속 "승인/거절" 인라인 버튼(`InlineKeyboardButton`)을 강제로 **완전 소거**하고, 메시지 본문을 `[✔ 승인 완료됨]`으로 강제 교체 업데이트한다.
-   * 이로써 사용자가 과거 대화 기록에 남은 버튼을 중복 클릭하여 오작동이나 런타임 에러를 겪는 현상을 100% 예방한다.
+### 6.1 인라인 키보드 중복 클릭 방지 (Telegram/Discord Edit API)
+제안 상태 실시간 푸시는 운영하지 않는다(UI는 `GetPendingSuggestions` RPC 폴링). 메신저 인라인 버튼은 **클릭 시점 lazy 검증**으로 중복 클릭을 막는다.
+1. **클릭 시점 상태 확인**: 사용자가 메신저 "승인/거절" 버튼(`InlineKeyboardButton`)을 누르면, Messenger는 처리 전 Agent RPC로 해당 제안의 현재 상태를 조회한다.
+2. **이미 처리된 제안**: 상태가 `approved`/`dismissed`이면 동작을 무시하고, **`editMessageReplyMarkup`/`editMessageText`**로 버튼을 소거하며 본문을 `[✔ 처리 완료됨]`으로 교체한다. 과거 대화에 남은 버튼의 중복 클릭에 의한 오작동을 예방한다.
 
 ### 6.2 사용자 접속 맥락 인지형 알림 라우팅 (Context-aware Routing)
 화면 브라우저와 모바일 폰이 동시에 소리내며 울리는 알림 폭격 피로도를 억제하기 위해, 사용자의 활성 웹소켓 접속 여부를 실시간 파악하여 알림 경로를 라우팅한다.

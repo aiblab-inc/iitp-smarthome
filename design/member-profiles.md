@@ -1,6 +1,5 @@
 # 가족 구성원 프로필 설계 (Member Profiles)
 
-> 최종 업데이트: 2026-05-31
 > 관련 문서: [db-schema.md](db-schema.md), [svc-agent.md](svc-agent.md), [auth.md](auth.md), [automation-engine.md](automation-engine.md)
 
 ---

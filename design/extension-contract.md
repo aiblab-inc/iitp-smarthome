@@ -1,6 +1,5 @@
 # 서비스 Manifest & 확장 계약 명세
 
-> 최종 업데이트: 2026-05-26  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [svc-agent.md](svc-agent.md)
 
 ---

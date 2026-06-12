@@ -1,6 +1,5 @@
 # 예측 자동화 설계 (Predictive Automation)
 
-> 최종 업데이트: 2026-05-26  
 > 관련 문서: [svc-agent.md](svc-agent.md), [svc-scheduler.md](svc-scheduler.md), [db-schema.md](db-schema.md)  
 > 출처: features.md §1.1
 
@@ -15,7 +14,7 @@
 ## 2. 데이터 파이프라인
 
 ```
-matter:attribute_changed 이벤트
+device:attribute_changed 이벤트
   → Agent DuckDB device_state_log 적재
         (ts, node_id, endpoint_id, cluster_id, attribute, value, source="user")
 
