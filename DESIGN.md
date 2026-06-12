@@ -428,7 +428,7 @@ gRPC Server Streaming 연동 및 Tool 무한 루프 폭주를 완벽하게 제�
 
 ### Tool Call 에러 피드백 및 무한 루프 차단 (`R12`)
 *   `ToolNode(handle_tool_error=True)`를 적용하여 Tool 예외를 LLM이 `ToolMessage`로 직접 수신하여 보완 추론하게 유도합니다.
-*   `ChatState` 및 `AutomationState`에 `tool_call_count: int` 카운터를 포함합니다. LLM 재시도 횟수 누적이 **2회 이상**(`tool_call_count >= 2`)일 경우, 예외 없이 추론을 강제 종료하고 사용자에게 정중한 에러 메시지를 반환합니다.
+*   `ChatState` 및 `AutomationState`에 `tool_call_count: int` 카운터를 포함합니다. LLM 재시도 횟수 누적이 **5회 이상**(`tool_call_count >= 5`)일 경우, 예외 없이 추론을 강제 종료하고 사용자에게 정중한 에러 메시지를 반환합니다.
 
 ---
 
@@ -852,7 +852,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 4. 일관된 LangGraph 추론 제어
 *   `automation_graph` 구동 시 `temperature=0.0`으로 정밀 제어하여 지연을 최소화합니다.
-*   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 **2회 이상** 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
+*   추론 중 에러 피드백 루프를 차단하기 위해 툴 호출 횟수가 **5회 이상** 중복될 시 즉각 중단 조치를 수행하고, `control_device` 단일 추상화 툴만 노출시킵니다.
 
 ---
 
