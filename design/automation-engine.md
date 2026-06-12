@@ -100,7 +100,7 @@ graph TD
 | 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
 | 거주자 매칭 | 해당 없음 | **Agent가 audience(household/역할)를 `profiles`로 user_id 집합 전개** → 기존 `NotificationEvent{target_user_id, message}` 발행. **Messenger가 `messenger_links`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
 
-- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §7`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message}`를 발행한다(다중 구성원=user_id별 N건). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
+- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message}`를 발행한다(다중 구성원=user_id별 N건). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
 - 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드 생명주기 상세는 `extension-lifecycle.md §9` 후속.
 
 > 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행한다.
