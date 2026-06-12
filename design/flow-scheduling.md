@@ -98,7 +98,7 @@ graph TD
                                                       │
                                                (3) LLM Intent Analysis & Tool Call
                                                       ▼
-                                          [register_automation_rule Tool]
+                                          [create_*_rule Tool (클래스별 3종)]
                                                       │
                                                (4) SQLite INSERT (source='user')
                                                       ▼
@@ -161,7 +161,7 @@ sequenceDiagram
     end
 
     Note over AG: automation_graph (LLM/Deterministic) 구동
-    AG->>MAT: gRPC Call: control_device(node_id, ep, action="turn_off")
+    AG->>MAT: gRPC Call: control_device(targets=[{node_id, ep}], action="turn_off")
     MAT-->>AG: 응답 (성공/실패)
     
     AG->>DB: INSERT INTO execution_history (rule_id, triggered_by="cron", result="success")

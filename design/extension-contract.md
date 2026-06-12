@@ -79,6 +79,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
       "automation": { "trigger_source": "ext:service-name" },
       "notify": {
         "default": true,
+        "severity": "normal",
         "audience": "household",
         "dedup_field": "field1",
         "template": "{field1} 상태 {field2}"
@@ -109,7 +110,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 | `events[].type` | ✅ | 이벤트 타입 식별자(채널 suffix). 채널 = `omnihub:event:ext:{name}:{type}` |
 | `events[].payload_schema.fields[]` | 선택 | 이벤트 페이로드 필드 권위 목록. 각 항목 `name`·`type`(`string`/`number`/`enum`)·`values`(enum 시). **자동화 Matcher·notify 템플릿이 참조하는 필드의 유일 권위** — 자동화 룰의 `attribute`는 반드시 이 목록의 `name`에서 온다(D15). 생략 시 이 이벤트는 트리거·알림 대상이 아닌 **순수 구독 토픽** |
 | `events[].automation.trigger_source` | 선택 | 이 이벤트를 자동화 트리거 소스로 노출하는 식별자. 확장은 `ext:{name}`. D15 `trigger_events.source`와 매칭(`automation-engine.md §4`). 생략 시 자동화 트리거 비노출 |
-| `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 현재 지원값 **`household`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `template`(payload 필드 렌더 문자열). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`profiles`), user_id→전송수단은 **Messenger**(`messenger_links`) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
+| `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부 — 시드는 `seed_key='{name}:{event_type}'` 멱등, `db-schema.md §3.1`) · `severity`(`normal \| critical`, 생략 시 `normal` — critical=전 채널 강제·보류 관통) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 지원값 **`household \| user:{user_id}`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `dedup_window`(초, 생략 시 60) · `template`(payload 필드 렌더 문자열 — SafeFormatter `{field}` 치환·1,000자 가드). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`profiles`), user_id→전송수단은 **Messenger**(`messenger_links`) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
 | `context_contributions[].section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
 | `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태 JSON이 캐싱되는 Redis String Key. **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **relay가 `omnihub:state:ext:{name}:{slot}`로 도출**해 이 필드를 채운다(키 권위=relay, `extension-lifecycle.md §5`). Agent의 String GET 소비는 동일 |
@@ -140,6 +141,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
   "automation": { "trigger_source": "ext:parking" },
   "notify": {
     "default": true,
+    "severity": "normal",
     "audience": "household",
     "dedup_field": "plate",
     "template": "차량 {plate} {dir}"

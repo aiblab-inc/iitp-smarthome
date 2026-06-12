@@ -197,8 +197,8 @@
 
 - **문제:** 영아 위험 구역 진입, 화재 징후 감지 등 긴급 상황에서 LLM 추론 지연(3~8초)이 신속 조치를 방해.
 - **해결:** 경보 채널 이원화 (Hybrid Alert Pipeline).
-  - **즉각 대응:** LLM 추론 생략, `AutomationEngine`에서 정적 룰(Rule-based)에 의해 0.1초 이내 직접 실행.
-  - **사후 브리핑:** Agent(LLM)는 비동기적으로 이벤트 정리 및 대응 보고서 생성.
+  - **즉각 대응:** LLM 추론 생략 — **`direct_control` 액션 클래스**가 구조화 명령 시퀀스를 D5 검증 후 Matter gRPC로 즉시 직접 실행(수백 ms, LLM 백엔드 무의존 — `automation-engine.md §4` 단계 1.5, `db-schema.md §3.1`).
+  - **사후 통지:** 무LLM 결정론 결과 통지 — 룰의 notify 컬럼(`severity`·`audience`·`template`) 재사용, `critical`은 전 채널 강제 방송(`integration-messengers.md §6.2`). 풍부한 사후 설명은 사용자가 대화로 요청 시 `execution_history` 기반으로 제공.
 
 ### 5.5 표준/비표준 기기 파편화 대응 (Device Fragmentation)
 

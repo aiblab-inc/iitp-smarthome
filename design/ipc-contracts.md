@@ -42,7 +42,9 @@ message Space {
 message User {
   string id   = 1;
   string name = 2;
-  string role = 3;   // "SYSTEM_ADMIN" | "member"
+  repeated string scopes = 3;  // auth scope (예: "omnihub:owner") — 도구 인가 판단용.
+                               // 채움: 웹=Gateway(Tyk X-User-Scopes) / 메신저=S2S getUserScopes.
+                               // (role 필드 제거 — 도메인 인가는 scope 기반, DESIGN.md D9)
 }
 
 message DeviceRegistration {
@@ -182,6 +184,7 @@ service AgentService {
   // 자동화 규칙 CRUD (Gateway REST → Agent gRPC 프록시)
   rpc ListAutomationRules(ListAutomationRulesRequest) returns (ListAutomationRulesResponse);
   rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc UpdateAutomationRule(UpdateAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
 
@@ -220,11 +223,19 @@ message AutomationRuleMsg {
   string rule_id        = 1;
   string name           = 2;
   string trigger_events = 3;
-  string action         = 4;
+  string action         = 4;   // control: 자연어 / direct_control: 명령 시퀀스 JSON / notify: 빈 문자열
   bool   enabled        = 5;
-  string source         = 6;
+  string source         = 6;   // "user" | "predicted" | "ext:{name}"(확장 시드)
   string created_at     = 7;
   string updated_at     = 8;
+  // 액션 클래스 (db-schema.md §3.1)
+  string action_type    = 9;   // "control" | "notify" | "direct_control"
+  string severity       = 10;  // notify 필수 / direct_control 결과 통지(선택): "normal" | "critical"
+  string audience       = 11;  // notify 필수 / direct_control 선택: "household" | "user:{user_id}"
+  string dedup_field    = 12;  // notify 선택
+  int32  dedup_window   = 13;  // notify 선택(초, 0=기본 60)
+  string template       = 14;  // notify 필수 / direct_control 결과 통지(선택)
+  string seed_key       = 15;  // 확장 시드 룰만 "{name}:{event_type}"
 }
 
 message ListAutomationRulesRequest {}
@@ -235,7 +246,31 @@ message ListAutomationRulesResponse {
 message CreateAutomationRuleRequest {
   string name           = 1;
   string trigger_events = 2;
-  string action         = 3;
+  string action         = 3;  // control: 자연어 / direct_control: 명령 시퀀스 JSON / notify: 빈 값
+  string action_type    = 4;  // "control"(기본) | "notify" | "direct_control"
+  string severity       = 5;  // notify 필수 / direct_control 결과 통지(선택): "normal" | "critical"
+  string audience       = 6;  // notify 필수 / direct_control 선택: "household" | "user:{user_id}"
+  string dedup_field    = 7;  // notify 선택
+  int32  dedup_window   = 8;  // notify 선택(초, 0=기본 60)
+  string template       = 9;  // notify 필수 / direct_control 결과 통지(선택)
+}
+// 사용자 직접 notify·direct_control 룰 생성 허용 — 시드와 동등, 인가는 L2(자동화 CRUD) 매트릭스.
+// 사용자 생성 룰은 source='user', seed_key 없음.
+// direct_control은 생성 시점에 D5 라우터 전수 검증(미존재 기기·미지원 명령·범위 밖 값 reject — db-schema.md §3.1).
+
+message UpdateAutomationRuleRequest {
+  string rule_id = 1;                 // 필수
+  // 이하 전부 선택 — 전달된 필드만 수정(부분 수정).
+  // seed_key·source·action_type은 불변(클래스 변경은 삭제+재생성).
+  // seed_key 보존 수정이 시드 룰 커스터마이즈의 정합 경로(extension-contract.md §3.1, 재시드 중복 방지).
+  optional string name           = 2;
+  optional string trigger_events = 3;
+  optional string action         = 4;
+  optional string severity       = 5;
+  optional string audience       = 6;
+  optional string dedup_field    = 7;
+  optional int32  dedup_window   = 8;
+  optional string template       = 9;
 }
 
 message ToggleAutomationRuleRequest {
@@ -430,6 +465,9 @@ message UnassignedDeviceEvent {
 message NotificationEvent {
   string target_user_id = 1;
   string message        = 2;
+  string severity       = 3;  // "normal" | "critical" — Messenger 라우팅 등급
+                              // normal: 재실 보류·quiet hours 존중 / critical: 전 채널 강제 방송
+                              // (integration-messengers.md §6.2)
 }
 
 // omnihub:event:automation:rules_updated
@@ -474,7 +512,7 @@ message WeatherForecast {
 
 - **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
 - 대상: gateway·agent·matter·scheduler·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
-- **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule` 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
+- **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule`·`update_automation_rule`의 시간형 트리거 등록·수정에 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
 - **Gateway 집계**: `GET /api/health/services` — 코어+등록 확장(`omnihub:sys:services` HKEYS)의 생존을 pipelined EXISTS로 반환.
 
 ---
@@ -513,7 +551,7 @@ message WeatherForecast {
 
    ChatRequest {
      message    = "거실 불 꺼줘"
-     user       = User { id: "user-01", name: "아빠", role: "SYSTEM_ADMIN" }
+     user       = User { id: "user-01", name: "아빠", scopes: ["omnihub:owner"] }
      session_id = "sess-xyz"
    }
 

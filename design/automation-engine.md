@@ -35,13 +35,17 @@ graph TD
         
         ActionGate -->|control: 60초 Cooldown| GraphExec[automation_graph 실행]
         ActionGate -->|notify: payload dedup| NotifyExec[notify 액션: 템플릿 렌더 + PUBLISH]
+        ActionGate -->|direct_control: 60초 Cooldown| DirectExec[direct 액션: D5 검증 → Matter gRPC 직접]
     end
 
     %% 사후 처리
     GraphExec -->|Device Control| MatterCall[Matter gRPC Call]
+    DirectExec -->|Invoke/Write Command| MatterCall
+    DirectExec -.->|선택: 결과 통지 PUBLISH| MSG
     NotifyExec -->|Redis Pub: notify event| MSG[Messenger: messenger_links 해석·전송]
     GraphExec -->|History Log| SQLite[(agent.db)]
     NotifyExec -->|History Log| SQLite
+    DirectExec -->|History Log| SQLite
 ```
 
 ---
@@ -89,21 +93,21 @@ graph TD
     *   두 경우 모두 룰의 `attribute`는 선언된 권위 목록에서만 온다(`extension-contract.md §3`). 이 연결이 "엔진이 임의 확장을 코드 변경 없이 평가한다"를 성립시키는 유일 근거다.
     *   확장 이벤트는 폴링/discrete 발행이라 플래핑이 없음 → Matter용 `node_id:ep:attribute` **200ms Debounce 경로를 타지 않는다**(시간 기반 discrete 이벤트와 동일하게 즉시 매칭). Debounce는 아날로그 센서 튐 전용이다.
 
-### 단계 1.5: 액션 클래스 분기 (control vs notify)
+### 단계 1.5: 액션 클래스 분기 (control vs direct_control vs notify)
 
 매칭된 룰은 **같은 Matcher**를 거치지만 `action_type`에 따라 실행·타이밍이 갈린다.
 
-| | **`control`** | **`notify`** |
-|---|---|---|
-| 실행 | `automation_graph`(LangGraph, **LLM**) → `control_device` | 템플릿 렌더 → **notify 이벤트 PUBLISH**(LLM 미경유) |
-| 목적 | 기기 제어 | 거주자 알림 |
-| 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
-| 거주자 매칭 | 해당 없음 | **Agent가 audience(household/역할)를 `profiles`로 user_id 집합 전개** → 기존 `NotificationEvent{target_user_id, message}` 발행. **Messenger가 `messenger_links`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
+| | **`control`** | **`direct_control`** | **`notify`** |
+|---|---|---|---|
+| 실행 | `automation_graph`(LangGraph, **LLM**) → `control_device` | 명령 시퀀스(JSON 배열) 항목별 **D5 검증 → Matter Invoke/Write gRPC 직접**(LLM 미경유, best-effort — `db-schema.md §3.1`) | 템플릿 렌더(SafeFormatter `{field}`·1,000자 가드) → **notify 이벤트 PUBLISH**(LLM 미경유) |
+| 목적 | 판단이 필요한 기기 제어 | **판단이 불필요한 결정론 제어** — 비상(features §5.4)·일상 예약. LLM 백엔드 다운에도 동작 | 거주자 알림 |
+| 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | control과 동일 — 200ms Debounce(Matter) + **60s Cooldown** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
+| 거주자 매칭 | 해당 없음 | 선택 **결과 통지** — notify 컬럼(`severity`·`audience`·`template`) 재사용, 무LLM. 비워두면 통지 없음 | **Agent가 audience(`household \| user:{user_id}`)를 `profiles`로 user_id 집합 전개** → `NotificationEvent{target_user_id, message, severity}` 발행. **Messenger가 `messenger_links`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
 
-- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message}`를 발행한다(다중 구성원=user_id별 N건). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
-- 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드 생명주기 상세는 `extension-lifecycle.md §9` 후속.
+- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message, severity}`를 발행한다(다중 구성원=user_id별 N건. severity `normal | critical`은 Messenger 라우팅 등급 — `integration-messengers.md §6.2`). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
+- 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드는 `seed_key` 멱등(`ON CONFLICT DO NOTHING`)으로 재enable 시 기존 룰을 보존한다(`db-schema.md §3.1`).
 
-> 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행한다.
+> 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행하고, `direct_control` 분기는 D5 검증 → Matter gRPC 직접 실행 → (선택) 결과 통지 후 단계 4로 직행한다(LLM·단계 2~3 미경유).
 
 ### 단계 2: 상태 스냅샷 주입 (HomeContext)
 *   LLM 추론 엔진인 `automation_graph`가 올바른 Context 하에 제어를 수행할 수 있도록, 현재 메모리에 올라와 있는 2단계 원자 캐시 `HomeContext`의 읽기 전용 스냅샷(`snapshot()`)을 생성하여 그래프의 `AutomationState`에 통째로 주입합니다.
@@ -166,24 +170,43 @@ class AutomationEngine:
     async def process_rule_execution(self, rule, triggered_by, event=None):
         now = time.time()
 
-        # 6. 액션 클래스 분기 (control vs notify)
+        # 6. 액션 클래스 분기 (control vs direct_control vs notify)
         if rule.action_type == "notify":
             # 6a. payload dedup — blanket rule_id cooldown 아님. 서로 다른 사건(다른 plate)은 각각 전달.
             dedup_val = event.payload.get(rule.dedup_field) if (event and rule.dedup_field) else None
             dkey = (rule.id, dedup_val)
-            if now - self.notify_dedup_cache.get(dkey, 0) < rule.dedup_window:  # 짧은 창(예 60s) — 동일 사건 중복만
+            if now - self.notify_dedup_cache.get(dkey, 0) < (rule.dedup_window or 60):  # 기본 60초 — 동일 사건 중복만
                 await self.db.log_execution_history(rule.id, triggered_by, result="skipped_dedup")
                 return
             self.notify_dedup_cache[dkey] = now
-            # 6b. 템플릿 렌더 + audience(household/역할)를 profiles로 user_id 집합 전개.
+            # 6b. 템플릿 렌더 + audience(household | user:{user_id})를 profiles로 user_id 집합 전개.
             #     Agent는 사람(user_id)까지만 안다 — 전송수단(messenger_links)은 Messenger 소유.
-            message = render_template(rule.template, event.payload if event else {})
-            user_ids = self.context.resolve_audience(rule.audience)  # profiles 캐시 기반
+            message = render_template(rule.template, event.payload if event else {})  # SafeFormatter {field} 치환 + 1,000자 truncate
+            user_ids = self.context.resolve_audience(rule.audience)  # profiles 캐시 기반. 미존재 user_id는 경고 후 skip
             for uid in user_ids:
-                # 기존 정본 계약 NotificationEvent{target_user_id, message} — 구성원당 1건(계약 무변경)
+                # 정본 계약 NotificationEvent{target_user_id, message, severity} — 구성원당 1건
                 await self.redis.publish("omnihub:event:notify:dispatch",
-                                         {"target_user_id": uid, "message": message})
+                                         {"target_user_id": uid, "message": message,
+                                          "severity": rule.severity or "normal"})
             await self.db.log_execution_history(rule.id, triggered_by, result="notified")
+            return
+
+        # 6.5 direct_control 분기 — 무LLM 결정론 실행 (Cooldown은 control과 동일)
+        if rule.action_type == "direct_control":
+            if now - self.cooldown_cache.get(rule.id, 0) < 60.0:
+                await self.db.log_execution_history(rule.id, triggered_by, result="skipped_cooldown")
+                return
+            self.cooldown_cache[rule.id] = now
+            outcomes = []
+            for item in json.loads(rule.action):  # [{op:"invoke"|"write", node_id, ep, cl, ...}]
+                # D5 라우터 검증(HomeContext min/max/enum·오프라인 차단) → InvokeCommand/WriteAttribute gRPC.
+                # 항목 실패해도 나머지 전부 시도(best-effort). 재시도는 gRPC ServiceConfig(D8)만.
+                outcomes.append(await self.executor.run_direct_item(item))
+            result = ("success" if all(outcomes)
+                      else "error" if not any(outcomes) else "partial_failure")
+            if rule.template:  # 선택 결과 통지(무LLM) — notify 컬럼 재사용, 실패 항목 포함 렌더
+                await self._publish_result_notice(rule, outcomes)
+            await self.db.log_execution_history(rule.id, triggered_by, result=result)
             return
 
         # 7. control 분기 — 60초 Cooldown 검증 (기기 제어 캐스케이드 차단)

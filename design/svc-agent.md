@@ -206,16 +206,19 @@ LLM이 잘못된 인자로 도구를 호출해 오류를 겪을 때 최대 4회�
 
 ### `control_device` 단일 추상화 (D5)
 
-LLM에게는 단일 추상화된 `control_device(node_id, ep, action, value)` 도구 하나만 제공한다.
+LLM에게는 단일 추상화된 `control_device(targets[], action, value)` 도구 하나만 제공한다. `targets`는 `{node_id, ep}` 배열(1~N) — 멀티 기기 발화를 1콜로 처리한다(D21-4. `tool_call_count` 5회 한도와 기기 수의 곱셈 문제 해소. 단일 기기는 길이 1 배열).
 
 ```
-LLM: control_device(node_id="node-0001", ep=1, action="turn_off")
+LLM: control_device(targets=[{node_id:"node-0001", ep:1}, {node_id:"node-0005", ep:1}],
+                    action="turn_off")
                           │
-                          ▼ [Agent 내부 라우터]
-          HomeContext (Redis 캐시) 조회 + 지원 메타데이터 검증 (min/max/enum)
+                          ▼ [Agent 내부 라우터 — 항목별]
+          HomeContext (Redis 캐시) 조회 + 지원 메타데이터 검증 (min/max/enum·오프라인)
                           │
-           ├─ 검증 실패 → Reject (gRPC 호출 없이 ToolMessage로 에러 반환)
-           └─ 검증 성공 → MatterService.InvokeCommand gRPC 호출
+           ├─ 항목 검증 실패 → 해당 항목 reject 기록 (나머지 계속 — best-effort)
+           └─ 항목 검증 성공 → MatterService.InvokeCommand gRPC 호출
+                          │
+                          ▼ ToolMessage: 항목별 성공/실패 목록 반환
 ```
 
 ### `query_sensor_history` Tool
@@ -226,6 +229,54 @@ DuckDB `sensor_view`를 쿼리하여 공간별 센서 이력을 반환한다.
 def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> list[dict]:
     # SELECT * FROM sensor_view WHERE space_id=? AND metric=? AND ts > now - interval
 ```
+
+### 규칙 등록 도구 — `create_*_rule` 3종 (D21-2)
+
+자동화 룰 등록은 액션 클래스별 분리 도구로 노출한다(평탄·무조건 필수 스키마 — 7B의 조건부 스키마 오류로 인한 `tool_call_count` 소모 차단).
+
+| 도구 | 클래스 전용 파라미터 | 공통 파라미터 |
+|---|---|---|
+| `create_control_rule` | `action_text` (자연어 — 실행 시 automation_graph가 해석) | `name`, `trigger_events` |
+| `create_notify_rule` | `template`(필수) · `severity` · `audience` · `dedup_field?` · `dedup_window?` | 〃 |
+| `create_direct_rule` | `commands[]` (invoke/write 시퀀스 — db-schema.md §3.1) | 〃 |
+
+- **trigger_events**: 정본 DSL(db-schema.md §3.1) — `type ∈ {cron, datetime, rrule}`(Scheduler 소관) / `type = event`(엔진 소관). 배열 = OR.
+- **등록 시점 검증**: 폐쇄형 값(source·comparison·severity·audience) 스키마 검사 + `entity_id` 실재 검사(device는 HomeContext 조회) + `create_direct_rule`은 D5 라우터 전수 검증(미존재 기기·미지원 명령·범위 밖 값 reject). 실패는 ToolMessage 에러로 보완 추론 유도.
+- **인가(L2)**: 실행 직전 `user.scopes ∋ omnihub:owner` 검사 — 미보유 시 ToolMessage 에러로 LLM이 정중히 거절 안내.
+- **등록 후**: SQLite INSERT(`source='user'`) → `omnihub:event:automation:rules_updated` PUBLISH (D14 기존 경로).
+- **게이팅**: scheduler 사망 시 시간형 트리거 등록·수정에 경고(ipc-contracts.md §8.3).
+
+### 규칙 관리 도구 — list/update/toggle/delete (D21-3)
+
+UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존 gRPC CRUD와 같은 SQLite 경로를 타며, 변경 즉시 `rules_updated` PUBLISH.
+
+| 도구 | 파라미터 | 인가 |
+|---|---|---|
+| `list_automation_rules` | 없음 — 룰 목록(id·name·클래스·트리거 요약·enabled) 반환 | **L1** (기존 매트릭스 "자동화 조회") |
+| `update_automation_rule` | `rule_id` 필수, 나머지 전 필드 optional(부분 수정 — `UpdateAutomationRule` RPC와 동일. `seed_key`·`source`·`action_type` 불변) | L2 |
+| `toggle_automation_rule` | `rule_id`, `enabled` | L2 |
+| `delete_automation_rule` | `rule_id` | L2 |
+
+- **식별 흐름**: 사용자는 rule_id를 모른다 — "22시 소등 규칙 꺼줘" → `list` 조회 → 이름·내용 매칭 → 대상 도구 호출(2콜). 유사 룰 복수 매칭 시 보완 질문.
+- **삭제 안전장치(프롬프트 지침)**: 삭제는 사용자가 명시적으로 요청한 경우에만 실행하고, 대상이 모호하면 먼저 되묻고, 대안으로 비활성화(toggle)를 제안한다. 오삭제 복구는 재생성(시드 룰은 재enable 시 자동 복구).
+- **시드 룰 커스터마이즈**: 수정은 반드시 `update`로 — `seed_key` 보존되어 재enable 시 중복 시드가 발생하지 않는다(삭제+재생성은 사용자 룰 전용 패턴).
+
+### 즉석 알림 도구 — `send_notification` (D21-5)
+
+`send_notification(target, message)` — 즉석 거주자 전언·알림("아빠한테 저녁 먹으래 전해줘")을 룰 없이 1콜로 발행한다.
+
+- **target**: audience 어휘 재사용 — `household | user:{user_id}`. LLM이 `user_profiles` 캐시에서 이름→user_id를 해석한다. 미존재 대상은 ToolMessage 에러.
+- **발행**: 정본 계약 그대로 — `omnihub:event:notify:dispatch`에 `NotificationEvent{target_user_id, message, severity:"normal"}` (`household`는 user_id별 N건, notify 룰과 동일 전개).
+- **severity = `normal` 고정**: critical(전 채널 강제·quiet hours 관통) 발행은 비상 시스템(direct_control 결과 통지·notify 룰) 소관 — chat 즉석 경로에서 LLM 판단 오발사를 원천 차단한다.
+- **인가 L1**(거주자 전체) — 기기 on/off와 동급 일상 기능. dedup 없음(발화당 1건).
+
+### 기기 할당 도구 — `assign_device` (D21-10)
+
+`assign_device(node_id, ep, label, space_id)` — 미할당 기기를 방·이름으로 할당한다("새 기기 안방등으로 등록해줘"). `GatewayService.AssignDevice` gRPC 배선(Agent는 기존 Gateway gRPC 클라이언트).
+
+- **검증**: 대상이 `HomeContext.unassigned_devices`에 실재 + `space_id`가 `spaces`에 존재(공간 이름→id는 LLM이 HomeContext에서 해석). 실패는 ToolMessage 에러.
+- **인가 L2** — 기존 매트릭스 "공간/기기 CRUD".
+- **후속 흐름 무변경**: Gateway SQLite 갱신 → Redis 미러 → `profile_updated` PUBLISH → Agent self-heal → fast-path `hot_compile()`.
 
 ### 확장 서비스 Tool (동적 등록)
 
@@ -361,6 +412,8 @@ AutomationState = {
 
 매 요청 시 HomeContext 전체를 **시맨틱 필터링 및 자연어 역매핑 번역**을 적용하여 시스템 프롬프트에 직렬화해 삽입합니다. LLM은 무겁고 복잡한 Tool 왕복 없이도 즉시 집안 상황을 가독성 높은 자연어로 정확하게 파악합니다.
 
+**현재 시각 주입 (D21-2):** 프롬프트 맨 앞에 `현재 시각: YYYY-MM-DD(요일) HH:MM, {timezone}` 한 줄을 주입한다. 타임존 출처는 `household.timezone`(D19 — HomeContext 인메모리 캐시, Redis 왕복 0). cron/datetime 트리거 생성(`create_*_rule`)과 상대 시각 발화("내일 아침 8시") 해석의 전제다.
+
 ### 1. 시맨틱 필터링 (Prompt Token Saver)
 - **화이트리스트 클러스터만 노출**: 사용자가 음성/채팅으로 실제 제어해야 하는 클러스터(`cl: 6 (OnOff)`, `cl: 8 (LevelControl)`, `cl: 257 (DoorLock)` 등)와 환경 맥락 판단에 필요한 센싱 클러스터(`cl: 1026 (Temp)`, `cl: 1029 (Humid)`, `cl: 1024 (Occupancy)` 등)만 선별하여 시스템 프롬프트에 동적 노출합니다.
 - **관리성 클러스터 원천 차단**: 배터리 상태(`cl: 91 - PowerSource`)나 기본 기기 메타데이터(`cl: 40 - BasicInformation`, `cl: 62 - OperationalCredentials` 등)는 토큰 낭비와 환각 방지를 위해 프롬프트 생성 시 전면 필터링하여 감춥니다. (단, 배터리가 10% 이하 등 긴급 방전 위기 시에만 자동화 룰 엔진을 통해 예외적으로 경고 주입)
@@ -371,6 +424,8 @@ AutomationState = {
 ### 3. 시스템 프롬프트 직렬화 템플릿 예시
 
 ```
+현재 시각: 2026-06-13(토) 14:32, Asia/Seoul
+
 === 현재 날씨 (extensions.kma) ===
 구름많음, 18.5°C, 바람 3.2m/s
 예보: 15:00 구름많음 19.0°C / 18:00 흐림 17.5°C

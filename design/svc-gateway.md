@@ -51,28 +51,29 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/spaces` | `omnihub:owner` | 공간 목록 조회 |
-| `POST` | `/api/spaces` | `omnihub:admin:critical` 🔴 | 공간 추가 |
-| `PUT` | `/api/spaces/{space_id}` | `omnihub:admin:critical` 🔴 | 공간 이름 변경 |
-| `DELETE` | `/api/spaces/{space_id}` | `omnihub:admin:critical` | 공간 삭제 |
+| `GET` | `/api/spaces` | `omnihub-residents` 그룹 (L1) | 공간 목록 조회 |
+| `POST` | `/api/spaces` | `omnihub:owner` (L2) | 공간 추가 |
+| `PUT` | `/api/spaces/{space_id}` | `omnihub:owner` (L2) | 공간 이름 변경 |
+| `DELETE` | `/api/spaces/{space_id}` | `omnihub:owner` (L2) | 공간 삭제 |
 
 ### 기기 관리
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/devices` | `omnihub:owner` | 전체 기기 목록 (할당 + 미할당) |
-| `POST` | `/api/devices/commission` | `omnihub:admin:critical` | 신규 기기 커미셔닝 시작 |
-| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:admin:critical` 🔴 | 기기 레이블/공간 할당 |
-| `DELETE` | `/api/devices/{node_id}` | `omnihub:admin:critical` | 기기 삭제 |
+| `GET` | `/api/devices` | `omnihub-residents` 그룹 (L1) | 전체 기기 목록 (할당 + 미할당) |
+| `POST` | `/api/devices/control` | `omnihub-residents` 그룹 (L1) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작 |
+| `POST` | `/api/devices/commission` | `omnihub:owner` (L2) | 신규 기기 커미셔닝 시작 |
+| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:owner` (L2) | 기기 레이블/공간 할당 |
+| `DELETE` | `/api/devices/{node_id}` | `omnihub:owner` (L2) | 기기 삭제 |
 
 ### 자동화 규칙
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/automation/rules` | `omnihub:owner` | 규칙 목록 조회 |
-| `POST` | `/api/automation/rules` | `omnihub:admin:critical` 🔴 | 규칙 생성 |
-| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:admin:critical` 🔴 | 규칙 활성/비활성 토글 (`{ "enabled": bool }`만 변경) |
-| `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:admin:critical` 🔴 | 규칙 삭제 |
+| `GET` | `/api/automation/rules` | `omnihub-residents` 그룹 (L1) | 규칙 목록 조회 |
+| `POST` | `/api/automation/rules` | `omnihub:owner` (L2) | 규칙 생성 |
+| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:owner` (L2) | 규칙 수정·활성/비활성 토글 (`UpdateAutomationRule`/`ToggleAutomationRule` 프록시) |
+| `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:owner` (L2) | 규칙 삭제 |
 
 ### 자동화 제안
 
@@ -80,25 +81,23 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/automation/suggestions` | `omnihub:owner` | 대기 중 제안 목록 조회 |
-| `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:owner` | 제안 승인 → 규칙 생성 |
-| `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:owner` | 제안 거절 |
+| `GET` | `/api/automation/suggestions` | `omnihub-residents` 그룹 (L1) | 대기 중 제안 목록 조회 |
+| `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:owner` (L2) | 제안 승인 → 규칙 생성 |
+| `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:owner` (L2) | 제안 거절 |
 
 ### 서비스 상태
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/health/services` | `omnihub:owner` | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
+| `GET` | `/api/health/services` | `omnihub-residents` 그룹 (L1) | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
 
 ### 인증 관련
 
-| 메서드 | 경로 | 요구 scope | 설명 |
-|---|---|---|---|
-| `POST` | `/api/auth/revoke/{user_id}` | `omnihub:admin:critical` | 특정 사용자 세션 강제 폐기 |
+> **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth v0.8.0의 revoke 백채널 제거에 따라 전면 삭제되었다(DESIGN.md D9 §3).
 
 > **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`websocket_handshake`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
 
-> 🔴 **보안 미시정**: 현재 코드는 위 변경 엔드포인트(POST/PUT `/api/spaces`, PUT `/api/devices/{node_id}/{ep}`, POST/PATCH/DELETE `/api/automation/rules`, 🔴 표시)를 기본 멤버 스코프(`omnihub:owner`)로만 게이팅함 — 관리자 스코프(`omnihub:admin:critical`)로 상향 필요. (DELETE `/api/spaces`·`/api/devices`, 커미셔닝, revoke는 이미 올바르게 관리자 스코프로 게이팅됨.)
+> 🔴 **보안 시정 방향 (재진단 2026-06-13, D21-12)**: 위 표는 정본 매트릭스(DESIGN.md D9 — L1 residents 그룹 / L2 owner / L3=확장 최초 enable consent 전용)로 정렬된 값이다. 변경 CRUD를 `omnihub:owner`로 게이팅한 현재 코드는 **정합**(이전 "admin:critical 상향 필요" 진단 폐기). 코드 시정 대상: ① `omnihub:admin:critical`로 과잉 게이팅된 DELETE `/api/spaces`·`/api/devices`·커미셔닝 → `omnihub:owner` **하향**, ② 조회류(GET) → `omnihub-residents` 그룹(L1) 게이팅 **하향**.
 
 ---
 

@@ -56,7 +56,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 | `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 }` | 1회 발화 후 제거. 스케줄러 재시작 시 유예 시간 내 소급 가능 |
 | `rrule` | `{ "type": "rrule", "rrule": "DTSTART;TZID=Asia/Seoul:20260601T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR" }` | RFC 5545 iCal 문자열. `github.com/teambition/rrule-go` 라이브러리로 파싱, 반복 발화 |
 
-그 외 타입(`attribute_changed`, `weather`, `presence`, `extension_event`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
+그 외 항목(`type=event` — 반응형 Unified DSL, `db-schema.md §3.1`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
 
 ---
 

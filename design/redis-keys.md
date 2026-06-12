@@ -123,8 +123,9 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 
 | 키 | kind | 생산자 | 소비자 | 페이로드 |
 |---|---|---|---|---|
-| `event:notify:dispatch` | event | Agent(notify 액션) | Messenger | {target_user_id, message} |
+| `event:notify:dispatch` | event | Agent(notify 액션·direct_control 결과 통지·`send_notification` 도구) | Messenger | {target_user_id, message, severity} |
 
+- **severity**: `normal | critical` 폐쇄형 — Messenger 라우팅 등급(normal=재실 보류·quiet hours 존중 / critical=전 채널 강제, `integration-messengers.md §6.2`).
 - **state 없음**: dedup은 **인메모리**(`notify_dedup_cache`), `messenger_links`는 Messenger **자체 SQLite**.
 - **2단 경계**: Agent가 audience→user_id(`state:home:profiles`), Messenger가 user_id→transport(자체 SQLite). 상호 비복제.
 

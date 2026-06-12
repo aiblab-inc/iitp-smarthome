@@ -71,23 +71,57 @@ CREATE TABLE schema_migrations (
 CREATE TABLE automation_rules (
   id             TEXT    PRIMARY KEY,
   name           TEXT    NOT NULL,
-  trigger_events TEXT    NOT NULL,   -- JSON 배열 (cron/datetime/attribute_changed 등)
-  action         TEXT    NOT NULL,   -- 자연어 서술 (automation_graph가 해석)
+  trigger_events TEXT    NOT NULL,   -- 트리거 DSL JSON 배열 (아래 정본 예시. 배열=OR)
+  action_type    TEXT    NOT NULL DEFAULT 'control'
+                 CHECK (action_type IN ('control','notify','direct_control')),
+  action         TEXT,               -- control: 자연어 서술 (automation_graph가 해석)
+                                     -- direct_control: 명령 시퀀스 JSON 배열 (아래 규약)
+                                     -- notify: NULL
+  -- notify 전용 컬럼 (direct_control은 결과 통지로 선택 재사용, control에서는 NULL) --
+  severity       TEXT    CHECK (severity IN ('normal','critical')),
+                                     -- normal=presence 라우팅·quiet hours 존중 / critical=전 채널 강제·보류 관통
+  audience       TEXT,               -- 'household' | 'user:{user_id}' (폐쇄형 — 역할 타깃팅 보류)
+  dedup_field    TEXT,               -- payload_schema 필드명 (예 'plate'). NULL=룰 단위 dedup
+  dedup_window   INTEGER,            -- 초. NULL=기본 60
+  template       TEXT,               -- SafeFormatter {field} 치환, 렌더 결과 1,000자 truncate
+  seed_key       TEXT    UNIQUE,     -- 확장 시드 룰만 '{name}:{event_type}'. 그 외 NULL
   enabled        INTEGER NOT NULL DEFAULT 1,
-  source         TEXT    NOT NULL DEFAULT 'user',  -- 'user' | 'predicted'
+  source         TEXT    NOT NULL DEFAULT 'user',  -- 'user' | 'predicted' | 'ext:{name}'(확장 시드)
   created_at     TEXT    NOT NULL,
   updated_at     TEXT    NOT NULL
 );
 ```
 
-`trigger_events` 예시:
+**notify 룰 규약** (결정 기록: DESIGN.md D21 §21.1-6):
+
+- **시드 멱등**: 확장 enable 시 manifest `events[].notify.default=true` 항목을 `INSERT ... ON CONFLICT(seed_key) DO NOTHING`으로 시드 — 재enable 시 기존 룰(사용자 커스터마이즈 포함)을 덮어쓰지 않는다. disable 시 룰 변경 없음(이벤트 중단으로 자연 휴면), 완전 제거는 향후 uninstall에서 `DELETE WHERE source='ext:{name}'`.
+- **확장별 색인**: `WHERE source='ext:{name}'` 단일 조건.
+
+**direct_control 룰 규약** (결정 기록: DESIGN.md D21 §21.1-8):
+
+- **action 형식**: 명령 시퀀스 JSON 배열 — `[{op:"invoke", node_id, ep, cl, command, params?} | {op:"write", node_id, ep, cl, attribute, value}]`. 무LLM 즉시 실행(의존성 = Redis 이벤트 + Matter gRPC).
+- **검증**: 생성(INSERT) 시점과 실행 시점 모두 D5 라우터 검증(HomeContext min/max/enum·오프라인 차단) — LLM만 생략.
+- **실패 처리**: 전 항목 best-effort(항목 간 독립 명령). 재시도는 gRPC ServiceConfig(D8)만. 이력 result = `success`(전부) / `partial_failure`(일부) / `error`(전부 실패).
+- **결과 통지(선택)**: `severity`·`audience`·`template` 설정 시 실행 직후 템플릿+항목별 결과로 무LLM `NotificationEvent` 발행(critical=전 채널 강제). 비워두면 통지 없음.
+
+**`trigger_events` 정본 DSL** (결정 기록: DESIGN.md D21 §21.1-2):
+
 ```json
 [
-  { "type": "cron", "expression": "0 18 * * 1-5" },
+  { "type": "cron",     "expression": "0 18 * * 1-5" },
   { "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 },
-  { "type": "attribute_changed", "node_id": "node-0001", "ep": 1, "cl": 6, "attribute": "onOff" }
+  { "type": "event",    "source": "device",      "entity_id": "node-0001:1",
+    "attribute": "onOff", "comparison": "EQUAL", "value": true },
+  { "type": "event",    "source": "ext:parking", "entity_id": "vehicle_entered",
+    "attribute": "dir",   "comparison": "EQUAL", "value": "in" },
+  { "type": "event",    "source": "ext:kma",     "entity_id": "current",
+    "attribute": "temp",  "comparison": "GREATER_OR_EQUAL", "value": 30 }
 ]
 ```
+
+- **소관 분리**: `type ∈ {cron, datetime, rrule}` = Scheduler(svc-scheduler.md §4), `type = event` = Agent AutomationEngine. 서로의 항목은 무시.
+- **entity_id 포맷**: `device` = `"{node_id}:{ep}"`(`state:device:reg` 필드 키와 동일 형식) · ext 이벤트 기반 = 이벤트 type · ext 상태 기반 = context 상태 슬롯명.
+- **배열 = OR**(any-of 발화). AND 복합 조건은 현 엔진 미지원.
 
 ### 3.2 `execution_history` — 자동화 실행 이력
 
@@ -97,7 +131,7 @@ CREATE TABLE execution_history (
   rule_id     TEXT    NOT NULL REFERENCES automation_rules(id),
   triggered_by TEXT   NOT NULL,   -- "cron" | "attribute_changed" | "manual" 등
   executed_at TEXT    NOT NULL,
-  result      TEXT    NOT NULL    -- "success" | "skipped_cooldown" | "error"
+  result      TEXT    NOT NULL    -- "success" | "skipped_cooldown" | "error" | "notified" | "skipped_dedup" | "partial_failure"
 );
 ```
 

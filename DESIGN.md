@@ -376,7 +376,7 @@ Gateway는 Tyk가 주입하는 `X-User-Groups` 헤더로 멤버십을 검증한�
 |---|---|---|
 | **L1 기본** | `X-User-Groups` ∋ `omnihub-residents` | 기기 제어(on/off), 상태·공간·자동화 조회 |
 | **L2 관리** | JWT scope ∋ `omnihub:owner` | 공간/기기/자동화 CRUD, 구성원 추가/제거 |
-| **L3 고위험** | JWT scope ∋ `omnihub:admin:critical` | (현재 소비자 없음 — 킬스위치는 v0.8.0에서 제거. elevation 메커니즘은 향후 고위험 작업 대비 보존) |
+| **L3 고위험** | JWT scope ∋ `omnihub:admin:critical` | **유일 소비자: 확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 v0.8.0에서 제거, elevation 메커니즘은 보존 |
 
 **aib-auth RP 전제 사항 (2건)**
 1.  **User-level scope grant**: Admin이 특정 user에게 scope를 부여하면 이후 발급되는 로그인 JWT에 해당 scope가 자동 포함됨.
@@ -435,17 +435,18 @@ gRPC Server Streaming 연동 및 Tool 무한 루프 폭주를 완벽하게 제�
 ## D5 — Tool 설계 ✅
 
 ### `control_device` 단일 추상화 및 런타임 검증
-LLM에게는 단일 추상화된 `control_device(node_id, ep, action, value)` 도구 하나만 제공합니다. 
+LLM에게는 단일 추상화된 `control_device(targets[], action, value)` 도구 하나만 제공합니다. `targets`는 `{node_id, ep}` 배열(1~N) — 멀티 기기 발화("거실 불 다 꺼줘")를 1콜로 처리합니다(D21-4).
 
 ```
-LLM: control_device(node_0001, ep=1, action="turn_off")
+LLM: control_device(targets=[{node-0001,1}, {node-0005,1}], action="turn_off")
                   │
-                  ▼ [Agent 내부 라우터]
-    HomeContext (Redis 캐시) 조회 및 지원 메타데이터(min, max, enum) 검증
+                  ▼ [Agent 내부 라우터 — 항목별]
+    HomeContext (Redis 캐시) 조회 및 지원 메타데이터(min, max, enum·오프라인) 검증
                   │
-                  ├─► 검증 실패: Reject (gRPC 호출 없이 에러를 ToolMessage로 LLM 반환)
-                  └─► 검증 성공: Matter gRPC Client 기동
-                                     rpc InvokeCommand(InvokeCommandRequest) 호출
+                  ├─► 항목 검증 실패: 해당 항목 reject 기록 (나머지 계속 — best-effort)
+                  └─► 항목 검증 성공: rpc InvokeCommand(InvokeCommandRequest) 호출
+                  │
+                  ▼ ToolMessage: 항목별 성공/실패 목록 반환
 ```
 
 ---
@@ -814,7 +815,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 1. 3대 규칙 등록 방식의 통합 관리
 *   **사용자 직접 등록**: 웹 UI $\rightarrow$ Gateway $\rightarrow$ Agent gRPC $\rightarrow$ Agent SQLite (`agent.db`)
-*   **자연어 발화 등록**: 메신저/대화 $\rightarrow$ Agent `chat_graph` LLM 분석 $\rightarrow$ `register_automation_rule` Tool $\rightarrow$ Agent SQLite
+*   **자연어 발화 등록**: 메신저/대화 $\rightarrow$ Agent `chat_graph` LLM 분석 $\rightarrow$ `create_*_rule` Tool(클래스별 3종 — svc-agent.md) $\rightarrow$ Agent SQLite
 *   **예측 자동화 패턴 등록**: DuckDB 시계열 로그 분석 $\rightarrow$ 제안 $\rightarrow$ 웹/메신저 승인 $\rightarrow$ Agent SQLite (`source='predicted'`)
 *   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:automation:rules_updated`)을 통해 Scheduler의 메모리 예약 규칙 맵을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
 
@@ -833,14 +834,14 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **상세 설계 및 아키텍처 다이어그램**: [automation-engine.md](design/automation-engine.md)
 
 ### 1. Unified Source & Entity 기반 일반화 트리거 조건 DSL
-*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`("matter" | "system" | "agent" | **`"ext:{name}"`**), `entity_id`(식별자), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태로 일반화하여 통합 스캔 및 다중 복합 조건(AND/OR)을 무결하게 충족합니다. (날씨는 별도 소스가 아니라 `ext:kma` — 확장은 모두 `ext:{name}`.)
+*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`(`device` | `automation` | **`"ext:{name}"`**), `entity_id`(식별자 — `device`는 `"{node_id}:{ep}"`), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태(`type:"event"` 항목, `db-schema.md §3.1` 정본 DSL)로 일반화하여 통합 스캔합니다. **trigger_events 배열은 OR**(any-of 발화)이며 AND 복합 조건은 현 엔진 미지원이다(후속 여지). (날씨는 별도 소스가 아니라 `ext:kma` — 확장은 모두 `ext:{name}`.)
 *   **확장 이벤트(`ext:{name}`)**: 엔진은 확장을 코드로 알지 못하고 **manifest 선언으로 일반화**한다. attribute 권위가 두 갈래다:
     *   **이벤트-페이로드 기반**(예: `ext:parking` 입/출차 — 휘발성·discrete): `entity_id`=이벤트 `type`, `attribute`=payload 필드(권위 = `events[].payload_schema.fields[].name`).
     *   **상태 기반**(예: `ext:kma` 날씨 "기온>30"): 이벤트는 갱신 신호일 뿐, 룰은 HomeContext **캐시 상태값**을 평가한다. `attribute` 권위 = `context_contributions` 상태 JSON 필드(예 `temp`), payload_schema 아님. 상세 `extension-contract.md §3`·`automation-engine.md §4`.
 
-### 1.5. 액션 클래스 — control vs notify
-*   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
-*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
+### 1.5. 액션 클래스 — control vs direct_control vs notify
+*   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`direct_control`**=구조화 명령 시퀀스(invoke/write)를 D5 검증 후 Matter gRPC 직접 실행(**LLM 미경유** — 비상·일상 예약 등 판단 불필요 룰, best-effort, 선택 결과 통지는 notify 컬럼 재사용. `db-schema.md §3.1`). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
+*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(`household | user:{user_id}`)를 `profiles`로 user_id 집합 전개** → 정본 `NotificationEvent{target_user_id, message, severity}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
 
 ### 2. 200ms Debounce (반응형 이벤트 대상)
 *   아날로그 센서 데이터의 짧은 연속 튐이나 기상 데이터의 짧은 반복 변경에 따른 중복 LLM 추론 부하를 제거하기 위해 **반응형 이벤트에 한해 200ms Debounce 필터링**을 적용합니다. 
@@ -869,7 +870,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   Vite UI는 빠른 사용자 조작성을 위해 낙관적 UI 업데이트를 하되, **2초 이내에 기기 변경 이벤트 비동기 수신 누락 시 원래 상태로 롤백하고 에러 알림**을 수행합니다.
 
 ### 2. gRPC Context 전파를 통한 시계열 분석 텔레메트리 추적
-*   Agent가 Matter Service 제어 API를 호출할 때 **gRPC Metadata 헤더에 `caller` 정보(`"user"` | `"rule:{id}"`)를 주입 및 전파**합니다.
+*   호출자가 Matter Service 제어 API를 호출할 때 **gRPC Metadata 헤더에 `caller` 정보(`"user"` | `"rule:{id}"`)를 주입 및 전파**합니다 — Gateway(UI 수동 제어, Agent 미경유 — D21-11)와 Agent(chat·자동화) 모두 동일 규약.
 *   Matter Service는 디바이스로부터 비동기 상태 완료 보고 수신 시 해당 `caller` 정보를 `triggered_by` 필드에 동봉하여 이벤트를 발행하고, Agent는 이를 파싱해 DuckDB `device_state_log`에 `source` 필드로 정밀 적재하여 예측 자동화의 정확도를 확보합니다.
 
 ### 3. 능동적 스캔 및 온디맨드 자가 치유(Self-Healing)
@@ -1023,6 +1024,69 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 
 **후속 미결**: 카탈로그 등록·서명, relay 프로토콜 API, Supervisor 런타임 능력 요건·하드닝 셋 확정+스파이크, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9) — R16 코어/확장 분리는 완료(risks.md).
+
+---
+
+## D21 — LLM Agent 작업 수행성 보강 (Agent Capability Gaps) ⬜
+
+> 출처: 2026-06-12 설계 문서 전수 분석 — "LLM Agent가 원하는 작업을 실제 수행할 수 있는가". 단일 기기 제어·상태 질의·외부 정보 조회는 설계 완결이나, 아래 갈래는 도구·트리거·데이터 중 최소 한 축이 비어 있다. 추후 일괄 진행("D21 시작해줘").
+
+### 21.1 설계 주제 (결정 필요)
+
+| # | 주제 | 요지 | 상태 |
+|---|---|---|---|
+| 1 | 센서 이력·통계 도구 | 3층 한 묶음: ① `sensor_view` CASE 확장(전력·CO₂·PM·조도 등 — 원천 데이터는 `device_state_log`에 이미 적재 중) ② `query_sensor_history`에 집계(`agg`)·버킷·기기 단위 파라미터 추가 또는 통계 도구 분리(features §5.1 "통계 전처리 후 요약만 주입" 원칙 준수) ③ 비숫자 값(불리언/enum) 0/1 정규화 규약(R19 확장) + kWh 시간가중 적분·상태 지속시간 등 파생 통계 쿼리 계층 | ⬜ |
+| 2 | 규칙 등록 도구 명세 | `create_*_rule` 3종 도구·trigger DSL·시각 주입·L2 인가 전달. **2026-06-13 결정 4건 확정·계약 문서 반영 완료** (요약: 아래 21.1-2) | ✅ |
+| 3 | 대화형 규칙 관리 도구 | 규칙 list/update/toggle/delete의 chat 도구 노출 + `UpdateAutomationRule` RPC 신설. **2026-06-13 확정·계약 문서 반영 완료** (요약: 아래 21.1-3) | ✅ |
+| 4 | 멀티 기기 제어 | `control_device`를 `targets[]` 배열로 확장 — N기기 1콜. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-4·5) | ✅ |
+| 5 | 즉석 알림 도구 | `send_notification(target, message)` — normal 고정·L1. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-4·5) | ✅ |
+| 6 | notify 룰 스키마 착지 | `automation_rules` notify 전용 컬럼 설계 — automation-engine.md §1.5 ↔ db-schema.md §3.1 충돌 해소. **2026-06-12 결정 9건 확정·계약 문서 반영 완료** (요약: 아래 21.1-6) | ✅ |
+| 7 | 부재(absence) 트리거·presence 인프라 | 트리거 DSL에 "N시간 이벤트 없음" 타입 부재 → 시니어 비활동 감지(features §2.1) 표현 불가. `state:home:presence:{user_id}`는 redis-keys.md 계약 밖·writer 미정(member-profiles.md §3, svc-scheduler.md:59 떠 있는 참조) | ⬜ |
+| 8 | 무LLM 비상 control 경로 | features §5.4 ↔ automation-engine.md 모순 해소 — `direct_control` 액션 클래스 도입. **2026-06-13 결정 6건 확정·계약 문서 반영 완료** (요약: 아래 21.1-8) | ✅ |
+| 9 | writable attribute 제어 경로 | **D21-8에 흡수 완료** — direct 액션 `op:"write"` 항목으로 `WriteAttribute` 룰 표면 확보(db-schema.md §3.1). 잔여: chat `control_device` 도구의 write 라우팅 노출은 D21-2 도구 명세에서 같은 D5 라우터 경로를 재사용 | ✅ |
+| 10 | `assign_device` 도구 정의 | `GatewayService.AssignDevice` 배선, L2, unassigned·space 실재 검증. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-10·11) | ✅ |
+| 11 | UI 기기 제어 경로 충돌 | **Gateway→Matter 직접으로 확정** — `ControlDevice` RPC 신설 없이 다이어그램·caller 규약 정정. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-10·11) | ✅ |
+| 12 | Gateway·auth 인가 표 정렬 | **DESIGN.md D9 매트릭스로 정렬 확정** — 조회·제어=L1(residents 그룹), 변경 CRUD=L2(owner), L3=확장 최초 enable consent 전용(D20 — 매트릭스 행의 "소비자 없음" stale 표기도 정정). svc-gateway·auth.md 표 전면 하향 정렬, 🔴 진단 역전(owner 게이팅 코드=정합, admin:critical 과잉 게이팅이 하향 대상), auth.md §2.7 킬스위치 잔존 서술 제거(D9 정본). **2026-06-13 확정·반영 완료** | ✅ |
+
+### 21.1-6 결정 기록 — notify 룰 스키마 ✅
+
+> 2026-06-12 결정 9건 확정, 계약 문서 반영 완료. **정본**: db-schema.md §3.1(스키마·시드 멱등 규약) · ipc-contracts.md §5/§8.2(proto) · automation-engine.md §1.5·§5(엔진 동작) · extension-contract.md §3.1(manifest notify 블록) · extension-lifecycle.md §9(역할 타깃팅 보류만 잔존).
+
+**요약**: notify는 안전 경보 포함 — `severity` = `normal | critical` 폐쇄형(critical=전 채널 강제·quiet hours 관통) · 단일 테이블 + 명시 nullable 컬럼(`action_type` CHECK, `action` NULL 허용) · 시드 `source='ext:{name}'` + `seed_key` UNIQUE 멱등(커스터마이즈 보존, disable 시 무변경) · 사용자 직접 생성 허용(L2, 시드와 동등) · audience = `household | user:{user_id}`(역할 타깃팅 보류) · template = SafeFormatter + 1,000자 가드 · dedup_window 기본 60초.
+
+### 21.1-8 결정 기록 — direct_control (무LLM 결정론 제어) ✅
+
+> 2026-06-13 결정 6건 확정, 계약 문서 반영 완료. **정본**: db-schema.md §3.1(action 시퀀스 형식·검증·실패 규약) · ipc-contracts.md §5(proto) · automation-engine.md §2·§4 단계 1.5·§5(엔진 분기) · features.md §5.4(문구 정정) · DESIGN.md D15 §1.5.
+
+**요약**: 범용 결정론 제어 클래스 `direct_control`(비상은 대표 사용처 — 비상성은 트리거의 속성) · action = 명령 시퀀스 JSON `[{op:"invoke"|"write", ...}]`(**D21-9 흡수**) · 생성·실행 시점 모두 D5 라우터 검증(LLM만 생략, 의존성 = Redis + Matter gRPC) · 타이밍은 control과 동일 상속(200ms Debounce + 60s Cooldown) · 사후 브리핑 = 무LLM 결과 통지(notify 컬럼 `severity`·`audience`·`template` 선택 재사용, critical=전 채널 강제) · 실패는 전 항목 best-effort + `partial_failure` 이력 · 생성 권한 L2 통일·전 경로 허용.
+
+### 21.1-2 결정 기록 — 규칙 등록 도구 (create_*_rule) ✅
+
+> 2026-06-13 결정 4건 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(도구 명세 표·시각 주입) · db-schema.md §3.1(trigger_events 정본 DSL) · ipc-contracts.md §3(User proto).
+
+**요약**: 클래스별 3개 분리 `create_control_rule`/`create_notify_rule`/`create_direct_rule`(평탄 스키마, 7B 친화 — `register_automation_rule` 명명 폐기) · trigger_events = type discriminator 통일(`cron|datetime|rrule`=Scheduler, `event`=엔진 — source/entity_id/attribute/comparison/value, device entity_id=`"{node_id}:{ep}"`, 배열=OR·AND 미지원) · 현재 시각·타임존은 시스템 프롬프트 주입(household.timezone) · `User`={id, name, scopes[]} 개편(role 제거 — 웹=Tyk 헤더, 메신저=S2S getUserScopes, 도구 실행 직전 L2 검사).
+
+### 21.1-3 결정 기록 — 규칙 관리 도구 ✅
+
+> 2026-06-13 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(관리 도구 명세) · ipc-contracts.md §5(UpdateAutomationRule RPC).
+
+**요약**: chat 도구 4종 노출 — `list_automation_rules`(L1, 기존 매트릭스 "자동화 조회") / `update_automation_rule`·`toggle_automation_rule`·`delete_automation_rule`(L2) · **`UpdateAutomationRule` RPC 신설**(rule_id 외 전 필드 optional 부분 수정 — `seed_key`·`source`·`action_type`은 불변, 클래스 변경은 삭제+재생성) — 시드 룰 커스터마이즈(extension-contract §112)가 seed_key 보존으로 재시드 중복 없이 성립 · 식별은 rule_id 기반(LLM이 list 조회 후 매칭, 모호 시 보완 질문) · 삭제 안전장치는 시스템 프롬프트 지침(명시 요청 시에만, 모호하면 비활성화 제안 — 메커니즘 0).
+
+### 21.1-4·5 결정 기록 — chat 도구 표면 잔여 ✅
+
+> 2026-06-13 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(도구 명세) · DESIGN.md D5 · redis-keys.md §6.
+
+**요약**: **(4)** `control_device(targets[], action, value)` — 대상을 `{node_id, ep}` 배열(1~N)로 확장, 멀티 기기 발화 1콜 처리(5회 한도 × 기기당 1콜 곱셈 문제 해소). 실행 의미론은 D21-8 재사용(항목별 D5 검증·best-effort·항목별 결과 ToolMessage). scene 저장·호출은 보류 — `direct_control` 룰이 표현 가능, 수동 실행 경로는 후속. **(5)** `send_notification(target, message)` — target=audience 어휘 재사용(`household | user:{user_id}`, 이름→user_id는 `user_profiles` 해석), `severity="normal"` 고정(critical은 비상 시스템 소관 — LLM 오발사 차단), 인가 **L1**(가족 간 전언은 일상 기능), dedup 없음(발화당 1건), 발행은 기존 `notify:dispatch` 정본 계약.
+
+### 21.1-10·11 결정 기록 — assign_device·UI 제어 경로 ✅
+
+> 2026-06-13 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(assign_device 명세) · svc-gateway.md(`POST /api/devices/control` 라우트) · flow-device-event.md §2·§3.1 · DESIGN.md D16 §2.
+
+**요약**: **(10)** `assign_device(node_id, ep, label, space_id)` → `GatewayService.AssignDevice` 배선 — unassigned·space 실재 검증, L2, 후속 흐름(profile_updated→self-heal→hot_compile) 무변경. **(11)** UI 수동 제어 = **Gateway→Matter 직접**(`InvokeCommand`, `caller="user"` Gateway 주입) — `ControlDevice` RPC 신설 없음, Agent(LLM) 다운 시에도 수동 제어 생존(D21-8 무LLM 원칙과 일관). D16 caller 주입 주체를 "호출자(Gateway/Agent)"로 일반화. 부수: svc-gateway.md의 stale `/api/auth/revoke` 라우트 제거(D9 v0.8.0 킬스위치 제거 정본 정렬).
+
+### 21.2 정합성 정정 ✅ (전체 해소)
+
+> 2026-06-12~13 D21-6·8·2 진행 중 전부 처리 완료 — notify 스키마·result enum·페이로드 표기(D21-6), §5.4 모순·3클래스 표기(D21-8), source 어휘·messenger role 잔재·도구명 통일·trigger_events 예시(D21-2).
 
 
 

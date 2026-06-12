@@ -31,10 +31,11 @@
 
 ```
 telegramId / discordId 수신 (메신저 API webhook/long-poll)
-  → Messenger SQLite: SELECT user_id, role FROM messenger_links
+  → Messenger SQLite: SELECT user_id FROM messenger_links
                        WHERE provider=? AND external_id=?
   → 미등록: 요청 거부 ("등록되지 않은 사용자입니다.")
-  → 성공:  ChatRequest{message, user: User{id, role}, session_id} 구성
+  → 성공:  S2S getUserScopes(user_id)로 요청 시점 scopes 획득 (§2.5)
+           → ChatRequest{message, user: User{id, scopes}, session_id} 구성
            → AgentService.Chat gRPC 호출 (agent-grpc.sock, Server Streaming, 60초 deadline)
            → 스트리밍 토큰 수신 → 메신저로 실시간 전달
 ```
@@ -43,7 +44,7 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 
 ```
 Redis SUBSCRIBE omnihub:event:notify:dispatch
-  → NotificationEvent{target_user_id, message}
+  → NotificationEvent{target_user_id, message, severity}
   → Messenger SQLite: SELECT external_id FROM messenger_links
                        WHERE provider=? AND user_id=?
   → 미조회: 경고 로그 후 skip
@@ -70,7 +71,7 @@ s2s_client = AuthS2sClient(base_url="http://localhost:3000")  # auth-core TCP �
    → result.active == True: result.user.id (auth-core user_id) 획득 + OTT 즉시 소멸 (Single-use)
    → 실패 / 만료: 거부
 ⑤ 봇 → Messenger SQLite: INSERT INTO messenger_links
-       (provider, external_id, user_id, role, linked_at)
+       (provider, external_id, user_id, linked_at)
 ```
 
 페어링 후 메신저 ID(`telegramId`/`discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장된다. auth-core 동적 프로필이나 OmniHub `gateway.db`에는 저장하지 않는다.
@@ -105,7 +106,7 @@ async def handle_telegram_message(update: Update):
 
     # 신원 역조회 (Messenger SQLite)
     user = await db.fetchrow(
-        "SELECT user_id, role FROM messenger_links WHERE provider='telegram' AND external_id=?",
+        "SELECT user_id FROM messenger_links WHERE provider='telegram' AND external_id=?",
         telegram_id
     )
     if not user:
@@ -113,11 +114,12 @@ async def handle_telegram_message(update: Update):
         return
 
     session_id = f"tg-{telegram_id}"
+    scopes = await s2s_client.getUserScopes(user["user_id"])  # 요청 시점 scope (§2.5)
 
     # AgentService.Chat Server Streaming
     async for response in agent_stub.Chat(ChatRequest(
         message=update.effective_message.text,
-        user=User(id=user["user_id"], role=user["role"]),
+        user=User(id=user["user_id"], scopes=scopes),
         session_id=session_id
     )):
         if response.HasField("token"):
@@ -173,7 +175,7 @@ async def on_message(message: discord.Message):
 
     # 신원 역조회 (Messenger SQLite)
     user = await db.fetchrow(
-        "SELECT user_id, role FROM messenger_links WHERE provider='discord' AND external_id=?",
+        "SELECT user_id FROM messenger_links WHERE provider='discord' AND external_id=?",
         discord_id
     )
     if not user:
@@ -181,12 +183,13 @@ async def on_message(message: discord.Message):
         return
 
     session_id = f"dc-{message.channel.id}"
+    scopes = await s2s_client.getUserScopes(user["user_id"])  # 요청 시점 scope (§2.5)
 
     # AgentService.Chat Server Streaming
     full_response = ""
     async for response in agent_stub.Chat(ChatRequest(
         message=message.content,
-        user=User(id=user["user_id"], role=user["role"]),
+        user=User(id=user["user_id"], scopes=scopes),
         session_id=session_id
     )):
         if response.HasField("token"):
@@ -243,5 +246,5 @@ async def handle_notification(event: NotificationEvent):
 *   **재실(Home) 모드**: Gateway에 해당 사용자의 웹 브라우저 WebSocket 연결 상태가 활성(Active) 상태인 경우, 사용자가 대시보드 화면을 응시하고 있는 것으로 간주한다.
     *   *동작*: 단순 실시간 상태 변동 알림은 메신저 푸시를 최대 **5분간 보류(Hold)**하며 웹 UI 토스트로만 노출한다. 5분 이내 웹소켓 끊김 감지 시 보류된 알림을 메신저로 최종 릴레이한다.
 *   **외출(Away) 모드**: Gateway WebSocket 연결 상태가 비활성(Inactive)인 경우, 모바일 외출 환경으로 판정하여 **즉시 1순위로 Telegram/Discord 메신저 푸시(Direct Push)**를 전송한다.
-*   **긴급 바이패스**: 누수 감지, 화재 센서 발화, 도어락 긴급 강제 개방 등의 **크리티컬 경보 등급 알림**은 재실/외출 상태와 무관하게 모든 채널로 즉시 **동시 비집고 들어가는 강제 방송(Direct Broadcast)**을 시행한다.
+*   **긴급 바이패스**: 누수 감지, 화재 센서 발화, 도어락 긴급 강제 개방 등의 **크리티컬 경보 등급 알림**은 재실/외출 상태와 무관하게 모든 채널로 즉시 **동시 비집고 들어가는 강제 방송(Direct Broadcast)**을 시행한다. 판정 근거는 `NotificationEvent.severity = "critical"` 필드다(ipc-contracts.md §8.2) — 재실 5분 보류·quiet hours 존중은 `severity = "normal"`에만 적용된다.
 
