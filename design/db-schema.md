@@ -186,8 +186,8 @@ CREATE TABLE device_registrations_cache (
 
 | 시점 | 절차 |
 |---|---|
-| Agent 기동 시 | `HGETALL omnihub:device_regs` → 파싱 → `device_registrations_cache` 적재 (`ep → endpoint_id` rename) |
-| 실시간 갱신 | Redis `SUBSCRIBE omnihub:event:gateway:profile_updated` 핸들러에서 upsert |
+| Agent 기동 시 | `HGETALL omnihub:state:device:reg` → 파싱 → `device_registrations_cache` 적재 (`ep → endpoint_id` rename) |
+| 실시간 갱신 | Redis `SUBSCRIBE omnihub:event:home:profile_updated` 핸들러에서 upsert |
 
 **컬럼 매핑:**
 
@@ -257,25 +257,25 @@ CREATE TABLE messenger_links (
 
 Redis는 Gateway SQLite와 Matter 실시간 상태의 **공유 메모리 캐시**다.
 
-### 5.1 공간 프로필 (`omnihub:spaces`)
+### 5.1 공간 프로필 (`omnihub:state:home:spaces`)
 
 - **구조:** Hash
 - **필드:** `[space_id] → space_name`
 - **예시:** `"space-01" → "거실"`
 
-### 5.2 기기 등록 데이터 (`omnihub:device_regs`)
+### 5.2 기기 등록 데이터 (`omnihub:state:device:reg`)
 
 - **구조:** Hash
 - **필드:** `[node_id:ep] → JSON string`
 - **예시:** `"node-0001:1" → "{\"label\":\"거실등\",\"space_id\":\"space-01\"}"`
 
-### 5.3 실시간 기기 클러스터 상태 (`omnihub:device:(node_id):(ep):state`)
+### 5.3 실시간 기기 클러스터 상태 (`omnihub:state:device:attr:(node_id):(ep)`)
 
 - **구조:** Hash
 - **필드:** `[cl:(attribute)] → raw_value`
 - **예시:** `"6:onOff" → "true"`, `"1026:measuredValue" → "2250"`
 
-### 5.4 서비스 Manifest (`omnihub:services`)
+### 5.4 서비스 Manifest (`omnihub:sys:services`)
 
 - **구조:** Hash
 - **필드:** `[service_name] → manifest_json`

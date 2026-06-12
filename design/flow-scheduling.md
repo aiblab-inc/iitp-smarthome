@@ -78,7 +78,7 @@ graph TD
                                              ▼
                                    [(agent.db) automation_rules]
                                              │
-                                     (4) Redis PUBLISH (omnihub:event:agent:rules_updated)
+                                     (4) Redis PUBLISH (omnihub:event:automation:rules_updated)
                                              ▼
                                      [Scheduler Service] ──(5) 인메모리 규칙 맵 전체 재설정──> [Memory Rules Map]
 ```
@@ -151,7 +151,7 @@ sequenceDiagram
     participant MAT as Matter Service
 
     Note over SCH: 10초 틱 폴링 주기 도달 및<br/>현재 분(Minute) 시각 일치 감지
-    SCH->>REDIS: PUBLISH omnihub:event:scheduler:trigger_fired<br/>(rule_id, triggered_by="cron", fired_at)
+    SCH->>REDIS: PUBLISH omnihub:event:automation:trigger_fired<br/>(rule_id, triggered_by="cron", fired_at)
     REDIS->>AG: event 수신
     
     rect rgb(240, 248, 255)
@@ -169,7 +169,7 @@ sequenceDiagram
 ```
 
 1. **시간 도달**: Scheduler 내부의 10초 틱 폴링(Tick Polling) 루프에서 현재 시각(분 단위 일치)에 실행될 예약 규칙을 메모리 맵에서 발견하면, 즉시 이벤트를 발행합니다.
-2. **이벤트 전파**: `omnihub:event:scheduler:trigger_fired` 토픽으로 `TriggerFiredEvent` 프로토콜 버퍼 메시지를 발행합니다.
+2. **이벤트 전파**: `omnihub:event:automation:trigger_fired` 토픽으로 `TriggerFiredEvent` 프로토콜 버퍼 메시지를 발행합니다.
 3. **Agent 수신**: Agent 내부의 `AutomationEngine`이 해당 이벤트를 구독하여 즉시 수신합니다.
 4. **정합성 및 상태 검증 (Graceful Ignore)**: 
    * Agent는 `agent.db` SQLite를 조회해 해당 `rule_id`를 가진 자동화 규칙이 실제로 **존재하는지**와 **활성화(`enabled=1`) 상태인지** 확인합니다.
@@ -188,7 +188,7 @@ sequenceDiagram
 ### 5.1 Scheduler 프로세스 비정상 종료 후 복구 (Cold Start)
 Scheduler 서비스가 예기치 않게 종료된 후 Docker Compose 또는 프로세스 매니저에 의해 재기동될 때, 인메모리 규칙 맵을 안전하게 자가 복구하는 흐름입니다.
 
-1. **이벤트 유실 방지 선-구독**: Scheduler가 기동되는 즉시 Redis의 `omnihub:event:agent:rules_updated` 채널을 먼저 `SUBSCRIBE` 하여 초기화 진행 중에 발생하는 갱신 이벤트의 누락을 방지합니다.
+1. **이벤트 유실 방지 선-구독**: Scheduler가 기동되는 즉시 Redis의 `omnihub:event:automation:rules_updated` 채널을 먼저 `SUBSCRIBE` 하여 초기화 진행 중에 발생하는 갱신 이벤트의 누락을 방지합니다.
 2. **Agent gRPC 동기화**: `AgentService.GetScheduledRules` gRPC 인터페이스를 호출하여 Agent SQLite에 보관된 최신 예약 목록을 동기식으로 일시에 가져옵니다.
 3. **인메모리 규칙 맵 구성**: 수신한 규칙 목록을 바탕으로 인메모리 맵을 구성하고 10초 틱 폴링 스캔 루프를 구동합니다.
 4. **과거 예약 소급 유예 처리 (Grace Period)**: `datetime` 형태의 일회성 캘린더 규칙 중 예약 시각(`at`)이 현재 시각 이전(`at < now`)인 과거 데이터가 존재하더라도, 규칙의 `grace_period_minutes`로 지정된 유예 시간 범위 내(즉, `at + grace_period_minutes >= now`)에 있는 경우라면 1회 소급하여 즉시 발화 이벤트를 발행합니다. 만약 유예 시간을 초과한 오래된 과거 데이터라면 중복 오작동을 차단하기 위해 경고 로그 처리 후 스킵합니다.

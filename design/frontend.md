@@ -114,7 +114,7 @@ Tyk가 RS256 서명 검증 후 `X-User-Id`, `X-User-Role` 헤더 주입. 프론�
 
 ## 6. 의사결정 사항 및 미결 사항
 
-* **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis `omnihub:event:matter:attribute_changed` 채널을 구독하고, 변경 감지 시 WebSocket 연결을 통해 브라우저로 변경 이벤트를 실시간 브로드캐스트하여 0.1초 만에 화면 UI를 동기화한다.
+* **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis `omnihub:event:device:attribute_changed` 채널을 구독하고, 변경 감지 시 WebSocket 연결을 통해 브라우저로 변경 이벤트를 실시간 브로드캐스트하여 0.1초 만에 화면 UI를 동기화한다.
 * **기술 스택 확정 (확정)**: **Vite + React + Vanilla CSS**를 활용한 경량 SPA 구조로 개발한다. 스마트홈 미니 PC 배포 환경의 이점을 위해 SSR을 배제하고 정적 서빙 최적화를 이루며, 프리미엄 UI 스타일링은 Vanilla CSS로 집중 개발한다.
 * **기기 Commissioning 및 모바일 래핑 (확정)**: 
   * 미니 PC Matter의 BLE 물리적 범위 극복과 모바일 OS 표준 혜택 극대화를 위해 **Vite React SPA에 Capacitor 하이브리드 래퍼**를 씌워 모바일 앱으로 빌드/패키징한다.

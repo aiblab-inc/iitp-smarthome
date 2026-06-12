@@ -22,7 +22,7 @@ OmniHub 스마트홈의 **자동화 판단 엔진(Automation Engine)**은 집 �
 graph TD
     %% 이벤트 소스
     Matter[Matter Service] -->|Redis Pub: matter:attribute_changed| EventQueue[Agent Event Queue]
-    KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:kma:current_updated| EventQueue
+    KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:ext:kma:current_updated| EventQueue
     Sched[Scheduler Service] -->|Redis Pub: scheduler:trigger_fired| EventQueue
     Ext[확장 서비스 ext:name] -->|Redis Pub: ext:name:event_type| EventQueue
 

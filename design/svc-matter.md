@@ -96,22 +96,22 @@ Gateway: POST /devices/commission { pairing_code }
   → MatterService.Commission(CommissionRequest) gRPC
   → matter.js 기기 탐색 및 페어링 수행
   → 완료 시 Redis PUBLISH:
-      omnihub:event:matter:commissioning_result
+      omnihub:event:device:commissioning_result
       → CommissioningResultEvent { success, node_id, reason }
   → 동시에:
-      Redis HSET omnihub:unassigned_devices [node_id] [catalog_json]
-      Redis PUBLISH omnihub:event:matter:catalog
+      Redis HSET omnihub:state:device:unassigned [node_id] [catalog_json]
+      Redis PUBLISH omnihub:event:device:catalog
       → CatalogEvent { node_id, info, online, endpoints[] }
 
 assign_device 완료 시:
-  Redis HDEL omnihub:unassigned_devices [node_id]
+  Redis HDEL omnihub:state:device:unassigned [node_id]
 ```
 
 `CommissionResponse.ok`는 즉시 ACK(페어링 시작 확인)이며, 실제 결과는 Redis 이벤트로 비동기 수신한다.
 
 *   **페어링 타임아웃 및 실패 감지 (자체 통제 - 확정)**:
     - Matter Service는 페어링(`matter.js` Commissioning) 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다.
-    - 60초 이내에 페어링 프로토콜이 성공하지 못하거나 기기 오류가 발생하면 즉시 세션을 강제 중단하고 Redis `omnihub:event:matter:commissioning_result` 채널로 `success = false`, `reason = "TIMEOUT"` (혹은 구체적인 예외 사유)를 `PUBLISH`합니다.
+    - 60초 이내에 페어링 프로토콜이 성공하지 못하거나 기기 오류가 발생하면 즉시 세션을 강제 중단하고 Redis `omnihub:event:device:commissioning_result` 채널로 `success = false`, `reason = "TIMEOUT"` (혹은 구체적인 예외 사유)를 `PUBLISH`합니다.
     - 이를 통해 타 서비스(Gateway/Agent)는 개별 타이머 관리 없이 Matter Service의 명시적 비동기 이벤트를 일관되게 신뢰하여 사용자 UI에 즉각 피드백을 전달합니다.
 
 ### 2. OmniHub 등록 기기를 타 플랫폼으로 전파 (Open Multi-Admin)
@@ -125,7 +125,7 @@ assign_device 완료 시:
 실시간 물리 기기 상태 건전성을 통제하여 지연 및 추론 예외를 사전에 철저히 차단합니다.
 
 *   **이탈 감지**: Matter Service는 `matter.js` 컨트롤러 수준에서 노드 연결 해제 이벤트(Offline/Disconnect 콜백)를 상시 감시 및 수신합니다.
-*   **상태 전파**: 기기 이탈이 포착되면 Redis 실시간 캐시 `omnihub:device:(node_id):(ep):state` 내의 `online` 속성값을 즉시 `"false"`로 `HSET`하고, `omnihub:event:matter:attribute_changed` 채널에 속성 변경 이벤트를 발행합니다.
+*   **상태 전파**: 기기 이탈이 포착되면 Redis 실시간 캐시 `omnihub:state:device:attr:(node_id):(ep)` 내의 `online` 속성값을 즉시 `"false"`로 `HSET`하고, `omnihub:event:device:attribute_changed` 채널에 속성 변경 이벤트를 발행합니다.
 *   **에이전트 인메모리 격리**: 
     - Agent는 오프라인 이벤트를 즉각 반영해 `HomeContext` 상에서 기기를 **"(오프라인 - 조작 불가)"** 상태로 즉시 격리 표기하고 시스템 프롬프트에 주입합니다.
     - 도구 제어(`control_device`) 호출 시 내부 사전 검증 레이어에서 즉시 예외를 차단하여, 불필요한 gRPC 타임아웃(5초) 낭비 없이 사용자에게 즉각 "현재 전원이 차단되어 조작 불가합니다"라는 명확하고 부드러운 피드백을 완성합니다.
@@ -170,11 +170,11 @@ assign_device 완료 시:
 
 ```
 속성 변화 감지 (matter.js 콜백)
-  ① Redis HSET omnihub:device:(node_id):(ep):state
+  ① Redis HSET omnihub:state:device:attr:(node_id):(ep)
        [cl:(attribute)] → raw_value
      (공유 캐시 갱신 — 최신 정합 상태 보장)
 
-  ② Redis PUBLISH omnihub:event:matter:attribute_changed
+  ② Redis PUBLISH omnihub:event:device:attribute_changed
        AttributeChangedEvent { ts, node_id, ep, cl, attribute, value }
      (Agent AutomationEngine 트리거)
 ```
@@ -262,7 +262,7 @@ assign_device 완료 시:
 }
 ```
 
-Agent는 CatalogEvent를 수신하여 `HomeContext.unassigned_devices`에 추가한다. 사용자가 UI에서 할당을 완료하면 Gateway가 `omnihub:event:gateway:profile_updated`를 발행하고, Agent가 해당 기기를 `HomeContext.devices`로 이동한다.
+Agent는 CatalogEvent를 수신하여 `HomeContext.unassigned_devices`에 추가한다. 사용자가 UI에서 할당을 완료하면 Gateway가 `omnihub:event:home:profile_updated`를 발행하고, Agent가 해당 기기를 `HomeContext.devices`로 이동한다.
 
 ---
 
@@ -279,10 +279,10 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
   },
   "tools": [],
   "events": [
-    "omnihub:event:matter:attribute_changed",
-    "omnihub:event:matter:catalog",
-    "omnihub:event:matter:node_removed",
-    "omnihub:event:matter:commissioning_result"
+    "omnihub:event:device:attribute_changed",
+    "omnihub:event:device:catalog",
+    "omnihub:event:device:node_removed",
+    "omnihub:event:device:commissioning_result"
   ],
   "context_contributions": {}
 }
@@ -306,7 +306,7 @@ Matter Service 크래시 및 재기동 시 gRPC Client(Agent/Gateway) 측에서 
 *   이 탐색된 메타데이터를 구조화하여 `CatalogEvent`로 Redis 및 Agent에 고스란히 전파한다.
 
 ### 2. 스키마 무관여 상태 캐싱 (Agnostic State Caching)
-*   Redis 공유 상태 캐시(`omnihub:device:(node_id):(ep):state`)에 특정 속성명을 문자로 하드코딩 적재하지 않고, **`cl:(cluster_id):(attribute_id)` $\rightarrow$ `value`** 또는 동적 규격 문자열로 범용 저장한다. 
+*   Redis 공유 상태 캐시(`omnihub:state:device:attr:(node_id):(ep)`)에 특정 속성명을 문자로 하드코딩 적재하지 않고, **`cl:(cluster_id):(attribute_id)` $\rightarrow$ `value`** 또는 동적 규격 문자열로 범용 저장한다. 
 *   이로써 백엔드는 어떤 외계 클러스터나 속성이 들어와도 데이터베이스 스펙 수정 없이 동일한 해시 구조체로 유연하게 캐싱 및 릴레이할 수 있다.
 
 ### 3. 메타데이터 기반 LLM 및 UI 렌더링 (Metadata-driven Prompt & UI)

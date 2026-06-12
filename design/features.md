@@ -12,7 +12,7 @@
 **개요:** 사용자가 수동으로 기기를 조작한 이력을 분석하여 반복 패턴을 자동으로 감지하고 최적의 자동화 규칙을 선제적으로 제안한다.
 
 **아키텍처 및 데이터 흐름:**
-1. **데이터 수집:** 기기 조작 이벤트가 `omnihub:event:matter:attribute_changed`로 발행되면 Agent가 수신하여 DuckDB `device_state_log`에 시계열 적재.
+1. **데이터 수집:** 기기 조작 이벤트가 `omnihub:event:device:attribute_changed`로 발행되면 Agent가 수신하여 DuckDB `device_state_log`에 시계열 적재.
 2. **패턴 분석:** Scheduler가 주기적으로(매주 일요일 밤) 패턴 분석 태스크를 트리거. Agent가 DuckDB 로그를 쿼리하여 빈도 높은 연속 동작 패턴 추출.
 3. **선제 제안:** LLM이 분석된 패턴을 기반으로 자연어 제안 메시지 작성 후 Gateway WebSocket으로 UI 팝업 전달.
 4. **규칙 등록:** 사용자 승인 시 `automation_rules` SQLite에 즉시 등록.
@@ -27,7 +27,7 @@
 
 **아키텍처 및 데이터 흐름:**
 1. **상태 모니터링:** Matter Service가 필터 잔량 속성 및 진단 클러스터를 구독.
-2. **임계치 감지:** 필터 수명 5% 미만 또는 에러 코드 검출 시 Redis PUBLISH `omnihub:event:matter:attribute_changed`.
+2. **임계치 감지:** 필터 수명 5% 미만 또는 에러 코드 검출 시 Redis PUBLISH `omnihub:event:device:attribute_changed`.
 3. **가이드 제공:** Agent가 이벤트를 감지하고 External-Tools 서비스로 매뉴얼 DB 검색 및 소모품 구매 링크 확보 후 사용자에게 전달.
 
 **타당성:** 보통 — 비표준 에러 코드 대응에 제조사별 클라우드 API 중계 모듈 필요.
@@ -39,7 +39,7 @@
 **개요:** 실시간 기상 정보와 스마트 가전/콘센트의 전력 사용량을 융합하여 능동형 절전 모드를 제안하고 실행한다.
 
 **아키텍처 및 데이터 흐름:**
-1. **기후 정보 수집:** kma 확장이 기상청 API를 주기적으로 폴링하여 (relay 경유) `omnihub:event:kma:current_updated` 발행 → `HomeContext.extensions["kma"]` 반영.
+1. **기후 정보 수집:** kma 확장이 기상청 API를 주기적으로 폴링하여 (relay 경유) `omnihub:event:ext:kma:current_updated` 발행 → `HomeContext.extensions["kma"]` 반영.
 2. **에너지 예측:** Agent가 누적 전력 소모량(DuckDB)과 폭염/한파 예보를 대조하여 누진세 도달 위험 분석.
 3. **절전 시나리오 실행:** 외출 시 대기 전력 차단, 빈 방 에어컨 꺼짐 예약 등을 자동 제안 및 실행.
 
@@ -83,7 +83,7 @@
 **아키텍처:**
 - Matter Service가 모션 센서 이벤트 및 스마트 플러그 전력 신호를 수집하여 Redis PUBLISH.
 - Agent가 DuckDB `device_state_log`에 기록, Scheduler가 지정한 기상 골든타임 이후 비활동 지속 모니터링.
-- 이상 감지 시 `omnihub:event:agent:notification`으로 가족 메신저에 즉시 브리핑.
+- 이상 감지 시 `omnihub:event:notify:dispatch`으로 가족 메신저에 즉시 브리핑.
 
 **타당성:** 높음 — Matter 모션 센서, DuckDB 시계열 로그, Scheduler 시간 트리거, 메신저 알림 인프라 모두 구비.
 
@@ -122,7 +122,7 @@
 
 **아키텍처:**
 - 마트 영수증 이미지를 External-Tools OCR/Vision LLM으로 해석, 품목과 유통기한을 SQLite에 자동 등록.
-- 세탁기/건조기 완료 이벤트(`omnihub:event:matter:attribute_changed`) 발생 시 재실 구성원에게 가사 리마인더 라우팅.
+- 세탁기/건조기 완료 이벤트(`omnihub:event:device:attribute_changed`) 발생 시 재실 구성원에게 가사 리마인더 라우팅.
 
 ### 3.2 자녀 스마트 학습 및 몰입 환경 서비스 (Smart Study Mode)
 
@@ -204,7 +204,7 @@
 ### 5.5 표준/비표준 기기 파편화 대응 (Device Fragmentation)
 
 - **문제:** Matter 표준 지원 여부가 달라 일부 기기 누락 시 전체 시나리오 오작동.
-- **해결:** Redis `omnihub:services`에 등록된 툴 유효성 체크. 기기 부재 시 우아하게 우회(Fallback). 대안적 생활 가이드나 경고 텍스트로 사용자 편의성 연속성 유지.
+- **해결:** Redis `omnihub:sys:services`에 등록된 툴 유효성 체크. 기기 부재 시 우아하게 우회(Fallback). 대안적 생활 가이드나 경고 텍스트로 사용자 편의성 연속성 유지.
 
 ### 5.6 극도로 민감한 프라이버시 보호
 

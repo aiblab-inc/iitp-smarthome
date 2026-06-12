@@ -43,7 +43,7 @@ sequenceDiagram
     %% 비동기 텔레메트리 루프 (진실의 원천)
     Note over DEV: 물리적 스위치 릴레이 작동 완료 (ON)
     DEV->>MAT: 속성 변경 알림 (attributeReport)
-    MAT->>REDIS: PUBLISH omnihub:event:matter:attribute_changed<br/>{node_id, ep, cl=6, attr="onOff", value=true, triggered_by="user"}
+    MAT->>REDIS: PUBLISH omnihub:event:device:attribute_changed<br/>{node_id, ep, cl=6, attr="onOff", value=true, triggered_by="user"}
     
     par Agent 캐시 갱신 및 시계열 로깅
         REDIS->>AG: Event 수신
@@ -108,8 +108,8 @@ graph TD
     %% 복구 프로토콜 1단계
     Start[Matter Service 기동 / 재접속 완료]
     Start -->|1단계: 기기 상태 전체 쿼리| MatterScan[Matter Controller Active Scan]
-    MatterScan -->|2단계: Redis 캐시 강제 갱신| RedisUpdate[HSET omnihub:devices]
-    RedisUpdate -->|3단계: 카탈로그 이벤트 퍼블리시| PubCatalog[Redis PUBLISH omnihub:event:matter:catalog]
+    MatterScan -->|2단계: Redis 캐시 강제 갱신| RedisUpdate[HSET omnihub:state:device:attr:*]
+    RedisUpdate -->|3단계: 카탈로그 이벤트 퍼블리시| PubCatalog[Redis PUBLISH omnihub:event:device:catalog]
     
     %% 복구 프로토콜 2단계
     PubCatalog -->|Agent 수신| SelfHeal[Agent HomeContext.self_heal 실행]
@@ -123,8 +123,8 @@ graph TD
 
 ### 4.1 1단계: Matter Service 기동 시 전체 활성 스캔 (Active Scan)
 *   **동작 시점**: Matter Service 프로세스 시작 시 또는 네트워크 컨트롤러 어댑터가 재연결되었을 때.
-*   **복구 로직**: Matter Controller가 페어링된 모든 활성 노드들로부터 현재 속성값들을 일시에 쿼리하여 Redis 캐시(`omnihub:device_regs` 및 개별 기기 캐시)를 최신 상태로 덮어씁니다.
-*   갱신 완료 후 Redis `omnihub:event:matter:catalog` 이벤트를 발행하여 Agent와 Gateway가 로컬 메모리 캐시를 원자적으로 강제 자가 치유(`self_heal()`)하도록 유도합니다.
+*   **복구 로직**: Matter Controller가 페어링된 모든 활성 노드들로부터 현재 속성값들을 일시에 쿼리하여 Redis 캐시(`omnihub:state:device:reg` 및 개별 기기 캐시)를 최신 상태로 덮어씁니다.
+*   갱신 완료 후 Redis `omnihub:event:device:catalog` 이벤트를 발행하여 Agent와 Gateway가 로컬 메모리 캐시를 원자적으로 강제 자가 치유(`self_heal()`)하도록 유도합니다.
 
 ### 4.2 2단계: Agent 온디맨드 복구 (gRPC ScanDeviceState)
 *   **동작 시점**: 런타임 제어 실패, 타임아웃이 연속 감지되거나 특정 디바이스의 데이터 불일치가 의심될 때.

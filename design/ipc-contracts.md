@@ -10,7 +10,7 @@
 
 1. **gRPC 네이티브 서비스 구현**: 모든 동기 요청-응답은 gRPC 서비스 인터페이스와 Unix Domain Socket(UDS)을 연동하여 타입 안정성을 보장한다.
 2. **gRPC Server Streaming**: Gateway ↔ Agent 간 채팅 토큰 반환은 Server Streaming으로 처리하여 인메모리 req_id 맵 수명 주기 관리를 제거한다.
-3. **Redis Pub/Sub Envelope 배제**: Redis 토픽 구조(`omnihub:event:{service}:{type}`)가 discriminator 역할을 수행하므로 별도 봉투 구조가 불필요하다.
+3. **Redis Pub/Sub Envelope 배제**: Redis 토픽 구조(`omnihub:event:ext:{name}:{type}`)가 discriminator 역할을 수행하므로 별도 봉투 구조가 불필요하다.
 4. **엄격한 스키마 공유**: `.proto` 생성 파일은 Python과 Node.js 마이크로서비스 간에 완전히 공유되며, 컴파일 타임에 데이터 정합성을 강제한다.
 
 ---
@@ -354,25 +354,25 @@ message CallToolResponse {
 
 Redis Topic 이름 자체가 이벤트 타입 식별자다.
 
-> ⚠️ **구현 현황: kma proto 미정의** — 아래 `omnihub:event:kma:current_updated`/`forecast_updated` 토픽과 `WeatherCurrentEvent` / `WeatherForecast` 메시지는 현재 `events.proto`에 정의되어 있지 않다(파일은 `TriggerFiredEvent`에서 종료). 이는 아직 proto에 반영되지 않은 **Phase-2 계획 계약**이며, 설계는 유지한다. (kma는 확장이므로 발행은 relay 경유 — `extension-lifecycle.md §5`)
+> ⚠️ **구현 현황: kma proto 미정의** — 아래 `omnihub:event:ext:kma:current_updated`/`forecast_updated` 토픽과 `WeatherCurrentEvent` / `WeatherForecast` 메시지는 현재 `events.proto`에 정의되어 있지 않다(파일은 `TriggerFiredEvent`에서 종료). 이는 아직 proto에 반영되지 않은 **Phase-2 계획 계약**이며, 설계는 유지한다. (kma는 확장이므로 발행은 relay 경유 — `extension-lifecycle.md §5`)
 
 ### 8.1 토픽 목록
 
 | 토픽 | 이벤트 메시지 | 발행 주체 |
 |---|---|---|
-| `omnihub:event:matter:attribute_changed` | `AttributeChangedEvent` | Matter Service |
-| `omnihub:event:matter:catalog` | `CatalogEvent` | Matter Service |
-| `omnihub:event:matter:node_removed` | `NodeRemovedEvent` | Matter Service |
-| `omnihub:event:matter:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
-| `omnihub:event:gateway:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
-| `omnihub:event:gateway:unassigned_new` | `UnassignedDeviceEvent` | Gateway |
-| `omnihub:event:agent:notification` | `NotificationEvent` | Agent |
-| `omnihub:event:agent:rules_updated` | `RulesUpdatedEvent` | Agent |
-| `omnihub:event:scheduler:trigger_fired` | `TriggerFiredEvent` | Scheduler |
-| `omnihub:event:kma:current_updated` | `WeatherCurrentEvent` | kma 확장 (relay 경유) |
-| `omnihub:event:kma:forecast_updated` | `WeatherForecast` | kma 확장 (relay 경유) |
-| `omnihub:event:service:manifest` | 서비스명 문자열 | 코어=자기 발행 · 확장=relay(register 시) |
-| `omnihub:event:service:down` | 서비스명 문자열 | 코어=자기(graceful) · Tier2 확장=Supervisor(stop/reconcile) · Tier1 확장=relay(`deregister`, best-effort) — 크래시 backstop=health TTL(§8.3) |
+| `omnihub:event:device:attribute_changed` | `AttributeChangedEvent` | Matter Service |
+| `omnihub:event:device:catalog` | `CatalogEvent` | Matter Service |
+| `omnihub:event:device:node_removed` | `NodeRemovedEvent` | Matter Service |
+| `omnihub:event:device:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
+| `omnihub:event:home:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
+| `omnihub:event:device:unassigned_new` | `UnassignedDeviceEvent` | Gateway |
+| `omnihub:event:notify:dispatch` | `NotificationEvent` | Agent |
+| `omnihub:event:automation:rules_updated` | `RulesUpdatedEvent` | Agent |
+| `omnihub:event:automation:trigger_fired` | `TriggerFiredEvent` | Scheduler |
+| `omnihub:event:ext:kma:current_updated` | `WeatherCurrentEvent` | kma 확장 (relay 경유) |
+| `omnihub:event:ext:kma:forecast_updated` | `WeatherForecast` | kma 확장 (relay 경유) |
+| `omnihub:event:sys:service_manifest` | 서비스명 문자열 | 코어=자기 발행 · 확장=relay(register 시) |
+| `omnihub:event:sys:service_down` | 서비스명 문자열 | 코어=자기(graceful) · Tier2 확장=Supervisor(stop/reconcile) · Tier1 확장=relay(`deregister`, best-effort) — 크래시 backstop=health TTL(§8.3) |
 
 ### 8.2 메시지 정의
 
@@ -383,7 +383,7 @@ package omnihub.events;
 import "types.proto";
 import "agent.proto";
 
-// omnihub:event:matter:attribute_changed
+// omnihub:event:device:attribute_changed
 message AttributeChangedEvent {
   string ts             = 1;  // ISO 8601
   string node_id        = 2;
@@ -399,7 +399,7 @@ message AttributeChangedEvent {
   string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
 }
 
-// omnihub:event:matter:catalog
+// omnihub:event:device:catalog
 message CatalogEvent {
   string                      node_id   = 1;
   omnihub.types.NodeInfo      info      = 2;
@@ -407,38 +407,38 @@ message CatalogEvent {
   repeated omnihub.types.NodeEndpoint endpoints = 4;
 }
 
-// omnihub:event:matter:node_removed
+// omnihub:event:device:node_removed
 message NodeRemovedEvent { string node_id = 1; }
 
-// omnihub:event:matter:commissioning_result
+// omnihub:event:device:commissioning_result
 message CommissioningResultEvent {
   bool   success = 1;
   string node_id = 2;
   string reason  = 3;
 }
 
-// omnihub:event:gateway:profile_updated
+// omnihub:event:home:profile_updated
 // → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
 
-// omnihub:event:gateway:unassigned_new
+// omnihub:event:device:unassigned_new
 message UnassignedDeviceEvent {
   string node_id                      = 1;
   int32  ep                           = 2;
   repeated omnihub.types.NodeCluster clusters = 3;
 }
 
-// omnihub:event:agent:notification
+// omnihub:event:notify:dispatch
 message NotificationEvent {
   string target_user_id = 1;
   string message        = 2;
 }
 
-// omnihub:event:agent:rules_updated
+// omnihub:event:automation:rules_updated
 message RulesUpdatedEvent {
   repeated omnihub.agent.ScheduledRule rules = 1;
 }
 
-// omnihub:event:scheduler:trigger_fired
+// omnihub:event:automation:trigger_fired
 message TriggerFiredEvent {
   string rule_id      = 1;
   string triggered_by = 2;  // "cron" | "datetime"
@@ -447,7 +447,7 @@ message TriggerFiredEvent {
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601
 }
 
-// omnihub:event:kma:current_updated
+// omnihub:event:ext:kma:current_updated
 message WeatherCurrentEvent {
   string   ts        = 1;  // ISO 8601
   double   temp      = 2;  // °C
@@ -471,12 +471,12 @@ message WeatherForecast {
 
 | 키 | 형식 | 쓰기 | 읽기 |
 |---|---|---|---|
-| `omnihub:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): **relay가 `register` 시 `omnihub:health:{name}` SET**(등록=생존, self-heal 경합 차단), 이후 `relay.heartbeat()` 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
+| `omnihub:sys:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): **relay가 `register` 시 `omnihub:sys:health:{name}` SET**(등록=생존, self-heal 경합 차단), 이후 `relay.heartbeat()` 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
 
 - **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
 - 대상: gateway·agent·matter·scheduler·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
 - **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule` 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
-- **Gateway 집계**: `GET /api/health/services` — 코어+등록 확장(`omnihub:services` HKEYS)의 생존을 pipelined EXISTS로 반환.
+- **Gateway 집계**: `GET /api/health/services` — 코어+등록 확장(`omnihub:sys:services` HKEYS)의 생존을 pipelined EXISTS로 반환.
 
 ---
 

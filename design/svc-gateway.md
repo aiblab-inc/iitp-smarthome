@@ -89,7 +89,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/health/services` | `omnihub:owner` | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:health:*` self-heartbeat 기반, pipelined EXISTS) |
+| `GET` | `/api/health/services` | `omnihub:owner` | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
 
 ### 인증 관련
 
@@ -147,12 +147,12 @@ Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓
 Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한다.
 
 ### 공간 변경 시 (Go Logic)
-*   Redis 해시 `omnihub:spaces`에 `space_id` $\rightarrow$ `space_name`을 쓰기(`HSET`)한다.
-*   이어서 Redis Pub/Sub 채널 `omnihub:event:gateway:profile_updated`에 변경된 홈 프로필 바이너리 스냅샷(`HomeProfileResponse`)을 퍼블리시(`PUBLISH`)하여 동기화시킨다.
+*   Redis 해시 `omnihub:state:home:spaces`에 `space_id` $\rightarrow$ `space_name`을 쓰기(`HSET`)한다.
+*   이어서 Redis Pub/Sub 채널 `omnihub:event:home:profile_updated`에 변경된 홈 프로필 바이너리 스냅샷(`HomeProfileResponse`)을 퍼블리시(`PUBLISH`)하여 동기화시킨다.
 
 ### 기기 할당 시 (Go Logic)
-*   등록 정보 `{"label": label, "space_id": space_id}`를 JSON으로 마샬링하여 Redis 해시 `omnihub:device_regs`에 `node_id:ep` 키로 적재(`HSET`)한다.
-*   공간 변경 시와 동일하게 `omnihub:event:gateway:profile_updated` 채널로 전체 프로필 업데이트 이벤트를 발행한다.
+*   등록 정보 `{"label": label, "space_id": space_id}`를 JSON으로 마샬링하여 Redis 해시 `omnihub:state:device:reg`에 `node_id:ep` 키로 적재(`HSET`)한다.
+*   공간 변경 시와 동일하게 `omnihub:event:home:profile_updated` 채널로 전체 프로필 업데이트 이벤트를 발행한다.
 
 **상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초.
 
@@ -172,12 +172,12 @@ POST /api/devices/commission { pairing_code }
   → HTTP 202 Accepted 반환 ("commissioning_started" — 결과 아님)
 
 비동기 결과 → 사용자 통지:
-  Gateway: Redis SUBSCRIBE omnihub:event:matter:commissioning_result
+  Gateway: Redis SUBSCRIBE omnihub:event:device:commissioning_result
   → CommissioningResultEvent → 전 WS 클라이언트로 push:
       { "type":"commissioning_result", "success":true,  "node_id":"..." }   # 성공
       { "type":"commissioning_result", "success":false, "reason":"..." }    # 실패
-  성공 시 신규 기기는 Matter 가 이미 omnihub:unassigned_devices 에 HSET +
-  omnihub:event:matter:catalog 발행 → 브라우저는 GET /api/devices 로 확인.
+  성공 시 신규 기기는 Matter 가 이미 omnihub:state:device:unassigned 에 HSET +
+  omnihub:event:device:catalog 발행 → 브라우저는 GET /api/devices 로 확인.
 ```
 
 > **구현 메모:** Gateway 가 `commissioning_result` 를 구독해 WS 로 직접 push 한다(`main.go`). 성공/실패(특히 실패 사유)가 이 경로로만 사용자에게 도달한다. 과거 설계의 `unassigned_new` 간접 경로(`HSetUnassignedDevice`/`PublishUnassignedNew`)는 Matter 의 unassigned HSET + catalog 발행과 중복이라 **제거**됐다.

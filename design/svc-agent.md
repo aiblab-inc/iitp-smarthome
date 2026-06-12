@@ -74,9 +74,9 @@ class HomeContext:
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 원자적으로 강제 일치"""
-        spaces_raw = await self.redis.hgetall("omnihub:spaces")
-        device_regs_raw = await self.redis.hgetall("omnihub:device_regs")
-        unassigned_raw = await self.redis.hgetall("omnihub:unassigned_devices")
+        spaces_raw = await self.redis.hgetall("omnihub:state:home:spaces")
+        device_regs_raw = await self.redis.hgetall("omnihub:state:device:reg")
+        unassigned_raw = await self.redis.hgetall("omnihub:state:device:unassigned")
         # device state는 패턴 스캔으로 획득 후 devices 2단계 원자적 적재
         # unassigned_raw → self.unassigned_devices 원자적 교체
 ```
@@ -94,12 +94,12 @@ class HomeContext:
 ```
 Agent 기동
   → Option A: GatewayService.GetHomeProfile gRPC 동기 호출
-  → Option B: HGETALL omnihub:spaces + omnihub:device_regs (Redis self-heal)
+  → Option B: HGETALL omnihub:state:home:spaces + omnihub:state:device:reg (Redis self-heal)
   → spaces, devices 2단계 원자적 적재
 
 이후 실시간 갱신:
-  Redis SUBSCRIBE omnihub:event:gateway:profile_updated
-  → HomeProfileResponse 역직렬화 및 Redis Hash `omnihub:profiles` 동기 재스캔(self_heal)
+  Redis SUBSCRIBE omnihub:event:home:profile_updated
+  → HomeProfileResponse 역직렬화 및 Redis Hash `omnihub:state:home:profiles` 동기 재스캔(self_heal)
   → HomeContext.spaces, devices, user_profiles 갱신
   → device_registrations_cache DuckDB upsert (sensor_view JOIN 정합)
 ```
@@ -107,16 +107,16 @@ Agent 기동
 ### 2. 기기 상태 동기화
 
 ```
-Redis SUBSCRIBE omnihub:event:matter:attribute_changed
+Redis SUBSCRIBE omnihub:event:device:attribute_changed
   → AttributeChangedEvent { node_id, ep, cl, attribute, value }
   → HomeContext.devices[(node_id, ep)].clusters[cl][attribute] 갱신 (GIL 원자적)
   → device_state_log DuckDB 적재 (ts, node_id, endpoint_id, cluster_id, attribute, value)
   → AutomationEngine.evaluate() 트리거 (200ms debounce 적용)
 
-Redis SUBSCRIBE omnihub:event:matter:catalog
+Redis SUBSCRIBE omnihub:event:device:catalog
   → CatalogEvent → HomeContext.unassigned_devices 추가
 
-Redis SUBSCRIBE omnihub:event:matter:node_removed
+Redis SUBSCRIBE omnihub:event:device:node_removed
   → NodeRemovedEvent → HomeContext.devices 또는 unassigned_devices에서 제거
 ```
 
@@ -125,12 +125,12 @@ Redis SUBSCRIBE omnihub:event:matter:node_removed
 모든 확장 서비스(kma, Indoor-Air 등)는 `extension-contract`에 따른 (소비 관점) 동급 참여자로서, Agent 코드의 개별 변경 없이 아래의 범용 비동기 파이프라인을 타며 실시간 동기화됩니다.
 
 ```
-Redis SUBSCRIBE omnihub:event:service:manifest
+Redis SUBSCRIBE omnihub:event:sys:service_manifest
   → 신규 서비스 기동 감지 및 handle_manifest() 처리
   → manifest 상의 events[] 채널 목록을 동적으로 SUBSCRIBE 등록
 
 실시간 확장 상태 이벤트 수신 시:
-  Redis SUBSCRIBE omnihub:event:{service_name}:{event_type}
+  Redis SUBSCRIBE omnihub:event:ext:{name}:{event_type}
   → 특정 이벤트 수신 시 즉시 manifest에 선언된 `redis_cache_key`를 타겟팅
   → Redis GET/HGETALL [redis_cache_key] 실행 (최신 캐시 로딩)
   → 읽어온 JSON 상태 데이터를 HomeContext.extensions[service_name]["cached_states"]에 GIL 원자적으로 적재 갱신
@@ -141,7 +141,7 @@ Redis SUBSCRIBE omnihub:event:service:manifest
 
 ```
 Agent 기동 시:
-  HGETALL omnihub:device_regs → 파싱
+  HGETALL omnihub:state:device:reg → 파싱
   → DuckDB device_registrations_cache REPLACE ALL
   → ep(Gateway) → endpoint_id(캐시) rename 적용
 
@@ -269,14 +269,14 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 `FastPathParser.hot_compile()`은 HomeContext의 공간·기기 목록과 `fast_path_config.json` 정적 사전을 합성하여 단일 정규식을 (재)컴파일한다. 다음 시점에 자동 실행된다.
 
 - 서비스 기동 직후 (`serve()`에서 초기화)
-- `omnihub:event:gateway:profile_updated` 수신 후 self-heal 완료 시
-- `omnihub:event:matter:catalog` 수신 후
-- `omnihub:event:config:fast_path_updated` 수신 시 (Redis 커스텀 키워드 오버라이드 변경)
+- `omnihub:event:home:profile_updated` 수신 후 self-heal 완료 시
+- `omnihub:event:device:catalog` 수신 후
+- `omnihub:event:request:fast_path_updated` 수신 시 (Redis 커스텀 키워드 오버라이드 변경)
 - 확장 서비스 manifest 처리 완료 후
 
 ### Redis 커스텀 키워드 오버라이드
 
-`omnihub:config:fast_path` Redis Hash에 단어→카테고리:액션 매핑을 저장하면 `merge_redis_override()`가 정적 사전에 병합하고 `hot_compile()`이 재컴파일한다. 코드 변경 없이 사용자 정의 발화 패턴을 추가할 수 있다.
+`omnihub:state:request:fast_path` Redis Hash에 단어→카테고리:액션 매핑을 저장하면 `merge_redis_override()`가 정적 사전에 병합하고 `hot_compile()`이 재컴파일한다. 코드 변경 없이 사용자 정의 발화 패턴을 추가할 수 있다.
 
 ### 정적 사전 (`fast_path_config.json`)
 

@@ -192,8 +192,8 @@ omnihub/
 | **Agent SQLite** | automation_rules, execution_history(6개월), pending_suggestions(30일), thread_registry, checkpoints/writes (LangGraph, 1년) |
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
-| **서비스 디스커버리** | Redis `omnihub:event:service:manifest` 채널과 Redis Hash `omnihub:services`를 이용해 동적 처리 |
-| **서비스 Liveness** | self-heartbeat + 멀티 리더. 각 서비스가 `omnihub:health:{svc}`를 5초 간격 SET(EX 15s), graceful 종료 시 DEL(TTL=하드크래시 백스톱). Agent는 의존(matter/scheduler) 생존을 인메모리 폴링해 LLM 도구 게이팅(matter↓→`control_device` 제외+안내, scheduler↓→예약 경고), Gateway는 `GET /api/health/services`로 집계. 상세 `design/ipc-contracts.md §8.3` |
+| **서비스 디스커버리** | Redis `omnihub:event:sys:service_manifest` 채널과 Redis Hash `omnihub:sys:services`를 이용해 동적 처리 |
+| **서비스 Liveness** | self-heartbeat + 멀티 리더. 각 서비스가 `omnihub:sys:health:{svc}`를 5초 간격 SET(EX 15s), graceful 종료 시 DEL(TTL=하드크래시 백스톱). Agent는 의존(matter/scheduler) 생존을 인메모리 폴링해 LLM 도구 게이팅(matter↓→`control_device` 제외+안내, scheduler↓→예약 경고), Gateway는 `GET /api/health/services`로 집계. 상세 `design/ipc-contracts.md §8.3` |
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
 | **프론트엔드 레이아웃** | **싱글 캔버스 와이드 그리드** (월패드/태블릿 특화 올인원 뷰 - 좌측 채팅, 중앙 기기제어, 우측 가족상태 + 모바일 1열 스택 반응형 지원) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
@@ -298,19 +298,19 @@ Matter Service                 Redis Cache                     Agent (Automation
   │   (기기 실시간 상태 캐시 갱신) │                                 │
   │                              │                                 │
   │── (2) Redis PUBLISH ─────────┼────────────────────────────────►│
-  │   (omnihub:event:matter...)  │                                 │ (HGETALL로 정합상태 보장)
+  │   (omnihub:event:device...)  │                                 │ (HGETALL로 정합상태 보장)
   │                              │                                 │── AutomationEngine.evaluate()
   ▼                              ▼                                 ▼
 ```
 
-1.  기기 속성 변화 콜백 감지 시, Matter Service는 Redis 공유 캐시 `omnihub:device:(node_id):(ep):state`를 `HSET`으로 즉시 갱신하여 최신 정합 상태를 보장합니다.
-2.  동시에 `omnihub:event:matter:attribute_changed` 채널에 속성 변경 이벤트를 `PUBLISH`합니다.
+1.  기기 속성 변화 콜백 감지 시, Matter Service는 Redis 공유 캐시 `omnihub:state:device:attr:(node_id):(ep)`를 `HSET`으로 즉시 갱신하여 최신 정합 상태를 보장합니다.
+2.  동시에 `omnihub:event:device:attribute_changed` 채널에 속성 변경 이벤트를 `PUBLISH`합니다.
 3.  Agent 및 Gateway는 이 이벤트를 `SUBSCRIBE`하여 자신의 로컬 `HomeContext` 캐시를 GIL 원자적으로 갱신하고, Agent `AutomationEngine`은 cooldown 검사(60초) 후 자동화 그래프를 stateless하게 트리거합니다.
 
 ### 플로우 5 — Home Profile 동기화 (자가 치유 시나리오)
 Gateway가 기기 할당 등 프로필 변경 시 Redis Hash에 `spaces` 및 `device_registrations`를 영속 데이터 기반으로 캐싱합니다.
 *   **시작 시**: Agent는 `GatewayService.GetHomeProfile` RPC를 동기식 호출하거나, Redis Hash 캐시 전체를 `HGETALL`로 동기적으로 읽어와 즉각 `HomeContext` 코어를 자가 치유(Self-Healing)합니다.
-*   **변경 시**: Gateway가 `omnihub:event:gateway:profile_updated` 채널에 PUB하여 갱신합니다.
+*   **변경 시**: Gateway가 `omnihub:event:home:profile_updated` 채널에 PUB하여 갱신합니다.
 
 ---
 
@@ -326,9 +326,9 @@ Gateway가 기기 할당 등 프로필 변경 시 Redis Hash에 `spaces` 및 `de
               ▼ 동기화 적재
 
 [ Redis Shared Cache (공유 메모리) ]
-  omnihub:spaces ──────► Hash { "space-01": "거실", "space-02": "안방" }
-  omnihub:device_regs ──► Hash { "node-0001:1": "{\"label\":\"거실등\",\"space_id\":\"space-01\"}" }
-  omnihub:device:node-0001:1:state ──► Hash { "cl=6:onOff": "true", "cl=8:currentLevel": "128" }
+  omnihub:state:home:spaces ──────► Hash { "space-01": "거실", "space-02": "안방" }
+  omnihub:state:device:reg ──► Hash { "node-0001:1": "{\"label\":\"거실등\",\"space_id\":\"space-01\"}" }
+  omnihub:state:device:attr:node-0001:1 ──► Hash { "cl=6:onOff": "true", "cl=8:currentLevel": "128" }
 ```
 
 *   **상태 불일치 방지 원칙**: 데이터 변경의 원천 진입점은 Gateway SQLite이며, 변경 즉시 Redis Shared Cache에 동기적으로 거울(Mirroring) 적재합니다. 모든 마이크로서비스는 Redis 캐시를 통해 O(1)로 일관된 상태를 상시 참조합니다.
@@ -407,7 +407,7 @@ class HomeContext:
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 메모리 캐시를 원자적으로 강제 일치"""
-        # Redis omnihub:spaces, omnihub:device_regs, omnihub:profiles, omnihub:device:*:state 쿼리
+        # Redis omnihub:state:home:spaces, omnihub:state:device:reg, omnihub:state:home:profiles, omnihub:state:device:attr:* 쿼리
         # spaces, devices, member_profiles 원자적 적재
 ```
 
@@ -455,20 +455,20 @@ LLM: control_device(node_0001, ep=1, action="turn_off")
 
 ### Redis 공유 상태 스키마
 
-#### 1. 공간 프로필 (`omnihub:spaces`)
+#### 1. 공간 프로필 (`omnihub:state:home:spaces`)
 *   **구조**: Hash
 *   **필드**: `[space_id] → space_name` (예: `"space-01" → "거실"`)
 
-#### 2. 기기 등록 데이터 (`omnihub:device_regs`)
+#### 2. 기기 등록 데이터 (`omnihub:state:device:reg`)
 *   **구조**: Hash
 *   **필드**: `[node_id:ep] → JSON string` (예: `"node-0001:1" → "{\"label\":\"거실등\",\"space_id\":\"space-01\"}"`)
 
-#### 3. 미할당 기기 (`omnihub:unassigned_devices`)
+#### 3. 미할당 기기 (`omnihub:state:device:unassigned`)
 *   **구조**: Hash
 *   **필드**: `[node_id] → catalog_json` (커미셔닝 완료 후, assign_device 시 HDEL)
 *   **관리**: Matter 서비스가 HSET/HDEL. Agent self_heal 시 HGETALL로 복구.
 
-#### 4. 실시간 기기 클러스터 상태 (`omnihub:device:(node_id):(ep):state`)
+#### 4. 실시간 기기 클러스터 상태 (`omnihub:state:device:attr:(node_id):(ep)`)
 *   **구조**: Hash
 *   **필드**: `[cl:(attribute)] → raw_value` (예: `"6:onOff" → "true"`, `"1026:measuredValue" → "2250"`)
 
@@ -499,16 +499,16 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
 
 ```
 코어 서비스(matter·scheduler) 시작                    ← 확장은 relay 경유(아래 note)
-  ├── (1) Redis HSET omnihub:services [service_name] [manifest_json] 적재
-  └── (2) Redis PUBLISH omnihub:event:service:manifest [service_name] 발행
+  ├── (1) Redis HSET omnihub:sys:services [service_name] [manifest_json] 적재
+  └── (2) Redis PUBLISH omnihub:event:sys:service_manifest [service_name] 발행
                                   │
                                   ▼
 Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Client(`sockets.grpc` — TCP/UDS) 생성 및 툴 동적 갱신
 ```
 
-> **확장(D20)의 등록 경로**: 확장은 `omnihub:services`에 직접 쓰지 못한다(Redis 미접근). **능력 필드(tools·context·events)는 `relay`가 신원 토큰에서 도출한 키로 HSET**하고, **주소 필드(`sockets.grpc`)는 `Supervisor`가 같은 해시에 직접 HSET**한다 → 같은 신원·같은 키로 한 레코드에 수렴(병합 불요). 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
+> **확장(D20)의 등록 경로**: 확장은 `omnihub:sys:services`에 직접 쓰지 못한다(Redis 미접근). **능력 필드(tools·context·events)는 `relay`가 신원 토큰에서 도출한 키로 HSET**하고, **주소 필드(`sockets.grpc`)는 `Supervisor`가 같은 해시에 직접 HSET**한다 → 같은 신원·같은 키로 한 레코드에 수렴(병합 불요). 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
 
-*   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
+*   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:sys:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
     - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 실시간 상태 캐시 키(`redis_cache_key`), 자연어 포맷(`format_template`)을 선언합니다.
     - **가드레일 및 최적화 (Fail-Safe & High Performance)**:
@@ -692,13 +692,13 @@ RestartSec=5
 
 ### DM2 — Commissioning 및 Multi-Admin 양방향 흐름
 *   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다. (최초 기기 등록과 타 플랫폼으로부터 공유받은 기기 등록 모두 대칭적으로 동일한 이 gRPC 경로를 타고 네이티브 작동)
-*   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:matter:commissioning_result` 채널로 비동기 전파됩니다.
+*   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:device:commissioning_result` 채널로 비동기 전파됩니다.
 *   **페어링 타임아웃 및 실패 감지 (자체 통제)**: Matter Service는 페어링 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다. 시간 초과 또는 실패 시 Matter Service가 직접 세션을 끊고 `success = false, reason = "TIMEOUT"` 에러 이벤트를 Redis로 즉각 발행하여 Gateway/Agent가 명확히 인지하도록 처리합니다.
 *   **타 플랫폼 기기 전파 (Open Multi-Admin)**: OmniHub에 이미 연동된 기기를 Apple/Google Home으로 공유하기 위해 Gateway가 `OpenCommissioningWindow(node_id, 300)` gRPC를 호출하면, Matter Service가 페어링 모드를 열어 생성된 일회용 수동 코드/QR 스트링을 UI에 표출해 줍니다.
 
 ### DM2.1 — 실시간 기기 오프라인 (Offline) 감지 및 LLM 인메모리 격리
 *   Matter Service는 `matter.js` 컨트롤러 단에서 노드 연결 해제 콜백을 상시 감시하여 기기 이탈을 수신합니다.
-*   감지 즉시 Redis 실시간 캐시 내의 `online` 속성값을 `"false"`로 `HSET` 갱신하고 `omnihub:event:matter:attribute_changed` 채널에 상태 변화 이벤트를 퍼블리시합니다.
+*   감지 즉시 Redis 실시간 캐시 내의 `online` 속성값을 `"false"`로 `HSET` 갱신하고 `omnihub:event:device:attribute_changed` 채널에 상태 변화 이벤트를 퍼블리시합니다.
 *   Agent는 이를 구독해 `HomeContext` 상에서 해당 장치를 **"(오프라인 - 조작 불가)"**로 즉시 표기 및 시스템 프롬프트에 주입하고, 도구 호출(`control_device`) 사전 검증에서 원천 차단하여 사용자에게 0.1초 만에 "전원이 차단되어 조작할 수 없다"는 실시간 피드백을 전달합니다.
 
 ### DM3 — 지원 클러스터 범위 (21개 클러스터 확장)
@@ -711,14 +711,14 @@ RestartSec=5
     5.  `Door Lock (User/Credential 스케줄 제어)` (가사도우미/손님용 1회성 임시 현관 비밀번호 발급 연계)
 
 ### DM4 — 속성 구독 & 이벤트 발행
-*   Matter Service는 속성값 수신 시 Redis 공유 캐시 Hash `omnihub:device:(node_id):(ep):state`를 원자적으로 `HSET` 갱신합니다.
-*   동시에 Redis Pub/Sub `omnihub:event:matter:attribute_changed` 채널에 직렬화된 `AttributeChangedEvent` 페이로드를 발행합니다.
+*   Matter Service는 속성값 수신 시 Redis 공유 캐시 Hash `omnihub:state:device:attr:(node_id):(ep)`를 원자적으로 `HSET` 갱신합니다.
+*   동시에 Redis Pub/Sub `omnihub:event:device:attribute_changed` 채널에 직렬화된 `AttributeChangedEvent` 페이로드를 발행합니다.
 
 ### DM5 — gRPC 서비스 메서드 정의
 *   상세한 메서드 및 요청/응답 메시지 구조는 [ipc-contracts.md](design/ipc-contracts.md)의 규격을 100% 충족하여 엄격하게 구동됩니다.
 
 ### DM6 — 기기 카탈로그 구조
-*   신규 발견되거나 할당 대기 중인 기기 명세를 JSON 규격화하여 Redis 해시 `omnihub:unassigned_devices`에 임시 적재하고 `CatalogEvent`를 Agent로 전송합니다.
+*   신규 발견되거나 할당 대기 중인 기기 명세를 JSON 규격화하여 Redis 해시 `omnihub:state:device:unassigned`에 임시 적재하고 `CatalogEvent`를 Agent로 전송합니다.
 
 ### DM7 — 향후 기기 추가에 대응하는 동적 카탈로그 디스커버리
 *   향후 Matter 표준 신규 기기 타입(태양광, 로봇청소기 등) 등장 시 코드의 재컴파일/재배포 없이 기기를 즉시 지원하기 위해 **동적 메타데이터 주입 패턴 (Metadata-driven Dynamic Integration)**을 확립합니다.
@@ -817,7 +817,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **사용자 직접 등록**: 웹 UI $\rightarrow$ Gateway $\rightarrow$ Agent gRPC $\rightarrow$ Agent SQLite (`agent.db`)
 *   **자연어 발화 등록**: 메신저/대화 $\rightarrow$ Agent `chat_graph` LLM 분석 $\rightarrow$ `register_automation_rule` Tool $\rightarrow$ Agent SQLite
 *   **예측 자동화 패턴 등록**: DuckDB 시계열 로그 분석 $\rightarrow$ 제안 $\rightarrow$ 웹/메신저 승인 $\rightarrow$ Agent SQLite (`source='predicted'`)
-*   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:agent:rules_updated`)을 통해 Scheduler의 메모리 예약 규칙 맵을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
+*   모든 경로는 데이터가 데이터베이스에 최종 입력되는 즉시 Redis Pub/Sub(`omnihub:event:automation:rules_updated`)을 통해 Scheduler의 메모리 예약 규칙 맵을 실시간으로 전체 갱신(Delta 복잡성 없이 교체)합니다.
 
 ### 2. 무소급 타이머 및 자가 치유(Self-Healing)
 *   **시간 발화**: Scheduler가 10초 주기 틱 폴링(Tick Polling) 루프에서 현재 시각(분 단위 일치)에 발화할 예약 규칙이 존재할 시, Redis로 `trigger_fired` 이벤트를 발행하고, Agent가 SQLite 정본의 규칙 상태를 검증(Graceful Ignore)하여 기기를 제어합니다.
@@ -841,7 +841,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 1.5. 액션 클래스 — control vs notify
 *   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
-*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `member_profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:agent:notification`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`member_profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
+*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `member_profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`member_profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
 
 ### 2. LLM Agent의 가상 시맨틱 센서(Semantic Sensor) 트리거 구동
 *   LLM Agent가 추론한 사용자의 상황/맥락 정보(`user_context_state`, `user_mood` 등)를 가상 기기의 속성처럼 Redis Pub/Sub(`omnihub:event:agent:semantic_changed`) 채널로 실시간 발행하여, 일반 물리 센서와 100% 동일한 비동기 루프 내에서 가볍고 고성능으로 발화시킵니다.
@@ -917,7 +917,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **동적 도메인 키워드**: 공간명(거실, 안방 등) 및 기기 라벨명(거실등 1 등)은 런타임 자가 치유(`self_heal`) 시점에 인메모리 `HomeContext` 프로필에서 **동적으로 실시간 스캔 및 추출**합니다.
 *   **정적 시맨틱 키워드 (Hot-Compile 하이브리드 캐싱)**: 
     *   제어 액션 동사 및 기기 지칭 유류어는 에이전트 서비스 내부 로컬 파일(`fast_path_config.json`)에 기본 정적 사전으로 내장하여 오프라인 생존성(Fail-Safe)을 방어합니다.
-    *   동시 튜닝 및 런타임 변경 사항은 Redis Shared Cache `omnihub:config:fast_path` 해시맵에 실시간 적재되며, `omnihub:event:config:fast_path_updated` 이벤트를 구독하여 **다운타임 없이 런타임에 메모리 사전을 합성(Merge) 및 정규식 객체를 Hot-Compile** 처리합니다.
+    *   동시 튜닝 및 런타임 변경 사항은 Redis Shared Cache `omnihub:state:request:fast_path` 해시맵에 실시간 적재되며, `omnihub:event:request:fast_path_updated` 이벤트를 구독하여 **다운타임 없이 런타임에 메모리 사전을 합성(Merge) 및 정규식 객체를 Hot-Compile** 처리합니다.
 
 ### 3. 예외 및 Fallback 가드레일 (Fail-Safe)
 *   **다중 매칭 모호성 방어**: "거실에 불 켜줘" 발화 시 거실에 복수의 조명 기기가 존재할 경우, 단일 제어 Target 지정이 불가능하므로 즉각 Fast-Path를 기각하고 **Slow-Path (LangGraph 7B LLM)**로 Fallback하여 보완 질문 처리를 유도합니다.
@@ -944,16 +944,16 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공은 소비자가 수행한다(단일 책임).
 
-- **주소** → Gateway `omnihub:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 Redis 구독으로 자동 재도출.
-- **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:household.timezone` 소비.
+- **주소** → Gateway `omnihub:state:home:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 Redis 구독으로 자동 재도출.
+- **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:state:home:household.timezone` 소비.
 
 ### 3. 데이터 모델
 
 ```
 [ Gateway SQLite ]                          [ Redis 미러 ]
-  household (단일행)                          omnihub:household ──────► {household_name, address, timezone}
-    household_name, address, timezone         omnihub:spaces ─────────► (기존)
-  spaces (기존)                               omnihub:member_profiles ─► {"<auth_user_id>": "{...}"}
+  household (단일행)                          omnihub:state:home:household ──────► {household_name, address, timezone}
+    household_name, address, timezone         omnihub:state:home:spaces ─────────► (기존)
+  spaces (기존)                               omnihub:state:home:profiles ─► {"<auth_user_id>": "{...}"}
   device_registrations (기존)
   member_profiles                            [ 소비자 ]
     user_id(auth uuid PK), wake_time,         weather  ─► household.address → kma_grid.csv → nx/ny
@@ -961,7 +961,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
   setup_state: setup_completed(bool)
 ```
 
-구성원 프로필(D4)은 Gateway 소유 별도 도메인(`omnihub:member_profiles`, auth user id 키)이다. 프로필이 없어도 시스템은 기본값으로 완전 동작한다(개인화는 점진적).
+구성원 프로필(D4)은 Gateway 소유 별도 도메인(`omnihub:state:home:profiles`, auth user id 키)이다. 프로필이 없어도 시스템은 기본값으로 완전 동작한다(개인화는 점진적).
 
 ### 4. 온보딩 마법사 — 단일 흐름 (D3·D4·D5)
 
@@ -994,15 +994,15 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 ### 6. 떨어지는 구현 작업
 
-- weather: `config.yaml`의 `address` 제거 → Redis `omnihub:household.address` 구독 (격자 도출은 자체 CSV 유지)
-- scheduler: `config.yaml`의 `timezone` → Redis `omnihub:household.timezone`
+- weather: `config.yaml`의 `address` 제거 → Redis `omnihub:state:home:household.address` 구독 (격자 도출은 자체 CSV 유지)
+- scheduler: `config.yaml`의 `timezone` → Redis `omnihub:state:home:household.timezone`
 - 🔴 보안: kma `config.yaml`의 `KMA_API_KEY` 평문 제거 → env 전용 (svc-kma.md §보안 미시정 해소)
 
 ### 7. NOT in scope / 후속
 
 - **웰패드 UI 화면·상태 설계** (프론트 최하위 정책, 별도 주제)
 - 다른 가족 구성원 프로필 — 합류 후 자가 설정
-- `omnihub:household` 정확한 필드 스키마, Redis 미존재 시 fallback 순서 — 구현 직전 확정
+- `omnihub:state:home:household` 정확한 필드 스키마, Redis 미존재 시 fallback 순서 — 구현 직전 확정
 - 운영 비밀 런타임 회전/관리 UI
 
 ---
@@ -1024,7 +1024,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
 | D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)을 env 주입**(운영비밀과 별개) |
 | — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |
-| — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **주소(`sockets.grpc`)는 Supervisor가 `omnihub:services` 해시에 직접 HSET**(능력은 relay가 같은 해시에). 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
+| — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **주소(`sockets.grpc`)는 Supervisor가 `omnihub:sys:services` 해시에 직접 HSET**(능력은 relay가 같은 해시에). 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
 
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 

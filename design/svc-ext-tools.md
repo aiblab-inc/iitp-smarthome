@@ -198,8 +198,8 @@ Agent gRPC 호출 타임아웃 (10초)
 ```
 Ext-Tools 기동
   1. Redis 연결 수립
-  2. Redis HSET omnihub:services "ext-tools" [manifest_json]
-  3. Redis PUBLISH omnihub:event:service:manifest "ext-tools"
+  2. Redis HSET omnihub:sys:services "ext-tools" [manifest_json]
+  3. Redis PUBLISH omnihub:event:sys:service_manifest "ext-tools"
   4. gRPC 서버 바인드: ext-tools-grpc.sock
   5. 요청 대기
 
@@ -297,8 +297,8 @@ Query:
 
 ### 9.7 좌표("근처") 처리
 
-- 출처: Redis `omnihub:household.address`(D19) → 카카오 주소검색으로 1회 지오코딩 → `(x=경도,y=위도)` 캐시.
-- 갱신: `omnihub:household` 변경 이벤트 구독 시 재지오코딩.
+- 출처: Redis `omnihub:state:home:household.address`(D19) → 카카오 주소검색으로 1회 지오코딩 → `(x=경도,y=위도)` 캐시.
+- 갱신: `omnihub:state:home:household` 변경 이벤트 구독 시 재지오코딩.
 - 좌표 없으면: x/y 생략 → 전국 키워드 검색(graceful degrade).
 
 ### 9.8 보안·약관

@@ -31,7 +31,7 @@ Node.js `matter.js` 물리 드라이버 결합, 21개 클러스터 속성 구독
     - Agent를 가동시키지 않고, gRPC CLI 도구인 **Evans**를 활용해 Matter gRPC UDS 소켓 `/var/run/omnihub/matter-grpc.sock`에 직접 연결하여 메서드를 테스트합니다.
     - CLI 상에서 `call InvokeCommand` 또는 `call Commission`을 호출하여 가상/물리 기기 조작 및 `matter.db` 기록을 확인합니다.
 *   **Redis Pub/Sub 실시간 텔레메트리 모니터링**:
-    - 물리 기기 센서 값 변경 시, `redis-cli`의 `SUBSCRIBE omnihub:event:matter:attribute_changed` 명령을 띄워놓고 바이너리 패킷 이벤트가 실시간으로 안전하게 PUBLISH되는지 단독 검증합니다.
+    - 물리 기기 센서 값 변경 시, `redis-cli`의 `SUBSCRIBE omnihub:event:device:attribute_changed` 명령을 띄워놓고 바이너리 패킷 이벤트가 실시간으로 안전하게 PUBLISH되는지 단독 검증합니다.
 
 ### 2.2 Agent 서비스의 독립 개발 및 단품 검증 (Matter 배제)
 LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메모리 파싱 및 LLM Gemma4의 도구(Tool Call) 판정 신뢰도에만 집중 개발하는 방안입니다.

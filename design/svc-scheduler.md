@@ -27,8 +27,8 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 
 | 방향 | 방식 | 내용 |
 |---|---|---|
-| 발행 | Redis PUBLISH | `omnihub:event:scheduler:trigger_fired` |
-| 구독 | Redis SUBSCRIBE | `omnihub:event:agent:rules_updated` |
+| 발행 | Redis PUBLISH | `omnihub:event:automation:trigger_fired` |
+| 구독 | Redis SUBSCRIBE | `omnihub:event:automation:rules_updated` |
 | 초기화 | gRPC 클라이언트 | `AgentService.GetScheduledRules` 동기 호출 |
 
 ---
@@ -42,7 +42,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
   "name": "scheduler",
   "version": "1.0.0",
   "tools": [],
-  "events": ["omnihub:event:scheduler:trigger_fired"],
+  "events": ["omnihub:event:automation:trigger_fired"],
   "context_contributions": {}
 }
 ```
@@ -63,7 +63,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 
 ## 5. trigger_fired 이벤트 규약
 
-타이머 발화 시 Redis `omnihub:event:scheduler:trigger_fired`로 `TriggerFiredEvent` proto를 직렬화하여 발행한다.
+타이머 발화 시 Redis `omnihub:event:automation:trigger_fired`로 `TriggerFiredEvent` proto를 직렬화하여 발행한다.
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
@@ -98,7 +98,7 @@ Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 �
 
 ```
 Agent가 automation_rule CRUD 완료
-  → Redis PUBLISH omnihub:event:agent:rules_updated
+  → Redis PUBLISH omnihub:event:automation:rules_updated
   → RulesUpdatedEvent { rules: [...전체 목록...] }
 
 Scheduler (SUBSCRIBE)
@@ -228,8 +228,8 @@ func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job
 ```
 Scheduler 기동
   1. Redis 연결 수립 (5초 Ping 타임아웃, 실패 시 즉시 종료)
-  2. Redis SUBSCRIBE omnihub:event:agent:rules_updated (유실 방지를 위해 gRPC 전에 먼저)
-  3. Redis HSET omnihub:services [manifest_json] + PUBLISH omnihub:event:service:manifest "scheduler"
+  2. Redis SUBSCRIBE omnihub:event:automation:rules_updated (유실 방지를 위해 gRPC 전에 먼저)
+  3. Redis HSET omnihub:sys:services [manifest_json] + PUBLISH omnihub:event:sys:service_manifest "scheduler"
      > ⚠️ 구현 현황: 미구현
   4. AgentService.GetScheduledRules gRPC 호출 → 타이머 힙 초기화
   5. 타이머 루프 시작
