@@ -187,7 +187,7 @@ omnihub/
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
-| **Gateway SQLite** | spaces, device_registrations(label+space_id), household(세대명·주소·타임존), member_profiles(auth user id 키), setup_state (※ users 테이블 전면 제거) |
+| **Gateway SQLite** | spaces, device_registrations(label+space_id), household(세대명·주소·타임존), setup_state (※ users 테이블 전면 제거. 프로필은 aib-auth 소유 → Redis `state:home:profiles` 미러, 로컬 테이블 없음) |
 | **Agent SQLite** | automation_rules, execution_history(6개월), pending_suggestions(30일), thread_registry, checkpoints/writes (LangGraph, 1년) |
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
@@ -401,13 +401,13 @@ class HomeContext:
         self.spaces: list[dict] = []
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
-        self.member_profiles: dict[str, dict] = {}  # user_id -> profileData (가족 동적 프로필 캐시)
+        self.user_profiles: dict[str, dict] = {}  # user_id -> profileData (가족 동적 프로필 캐시)
         self.extensions: dict[str, Any] = {}
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 메모리 캐시를 원자적으로 강제 일치"""
         # Redis omnihub:state:home:spaces, omnihub:state:device:reg, omnihub:state:home:profiles, omnihub:state:device:attr:* 쿼리
-        # spaces, devices, member_profiles 원자적 적재
+        # spaces, devices, user_profiles 원자적 적재
 ```
 
 *   **이점**: Redis HGETALL 동기식 복구를 통해 Split-Brain 취약점을 원천 제거하고, 기동·장애 시 Redis 메모리 캐시를 정본으로 원자적 자가 치유가 가능합니다.
@@ -840,7 +840,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 1.5. 액션 클래스 — control vs notify
 *   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
-*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `member_profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`member_profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
+*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:notify:dispatch`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
 
 ### 2. 200ms Debounce (반응형 이벤트 대상)
 *   아날로그 센서 데이터의 짧은 연속 튐이나 기상 데이터의 짧은 반복 변경에 따른 중복 LLM 추론 부하를 제거하기 위해 **반응형 이벤트에 한해 200ms Debounce 필터링**을 적용합니다. 
@@ -945,18 +945,17 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 ### 3. 데이터 모델
 
 ```
-[ Gateway SQLite ]                          [ Redis 미러 ]
-  household (단일행)                          omnihub:state:home:household ──────► {household_name, address, timezone}
-    household_name, address, timezone         omnihub:state:home:spaces ─────────► (기존)
-  spaces (기존)                               omnihub:state:home:profiles ─► {"<auth_user_id>": "{...}"}
-  device_registrations (기존)
-  member_profiles                            [ 소비자 ]
-    user_id(auth uuid PK), wake_time,         weather  ─► household.address → kma_grid.csv → nx/ny
-    pref_temp, pref_lux, ...                  scheduler ─► household.timezone
-  setup_state: setup_completed(bool)
+[ Gateway SQLite (소유) ]                    [ 제어망 Redis 미러 ]
+  household (단일행)                           omnihub:state:home:household ──► {household_name, address, timezone}
+  spaces                                       omnihub:state:home:spaces    ──► {space_id: name}
+  device_registrations (label+space_id)        omnihub:state:home:profiles  ──► {auth_user_id: {...}}  (aib-auth S2S 미러)
+  setup_state (setup_completed)
+                                               [ 소비자 ]
+                                               weather   ─► household.address → kma_grid.csv → nx/ny
+                                               scheduler ─► household.timezone
 ```
 
-구성원 프로필(D4)은 Gateway 소유 별도 도메인(`omnihub:state:home:profiles`, auth user id 키)이다. 프로필이 없어도 시스템은 기본값으로 완전 동작한다(개인화는 점진적).
+구성원 프로필(D4)은 aib-auth 소유이며 Gateway가 S2S로 가져와 `omnihub:state:home:profiles`(auth user id 키)로 미러한다. 프로필이 없어도 시스템은 기본값으로 완전 동작한다(개인화는 점진적).
 
 ### 4. 온보딩 마법사 — 단일 흐름 (D3·D4·D5)
 
