@@ -133,7 +133,11 @@ assign_device 완료 시:
 
 ## DM3 — 지원 클러스터 범위
 
-기존의 16개 클러스터에서 스마트 가전, 에너지 제어, 정밀 공기질 케어 및 일회용 게스트 출입 관리를 위해 **총 21개 클러스터**로 범위를 전격 확장하여 지원한다.
+기존의 16개 클러스터에서 스마트 가전, 에너지 제어, 정밀 공기질 케어 및 일회용 게스트 출입 관리를 위해 **총 23개 클러스터**로 범위를 확장하여 지원한다.
+
+> **2026-06-13 D23-1 M1 정정:** 클러스터 ID 8건을 Matter 표준으로 정정 — Occupancy(1030)/Illuminance(1024) 스왑 복원, CO2 1037, PM2.5 1066, PM10 1069, AirQuality 91, PowerSource 47, WindowCovering 258, **IasZone(1280, Zigbee 잔재) 제거 → BooleanState(69)·SmokeCoAlarm(92) 대체**(21→22개). 본 표가 ID 정본이며 db-schema.md §4.4 sensor_view와 정합.
+
+> **2026-06-13 D23-1 M2 추가:** Switch(59) 클러스터 추가(무선 버튼 — 이벤트 전용, 22→23개) + Matter 프로토콜 Event 전량 패스스루 발행 신설(DM4 참조).
 
 | 클러스터 ID | 이름 | 지원 기능 및 OmniHub 연계 시나리오 |
 |---|---|---|
@@ -143,21 +147,23 @@ assign_device 완료 시:
 | 513 | Thermostat | occupiedCoolingSetpoint, occupiedHeatingSetpoint 읽기/쓰기 |
 | 514 | FanControl | fanMode 설정 |
 | 516 | ThermostatUserInterfaceConfiguration | 잠금 설정 |
-| 1024 | OccupancySensing | occupancy 구독 (실시간 재실 감지) |
+| 59 | Switch | InitialPress·MultiPressComplete·LongPress **이벤트** 구독 (무선 버튼/리모컨 트리거 — M2) |
+| 1030 | OccupancySensing | occupancy 구독 (실시간 재실 감지) |
 | 1026 | TemperatureMeasurement | measuredValue 구독 (실내 온도 감시) |
 | 1029 | RelativeHumidityMeasurement | measuredValue 구독 (실내 습도 감시) |
-| 1030 | IlluminanceMeasurement | measuredValue 구독 (조도 모니터링) |
-| 1280 | IasZone | zoneStatus 구독 (도어/모션/연기 감지 및 누수 1차 감지) |
+| 1024 | IlluminanceMeasurement | measuredValue 구독 (조도 모니터링) |
+| 69 | BooleanState | stateValue 구독 (도어/창문 접점·누수 1차 감지) |
+| 92 | SmokeCoAlarm | ExpressedState/SmokeState 구독 (연기·CO 화재 경보) |
 | 257 | DoorLock | lockState 구독, LockDoor/UnlockDoor, **User/Credential 추가/삭제/스케줄 제어 (임시 패스 구현)** |
-| 259 | WindowCovering | currentPositionLiftPercentage, UpOrOpen/DownOrClose |
-| 64636 | AirQuality | airQuality 구독 (공기질 단순 등급 모니터링) |
-| 1067 | CarbonDioxideConcentrationMeasurement | measuredValue 구독 |
-| 91 | PowerSource | batPercentRemaining, wiredCurrentType 구독 |
+| 258 | WindowCovering | currentPositionLiftPercentage, UpOrOpen/DownOrClose |
+| 91 | AirQuality | airQuality 구독 (공기질 단순 등급 모니터링) |
+| 1037 | CarbonDioxideConcentrationMeasurement | measuredValue 구독 |
+| 47 | PowerSource | batPercentRemaining, wiredCurrentType 구독 |
 | **144 (0x0090)** | **Electrical Power Measurement** | **Active Power, Voltage, Current 실시간 계측 (스마트 절전 Smart Eco-Saver 연계)** |
 | **96 (0x0060)** | **Operational State** | **Counting Down Time, 완성 단계(Complete) 구독 (세막기/건조기 완료 가사 비서 연계)** |
 | **129 (0x0081)** | **Valve Configuration & Control** | **Valve Open/Close, AutoCloseTime 설정 (침수 감지 시 메인 급수 차단 연계)** |
-| **681 (0x02a9)** | **PM2.5 Concentration Measurement** | **MeasuredValue 실시간 미세먼지 입량 구독 (실내 공기질 집중 케어 모드 연계)** |
-| **682 (0x02aa)** | **PM10 Concentration Measurement** | **MeasuredValue 실시간 미세먼지 입량 구독 (실내 공기질 집중 케어 모드 연계)** |
+| **1066 (0x042a)** | **PM2.5 Concentration Measurement** | **MeasuredValue 실시간 미세먼지 입량 구독 (실내 공기질 집중 케어 모드 연계)** |
+| **1069 (0x042d)** | **PM10 Concentration Measurement** | **MeasuredValue 실시간 미세먼지 입량 구독 (실내 공기질 집중 케어 모드 연계)** |
 
 제어/센서 클러스터가 전혀 없는 Root Node(endpoint 0)는 Agent HomeContext 주입 대상에서 영구 필터링한다 (LLM 토큰 절약).
 
@@ -179,6 +185,20 @@ assign_device 완료 시:
 ```
 
 **순서 보장:** HSET 먼저, PUBLISH 이후. Agent가 이벤트 수신 후 `HGETALL`로 캐시를 읽으면 항상 최신 상태를 얻는다.
+
+### Matter 프로토콜 Event 발행 (D23-1 M2)
+
+attribute report와 별개로, matter.js가 보고하는 **Matter Event**(OperationCompletion, LockOperation, DoorLockAlarm, InitialPress 등 일회성 발생)는 전량 패스스루로 발행한다.
+
+```
+Matter Event 수신 (matter.js 콜백)
+  Redis PUBLISH omnihub:event:device:matter_event
+    MatterEventMsg { ts, node_id, ep, cl, event, priority, event_number, payload }
+```
+
+- **HSET 없음** — Event는 일회성 발생이지 상태가 아니므로 `state:device:attr` 캐시를 갱신하지 않는다(PUBLISH only). HSET→PUBLISH 불변식은 attribute report에만 적용된다.
+- **하드코딩 필터 금지(DM7 철학)** — 클러스터·이벤트명 목록 없이 전량 릴레이. 신규 기기의 신종 이벤트도 코드 수정 없이 흐른다.
+- **소비**: Agent가 구독해 `evt:{event_name}` 트리거 평가(db-schema.md §3.1) + DuckDB 적재(`attribute="evt:{event}"`, source='device' — db-schema.md §4.1). `event_number`로 재구독 시 중복 수신을 dedup한다.
 
 ---
 
@@ -210,6 +230,15 @@ assign_device 완료 시:
 ### InvokeCommandResponse `queued` 필드
 
 `InvokeCommandResponse`에는 `queued: bool` 필드가 있다. ICD(Intermittently Connected Device — 배터리 슬리핑 기기)에 명령을 내릴 때, 기기가 현재 오프라인(슬리핑) 상태이면 Matter Service는 명령을 fire-and-forget으로 즉시 응답하고 `queued: true`를 반환한다. 상시 연결 장치는 동기 처리 후 `queued: false`를 반환한다. ICD 판별 기준은 `ICD Management` 클러스터(ID `0x0046` = 70) 보유 여부다.
+
+### DM5.1 — ICD pending 큐 (D23-1 M3)
+
+`queued: true`로 접수된 명령의 보관·재전달·결과 전파 규약.
+
+- **보관**: Matter Service가 노드별 pending 큐에 `{transaction_id, caller, 명령 전문, expires_at}`을 적재한다(`queued: true` 응답과 동시). 인메모리 보관 — 서비스 재시작 시 소실되는 한계는 수용한다(영속화는 비도입).
+- **TTL = 5분**: 사용자 의도 신선도 한도. 만료 시 pending에서 제거하고 실패를 발행한다.
+- **재전달**: 노드 온라인 전환(wake) 콜백에서 pending 명령을 순차 전달한다. **전달 시점에 caller를 FIFO 추적 큐(flow-device-event.md §3.1)에 재주입**하므로, 이후 도착하는 attributeReport가 `triggered_by`와 결합되어 ICD에서도 user/rule 추적이 성립한다.
+- **결과 전파 — 실패만 발행**: 전달 성공은 별도 이벤트 없음(attributeReport가 진실의 원천 루프로 자연 전파). 만료(`EXPIRED`)·전달 오류(`DELIVERY_FAILED`) 시에만 `omnihub:event:device:queued_result`(`QueuedCommandFailedEvent`)를 발행한다. 소비: Agent — caller가 `rule:{id}`면 `execution_history` 보정 행 + 룰 결과 통지(D21-8 notify 재사용), `user`면 `notify:dispatch`(household, normal)로 알린다.
 
 ---
 

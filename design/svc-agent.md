@@ -118,6 +118,19 @@ Redis SUBSCRIBE omnihub:event:device:attribute_changed
   → device_state_log DuckDB 적재 (ts, node_id, endpoint_id, cluster_id, attribute, value)
   → AutomationEngine.evaluate() 트리거 (200ms debounce 적용)
 
+Redis SUBSCRIBE omnihub:event:device:matter_event          # D23-1 M2
+  → MatterEventMsg { node_id, ep, cl, event, priority, event_number, payload }
+  → HomeContext 갱신 없음 (일회성 발생 — 상태 아님)
+  → device_state_log DuckDB 적재 (attribute="evt:{event}", value=payload JSON, source='device')
+  → AutomationEngine.evaluate() 트리거 (debounce 미경유 — 발생 자체가 의미)
+
+Redis SUBSCRIBE omnihub:event:device:queued_result         # D23-1 M3 (ICD 큐잉 실패만 수신)
+  → QueuedCommandFailedEvent { node_id, ep, cl, command, transaction_id, caller, reason }
+  → caller="rule:{id}": execution_history 보정 행 추가(result='error', triggered_by='queued_result')
+                        + 룰 notify 설정 시 결과 통지(D21-8 재사용)
+  → caller="user":      notify:dispatch 발행(household, severity=normal,
+                        "{기기}에 보낸 명령이 전달되지 못했습니다")
+
 Redis SUBSCRIBE omnihub:event:device:catalog
   → CatalogEvent → HomeContext.unassigned_devices 추가
 
@@ -362,7 +375,7 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 
 | 트리거 | 처리 위치 | 이유 |
 |---|---|---|
-| `type=event` (반응형 — device·home·ext) | Agent 내부 AutomationEngine | 이미 수신 중인 Redis 이벤트를 직접 활용 |
+| `type=event` (반응형 — device·home·ext, `evt:` Matter Event 포함) | Agent 내부 AutomationEngine | 이미 수신 중인 Redis 이벤트(`attribute_changed`·`matter_event`)를 직접 활용 |
 | `type=absence` (무활동) | Agent 내부 5분 스캔 루프 + DuckDB lookback | 이벤트 부재는 도착 기반 매칭 불가 — 이력 조회 판정(재시작 견고). `db-schema.md §3.1` |
 | `cron`, `datetime`, `rrule` (시간 기반) | Scheduler Service (외부) | 타이머 루프와 rrule 계산을 Agent 루프 밖으로 격리 |
 

@@ -80,6 +80,8 @@ omnihub:{kind}:{domain}:{detail}
 | `state:device:unassigned` | Hash {node→catalog} | JSON_PER_FIELD | `unassigned_devices`(dict {node→catalog}) | REPLACE | Matter | — |
 | `state:device:cluster_meta` | Hash {cl→meta_json} | JSON_PER_FIELD | `cluster_meta` | REPLACE | Matter | — (HGET by cl) |
 | `event:device:attribute_changed` | event | — | — | — | Matter | — |
+| `event:device:matter_event` | event | — | — | — | Matter | Matter 프로토콜 Event 전량 패스스루(D23-1 M2) → Agent(`evt:` 트리거·DuckDB 적재). 상태 키 갱신 없음(PUBLISH only) |
+| `event:device:queued_result` | event | — | — | — | Matter | ICD 큐잉 **실패만** 발행(D23-1 M3: EXPIRED·DELIVERY_FAILED) → Agent(rule=이력 보정+결과 통지 / user=notify household) |
 | `event:device:catalog` | event | — | — | — | Matter | — |
 | `event:device:node_removed` | event | — | — | — | Matter | — |
 | `event:device:commissioning_result` | event | — | — | — | Matter | — |

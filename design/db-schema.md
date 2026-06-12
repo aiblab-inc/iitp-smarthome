@@ -118,6 +118,8 @@ CREATE TABLE automation_rules (
     "attribute": "temp",  "comparison": "GREATER_OR_EQUAL", "value": 30 },
   { "type": "event",    "source": "home",        "entity_id": "household",
     "attribute": "present", "comparison": "EQUAL", "value": false },
+  { "type": "event",    "source": "device",      "entity_id": "node-0003:1",
+    "attribute": "evt:operationCompletion" },
   { "type": "absence",  "source": "device",      "entity_id": "node-0009:1",
     "attribute": "occupancy", "window_minutes": 240, "active_window": "08:00-22:00" }
 ]
@@ -126,6 +128,7 @@ CREATE TABLE automation_rules (
 - **소관 분리**: `type ∈ {cron, datetime, rrule}` = Scheduler(svc-scheduler.md §4), `type ∈ {event, absence}` = Agent AutomationEngine. 서로의 항목은 무시.
 - **entity_id 포맷**: `device` = `"{node_id}:{ep}"`(`state:device:reg` 필드 키와 동일 형식) · ext 이벤트 기반 = 이벤트 type · ext 상태 기반 = context 상태 슬롯명 · `home` = user_id 또는 `"household"`(전 구성원).
 - **배열 = OR**(any-of 발화). AND 복합 조건은 현 엔진 미지원.
+- **`evt:` 접두 규약 (D23-1 M2)**: `source:"device"`의 attribute가 `evt:{event_name}`이면 attribute report가 아닌 **Matter 프로토콜 Event**(`event:device:matter_event` 채널)에서 매칭한다. `comparison`/`value`는 생략 — **발생 자체가 참**(payload 필드 비교는 보류, 필요 시 후속 설계).
 - **`absence` 평가 규약 (D21-7)**: Agent 내 5분 주기 스캔 루프(absence 룰 보유 시만 가동)가 DuckDB 마지막 이벤트 조회(lookback — 재시작 견고)로 판정. `경과 = now − max(마지막 이벤트 ts, 당일 active_window 시작)` ≥ `window_minutes`이면 발화. `entity_id` 생략 = source 전체, `active_window` 생략 = 상시. **에피소드 억제**: `(rule_id, 마지막 이벤트 ts)`당 1회만 발화, 새 이벤트 도착 시 리셋(cooldown·dedup과 별개).
 
 ### 3.2 `execution_history` — 자동화 실행 이력
@@ -139,6 +142,8 @@ CREATE TABLE execution_history (
   result      TEXT    NOT NULL    -- "success" | "skipped_cooldown" | "error" | "notified" | "skipped_dedup" | "partial_failure"
 );
 ```
+
+- **ICD 큐잉 보정 (D23-1 M3)**: 실행 시점에 `queued: true` 항목은 접수=성공으로 기록한다. 이후 `event:device:queued_result`(실패만 발행) 수신 시 해당 rule_id로 **보정 행**을 추가한다 — `result='error'`, `triggered_by='queued_result'`.
 
 ### 3.3 `thread_registry` — LangGraph 대화 스레드 활성 시각 추적
 
@@ -185,12 +190,14 @@ CREATE TABLE device_state_log (
   cluster_id  INTEGER     NOT NULL,
   attribute   TEXT        NOT NULL,   -- "onOff", "measuredValue" 등
   value       TEXT        NOT NULL,   -- JSON 직렬화 (적재 전 float 형변환 검증 필수 — R19)
-  source      TEXT        NOT NULL DEFAULT 'user'  -- 'user'(수동 조작) | 'rule'(자동화 실행)
+  source      TEXT        NOT NULL DEFAULT 'user'  -- 'user'(수동 조작) | 'rule'(자동화 실행) | 'device'(기기 자체 발생 — Matter Event 등)
 );
 -- 보존 기간 → DESIGN.md D6 참조
 ```
 
 > **R19 적재 규칙:** raw numeric 수치는 Python 적재 모듈단에서 float 형변환 후 저장한다. 타입 충돌 시 뷰 전체가 실패하지 않도록 `sensor_view`에 오류 세이프 파싱 함수를 적용한다.
+
+> **Matter Event 적재 (D23-1 M2):** `event:device:matter_event` 수신 시 `attribute = "evt:{event_name}"`, `value` = payload JSON 직렬화, `source = 'device'`로 적재한다. absence lookback이 이벤트 이력에도 성립하며, `sensor_view`는 `(cluster_id, attribute)` 쌍 필터라 evt 행이 자동 제외된다(정규화 오염 없음).
 
 ### 4.2 `extension_log` — 확장 서비스 통합 로그
 

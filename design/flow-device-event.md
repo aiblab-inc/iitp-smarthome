@@ -78,7 +78,7 @@ Matter Service는 비동기식 Thread 네트워크 특성상 명령 요청 시�
      ```
 2. **트랜잭션 ID (UUID) 및 FIFO 제어 큐 관리**:
    * 동시 제어 명령이 빠르게 연속 유입될 때 식별이 꼬이는 것을 완벽히 방지하기 위해, 호출자가 명령 시 랜덤 UUID 형태의 `transaction_id`를 생성하여 gRPC 헤더 또는 요청 파라미터에 탑재합니다.
-   * Matter Service는 명령 수신 시 `(node_id, endpoint_id, cluster_id, attribute)` 단위로 FIFO(선입선출) 성격의 **제어 트랜잭션 큐**를 운용하여, `[transaction_id, caller, timestamp]` 정보를 푸시합니다. 큐 내의 아이템은 5초 타임아웃 적용 후 자동 소멸(누수 방지)됩니다.
+   * Matter Service는 명령 수신 시 `(node_id, endpoint_id, cluster_id, attribute)` 단위로 FIFO(선입선출) 성격의 **제어 트랜잭션 큐**를 운용하여, `[transaction_id, caller, timestamp]` 정보를 푸시합니다. 큐 내의 아이템은 **20초**(명령 타임아웃 15초 + 5초 마진 — D23-1 M3 정렬, 기존 5초는 타임아웃보다 짧아 `triggered_by` 소실) 적용 후 자동 소멸(누수 방지)됩니다. ICD 큐잉(`queued: true`) 명령은 이 큐가 아닌 **pending 큐**(svc-matter.md DM5.1)가 caller를 보관하며, 기기 wake 후 전달 시점에 FIFO 큐로 재주입되어 attributeReport와 결합됩니다.
 3. **비동기 텔레메트리 피드백 결합 (Redis Event)**:
    * Thread 디바이스로부터 실제 상태 변화 알림(`attributeReport`)이 도달하면, 해당 기기/속성의 FIFO 큐 최상단에서 트랜잭션 정보를 Pop하여 호출자 식별값(`triggered_by`)을 Redis `attribute_changed` 채널에 함께 실어 퍼블리시합니다. 이를 통해 동시 요청 상황에서도 Race Condition 없이 정합성을 유지합니다.
 4. **DuckDB 정합 적재**:

@@ -702,8 +702,9 @@ RestartSec=5
 *   감지 즉시 Redis 실시간 캐시 내의 `online` 속성값을 `"false"`로 `HSET` 갱신하고 `omnihub:event:device:attribute_changed` 채널에 상태 변화 이벤트를 퍼블리시합니다.
 *   Agent는 이를 구독해 `HomeContext` 상에서 해당 장치를 **"(오프라인 - 조작 불가)"**로 즉시 표기 및 시스템 프롬프트에 주입하고, 도구 호출(`control_device`) 사전 검증에서 원천 차단하여 사용자에게 0.1초 만에 "전원이 차단되어 조작할 수 없다"는 실시간 피드백을 전달합니다.
 
-### DM3 — 지원 클러스터 범위 (21개 클러스터 확장)
-*   기존의 16개 클러스터 외에 **5대 고도화 클러스터**를 새로 수용하여 총 21개 매터 클러스터를 전격 지원합니다.
+### DM3 — 지원 클러스터 범위 (22개 클러스터 확장)
+*   기존의 16개 클러스터 외에 **5대 고도화 클러스터**를 새로 수용하고, D23-1 M1 정정으로 IasZone(Zigbee 잔재)을 BooleanState(69)·SmokeCoAlarm(92)으로 대체, M2로 Switch(59, 무선 버튼)를 추가하여 총 **23개** 매터 클러스터를 지원합니다.
+*   **2026-06-13 D23-1 M1 정정**: 클러스터 ID 8건을 Matter 표준으로 정정(Occupancy 1030/Illuminance 1024 스왑 복원, CO2 1037, PM2.5 1066, PM10 1069, AirQuality 91, PowerSource 47, WindowCovering 258, IasZone 1280 제거). **ID 정본은 svc-matter.md DM3 표**이며 db-schema.md §4.4 sensor_view와 정합.
 *   **신규 추가**:
     1.  `Electrical Power Measurement` (Active Power 실시간 전력량 계측)
     2.  `Operational State / Laundry Washer Mode` (세탁기/건조기 가사 완료 알림 연동)
@@ -714,6 +715,7 @@ RestartSec=5
 ### DM4 — 속성 구독 & 이벤트 발행
 *   Matter Service는 속성값 수신 시 Redis 공유 캐시 Hash `omnihub:state:device:attr:(node_id):(ep)`를 원자적으로 `HSET` 갱신합니다.
 *   동시에 Redis Pub/Sub `omnihub:event:device:attribute_changed` 채널에 직렬화된 `AttributeChangedEvent` 페이로드를 발행합니다.
+*   **Matter 프로토콜 Event 전량 패스스루 (D23-1 M2)**: 세탁 완료(OperationCompletion)·도어락 조작(LockOperation)·버튼(InitialPress) 등 일회성 발생은 attribute가 아닌 Matter Event로 도착하므로, 별도 채널 `omnihub:event:device:matter_event`(`MatterEventMsg`)로 **PUBLISH only**(상태 캐시 미갱신) 전량 릴레이합니다. 트리거는 `attribute:"evt:{event_name}"` 표기로 매칭(comparison 생략 — 발생=참, payload 필드 비교는 보류), DuckDB에는 `attribute="evt:{event}"`·`source='device'`로 적재되어 lookback도 성립합니다.
 
 ### DM5 — gRPC 서비스 메서드 정의
 *   상세한 메서드 및 요청/응답 메시지 구조는 [ipc-contracts.md](design/ipc-contracts.md)의 규격을 100% 충족하여 엄격하게 구동됩니다.
@@ -1028,7 +1030,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 ---
 
-## D21 — LLM Agent 작업 수행성 보강 (Agent Capability Gaps) ⬜
+## D21 — LLM Agent 작업 수행성 보강 (Agent Capability Gaps) ✅
 
 > 출처: 2026-06-12 설계 문서 전수 분석 — "LLM Agent가 원하는 작업을 실제 수행할 수 있는가". 단일 기기 제어·상태 질의·외부 정보 조회는 설계 완결이나, 아래 갈래는 도구·트리거·데이터 중 최소 한 축이 비어 있다. 추후 일괄 진행("D21 시작해줘").
 
@@ -1100,6 +1102,68 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 ### 21.2 정합성 정정 ✅ (전체 해소)
 
 > 2026-06-12~13 D21-6·8·2 진행 중 전부 처리 완료 — notify 스키마·result enum·페이로드 표기(D21-6), §5.4 모순·3클래스 표기(D21-8), source 어휘·messenger role 잔재·도구명 통일·trigger_events 예시(D21-2).
+
+---
+
+## D22 — 코드-설계 정렬 백로그 (Code Alignment Backlog) ⬜
+
+> 출처: 2026-06-13 — D21로 계약(proto·DB 스키마·도구 표면·인가)이 대폭 개정되어 기존 코드와의 갭이 누적됨. 문서=목표, 코드=현재. 추후 일괄 진행("D22 시작해줘" 또는 "D22-N 시작해줘").
+>
+> **확인된 갭 증거(2026-06-13)**: `types.proto`에 `User.role` 잔존(scopes[] 미전환) · `agent.proto`에 `UpdateAutomationRule`·`targets[]` 부재 · `gateway.proto`는 `AssignDevice` 기반영(부분 갱신 상태) · `services/agent/*.py`에 `action_type`/`seed_key`/`severity` 전무(신 자동화 모델 0% 반영) · 스키마는 `db.py` 생성식 — Greenfield 원칙상 마이그레이션 스크립트 없이 DROP & CREATE.
+
+### 22.1 작업 순서 (의존성 순 — 계약 → 데이터 → 진입점 → 두뇌 → 주변 → UI)
+
+| # | 작업 | 요지 | 상태 |
+|---|---|---|---|
+| 1 | proto 정렬 + 재생성 | `types.proto` User `{id,name,scopes[]}`(role 제거) · `agent.proto` UpdateAutomationRule RPC·Create 신필드·AutomationRuleMsg 9~15 · `events.proto` NotificationEvent severity → `generate.sh` 재생성. **컴파일 에러가 전 서비스 갭 목록이 됨** — 1번을 건너뛰면 proto·코드가 서로 다른 시점의 설계를 가리키는 기간이 길어짐 | ⬜ |
+| 2 | DB 스키마 + sensor_view (`agent/db.py`) | automation_rules 신스키마(action_type CHECK 3클래스·notify 5컬럼·seed_key UNIQUE·trigger_events DSL·source enum) · execution result enum · sensor_view 정규화 재작성(db-schema.md §3.1·§4.4 정본). 도구·엔진이 전부 이 위에 앉으므로 선행 필수 | ⬜ |
+| 3 | Gateway 인가·라우트 | scopes 기반 `authorize()` L1/L2/L3 매트릭스 정렬(auth.md §2.5 — admin:critical 과잉 게이팅 하향 포함) · `POST /api/devices/control`(GW→Matter 직접, caller="user") · `POST /api/presence/heartbeat` + IP 판정·`state:home:presence`·`presence_updated` 발행 · revoke 라우트 제거 · Update 프록시 추가 | ⬜ |
+| 4 | Agent 도구 표면 | `control_device(targets[])` · `query_sensor_history` · `create_control/notify/direct_rule` 3종 · `list/update/toggle/delete_automation_rule` · `send_notification` · `assign_device`(svc-agent.md 도구 명세 정본). 1·2에만 의존 — 5와 병렬 가능 | ⬜ |
+| 5 | AutomationEngine 3클래스 실행기 | 단계 1.5 분기(control/notify/direct_control) · notify 렌더(SafeFormatter)·dedup·severity publish · direct_control 시퀀스·partial_failure · absence 5분 스캔 루프 + DuckDB lookback · event 트리거 평가기(automation-engine.md 정본) | ⬜ |
+| 6 | Scheduler | 부팅 시 GetScheduledRules + `rules_updated` 리로드 · `cron\|datetime\|rrule` 3형. 변화 폭 소 | ⬜ |
+| 7 | 메신저 어댑터 + 확장 | `notify:dispatch` 신 payload `{target_user_id, message, severity}` 소비 · severity별 처리(critical=전 채널 강제). kma 이벤트 proto는 Phase-2 계약이라 후순위 | ⬜ |
+| 8 | frontend / debug.html | presence·자동화 Update·수동 제어 버튼 반영. CLAUDE.md 명시 최하위 우선순위 | ⬜ |
+
+### 22.2 진행 원칙
+
+- **선행 조건: D23(서비스별 임무 수행성 점검)을 먼저 완료한다** — 점검에서 계약이 또 바뀌면 코드 정렬을 두 번 하게 되므로, 실행 순서는 D23 → D22.
+- 각 단계 종료 시 `design/decoupled-development-strategy.md`의 단품 검증 통과 후 다음 단계로 이동.
+- 단계 중 설계 문서와의 모순 발견 시 임의 타협 금지 — 즉시 중단하고 질문(CLAUDE.md 원칙).
+- 1(계약)·2(데이터)가 확정되기 전에는 3~5를 시작하지 않는다. 4·5는 작업 단위가 다르면 병렬 가능.
+
+---
+
+## D23 — 서비스별 임무 수행성 점검 (Per-Service Capability Audits) ⬜
+
+> 출처: 2026-06-13 — D21은 "LLM Agent가 원하는 작업을 실제 수행할 수 있는가" 단일 렌즈의 점검이었고, 다른 서비스는 그 렌즈에 걸린 접촉면만 정정됨(인가 표·라우트·caller 표기·DSL 분류 등). 각 서비스에 동형의 질문 — "이 서비스가 자기 임무를 실제 수행할 수 있는가, 설계에 도구·데이터·흐름 중 빈 축이 없는가" — 을 던지는 전수 점검을 수행한다. 설계 문서만을 기준으로 분석하며(D21과 동일 방법론), 발견된 공백은 D21처럼 하위 주제로 등재 후 하나씩 확정한다. **실행 순서: D23 → D22**(점검이 계약을 바꾸면 코드 정렬이 이중 작업이 됨). 추후 진행("D23 시작해줘" 또는 "D23-N 시작해줘").
+
+### 23.1 점검 대상 (위험도 순)
+
+| # | 대상 | 점검 렌즈 (예시 질문 — 점검 시 전수 도출) | 상태 |
+|---|---|---|---|
+| 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 분석 완료 — 주제 8건 등재(23.1-1), 확정 대기** | ⬜ |
+| 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP) | ⬜ |
+| 3 | svc-scheduler | 의미론 공백 확실. rrule 경계(DST 전환·윤일·월말), **미발화 보상 정책**(다운 중 지나간 cron·datetime을 따라잡는가 버리는가), 재시작 시 상태 복원, trigger_fired 발행 실패 시 거동 | ⬜ |
+| 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작 | ⬜ |
+| 5 | svc-ext-tools | D20(생명주기)·D13(job-proxy) 기점검 외 잔여 — CallTool 실패·타임아웃·재시도 의미론, manifest 갱신 시 Agent 도구 재등록 시점, Pydantic 검증 실패의 LLM 피드백 형식 | ⬜ |
+| 6 | 횡단(cross-cutting) | 어떤 서비스 렌즈로도 미점검 — 서비스 부분 다운 시나리오별 거동(헬스 게이팅은 Agent 측만 설계됨), Redis 유실 시 서비스별 복구 경로, trace 전파(`x-request-id`/`x-correlation-id`)의 끊김 지점 | ⬜ |
+
+> frontend는 CLAUDE.md 원칙(최하위 우선순위)에 따라 점검 대상에서 제외.
+
+### 23.1-1 svc-matter 점검 결과 — 주제 등재 (2026-06-13) ⬜
+
+> 방법론: D21 동형 — 설계 문서만 기준(svc-matter.md DM1~7 · DESIGN.md Matter Hub 절 · flow-device-event.md · ipc-contracts.md §4 · redis-keys.md §2 · db-schema.md §4), 코드 미참조. 확정은 한 주제씩 진행("M1 시작해줘").
+
+| # | 주제 | 요지 | 상태 |
+|---|---|---|---|
+| M1 | **DM3 클러스터 ID 표 정오 (8건)** — ⚠️ 문서 간 모순 | svc-matter.md DM3 표가 Matter 표준·db-schema §4.4 sensor_view와 충돌했음(sensor_view 쪽이 표준 정합): Occupancy↔Illuminance 스왑(1024↔1030) · CO2 1067→**1037** · PM2.5 681→**1066** · PM10 682→**1069** · AirQuality 64636→**91** · PowerSource 91→**47** · WindowCovering 259→**258** · **IasZone 1280 제거** → BooleanState(69)·SmokeCoAlarm(92) 대체(21→22개). **2026-06-13 정정 완료** — svc-matter.md DM3 표(ID 정본)·DESIGN.md DM3 반영 | ✅ |
+| M2 | Matter 프로토콜 Event 구독 부재 | **2026-06-13 결정 3건 확정·반영 완료** — ① 별도 채널 `event:device:matter_event` + `MatterEventMsg` proto 신설(PUBLISH only, 상태 캐시 미오염) ② 전량 패스스루(DM7 철학 — 하드코딩 목록 금지) + DuckDB 적재(`attribute="evt:{event}"`, `source='device'`) ③ Switch(59) 추가(22→23종). 트리거 DSL `attribute:"evt:{event_name}"` 규약(발생=참, payload 비교 보류). 정본: ipc-contracts §8 · redis-keys §2 · db-schema §3.1·§4.1 · svc-matter DM3·DM4 · automation-engine §3.1 · svc-agent | ✅ |
+| M3 | ICD queued 후속 결과 미전달 + 추적 큐 시간 충돌 | **2026-06-13 결정 확정·반영 완료** — ① FIFO 추적 큐 TTL 5초→**20초**(명령 타임아웃 15초+5초 마진 정렬) ② Matter Service **pending 큐** 신설(노드별 {tx, caller, 명령, 만료}, 인메모리, **TTL 5분**, wake 시 순차 전달 + caller FIFO 재주입 → ICD도 user/rule 추적 성립) ③ **실패만 발행** `event:device:queued_result`(`QueuedCommandFailedEvent`, EXPIRED·DELIVERY_FAILED — 성공은 attributeReport 자연 전파) → Agent: rule=이력 보정 행+결과 통지, user=notify(household). 정본: svc-matter DM5.1 · flow-device-event §3.1 · ipc-contracts §8 · redis-keys §2 · db-schema §3.2 · svc-agent | ✅ |
+| M4 | online 복귀·표현 규약 공백 | DM2.1은 이탈(false)만 정의 — 노드 재연결 시 `online=true` 갱신·발행 규약 미정. `online`은 flat 필드인데 `AttributeChangedEvent{cl, attribute}`로의 표현 미정의. `sleeping` 필드(redis-keys §2 기재)의 writer·갱신 시점 미명세. **2026-06-13 논의 경과(보류 — 사용자 요청으로 추후 재개)**: 의사-속성(cl=0)안 철회 — Matter 표준에 reachable 규격 실재 확인(matter.js 검증: Basic Information 40 `reachable`+`reachableChanged`, Bridged Device Basic Information 57 `reachable` 필수+`ReachableChangedEvent`). 검토 중 후보: 직결 노드=컨트롤러 추론을 cl=40/ep=0/`reachable`로 합성 발행·브리지 기기=cl=57 자연 통과·flat `online`은 캐시 매핑 유지·복귀 시 reachable=true→per-node refresh→M3 pending 전달, sleeping=정적 ICD 표지(ICD Mgmt 70). 미확정 | ⬜ 보류 |
+| M5 | RemoveNode 정리 책임 + unassigned_new 발행자 | `node_removed` 발행 후 attr 키·`attr:index`(SREM)·`state:device:reg`(HDEL, owner=Gateway)·unassigned·HomeContext·DuckDB 잔재의 정리 주체/순서 미명세. redis-keys §2 `event:device:unassigned_new` "발행자 재확인 플래그(Gateway*)" 미해소(svc-matter DM2는 Matter가 unassigned HSET+catalog 발행) | ⬜ |
+| M6 | ScanDeviceState RPC 계약 미반영 | flow-device-event §4.2가 설계·의존하는 온디맨드 자가치유 RPC가 ipc-contracts·DM5에 부재(⚠️ 기표기). 도입 확정(proto 추가) vs `GetNodeState` 대체 결정 필요 | ⬜ |
+| M7 | DoorLock 임시 출입증 호출 표면 부재 | DM3 ⑤가 약속한 User/Credential 스케줄 제어(게스트 1회용 비밀번호)의 도구/라우트/인가 레벨(L2/L3)/만료 흐름이 전 문서 미설계 | ⬜ |
+| M8 | minor 묶음 | ① BLE commissioning 상시 비활성(`MATTER_DISABLE_BLE=true`)의 기기 커버리지 한계 명시 ② matter.js 버전 표기 불일치(DESIGN.md 0.17.0 vs svc-matter.md 0.17.1) ③ DM7 `attribute_id`(숫자) vs 전 계약 attribute name(문자) 표기 충돌 ④ `WriteAttributeRequest` oneof에 string 타입 부재 ⑤ `transaction_id`가 InvokeCommand에만 존재(Write 경로 추적 불가) | ⬜ |
 
 
 

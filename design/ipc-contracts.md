@@ -395,6 +395,8 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | 토픽 | 이벤트 메시지 | 발행 주체 |
 |---|---|---|
 | `omnihub:event:device:attribute_changed` | `AttributeChangedEvent` | Matter Service |
+| `omnihub:event:device:matter_event` | `MatterEventMsg` | Matter Service (Matter 프로토콜 Event 전량 패스스루 — D23-1 M2) |
+| `omnihub:event:device:queued_result` | `QueuedCommandFailedEvent` | Matter Service (ICD 큐잉 **실패만** 발행 — D23-1 M3) |
 | `omnihub:event:device:catalog` | `CatalogEvent` | Matter Service |
 | `omnihub:event:device:node_removed` | `NodeRemovedEvent` | Matter Service |
 | `omnihub:event:device:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
@@ -414,6 +416,7 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 syntax = "proto3";
 package omnihub.events;
 
+import "google/protobuf/struct.proto";
 import "types.proto";
 import "agent.proto";
 
@@ -431,6 +434,31 @@ message AttributeChangedEvent {
   }
   string triggered_by   = 9;  // 발화 출처 ("user" | "rule:{rule_id}")
   string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
+}
+
+// omnihub:event:device:matter_event — Matter 프로토콜 Event 전량 패스스루 (D23-1 M2)
+message MatterEventMsg {
+  string                 ts           = 1;  // ISO 8601
+  string                 node_id      = 2;
+  int32                  ep           = 3;
+  int32                  cl           = 4;
+  string                 event        = 5;  // 이벤트명 ("operationCompletion", "lockOperation", "initialPress" 등)
+  string                 priority     = 6;  // "debug" | "info" | "critical"
+  uint64                 event_number = 7;  // 기기 발급 일련번호 — 재구독 시 중복 수신 dedup 기준
+  google.protobuf.Struct payload      = 8;  // 이벤트 필드 전량 (스키마 무관여 — DM7)
+}
+
+// omnihub:event:device:queued_result — ICD 큐잉 명령 실패만 발행 (D23-1 M3)
+// 성공은 발행하지 않는다 — attributeReport(진실의 원천 루프)가 자연 전파.
+message QueuedCommandFailedEvent {
+  string ts             = 1;  // ISO 8601
+  string node_id        = 2;
+  int32  ep             = 3;
+  int32  cl             = 4;
+  string command        = 5;
+  string transaction_id = 6;
+  string caller         = 7;  // "user" | "rule:{rule_id}"
+  string reason         = 8;  // "EXPIRED"(5분 TTL 만료) | "DELIVERY_FAILED"(wake 후 전달 오류)
 }
 
 // omnihub:event:device:catalog

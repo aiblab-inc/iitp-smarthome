@@ -21,6 +21,7 @@ OmniHub 스마트홈의 **자동화 판단 엔진(Automation Engine)**은 집 �
 graph TD
     %% 이벤트 소스
     Matter[Matter Service] -->|Redis Pub: device:attribute_changed| EventQueue[Agent Event Queue]
+    Matter -->|Redis Pub: device:matter_event evt: 트리거| EventQueue
     KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:ext:kma:current_updated| EventQueue
     Sched[Scheduler Service] -->|Redis Pub: automation:trigger_fired| EventQueue
     Ext[확장 서비스 ext:name] -->|Redis Pub: ext:name:event_type| EventQueue
@@ -57,7 +58,7 @@ graph TD
 실제 물리 공간의 아날로그 센서 데이터는 짧은 시간 동안 여러 차례 튀거나 연속적으로 변할 수 있으며, 자동화 액션 실행 결과가 다시 센서 변화를 유도하여 **무한 연쇄 루프(Cascading Loop)**를 유발할 수 있습니다. 이를 방지하기 위해 이중 방어 필터를 탑재합니다.
 
 ### 3.1 200ms Debounce (Matter 센서 전용)
-*   **대상**: Matter 센서 정보 변경 (`attribute_changed`) — `node_id:ep:attribute` 키로 debounce. (확장 이벤트(`ext:kma` 날씨 포함)는 폴링 주기 발행이라 플래핑이 없어 **debounce 미경유** — §4 단계1.)
+*   **대상**: Matter 센서 정보 변경 (`attribute_changed`) — `node_id:ep:attribute` 키로 debounce. (확장 이벤트(`ext:kma` 날씨 포함)는 폴링 주기 발행이라 플래핑이 없어 **debounce 미경유** — §4 단계1. Matter Event(`matter_event`, `evt:` 트리거)도 일회성 발생이므로 **debounce 미경유** — D23-1 M2.)
 *   **목적**: 조도, 온도 등의 센서가 연속적으로 흔들릴 때 발생하는 과도한 중복 실행 및 LLM 추론 부하를 억제합니다.
 *   **작동 로직**:
     *   특정 기기의 속성 이벤트가 들어오면 타이머 태스크를 백그라운드에 등록합니다.
