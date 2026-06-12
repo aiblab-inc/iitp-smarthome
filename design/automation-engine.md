@@ -22,23 +22,27 @@ OmniHub 스마트홈의 **자동화 판단 엔진(Automation Engine)**은 집 �
 graph TD
     %% 이벤트 소스
     Matter[Matter Service] -->|Redis Pub: matter:attribute_changed| EventQueue[Agent Event Queue]
-    Weather[Weather Service] -->|Redis Pub: weather:current_updated| EventQueue
+    KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:kma:current_updated| EventQueue
     Sched[Scheduler Service] -->|Redis Pub: scheduler:trigger_fired| EventQueue
+    Ext[확장 서비스 ext:name] -->|Redis Pub: ext:name:event_type| EventQueue
 
     %% 엔진 처리 파이프라인
     subgraph Agent AutomationEngine
-        EventQueue -->|반응형 이벤트| Debouncer{200ms Debounce}
-        EventQueue -->|시간 기반 이벤트| CooldownCheck{60초 Cooldown Check}
+        EventQueue -->|Matter 반응형 이벤트| Debouncer{200ms Debounce}
+        EventQueue -->|시간/확장 discrete 이벤트| RuleMatcher
         
         Debouncer -->|마지막 이벤트 전달| RuleMatcher[Rule Matcher & Evaluator]
-        RuleMatcher --> CooldownCheck
+        RuleMatcher --> ActionGate{액션 클래스}
         
-        CooldownCheck -->|통과| GraphExec[automation_graph 실행]
+        ActionGate -->|control: 60초 Cooldown| GraphExec[automation_graph 실행]
+        ActionGate -->|notify: payload dedup| NotifyExec[notify 액션: 템플릿 렌더 + PUBLISH]
     end
 
     %% 사후 처리
     GraphExec -->|Device Control| MatterCall[Matter gRPC Call]
+    NotifyExec -->|Redis Pub: notify event| MSG[Messenger: messenger_links 해석·전송]
     GraphExec -->|History Log| SQLite[(agent.db)]
+    NotifyExec -->|History Log| SQLite
 ```
 
 ---
@@ -47,8 +51,8 @@ graph TD
 
 실제 물리 공간의 아날로그 센서 데이터는 짧은 시간 동안 여러 차례 튀거나 연속적으로 변할 수 있으며, 자동화 액션 실행 결과가 다시 센서 변화를 유도하여 **무한 연쇄 루프(Cascading Loop)**를 유발할 수 있습니다. 이를 방지하기 위해 이중 방어 필터를 탑재합니다.
 
-### 3.1 200ms Debounce (반응형 이벤트 전용)
-*   **대상**: Matter 센서 정보 변경 (`attribute_changed`), 기상 정보 변경 (`weather_updated`) 등 반응형 이벤트.
+### 3.1 200ms Debounce (Matter 센서 전용)
+*   **대상**: Matter 센서 정보 변경 (`attribute_changed`) — `node_id:ep:attribute` 키로 debounce. (확장 이벤트(`ext:kma` 날씨 포함)는 폴링 주기 발행이라 플래핑이 없어 **debounce 미경유** — §4 단계1.)
 *   **목적**: 조도, 온도 등의 센서가 연속적으로 흔들릴 때 발생하는 과도한 중복 실행 및 LLM 추론 부하를 억제합니다.
 *   **작동 로직**:
     *   특정 기기의 속성 이벤트가 들어오면 타이머 태스크를 백그라운드에 등록합니다.
@@ -56,15 +60,16 @@ graph TD
     *   200ms 동안 추가 변경이 없을 때 비로소 데이터베이스의 자동화 트리거 규칙 대조(`Rule Evaluation`)를 시작합니다.
     *   GIL 수준에서 원자적으로 메모리 캐시(`HomeContext`)를 먼저 갱신하므로, 연산 지연 및 동시성 충돌을 예방합니다.
 
-### 3.2 60초 Cooldown (전체 공통 적용)
-*   **대상**: 반응형 센서 발화 및 Scheduler 시간 발화를 포함한 **모든 자동화 규칙 실행**.
+### 3.2 60초 Cooldown (control 액션 전용)
+*   **대상**: 반응형 센서 발화 및 Scheduler 시간 발화를 포함한 **`control` 액션 규칙 실행**. **`notify` 액션은 이 cooldown을 상속하지 않는다**(아래 ⚠️).
 *   **목적**: 
-    1. 자동화 액션(예: "에어컨을 켬")이 센서 변화(예: "실내 소비 전력 급증")를 유발하여 자기 자신이 즉시 재진입되는 루프 차단.
+    1. 자동화 액션(예: "에어컨을 켬")이 센서 변화(예: "실내 소비 전력 급증")를 유발하여 자기 자신이 즉시 재진입되는 **기기 제어 캐스케이드 루프** 차단.
     2. 단시간 내에 불필요한 LLM 추론 자원 낭비 방지.
 *   **작동 로직**:
     *   자동화 규칙(`rule_id`)이 평가를 마쳐 실행 대상으로 최종 판정되면, Agent 내부의 인메모리 `cooldown_cache` (dict 형태, `key=rule_id`, `value=timestamp`)를 확인합니다.
     *   `현재 시각 - 마지막 실행 시각 < 60초` 인 경우, 평가 결과가 일치하더라도 실행을 즉시 취소하고 SQLite `execution_history`에 `result="skipped_cooldown"` 이력을 기록한 뒤 반환합니다.
     *   60초가 지난 후에만 실제 실행(`automation_graph` 기동)을 허용하고 `cooldown_cache` 정보를 현재 시각으로 업데이트합니다.
+*   ⚠️ **notify에 60s-by-`rule_id`를 적용하면 안 되는 이유**: 알림은 캐스케이드 루프가 없고, **서로 다른 도메인 사건(예: 다른 `plate`)은 각각 전달돼야 한다**. 단일 "입차 알림" 룰(=단일 `rule_id`)에 blanket cooldown을 걸면 30초 내 둘째 차 입차가 `skipped_cooldown`으로 묵살된다(동기 시나리오 실패). → notify는 **payload 식별자 기준 dedup**(`notify.dedup_field`, 예 `plate`)으로 `(rule_id, dedup_value)` 단위 중복만 억제하고, 발신 폭주는 이미 relay 레이트리밋(`extension-lifecycle.md §5`)이 흡수한다.
 
 ---
 
@@ -77,12 +82,33 @@ graph TD
     *   `enabled = 1` (규칙 활성화 상태)
     *   `trigger_events`에 기록된 JSON 트리거 조건과 현재 들어온 이벤트가 매칭되는지 대조.
 *   **Unified Source & Entity 평가**:
-    *   `trigger_events` JSON 조건의 `source`("matter" | "weather" | "system" | "agent")와 `entity_id`를 기반으로 SQLite에서 1차 색인 선별합니다.
-    *   인메모리에서 `comparison` 연산자(`"EQUAL"` | `"GREATER_OR_EQUAL"` | `"LESS_OR_EQUAL"` | `"RANGE"`)를 기반으로 현재 기기/환경/가상 센서 수치 및 상태 값의 일치 여부를 매칭 완료합니다.
+    *   `trigger_events` JSON 조건의 `source`("device" | "automation" | **`"ext:{name}"`**)와 `entity_id`를 기반으로 SQLite에서 1차 색인 선별합니다. (날씨=`ext:kma` — 확장은 모두 `ext:{name}`. 값 공간은 `comparison EQUAL` 매칭을 위해 폐쇄형 — `redis-keys.md §4`.)
+    *   인메모리에서 `comparison` 연산자(`"EQUAL"` | `"GREATER_OR_EQUAL"` | `"LESS_OR_EQUAL"` | `"RANGE"`)를 기반으로 현재 기기/환경 수치 및 상태 값의 일치 여부를 매칭 완료합니다.
+*   **확장 이벤트 매핑 (`ext:{name}`)**: 엔진은 확장 도메인을 코드로 알지 못한다 — **선언으로 일반화**한다. `attribute` 권위는 두 갈래:
+    *   **이벤트-페이로드 기반**(예: `ext:parking`): `entity_id`=이벤트 `type`(`vehicle_entered`), `attribute`=**payload 필드**(`dir`), `comparison`·`value`로 필터. **권위 = `events[].payload_schema.fields[].name`**.
+    *   **상태 기반**(예: `ext:kma` 날씨 "기온>30→에어컨"): 이벤트는 갱신 신호일 뿐, 룰은 HomeContext **캐시 상태값**을 평가한다. `attribute`=상태 JSON 필드(`temp`), **권위 = `context_contributions` 상태 스키마**(payload_schema 아님).
+    *   두 경우 모두 룰의 `attribute`는 선언된 권위 목록에서만 온다(`extension-contract.md §3`). 이 연결이 "엔진이 임의 확장을 코드 변경 없이 평가한다"를 성립시키는 유일 근거다.
+    *   확장 이벤트는 폴링/discrete 발행이라 플래핑이 없음 → Matter용 `node_id:ep:attribute` **200ms Debounce 경로를 타지 않는다**(시간 기반 discrete 이벤트와 동일하게 즉시 매칭). Debounce는 아날로그 센서 튐 전용이다.
+
+### 단계 1.5: 액션 클래스 분기 (control vs notify)
+
+매칭된 룰은 **같은 Matcher**를 거치지만 `action_type`에 따라 실행·타이밍이 갈린다.
+
+| | **`control`** (기존) | **`notify`** (신규) |
+|---|---|---|
+| 실행 | `automation_graph`(LangGraph, **LLM**) → `control_device` | 템플릿 렌더 → **notify 이벤트 PUBLISH**(LLM 미경유) |
+| 목적 | 기기 제어 | 거주자 알림 |
+| 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
+| 거주자 매칭 | 해당 없음 | **Agent가 audience(household/역할)를 `profiles`로 user_id 집합 전개** → 기존 `NotificationEvent{target_user_id, message}` 발행. **Messenger가 `messenger_links`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
+
+- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §7`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message}`를 발행한다(다중 구성원=user_id별 N건). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
+- 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드 생명주기 상세는 `extension-lifecycle.md §9` 후속.
+
+> 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행한다.
 
 ### 단계 2: 상태 스냅샷 주입 (HomeContext)
 *   LLM 추론 엔진인 `automation_graph`가 올바른 Context 하에 제어를 수행할 수 있도록, 현재 메모리에 올라와 있는 2단계 원자 캐시 `HomeContext`의 읽기 전용 스냅샷(`snapshot()`)을 생성하여 그래프의 `AutomationState`에 통째로 주입합니다.
-*   **LLM에게 제공되는 데이터**: 공간 구조(`spaces`), 할당/미할당 기기 메타데이터(`devices`), 현재 센서 상태, Weather 및 Scheduler 연동 확장 데이터, 그리고 Agent 자체의 시맨틱 분석 컨텍스트 상태.
+*   **LLM에게 제공되는 데이터**: 공간 구조(`spaces`), 할당/미할당 기기 메타데이터(`devices`), 현재 센서 상태, kma(날씨) 및 Scheduler 연동 확장 데이터.
 
 ### 단계 3: automation_graph 실행 (LangGraph)
 *   **추론 제약 조건**: 온도 0.0의 고정형(Deterministic)에 가까운 추론 모드로 실행하여 지연 시간을 최소화합니다.
@@ -103,8 +129,8 @@ class AutomationEngine:
         self.db = agent_db
         self.context = home_context
         self.executor = graph_executor
-        self.cooldown_cache = {}  # dict[rule_id, float_timestamp]
-        self.last_semantic_states = {} # dict[attribute, value] 무한루프 방지 상태 천이 감지용
+        self.cooldown_cache = {}  # dict[rule_id, float_timestamp] — control 액션 60s 캐스케이드 차단
+        self.notify_dedup_cache = {} # dict[(rule_id, dedup_value), float_timestamp] — notify 동일사건 중복 억제
 
     async def handle_matter_event(self, event):
         # 1. HomeContext 갱신 (GIL 하에 원자적 수행)
@@ -116,21 +142,6 @@ class AutomationEngine:
             callback=self.evaluate_reactive_rules,
             args=(event,)
         )
-
-    async def handle_agent_semantic_event(self, event):
-        # 3. 에이전트 자체 시맨틱 컨텍스트 변경 수신 (상태 천이 감지 필터)
-        last_val = self.last_semantic_states.get(event.attribute)
-        if last_val == event.value:
-            # 동일 상태 유지 시 무한루프 차단을 위해 중복 발송 무시
-            return
-            
-        self.last_semantic_states[event.attribute] = event.value
-        await self.context.update_agent_state(event)
-        
-        # 에이전트 상태 변경에 대한 즉각적인 규칙 대조 시작
-        rules = await self.db.find_matching_rules(event)
-        for rule in rules:
-            await self.process_rule_execution(rule, triggered_by="agent_semantic")
 
     async def evaluate_reactive_rules(self, event):
         # 4. SQLite 트리거 일치 규칙 조회 (Unified 스키마 1차 매칭)
@@ -146,21 +157,48 @@ class AutomationEngine:
             return
         await self.process_rule_execution(rule, triggered_by=event.triggered_by)
 
-    async def process_rule_execution(self, rule, triggered_by):
+    async def handle_extension_event(self, event):
+        # 5b. 확장 이벤트 (ext:{name}) — discrete·휘발성 → Debounce 미경유, 즉시 매칭.
+        #     event.payload 는 manifest events[].payload_schema 기준으로 파싱됨(attribute=payload 필드).
+        rules = await self.db.find_matching_rules(event)  # source=ext:{name}, entity_id=type, attribute∈payload_schema
+        for rule in rules:
+            await self.process_rule_execution(rule, triggered_by=f"ext:{event.service}", event=event)
+
+    async def process_rule_execution(self, rule, triggered_by, event=None):
         now = time.time()
-        
-        # 6. 60초 Cooldown 검증
+
+        # 6. 액션 클래스 분기 (control vs notify)
+        if rule.action_type == "notify":
+            # 6a. payload dedup — blanket rule_id cooldown 아님. 서로 다른 사건(다른 plate)은 각각 전달.
+            dedup_val = event.payload.get(rule.dedup_field) if (event and rule.dedup_field) else None
+            dkey = (rule.id, dedup_val)
+            if now - self.notify_dedup_cache.get(dkey, 0) < rule.dedup_window:  # 짧은 창(예 60s) — 동일 사건 중복만
+                await self.db.log_execution_history(rule.id, triggered_by, result="skipped_dedup")
+                return
+            self.notify_dedup_cache[dkey] = now
+            # 6b. 템플릿 렌더 + audience(household/역할)를 profiles로 user_id 집합 전개.
+            #     Agent는 사람(user_id)까지만 안다 — 전송수단(messenger_links)은 Messenger 소유.
+            message = render_template(rule.template, event.payload if event else {})
+            user_ids = self.context.resolve_audience(rule.audience)  # profiles 캐시 기반
+            for uid in user_ids:
+                # 기존 정본 계약 NotificationEvent{target_user_id, message} — 구성원당 1건(계약 무변경)
+                await self.redis.publish("omnihub:event:notify:dispatch",
+                                         {"target_user_id": uid, "message": message})
+            await self.db.log_execution_history(rule.id, triggered_by, result="notified")
+            return
+
+        # 7. control 분기 — 60초 Cooldown 검증 (기기 제어 캐스케이드 차단)
         last_fired = self.cooldown_cache.get(rule.id, 0)
         if now - last_fired < 60.0:
             logger.info(f"Rule {rule.id} execution skipped due to cooldown.")
             await self.db.log_execution_history(rule.id, triggered_by, result="skipped_cooldown")
             return
 
-        # 7. Cooldown 갱신 및 스냅샷 생성
+        # 8. Cooldown 갱신 및 스냅샷 생성
         self.cooldown_cache[rule.id] = now
         home_snapshot = self.context.snapshot()
 
-        # 8. LangGraph automation_graph 호출 (Stateless & Temp 0.0)
+        # 9. LangGraph automation_graph 호출 (Stateless & Temp 0.0)
         state = {
             "rule_id": rule.id,
             "trigger": {"type": triggered_by, "action_desc": rule.action},
@@ -170,7 +208,7 @@ class AutomationEngine:
         
         try:
             result = await self.executor.run_automation_graph(state)
-            # 9. 이력 저장
+            # 10. 이력 저장
             await self.db.log_execution_history(rule.id, triggered_by, result="success")
         except Exception as e:
             logger.error(f"Rule {rule.id} failed: {e}")

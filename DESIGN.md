@@ -1,7 +1,8 @@
 # OmniHub 스마트홈 LLM Agent 설계 문서 (v3.0)
 
 > 최종 업데이트: 2026-05-25  
-> 상태: Redis UDS + gRPC over UDS 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)
+> 상태: Redis UDS + gRPC over UDS 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)  
+> **Redis 키 계약(단일 출처)**: [`design/redis-keys.md`](design/redis-keys.md) — 모든 키/채널의 명명·구조·소비 규약. 키 불일치는 이 문서 기준.
 
 ---
 
@@ -73,7 +74,7 @@ graph TD
         AG[Agent Service]
         MAT[Matter Service]
         SCH[Scheduler Service]
-        WEA[Weather Service]
+        KMA[KMA Extension - extensions/kma]
         EXT[External Tools Service]
         MSG[Messenger Service]
         JP[Go job-proxy]
@@ -98,8 +99,9 @@ graph TD
 
     %% Redis Pub/Sub 및 공유 캐시 연동
     MAT -->|Pub: attribute_changed| Redis
-    WEA -->|Pub: current_updated| Redis
+    KMA -.->|relay: kma:current_updated| Redis
     SCH -->|Pub: trigger_fired| Redis
+    %% 확장 데이터평면(relay/Supervisor·ext-net) 상세: design/extension-lifecycle.md §8.1
     AG -->|Pub: rules_updated| Redis
     Redis -->|Sub: sync state & triggers| AG
     Redis -->|Sub: trigger timing| SCH
@@ -135,7 +137,7 @@ graph TD
 *   **[svc-agent.md](design/svc-agent.md)**: LangGraph 기반 LLM 추론 엔진 및 HomeContext 인메모리 자가 치유(Self-Heal) 설계
 *   **[svc-matter.md](design/svc-matter.md)**: Node.js 기반 Matter 컨트롤러 초기화 및 기기 제어 연동 설계
 *   **[svc-scheduler.md](design/svc-scheduler.md)**: 10초 주기 인메모리 맵 틱 폴링 기반 시간 트리거 이벤트 발행 서비스 설계
-*   **[svc-weather.md](design/svc-weather.md)**: 기상청 API 연동 및 날씨 변경 상태 정보 이벤트 발행 설계
+*   **[svc-kma.md](design/svc-kma.md)**: 기상청(KMA) API 연동 및 날씨 상태 정보 이벤트 발행 설계 (확장, relay 경유)
 
 ### 3. 지능형 기능 및 제어 흐름 (Intelligent Features & Flows)
 *   **[member-profiles.md](design/member-profiles.md)**: 가족 구성원 프로필 설계 — 레이어별 정보 항목, 저장소 소유권 분리, aib-auth 동적 프로필 연동 방안
@@ -156,10 +158,11 @@ omnihub/
 │   ├── gateway/        # Go (Golang) · UDS gRPC 프록시 및 WebSocket 고동시성 브로드캐스터
 │   ├── matter/         # Node.js · matter.js · 기기 제어 (gRPC Matter Server, Redis Pub)
 │   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
-│   ├── weather/        # Python · 기상청 API 폴링 (Redis Pub)
 │   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
 │   ├── scheduler/      # Go · 10초 주기 인메모리 맵 틱 폴링 기반 초경량 단일 스케줄러
 │   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
+├── extensions/         # 교체 가능한 도메인 확장 (D20 · relay 경유, Redis 직접접근 없음)
+│   └── kma/            # Python · 기상청(KMA) API 폴링 · 확장(Tier 1, service name=kma)
 ├── packages/
 │   ├── proto/          # Protobuf 정의 + gRPC 생성 코드 (Python·Node.js 공유)
 │   └── shared-py/      # Python 공통 모듈 (gRPC/Redis 헬퍼, Pydantic 모델 등)
@@ -492,16 +495,18 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
 
 ## D7 — Service Manifest 디스커버리 설계 ✅
 
-확장 서비스(Weather, Ext-Tools 등)가 시작 시 자신의 manifest 정보를 등록하는 디커플링 설계입니다.
+백엔드·확장 서비스(matter·scheduler·kma 등)가 시작 시 자신의 manifest 정보를 등록하는 디커플링 설계입니다(코어=직접 HSET / 확장=relay 경유, 아래 note).
 
 ```
-확장 서비스 시작
+코어 서비스(matter·scheduler) 시작                    ← 확장은 relay 경유(아래 note)
   ├── (1) Redis HSET omnihub:services [service_name] [manifest_json] 적재
   └── (2) Redis PUBLISH omnihub:event:service:manifest [service_name] 발행
                                   │
                                   ▼
-Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC UDS Client 생성 및 툴 동적 갱신
+Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Client(`sockets.grpc` — TCP/UDS) 생성 및 툴 동적 갱신
 ```
+
+> **확장(D20)의 등록 경로**: 확장은 `omnihub:services`에 직접 쓰지 못한다(Redis 미접근). **능력 필드(tools·context·events)는 `relay`가 신원 토큰에서 도출한 키로 HSET**하고, **주소 필드(`sockets.grpc`)는 `Supervisor`가 같은 해시에 직접 HSET**한다 → 같은 신원·같은 키로 한 레코드에 수렴(병합 불요). 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
 
 *   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
@@ -829,7 +834,14 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **상세 설계 및 아키텍처 다이어그램**: [automation-engine.md](design/automation-engine.md)
 
 ### 1. Unified Source & Entity 기반 일반화 트리거 조건 DSL
-*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`("matter" | "weather" | "system" | "agent"), `entity_id`(식별자), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태로 일반화하여 통합 스캔 및 다중 복합 조건(AND/OR)을 무결하게 충족합니다.
+*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`("matter" | "system" | "agent" | **`"ext:{name}"`**), `entity_id`(식별자), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태로 일반화하여 통합 스캔 및 다중 복합 조건(AND/OR)을 무결하게 충족합니다. (날씨는 별도 소스가 아니라 `ext:kma` — 확장은 모두 `ext:{name}`.)
+*   **확장 이벤트(`ext:{name}`)**: 엔진은 확장을 코드로 알지 못하고 **manifest 선언으로 일반화**한다. attribute 권위가 두 갈래다:
+    *   **이벤트-페이로드 기반**(예: `ext:parking` 입/출차 — 휘발성·discrete): `entity_id`=이벤트 `type`, `attribute`=payload 필드(권위 = `events[].payload_schema.fields[].name`).
+    *   **상태 기반**(예: `ext:kma` 날씨 "기온>30"): 이벤트는 갱신 신호일 뿐, 룰은 HomeContext **캐시 상태값**을 평가한다. `attribute` 권위 = `context_contributions` 상태 JSON 필드(예 `temp`), payload_schema 아님. 상세 `extension-contract.md §3`·`automation-engine.md §4`.
+
+### 1.5. 액션 클래스 — control vs notify
+*   매칭된 룰은 같은 Matcher를 공유하되 `action_type`로 갈린다. **`control`**=`automation_graph`(LLM)→`control_device`, 60s Cooldown(캐스케이드 차단). **`notify`**=템플릿 렌더→기존 notify 이벤트 PUBLISH(**LLM 미경유**), 60s Cooldown 대신 **payload dedup**(다른 사건은 각각 전달).
+*   **거주자 매칭 경계(2단)**: 확장은 도메인 필드(plate/dir)만 안다 → **Agent가 audience(household/역할)를 `member_profiles`로 user_id 집합 전개** → 기존 정본 `NotificationEvent{target_user_id, message}`(`omnihub:event:agent:notification`) 발행(다중 구성원=N건) → **Messenger가 `messenger_links`로 user_id→전송수단** 해석. membership 진실=`member_profiles`(Agent 캐시), 전송 매핑=`messenger_links`(Messenger 소유) — 상호 비복제. 확장 `events[].notify.default=true`는 enable 시 기본 notify 룰로 시드. 상세 `automation-engine.md §3.2·§4`, `extension-lifecycle.md §5`.
 
 ### 2. LLM Agent의 가상 시맨틱 센서(Semantic Sensor) 트리거 구동
 *   LLM Agent가 추론한 사용자의 상황/맥락 정보(`user_context_state`, `user_mood` 등)를 가상 기기의 속성처럼 Redis Pub/Sub(`omnihub:event:agent:semantic_changed`) 채널로 실시간 발행하여, 일반 물리 센서와 100% 동일한 비동기 루프 내에서 가볍고 고성능으로 발화시킵니다.
@@ -984,7 +996,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 - weather: `config.yaml`의 `address` 제거 → Redis `omnihub:household.address` 구독 (격자 도출은 자체 CSV 유지)
 - scheduler: `config.yaml`의 `timezone` → Redis `omnihub:household.timezone`
-- 🔴 보안: weather `config.yaml`의 `KMA_API_KEY` 평문 제거 → env 전용 (svc-weather.md §보안 미시정 해소)
+- 🔴 보안: kma `config.yaml`의 `KMA_API_KEY` 평문 제거 → env 전용 (svc-kma.md §보안 미시정 해소)
 
 ### 7. NOT in scope / 후속
 
@@ -1008,11 +1020,11 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | D1 | 공급/신뢰 | **통합사업자 공급 + 사용자 enable/disable** (마켓플레이스 아님, 신뢰=통합사업자) |
 | D2 | 패키징 | **독립 OCI 컨테이너** (벤더가 런타임·의존성 패키징) |
 | D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
-| D4 | 인가 | **최초 enable=L3**(consent), 이후 토글·disable=L2 (킬스위치 제거로 빈 L3 소비) |
-| D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크·자원 컨테이너 강제 |
-| D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth |
-| — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독). 인터넷 인바운드 포트 금지 |
-| — | gRPC 주소 | Supervisor가 신원에서 service-name+포트 할당 → manifest `sockets.grpc` → Agent 내부TCP 직접 dial |
+| D4 | 인가 | **최초 enable=L3**(consent — 벤더 코드를 집 안에서 실행·외부연결 허용 승인. 확장은 집 상태·LLM 미접근), 이후 토글·disable=L2 (킬스위치 제거로 빈 L3 소비) |
+| D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
+| D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)을 env 주입**(운영비밀과 별개) |
+| — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |
+| — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **주소(`sockets.grpc`)는 Supervisor가 `omnihub:services` 해시에 직접 HSET**(능력은 relay가 같은 해시에). 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
 
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 

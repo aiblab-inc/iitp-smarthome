@@ -89,15 +89,15 @@ AutomationState = {
 
 ## 5. 사용자 전달 및 승인
 
-제안은 두 채널로 전달된다.
+제안은 SQLite `pending_suggestions`에 저장되고 두 경로로 노출된다.
 
 ```
-(A) 웹 UI: Gateway WebSocket push
-    { "type": "automation_suggestion", "id": "pred-001",
-      "text": "매일 밤 11시에 거실 조명을 끄는 규칙을 만들까요?" }
+(A) 웹 UI: 실시간 push 없음. UI가 GetPendingSuggestions RPC로 폴링하여 표시.
+    (suggestion_updated 실시간 채널 폐기 — redis-keys.md §4)
 
-(B) 메신저: Redis PUBLISH omnihub:event:agent:notification
+(B) 메신저(정보성 알림): Redis PUBLISH omnihub:event:notify:dispatch
     { "target_user_id": "owner", "message": "[자동화 제안] 매일 밤 11시 거실 소등 규칙..." }
+    승인은 웹 UI에서만(메신저는 통지 전용).
 ```
 
 사용자가 승인하면 Agent가 `automation_rules` SQLite에 즉시 등록 후 Scheduler에 통보한다.
@@ -105,7 +105,7 @@ AutomationState = {
 ```
 승인 API: POST /api/v1/automation/suggestions/{id}/approve
   → automation_rules INSERT (status="active", source="predicted")
-  → Redis PUBLISH omnihub:event:agent:rules_updated
+  → Redis PUBLISH omnihub:event:automation:rules_updated
   → Scheduler가 새 cron 규칙 수신 및 등록
 ```
 

@@ -122,7 +122,7 @@ Redis SUBSCRIBE omnihub:event:matter:node_removed
 
 ### 3. 범용 확장 서비스 데이터 동기화 (Agnostic Extension Sync - 확정)
 
-모든 확장 서비스(Weather, Indoor-Air 등)는 `extension-contract`에 따른 동급 참여자로서, Agent 코드의 개별 변경 없이 아래의 범용 비동기 파이프라인을 타며 실시간 동기화됩니다.
+모든 확장 서비스(kma, Indoor-Air 등)는 `extension-contract`에 따른 (소비 관점) 동급 참여자로서, Agent 코드의 개별 변경 없이 아래의 범용 비동기 파이프라인을 타며 실시간 동기화됩니다.
 
 ```
 Redis SUBSCRIBE omnihub:event:service:manifest
@@ -372,7 +372,7 @@ AutomationState = {
 ### 3. 시스템 프롬프트 직렬화 템플릿 예시
 
 ```
-=== 현재 날씨 (extensions.weather) ===
+=== 현재 날씨 (extensions.kma) ===
 구름많음, 18.5°C, 바람 3.2m/s
 예보: 15:00 구름많음 19.0°C / 18:00 흐림 17.5°C
 

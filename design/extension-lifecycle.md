@@ -14,7 +14,9 @@
   - **코어** = 교체 대상이 아닌 고정 플랫폼/인프라: `gateway`(엣지)·`matter`(프로토콜)·`scheduler`(시간)·**`ext-tools`(외부 도구 호스트 — 여러 MCP·webhook을 품는 멀티플렉서, 공급자가 아니라 호스트)**.
   - **확장** = 교체 가능한 도메인 capability 어댑터: `kma`(기상, 교체 가능), 입차·엘리베이터·헬스케어.
 - **두 기능(선택적)**:
-  - **① 정보 제공** — `context_contributions[]` + `events[]` → 공유 상태(Redis) → LLM 프롬프트·자동화 엔진·대시보드가 소비
+  - **① 정보 제공** — 두 갈래:
+    - **상태(context)** — `context_contributions[]` → `relay.publish_state` → 영속 캐시 → LLM 프롬프트·대시보드(Agent 무파싱, `redis_cache_key` GET)
+    - **이벤트(event)** — `events[]` → `relay.emit_event` → `omnihub:event:{name}:{type}` PUBLISH(휘발). 입/출차처럼 LLM이 기억할 필요 없는 discrete 사건. manifest `events[].payload_schema`로 **자동화 트리거 소스(`ext:{name}`)** 가 되거나 **`notify`로 거주자 알림**을 낸다(파싱 경로, `extension-contract.md §3`·`automation-engine.md §4`)
   - **② 명령 수행** — `tools[]` + gRPC `CallTool` → Agent가 호출
 - **자율 동작**(폴링·스케줄)은 확장 내부 구현 이슈(정의 범위 외).
 
@@ -60,11 +62,11 @@
 
 **신규 코어 서비스 `omnihub-supervisor`가 컨테이너 런타임을 독점**한다.
 
-- **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §6 샌드박스·§7.3 주소 모델을 깎을 수 있어 능력을 우선한다.
+- **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §7.3 내부 네트워크 정책·주소 모델·자원제한을 깎을 수 있어 능력을 우선한다.
 - 컨테이너 제어 특권(docker socket=root 인접)은 **감사 가능한 단일 컴포넌트(Supervisor)에 국한**. 잔여 위험(rootful 데몬=root 인접 → Supervisor 침해 시 host root)은 Supervisor가 작고·narrow API·1st-party·소켓 접근 엄격 제한으로 완화(D1=A 신뢰 티어 하 수용).
 - **narrow API**(Redis/gRPC): `enable / disable / remove / status`. Gateway가 인증(§4) 후 호출.
 - **desired↔actual reconcile**: DESIRED(Gateway 소유)와 ACTUAL(컨테이너 running)이 다르면 start/stop. health 감시.
-- **샌드박스 강제점**(§6): 이미지 카탈로그 allowlist 검증 + 네트워크 egress allowlist + 자원한도 + 자격증명 env 주입 + gRPC 주소 할당(§7).
+- **샌드박스 강제점**(§6): 이미지 카탈로그 allowlist 검증 + 자원한도 + 자격증명 env 주입 + gRPC 주소 할당·네트워크 토폴로지(§7.3, 코어 서비스 격리). (인터넷 egress는 통제하지 않음 — §6)
 
 > 특권(콜드패스, 런타임 제어)은 Supervisor에, 데이터 중계(핫패스)는 relay(§5)에 분리 — 단일 책임.
 
@@ -74,46 +76,61 @@
 
 | 행위 | 권한 | 근거 |
 |---|---|---|
-| **최초 enable** | **L3** (`omnihub:admin:critical`, PIN/MFA 승격) | 벤더 코드에 집 상태·LLM 접근을 처음 허락하는 consent 순간 |
+| **최초 enable** | **L3** (`omnihub:admin:critical`, PIN/MFA 승격) | 신뢰 경계 밖 벤더 코드를 집 안에서 실행하고 외부 연결을 허용함을 처음 승인하는 consent 순간 (확장은 집 상태·LLM에 직접 접근하지 않음 — §1·§5·§7) |
 | 이미 승인된 확장 on/off 토글 | L2 (`omnihub:owner`) | 새 권한 부여 아님(운영) |
 | disable | L2 | 능력 축소(안전) |
 
 - 킬스위치 제거(DESIGN.md D9)로 무소비자였던 **L3가 확장 생명주기의 소비자**가 된다.
-- 최초 enable 시 **권한 매니페스트(§6) consent 화면** 표시("이 확장은 X 외부서버 접근·Y 데이터 사용 요청").
+- 최초 enable 시 **권한 매니페스트(§6) consent 화면** 표시("이 확장(벤더 코드)을 집 안에서 실행하며 Y 툴을 제공/실행하고 인터넷에 연결"). 확장은 집 데이터·LLM을 받지 않으며, 데이터는 **확장→공유상태(① 정보 제공)** 또는 **Agent→확장(② 명령 수행)** 방향으로만 흐른다(§1). 인터넷 egress를 통제하지 않으므로 접속 호스트를 열거하지 않는다(§6).
 - 상태에 "최초 승인 여부" 1비트 보관(consent 추적).
 
 ---
 
 ## 5. 데이터 격리 — Relay 중계 (D5)
 
-**확장 컨테이너는 Redis UDS를 받지 않는다.** 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다.
+**확장 컨테이너는 Redis UDS를 받지 않는다.** 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다. **register는 능력(capability)만 싣고 주소는 싣지 않는다**(주소 소유권은 §7.3).
 
 ```
-확장 → relay.register(manifest)        → relay가 HSET omnihub:services + PUBLISH service:manifest
-확장 → relay.publish_state(state)      → relay가 omnihub:{name}:state 기록 (키=신원 도출)
-확장 → relay.emit_event(type, payload) → relay가 PUBLISH omnihub:event:{name}:{type}
+확장 → relay.register(capability)        → relay가 HSET omnihub:services:{name} [tools·context(slot→redis_cache_key 도출)·events] + SET omnihub:health:{name}(EX 15s, 등록=생존) + PUBLISH service:manifest
+확장 → relay.publish_state(slot, state)   → relay가 omnihub:{name}:state:{slot} 기록 (다중 슬롯 지원; {name}=토큰 권위, {slot}=확장 지정·charset 검증)
+확장 → relay.emit_event(type, payload)    → relay가 PUBLISH omnihub:event:{name}:{type}
+확장 → relay.heartbeat()                  → relay가 omnihub:health:{name} SET(EX 15s) 갱신 — 확장 liveness 대행(ipc-contracts §8.3)
+확장 → relay.deregister()  (graceful)     → relay가 omnihub:services:{name} HDEL + omnihub:health:{name} DEL + PUBLISH service:down (best-effort; 진짜 backstop은 health TTL)
 ```
 
-- **키를 확장이 정하지 않고 relay가 인증된 신원에서 도출** → 범위 밖 키를 **이름조차 댈 수 없음**(구조적 격리, Redis ACL보다 강함, ACL 계정 운영 부담 없음).
-- relay = 중앙 정책 지점: **레이트리밋·페이로드 검증·1000자 가드·발행 감사**.
+**신원·키 도출 (토큰 기반)**:
+- 확장은 **모든 relay 쓰기 호출에 Supervisor 발급 신원 토큰을 첨부**(gRPC metadata). relay가 토큰 서명을 검증하고 **claim의 canonical `service_name`으로 키를 도출**한다(`omnihub:services:{name}` 등).
+- **키를 확장이 정하지 않고 relay가 인증된 신원에서 도출** → 범위 밖 키를 **이름조차 댈 수 없음**(구조적 격리, Redis ACL보다 강함, ACL 계정 운영 부담 없음). 확장이 페이로드에 이름을 적어도 무시된다 — 이름의 권위는 Supervisor(§7.3).
+- relay 부트스트랩: 검증키(Supervisor 서명 공개키/공유 시크릿) 하나만 공유 → **per-확장 핸드셰이크 없음**.
+
+**중앙 정책·소비 측**:
+- relay = 중앙 정책 지점: **레이트리밋·페이로드 검증·1000자 가드·발행 감사**. (notify 발신 폭주는 이 레이트리밋이 1차 흡수 — `automation-engine.md §3.2`)
 - Redis 스키마 의존을 relay가 흡수(확장은 Redis 키 컨벤션에 비의존).
 - **Agent 소비 측(SUBSCRIBE/HGETALL)은 무변경** — relay는 확장→Redis **쓰기 경로**만 중계.
 - **명령 경로(gRPC CallTool)는 relay 미경유** — Agent→확장 직접(핫패스 지연 회피, §7).
 
-> 비특권 relay와 특권 Supervisor는 별도 서비스(콜드/핫 패스·단일책임 분리).
+**이벤트 → 자동화/알림 (D15 연동)**:
+- `emit_event`가 발행한 `omnihub:event:{name}:{type}`는 Agent AutomationEngine에 **`ext:{name}` 트리거 소스**로 들어간다. 매칭 권위는 manifest `events[].payload_schema.fields[]`(룰의 `attribute`가 여기서 옴) — 엔진은 확장을 코드로 알지 못하고 선언으로 일반화한다.
+- 입/출차 같은 휘발성 사건은 **상태(context)가 아니라 이벤트**다 → `publish_state` 아님, HomeContext 미오염.
+- **거주자 알림(2단 경계)**: manifest `events[].notify`로 선언. **확장은 도메인 필드(plate/dir)만** 싣고 사람을 모른다 → **Agent notify 액션이 audience(household/역할)를 `member_profiles`로 user_id 집합으로 전개**해 기존 정본 `NotificationEvent{target_user_id, message}`를 발행(다중 구성원=N건, 계약 무변경) → **Messenger가 `messenger_links`로 user_id→전송수단을 해석**(`integration-messengers.md §2.2`). 확장은 사람을, Agent는 전송수단을 모른다(상호 비복제, §1 경계 유지). `notify.default=true`는 enable 시 기본 notify 룰로 시드(거주자 커스터마이즈 가능, 시드 생명주기 §9).
+
+> 비특권 relay와 특권 Supervisor는 별도 서비스(콜드/핫 패스·단일책임 분리). relay는 **능력 필드**를, Supervisor는 **주소 필드**를 *같은* `omnihub:services:{name}` 해시에 각자 쓴다 — 같은 신원 → 같은 키가 곧 조인, 병합·핸드셰이크 불요(§7.3).
 
 ---
 
 ## 6. 권한 매니페스트 & 샌드박스 (D5)
 
-확장은 카탈로그 항목에 **권한 매니페스트**를 선언한다: 외부 호스트, Redis 키 범위, 노출 툴, 자원 한도.
+확장은 카탈로그 항목에 **권한 매니페스트**를 선언한다: Redis 키 범위, 노출 툴, 자원 한도.
 
-Supervisor 강제 수준(**B안**):
-- **강제**: 네트워크 egress allowlist(선언 호스트만), 자원한도(CPU/mem) — 컨테이너 레벨.
+Supervisor 강제 수준:
+- **강제**: 자원한도(CPU/mem) — 컨테이너 레벨. **네트워크 멤버십 격리**(§7.3 — 확장은 ext-net 전용, **코어 서비스(특히 Redis) 도달 불가**).
+- **인터넷 egress 비통제**: 확장의 외부 연결(폴링·구독·외부 API)은 제한하지 않는다.
 - **컨벤션**: Redis 접근은 relay가 신원 도출로 보장(§5)하므로 별도 ACL 불요.
 - 매니페스트는 L3 consent 화면을 구동.
 
-> 3rd-party 신뢰가 약해지면 Redis ACL 등 추가 강제로 승격 가능(§9). 단 relay(§5) 채택으로 ACL 필요성은 대폭 감소.
+> **egress allowlist를 두지 않는 이유**: 집 상태는 relay(§5)로, **코어 서비스(특히 Redis) 도달**은 §7.3 네트워크 토폴로지로 이미 격리된다. 인터넷 egress 통제(FQDN allowlist)가 *추가로* 막는 건 "침해된 의존성의 순진한 C2 비콘"이라는 좁은 위협뿐이고, 허용 도메인 터널링으로 우회 가능하다. 신뢰 모델 D1(통합사업자 신뢰)·Greenfield 단순성 원칙상 FQDN 강제 머신러리(포워드 프록시/Cilium)의 비용이 그 modest 이득을 정당화하지 못한다 → **완전 제거**.
+> 잔여 위험: ② 명령 인자 측면 채널(도메인 한정 집 행동 데이터)은 egress 계층에서 통제되지 않는다 — 통합사업자 신뢰 하 수용.
+> 신뢰 모델이 약해지면(예: 마켓플레이스 전환) Redis ACL·egress 통제를 추가 강제로 재도입 가능(§9).
 
 ---
 
@@ -124,17 +141,33 @@ Supervisor 강제 수준(**B안**):
 - 사용자별 외부 인증(헬스케어 계정 등)이 필요하면 **확장 내부의 OAuth**로 처리 — OmniHub는 사용자 자격증명을 보유하지 않는다.
 
 ### 7.2 인바운드 이벤트 — 각자 처리 = 아웃바운드 주도
-- OmniHub 코어는 확장용 **공유 인바운드 경로도, 인터넷 인바운드 포트 노출도 제공하지 않는다.**
+- OmniHub 코어는 확장용 **공유 인바운드 경로도, (인터넷이든 LAN이든) 외부 인바운드 포트 노출도 제공하지 않는다.**
 - 확장은 **아웃바운드 주도**로 외부 상태를 얻어 내부 이벤트로 발행:
   - **폴링**(KMA 방식, 준실시간) / **아웃바운드 지속연결**(벤더 클라우드 WebSocket·SSE 구독, 실시간 — 인바운드 포트 불요)
   - 인터넷 인바운드 webhook(외부→컨테이너 포트)은 **금지**.
-- 예외: 외부 시스템이 **건물 LAN 내부**에 있어 LAN push가 필요하면, 권한 매니페스트에 **LAN 인바운드를 명시 선언**한 경우에만 Supervisor가 허용(기본은 아웃바운드 주도).
+- **예외 없음**: 건물 LAN 내부 기기도 **아웃바운드 주도**로 다룬다(확장이 폴링/구독으로 끌어옴). LAN 인바운드 push 예외는 두지 않는다 → 확장 컨테이너로의 **외부(인터넷·LAN) 인바운드는 0**. 인바운드는 ext-net 내부(Agent CallTool · 피어 확장)로 한정된다(§7.3).
 
-### 7.3 gRPC CallTool 주소 (컨테이너 내부 TCP)
-- inter-service gRPC는 **격리된 내부 네트워크 TCP**(DESIGN.md '트랜스포트' 행 — 컨테이너 운영 기준).
-- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 service-name+포트를 할당**하고 relay가 manifest `sockets.grpc="{name}:{port}"`에 등록.
-- Agent는 manifest를 읽어 컨테이너 DNS service-name으로 직접 dial(기존 `host:port`→TCP 로직 무변경).
-- 도달성은 Supervisor 네트워크 정책으로 통제(Agent→확장:port만, 외부 미도달). 평문 내부 TCP는 D1=A·단일 가전에 수용. mTLS는 후속 하드닝(§9).
+### 7.3 네트워크 토폴로지 & gRPC CallTool 주소 (컨테이너 내부 TCP)
+
+**토폴로지** (격리는 **네트워크 멤버십**으로 — 방화벽/프록시 불요. 다른 네트워크 컨테이너끼리는 기본적으로 라우트 없음):
+- `core-net`(플랫폼 데이터 평면): `gateway`·`agent`·`matter`·`scheduler`·**`redis`**.
+- `ext-net`(**공유 확장 네트워크, B안**): 모든 확장 + **`relay`·`agent`(듀얼홈)** + 인터넷 NAT.
+- 확장은 `ext-net`에만 합류 → **코어 서비스(특히 Redis)는 `core-net` 전용이라 확장에서 라우트 자체가 없음.** relay가 유일한 확장↔Redis 중계(§5) — "relay만 Redis에 쓴다"가 토폴로지로 강제된다.
+
+**도달성** (확장 기준 — "내부/외부"가 아니라 *합류 네트워크*로 결정):
+- 아웃바운드: `relay` · **피어 확장**(B안: 공유 ext-net이라 상호 도달 — 확장은 relay/공유상태로 조율하므로 직접 통신 이유는 없으나, 격리보다 단순성을 택해 통합사업자 신뢰 하 수용) · 인터넷(무통제, §6). **코어 서비스는 불가.**
+- 인바운드: **외부(인터넷·LAN) 0.** ext-net 내부에서 Agent(CallTool) 및 피어 확장이 도달 가능.
+
+**gRPC 주소 & 부트스트랩 (주소 소유권 = Supervisor)**:
+- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, **`sockets.grpc="{name}:{port}"`를 `omnihub:services:{name}` 해시에 직접 HSET**한다(능력 필드는 relay가 쓰는 *같은* 해시의 disjoint 필드 — §5). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial 로직 무변경**(D7).
+- **부트스트랩(컨테이너 생성 시 env 주입)**: ① 신원 토큰(claim=canonical `service_name`, relay 인증용) ② relay gRPC 엔드포인트 ③ 자기 listen 포트(소켓 바인딩용) ④ 운영 비밀(§7.1).
+- **순서(안전)**: Supervisor 주소 HSET(생성 시)이 확장 기동·register보다 happens-before. Agent는 `service:manifest` PUBLISH(나중 이벤트)에 트리거 → 그때 주소+능력 모두 존재. register = readiness 신호(능력 없으면 dial 안 함).
+- **teardown 소유권(등급별)**: **Tier 2**(Supervisor 관리)는 stop/remove(및 reconcile 크래시 감지) 시 **Supervisor가 `omnihub:services:{name}` 전체를 DEL + `service:down` 발행**(relay는 삭제 안 함 — 능력 필드 orphan 방지). **Tier 1**(kma, Supervisor 부재)은 graceful 시 **relay가 `relay.deregister()`로 DEL+down**(best-effort), 크래시는 **health TTL이 backstop**. 상세 `extension-contract.md §5.2`.
+- Agent는 컨테이너 DNS service-name으로 직접 dial(기존 `host:port`→TCP 로직 무변경).
+
+**CallTool 경로 인증 (현재 무인증)**:
+- Agent↔확장 gRPC는 **평문 내부 TCP·인증 없음** — D1=A·단일 가전 수용. mTLS는 후속 하드닝(§9). 확장의 relay-토큰은 *확장→relay 전용*이라 이 경로에 쓰이지 않는다.
+- ⚠️ **B안 잔여 위험**: 공유 ext-net이라 피어 확장도 CallTool 포트에 도달 가능 + 무인증 → **확장이 진짜 Agent 호출과 침해된 피어 확장 호출을 구분 못 함**(침해된 확장이 옆 확장 툴 실행 가능). B안 "피어 상호 도달 수용"과 같은 위험 봉투. **mTLS 도입 시** Agent만 유효 호출자로 인증되어 폐색 — 그때는 *Agent가* 코어 서비스 신원을 CallTool에 제시(확장 토큰 아님).
 
 ---
 
@@ -147,12 +180,13 @@ Supervisor 강제 수준(**B안**):
      │
 [Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · enable/disable API · L3 인증 · consent 화면
      │ (narrow 호출)
-[Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스(네트워크·자원·주소·자격증명) 강제
+[Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스 강제
+     │           · 신원 토큰 발급 · 주소(sockets.grpc) HSET → omnihub:services:{name}
      │
 [확장 컨테이너] Redis 접근 없음. ┌ 동기: gRPC CallTool 서버(Agent가 내부TCP dial) — 명령
-     │                          └ 비동기: relay API(register/publish_state/emit_event) — 정보
+     │                          └ 비동기: relay API(register/publish_state/emit_event, +토큰) — 정보
      ▼
-[Relay]      비특권·핫패스 — 확장→Redis 쓰기 중계(키=신원 도출) · 중앙정책(레이트·페이로드·감사)
+[Relay]      비특권·핫패스 — 확장→Redis 능력/상태/이벤트 중계(토큰 신원→키 도출) · 중앙정책(레이트·페이로드·감사)
      │ HSET/PUBLISH
 [Redis] ──► [Agent] manifest·이벤트 소비(읽기, 무변경)
 ```
@@ -173,8 +207,10 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
   → Gateway: 최초 enable → L3 승격(PIN/MFA) + consent 화면(권한 매니페스트 표시)
   → 승인 → DESIRED=enabled (Gateway SQLite→Redis)
   → Supervisor: reconcile → 이미지 카탈로그 검증 → 컨테이너 생성
-       (네트워크 egress allowlist + 자원한도 + 자격증명 env + gRPC service-name·포트 할당)
-  → 확장 기동 → relay.register(manifest) → Agent: 툴·컨텍스트 동적 등록
+       (자원한도 + env[신원토큰·relay엔드포인트·listen포트·운영비밀] + service-name·포트 할당
+        + sockets.grpc HSET→omnihub:services:{name} + ext-net 합류 — 코어 격리)
+  → 확장 기동 → relay.register(capability, +토큰) → relay가 능력 필드를 같은 해시에 HSET + PUBLISH
+  → Agent: service:manifest 수신 → 주소(Supervisor 기록)+능력(relay 기록) 한 레코드로 dial·툴 등록
   → 활성: "엘리베이터 호출"(명령, gRPC) + "도착 알림"(정보, 아웃바운드 구독→relay.emit_event→자동화)
 ```
 
@@ -185,8 +221,12 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
 | 항목 | 내용 |
 |---|---|
 | 카탈로그 등록·서명 | 통합사업자가 카탈로그 항목을 등록/검증하는 상세 절차 |
-| relay 프로토콜 API 스펙 | `register/publish_state/emit_event` 메시지·전송(gRPC over 내부TCP) 규격 |
-| Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(네트워크 정책·DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후 |
+| relay 프로토콜 API 스펙 | `register/publish_state(slot,state)/emit_event/heartbeat/deregister` 메시지·전송(gRPC over 내부TCP) 규격. `register`=manifest HSET+health SET+manifest 발행, `deregister`=manifest HDEL+health DEL+down 발행(best-effort). **신원 토큰 형식·서명/검증·`service_name` claim**, register 페이로드(능력만, 주소 제외; context는 `slot` 선언→relay가 `redis_cache_key` 도출), `publish_state` 다중 슬롯 키 도출(`omnihub:{name}:state:{slot}`, slot charset 검증), `heartbeat`→`omnihub:health:{name}` 대행(§8.3), env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 규격 |
+| Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
 | Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |
-| inter-service mTLS | 내부망 평문 TCP의 방어심도 강화 옵션 |
+| inter-service mTLS | 내부망 평문 TCP 방어심도 강화. **B안 CallTool 무인증 잔여 위험(피어 확장→확장 호출)을 폐색**(Agent를 유일 인증 호출자로) — §7.3 |
+| notify 기본 룰 시드 생명주기 | manifest `events[].notify.default=true`의 기본 notify 룰을 **누가·언제 시드**하나(Agent가 manifest 수신 시), disable→enable·manifest 갱신 시 **거주자가 편집한 룰과 관리형 기본값의 재조정**(덮어쓰기 금지/병합 규칙), teardown 시 시드 룰 정리. notify dedup 창(`dedup_window`) 기본값 확정 — §5·`automation-engine.md §4` |
+| 코드 후속: Agent 확장 health-gating(크래시 teardown backstop) | Tier1 하드 크래시는 `service:down`을 못 내므로 **`omnihub:health:{name}` TTL 만료**가 유일 backstop인데, 이를 실현하려면 **Agent가 확장을 health-gating**해야 함 — health 부재 시 도구/컨텍스트 드롭 + self-heal(`HGETALL omnihub:services`)이 **health 살아있는 엔트리만 활성화**. 현재 Agent는 matter/scheduler만 health-gating(`services/agent/main.py`) → 확장 추가 필요. 미구현 시 하드 크래시 stale tool 잔존(`extension-contract.md §5.2`). 영구 제거된 Tier1 manifest 능동 reap(relay)는 위생용 별도 |
+| 코드 후속: events[] string→object | manifest `events[]`가 채널 문자열 배열 → 객체 배열(`{type,…}`)로 바뀜(`extension-contract.md §3`). `services/agent/main.py:643-650`은 현재 events[]를 문자열로 보고 그대로 `pubsub.subscribe`한다 → **`omnihub:event:{name}:{evt.type}`로 채널을 도출**하도록 수정 필요. `payload_schema` 있는 항목은 파싱 핸들러로 라우팅(자동화 Matcher), 없는 항목은 기존 무파싱 GET 경로 유지 |
+| notify audience 역할 타깃팅 | 현재 Agent `resolve_audience`가 해석 가능한 값은 **`household`(=`member_profiles` 전체 키)** 로 한정. **역할 타깃팅(예: owner만)** 은 role이 `member_profiles`에 없고 auth scope/Messenger `messenger_links`에 있어 보류 — Agent가 role을 알 경로(HomeContext에 role 적재 vs scope 조회) 확정 후 audience 값 확장 — `automation-engine.md §1.5`·`DESIGN.md` line 402·565 |

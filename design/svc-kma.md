@@ -1,7 +1,7 @@
 # KMA 서비스 설계
 
 > 최종 업데이트: 2026-06-08  
-> 기술 스택: Python · httpx · asyncio · pytz · redis.asyncio  
+> 기술 스택: Python · httpx · asyncio · pytz · gRPC(relay 클라이언트 — Redis 직접 미사용, D20)  
 > 참조 구현: `~/Documents/omnihome/omnihub/src/workers/weather/` (Node.js/TypeScript)  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md)  
 > 데이터 출처: 기상청 공공데이터포털 단기예보조회서비스 (초단기실황 + 초단기예보)
@@ -19,11 +19,19 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 
 ## 2. 통신 구성
 
+> **kma는 확장(Tier 1)이다 — Redis 직접 접근 없음, 모든 쓰기는 `relay` 경유**(D20, `extension-lifecycle.md §5`). 아래 채널은 relay가 토큰 신원에서 도출한다.
+
+> **순서 규약**: 각 루프는 `publish_state`(상태 기록) → `emit_event`(갱신 신호) **순서로 호출**한다. write-before-publish 불변식 = 이 호출 순서(Agent가 이벤트 수신 후 키를 GET하므로 키가 먼저 있어야 함). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다(`extension-lifecycle.md §5`).
+
 | 방향 | 방식 | 내용 |
 |---|---|---|
-| 발행 | Redis PUBLISH | `omnihub:event:kma:current_updated` (초단기실황 갱신) |
-| 발행 | Redis PUBLISH | `omnihub:event:kma:forecast_updated` (초단기예보 갱신) |
-| 등록 | Redis HSET + PUBLISH | `omnihub:services` manifest 등록 |
+| 상태 | `relay.publish_state("current", …)` | relay가 `omnihub:kma:state:current` 기록 |
+| 발행 | `relay.emit_event("current_updated", {})` | relay가 `omnihub:event:kma:current_updated` PUBLISH (무파싱 갱신 신호) |
+| 상태 | `relay.publish_state("forecast", …)` | relay가 `omnihub:kma:state:forecast` 기록 |
+| 발행 | `relay.emit_event("forecast_updated", {})` | relay가 `omnihub:event:kma:forecast_updated` PUBLISH |
+| 등록 | `relay.register(capability)` | relay가 `omnihub:services:kma` HSET + `omnihub:health:kma` SET + manifest PUBLISH |
+| liveness | `relay.heartbeat()` | relay가 `omnihub:health:kma` SET(EX 15s) 갱신 |
+| 종료 | `relay.deregister()` (graceful, best-effort) | relay가 services HDEL + health DEL + `service:down` PUBLISH. 누락 시 health TTL이 backstop |
 
 ---
 
@@ -127,7 +135,7 @@ HH:45:00 KST → getUltraSrtFcst(base_time=HH30) 호출
 기동 직후 현재 시각 기준 가장 최근 유효 base_time을 계산하여 즉시 폴링.
 
 ```python
-async def initialize_cache(provider, redis_client):
+async def initialize_cache(provider, relay):
     now_kst = datetime.now(tz=KST)
     h, m = now_kst.hour, now_kst.minute
 
@@ -146,25 +154,25 @@ async def initialize_cache(provider, redis_client):
         fetch_with_retry(provider.fetch_forecast, fcst_base_time),
     )
     if current:
-        await publish_event(redis_client, current, forecast)
+        await publish_event(relay, current, forecast)  # publish_current/forecast → relay.publish_state
 ```
 
 ---
 
-## 6. Redis 캐시 갱신 및 이벤트 발행
+## 6. 상태 갱신 및 이벤트 발행 (relay 경유)
 
-Agent는 extension 이벤트를 수신하면 payload를 파싱하지 않고, manifest의 `redis_cache_key`로
-Redis를 직접 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main.py` 참조).
-따라서 **캐시 갱신을 PUBLISH보다 반드시 먼저** 수행해야 한다.
+확장은 Redis에 직접 쓰지 않는다. 각 루프는 `relay.publish_state(slot, state)`(상태 키 기록) **→** `relay.emit_event(type, {})`(갱신 신호 PUBLISH)를 **이 순서로** 호출한다. write-before-publish 불변식 = 호출 순서(Agent가 이벤트 수신 후 키를 GET). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다. 이 이벤트는 무파싱 상태 갱신 신호다(top-level `events[]`에 `payload_schema` 없음, `extension-contract.md §3`).
 
-### 6.1 Redis 캐시 키 구성
+소비 측은 무변경: Agent는 이벤트 수신 시 payload를 파싱하지 않고 manifest의 `redis_cache_key`(relay가 `slot`에서 도출)로 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main.py`).
 
-두 폴링 루프가 각자 독립된 Redis 키를 소유한다.
+### 6.1 상태 키 구성 (relay 도출)
 
-| 키 | 소유 루프 | JSON 스키마 |
-|---|---|---|
-| `omnihub:kma:current` | 초단기실황 루프 | `temp`, `feelsLikeC`, `humidityPct`, `precipitationMm`, `wind_mps`, `pty_condition` |
-| `omnihub:kma:forecast` | 초단기예보 루프 | `forecast_1h`, `forecast_3h`, `forecast_6h`, `temp_1h`, `temp_3h`, `temp_6h`, `humidity_1h`, `humidity_3h`, `humidity_6h`, `precipitation_1h`, `precipitation_3h`, `precipitation_6h`, `wind_1h`, `wind_3h`, `wind_6h`, `lgt_1h`, `lgt_3h`, `lgt_6h`, `sno_1h`, `sno_3h`, `sno_6h` |
+두 폴링 루프가 각자 독립 슬롯을 소유한다. 키는 **확장이 명명하지 않고 relay가 `omnihub:kma:state:{slot}`로 도출**한다.
+
+| slot | 도출 키 | 소유 루프 | JSON 스키마 |
+|---|---|---|---|
+| `current` | `omnihub:kma:state:current` | 초단기실황 루프 | `temp`, `feelsLikeC`, `humidityPct`, `precipitationMm`, `wind_mps`, `pty_condition` |
+| `forecast` | `omnihub:kma:state:forecast` | 초단기예보 루프 | `forecast_1h`, `forecast_3h`, `forecast_6h`, `temp_1h`, `temp_3h`, `temp_6h`, `humidity_1h`, `humidity_3h`, `humidity_6h`, `precipitation_1h`, `precipitation_3h`, `precipitation_6h`, `wind_1h`, `wind_3h`, `wind_6h`, `lgt_1h`, `lgt_3h`, `lgt_6h`, `sno_1h`, `sno_3h`, `sno_6h` |
 
 **초단기실황 스키마:**
 ```json
@@ -214,7 +222,9 @@ from omnihub_shared.logger import get_logger
 
 log = get_logger("kma")
 
-async def publish_current(redis_client, current: WeatherCurrent):
+# relay = 확장의 유일 Redis 라이터. 키 권위는 relay(토큰 신원).
+# publish_state(기록) → emit_event(발행) 순서가 write-before-publish 불변식이다.
+async def publish_current(relay, current: WeatherCurrent):
     state = {
         "temp": current.temperature_c,
         "feelsLikeC": current.feels_like_c,
@@ -223,18 +233,18 @@ async def publish_current(redis_client, current: WeatherCurrent):
         "wind_mps": current.wind_mps,
         "pty_condition": PTY_MAP.get(current.pty, "맑음"),
     }
-    await redis_client.set("omnihub:kma:current", json.dumps(state, ensure_ascii=False))
-    await redis_client.publish("omnihub:event:kma:current_updated", "")
+    await relay.publish_state("current", state)     # → omnihub:kma:state:current 기록
+    await relay.emit_event("current_updated", {})   # → PUBLISH omnihub:event:kma:current_updated
     log.info("Current weather published", temp=current.temperature_c)
 
-async def publish_forecast(redis_client, forecast: WeatherForecast):
+async def publish_forecast(relay, forecast: WeatherForecast):
     state = {
         "forecast_1h": forecast.condition_1h,
         "forecast_3h": forecast.condition_3h,
         "forecast_6h": forecast.condition_6h,
     }
-    await redis_client.set("omnihub:kma:forecast", json.dumps(state, ensure_ascii=False))
-    await redis_client.publish("omnihub:event:kma:forecast_updated", "")
+    await relay.publish_state("forecast", state)    # → omnihub:kma:state:forecast 기록
+    await relay.emit_event("forecast_updated", {})  # → PUBLISH omnihub:event:kma:forecast_updated
     log.info("Forecast published", forecast_1h=forecast.condition_1h)
 ```
 
@@ -292,28 +302,28 @@ scheduler:
 
 ## 9. Service Manifest 등록
 
-Agent `HomeContext`는 `context_contributions.redis_cache_key`로 상태를 조회하고,
-`format_template`으로 LLM 시스템 프롬프트를 조립한다 (`services/agent/core.py` 참조).
+확장은 `relay.register(capability)`로 아래를 **선언**한다(키는 자유 명명하지 않고 `slot`만 선언 → relay가 `redis_cache_key=omnihub:kma:state:{slot}` 도출). top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
 
-```json
+```jsonc
+// 확장이 선언하는 capability (relay.register)
 {
   "name": "kma",
   "version": "1.0.0",
   "tools": [],
   "events": [
-    "omnihub:event:kma:current_updated",
-    "omnihub:event:kma:forecast_updated"
+    { "type": "current_updated" },   // payload_schema 없음 → 구독만·무파싱
+    { "type": "forecast_updated" }
   ],
   "context_contributions": [
     {
       "section_title": "현재 야외 기상 실황",
-      "redis_cache_key": "omnihub:kma:current",
+      "slot": "current",             // relay가 redis_cache_key=omnihub:kma:state:current 도출
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
       "events": ["omnihub:event:kma:current_updated"]
     },
     {
       "section_title": "야외 기상 단기 예보",
-      "redis_cache_key": "omnihub:kma:forecast",
+      "slot": "forecast",            // → omnihub:kma:state:forecast
       "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
       "events": ["omnihub:event:kma:forecast_updated"]
     }
@@ -330,16 +340,16 @@ KMA 서비스 기동
   1. config.yaml 로드 + KMA_API_KEY 환경변수 주입
   2. kma_grid.csv 로드 → 격자 인덱스 구축
   3. address → (nx, ny) 변환 (실패 시 즉시 종료)
-  4. Redis 연결 수립 (지수 백오프, 최대 30초)
-  5. Redis HSET omnihub:services "kma" [manifest_json]
-  6. Redis PUBLISH omnihub:event:service:manifest "kma"
-  7. 캐시 초기화 (현재 시각 기준 즉시 폴링):
-       - 초단기실황 → Redis SET omnihub:kma:current → PUBLISH omnihub:event:kma:current_updated
-       - 초단기예보 → Redis SET omnihub:kma:forecast → PUBLISH omnihub:event:kma:forecast_updated
+  4. env 부트스트랩 수신: 신원 토큰 · relay gRPC 엔드포인트 (Redis 직접 연결 없음)
+  5. relay.register(capability)        → relay가 omnihub:services:kma HSET + manifest PUBLISH
+  6. 캐시 초기화 (현재 시각 기준 즉시 폴링; 각 루프 publish_state → emit_event 순서):
+       - 초단기실황 → relay.publish_state("current", …) → relay.emit_event("current_updated", {})
+       - 초단기예보 → relay.publish_state("forecast", …) → relay.emit_event("forecast_updated", {})
+  7. relay.heartbeat() 5초 주기 루프 시작 (relay가 omnihub:health:kma 대행)
   8. 초단기실황 루프 + 초단기예보 루프 병렬 시작
 
-Redis 연결 유실 시:
-  지수 백오프 재연결. 재연결 성공 시 manifest 재등록 후 루프 재개.
+relay 연결 유실 시:
+  지수 백오프 재연결. 재연결 성공 시 relay.register 재호출 후 루프 재개. (모든 호출에 신원 토큰 첨부)
 
 address 변환 실패 시:
   기동 즉시 종료 + 오류 로그 (잘못된 주소 설정)
@@ -374,6 +384,6 @@ extensions/
         └── kma_grid.csv   ← 기상청 격자 위경도 CSV (별도 배치 필요)
 ```
 
-> 프로세스 기동/종료 = 서비스 활성화/비활성화.  
-> 기동 시 manifest를 Redis에 등록하고, 종료 시 Agent는 다음 self-heal 주기에 자연 소멸한다.  
+> 프로세스 기동/종료 = 서비스 활성화/비활성화. (Tier 1 확장 — Supervisor 비관리, relay 경유)  
+> 기동 시 `relay.register`로 등록(relay가 HSET+health SET+manifest 발행), graceful 종료 시 `relay.deregister()`(best-effort) — 누락돼도 `omnihub:health:kma` TTL 만료가 backstop(`extension-contract.md §5.2`).  
 > 배포 구성(systemd, docker-compose 등)은 D12 배포 설계 문서에서 다룬다.

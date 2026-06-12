@@ -7,9 +7,9 @@
 
 ## 1. 역할과 목적
 
-확장 서비스(Weather, Scheduler, External Tools 등)가 Agent와 동적으로 연동되는 방식을 정의한다.
+manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백엔드 + kma 등 확장)가 Agent와 동적으로 연동되는 방식을 정의한다.
 
-모든 확장 서비스는 **동급 참여자**다. Matter, Weather 등을 특별 취급하지 않고 동일한 Manifest 패턴으로 동작한다.
+**Agent 소비(읽기) 관점에서 모두 동급 참여자**다. matter, kma 등을 특별 취급하지 않고 동일한 Manifest 패턴으로 소비된다. (등록 *쓰기* 경로는 역할별로 다르다 — 코어=직접 HSET / 확장=relay, §2.)
 
 **목적:**
 - 서비스 추가/제거 시 Agent 재시작 없이 Tool 동적 등록/해제
@@ -20,15 +20,25 @@
 
 ## 2. Manifest 등록 절차
 
-서비스 기동 시 다음 순서로 실행한다.
+등록의 **쓰기 경로는 역할별로 다르다**(확장은 Redis 미접근, D20). **소비(Agent 읽기)는 동일** — "모든 서비스 동급"은 소비 관점에서 유지된다.
 
+**(A) 코어 서비스** (matter·scheduler — `core-net`에서 Redis UDS 직접 접근):
 ```
 서비스 기동
   ① Redis HSET omnihub:services [service_name] [manifest_json]
   ② Redis PUBLISH omnihub:event:service:manifest [service_name]
 ```
 
-Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신하면 즉시 gRPC Client 생성 및 Tool 동적 등록을 처리한다.
+**(B) 확장 서비스** (kma 포함 — Redis 미접근, relay 경유, `extension-lifecycle.md §5`):
+```
+확장 기동
+  ① relay.register(capability)  ── relay가 토큰 신원에서 키 도출 →
+       HSET omnihub:services:{name} [tools·context(slot→redis_cache_key 도출)·events]
+       + PUBLISH omnihub:event:service:manifest {name}
+  (주소 sockets.grpc가 필요한 확장은 Supervisor가 같은 해시에 HSET — §7.3. kma는 tools=[] 정보전용이라 주소 없음)
+```
+
+Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신하면 즉시 gRPC Client 생성 및 Tool 동적 등록, top-level `events[]` 채널 동적 구독을 처리한다(경로 A·B 무관 동일).
 
 **Self-Healing:** Agent 기동 시 `HGETALL omnihub:services`로 전체 manifest를 동기식으로 획득하여 서비스 기동 순서와 무관하게 완전 복구한다.
 
@@ -57,7 +67,22 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
   ],
 
   "events": [
-    "omnihub:event:service-name:event_type"
+    {
+      "type": "event_type",
+      "payload_schema": {
+        "fields": [
+          { "name": "field1", "type": "string" },
+          { "name": "field2", "type": "enum", "values": ["a", "b"] }
+        ]
+      },
+      "automation": { "trigger_source": "ext:service-name" },
+      "notify": {
+        "default": true,
+        "audience": "household",
+        "dedup_field": "field1",
+        "template": "{field1} 상태 {field2}"
+      }
+    }
   ],
 
   "context_contributions": [
@@ -79,22 +104,54 @@ Agent는 `omnihub:event:service:manifest`를 SUBSCRIBE하여 manifest를 수신�
 | `version` | ✅ | 서비스 버전 |
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **절대경로=UDS** (`/var/run/omnihub/{name}-grpc.sock`), **`host:port`=TCP** (개발환경 옵션). Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
-| `events[]` | 조건부 | **Agent 가 구독·소비할** Redis 이벤트 토픽 목록(Agent 가 manifest 의 events[] 전부를 구독). 서비스가 발행하더라도 Agent 가 아닌 다른 소비자(예: Gateway) 전용 이벤트는 포함하지 않는다. 발행 이벤트 전체 카탈로그는 `ipc-contracts.md §8.1` 참조. 없으면 빈 배열 |
+| `events[]` | 조건부 | **Agent 가 구독·소비할** 이벤트 **객체** 목록(Agent 가 manifest 의 events[] 전부를 구독). 각 항목의 채널 = `omnihub:event:{name}:{type}`. 서비스가 발행하더라도 Agent 가 아닌 다른 소비자(예: Gateway) 전용 이벤트는 포함하지 않는다. 발행 이벤트 전체 카탈로그는 `ipc-contracts.md §8.1` 참조. 없으면 빈 배열 |
+| `events[].type` | ✅ | 이벤트 타입 식별자(채널 suffix). 채널 = `omnihub:event:{name}:{type}` |
+| `events[].payload_schema.fields[]` | 선택 | 이벤트 페이로드 필드 권위 목록. 각 항목 `name`·`type`(`string`/`number`/`enum`)·`values`(enum 시). **자동화 Matcher·notify 템플릿이 참조하는 필드의 유일 권위** — 자동화 룰의 `attribute`는 반드시 이 목록의 `name`에서 온다(D15). 생략 시 이 이벤트는 트리거·알림 대상이 아닌 **순수 구독 토픽** |
+| `events[].automation.trigger_source` | 선택 | 이 이벤트를 자동화 트리거 소스로 노출하는 식별자. 확장은 `ext:{name}`. D15 `trigger_events.source`와 매칭(`automation-engine.md §4`). 생략 시 자동화 트리거 비노출 |
+| `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 현재 지원값 **`household`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `template`(payload 필드 렌더 문자열). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`member_profiles`), user_id→전송수단은 **Messenger**(`messenger_links`) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
 | `context_contributions[].section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
-| `context_contributions[].redis_cache_key` | ✅ | 실시간 상태 JSON 데이터가 캐싱되어 있는 Redis String Key |
+| `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태 JSON이 캐싱되는 Redis String Key. **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **relay가 `omnihub:{name}:state:{slot}`로 도출**해 이 필드를 채운다(키 권위=relay, `extension-lifecycle.md §5`). Agent의 String GET 소비는 동일 |
+| `context_contributions[].slot` | 확장 ✅ / 코어 — | **확장 전용**: relay 상태 슬롯 식별자(`[a-z0-9_]`). `relay.publish_state(slot, payload)` → `omnihub:{name}:state:{slot}`. relay가 이를 `redis_cache_key`로 도출. 코어 서비스는 불요 |
 | `context_contributions[].format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
-| `context_contributions[].events` | ✅ | 이 항목의 캐시를 갱신하는 Redis 이벤트 채널 목록. Agent는 이 목록으로 어느 `redis_cache_key`를 갱신할지 결정한다 |
+| `context_contributions[].events` | ✅ | **라우팅 맵**(구독 원천 아님 — 구독은 top-level `events[]`). 수신한 이벤트 채널이 이 목록에 속하면 해당 `redis_cache_key`를 GET해 캐시 갱신. 무파싱 |
 | `context_contributions[].analyze_log` | 선택 | **[분석 로그 기여 규격]** Agent가 이 기여 항목의 상태 데이터를 DuckDB `extension_log` 테이블에 기록할 때 사용하는 메타데이터. 생략 시 해당 항목은 로깅되지 않는다 |
 | `context_contributions[].analyze_log.event_type` | ✅ (analyze_log 내) | DuckDB `extension_log` 테이블에 기록되는 이벤트 타입 식별자 문자열 |
 | `context_contributions[].analyze_log.fields[]` | ✅ (analyze_log 내) | 기록할 필드 목록. 각 항목은 `name`(캐시 JSON 키), `label`(한국어 표시명), `unit`(단위 문자열, 선택), `metrics`(집계 방식 목록: `"avg"`, `"trend"`, `"latest"` 중 하나 이상) 로 구성 |
+
+> **구독·파싱 정책:**
+> - **구독 원천 = top-level `events[]`만**. Agent는 manifest top-level `events[]`의 채널(`omnihub:event:{name}:{type}`)만 SUBSCRIBE한다(`services/agent/main.py`). **`context_contributions[].events`는 별도 구독 원천이 아니라**, 이미 수신한 이벤트를 어느 `redis_cache_key`에 매핑할지 정하는 **라우팅 맵**이다.
+> - **파싱 여부 = `payload_schema` 유무**(어느 배열에 있느냐가 아님):
+>   - top-level `events[]` 항목에 **`payload_schema` 있음** → 자동화 Matcher·notify가 **파싱**한다(트리거/알림. 예: 입/출차 — 휘발성·discrete 도메인 사건).
+>   - top-level `events[]` 항목에 **`payload_schema` 없음** → **구독만·무파싱**. 보통 `context_contributions[].events` 라우팅으로 해당 `redis_cache_key`만 GET해 상태(context)를 갱신한다(예: kma `current_updated`/`forecast_updated`, `svc-kma.md §6`).
+
+#### 확장 events[] 예시 (입차 관제 — 트리거 + 기본 알림)
+
+```json
+{
+  "type": "vehicle_entered",
+  "payload_schema": {
+    "fields": [
+      { "name": "dir",   "type": "enum", "values": ["in", "out"] },
+      { "name": "plate", "type": "string" }
+    ]
+  },
+  "automation": { "trigger_source": "ext:parking" },
+  "notify": {
+    "default": true,
+    "audience": "household",
+    "dedup_field": "plate",
+    "template": "차량 {plate} {dir}"
+  }
+}
+```
 
 #### analyze_log 스키마 예시 (extensions/kma/main.py MANIFEST 참조)
 
 ```json
 {
   "section_title": "현재 야외 기상 실황",
-  "redis_cache_key": "omnihub:kma:current",
+  "slot": "current",
   "format_template": "기온: {temp}°C ...",
   "events": ["omnihub:event:kma:current_updated"],
   "analyze_log": {
@@ -118,7 +175,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   "name": "scheduler",
   "version": "1.0.0",
   "tools": [],
-  "events": ["omnihub:event:scheduler:trigger_fired"],
+  "events": [{ "type": "trigger_fired" }],
   "context_contributions": []
 }
 ```
@@ -134,27 +191,29 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ## 4. 서비스별 Manifest 예시
 
-### 4.1 KMA Service (기상청 실외 기상)
+### 4.1 KMA Service (기상청 실외 기상) — 확장(Tier 1), relay 경유
 
-```json
+확장이 `relay.register`로 선언하는 capability. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:kma:state:{slot}`를 도출해 채운다. top-level `events[]`는 `payload_schema` 없음 → **구독만·무파싱**(상태 갱신 신호). 상세 `svc-kma.md §9`.
+
+```jsonc
 {
   "name": "kma",
   "version": "1.0.0",
   "tools": [],
   "events": [
-    "omnihub:event:kma:current_updated",
-    "omnihub:event:kma:forecast_updated"
+    { "type": "current_updated" },
+    { "type": "forecast_updated" }
   ],
   "context_contributions": [
     {
       "section_title": "현재 야외 기상 실황",
-      "redis_cache_key": "omnihub:kma:current",
+      "slot": "current",
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
       "events": ["omnihub:event:kma:current_updated"]
     },
     {
       "section_title": "야외 기상 단기 예보",
-      "redis_cache_key": "omnihub:kma:forecast",
+      "slot": "forecast",
       "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
       "events": ["omnihub:event:kma:forecast_updated"]
     }
@@ -221,7 +280,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   "name": "scheduler",
   "version": "1.0.0",
   "tools": [],
-  "events": ["omnihub:event:scheduler:trigger_fired"],
+  "events": [{ "type": "trigger_fired" }],
   "context_contributions": []
 }
 ```
@@ -301,23 +360,35 @@ def build_dynamic_extension_context(self) -> str:
 
 ### 5.2 서비스 다운/재시작 처리
 
-확장 서비스는 graceful 종료(SIGTERM/SIGINT) 시 **자신의 manifest 엔트리를 HDEL 하고 `omnihub:event:service:down`(payload=서비스명)을 발행해야 한다** (필수 규약, 참조 구현: `extensions/kma`).
+teardown은 3효과로 나뉜다 — **manifest 제거**(durable), **`service:down` 발행**(graceful 즉시 통지), **health 만료**(`omnihub:health:{name}` TTL = liveness 진실). 쓰기 경로는 **역할별**이다(확장은 Redis 미접근, D20):
 
+**(A) 코어 서비스**(matter·scheduler — Redis 직접):
 ```
 graceful 종료(SIGTERM/SIGINT)
-  → 확장: HDEL omnihub:services [service_name]            (durable)
-        + PUBLISH omnihub:event:service:down [service_name] (live notify)
-  → Agent: down 수신 → unregister_ext_tools(도구 해제)
-                     + extensions[service_name] 제거(HomeContext 컨텍스트 정리)
-                     + Fast-Path hot-compile
-
-재시작
-  → 확장: manifest 재등록(HSET + PUBLISH service:manifest)
-  → Agent: manifest 수신 → Tool 재등록 (gRPC 채널은 호출 시점 생성이라 새 주소로 자동 복구)
+  → 코어: HDEL omnihub:services [name] + DEL omnihub:health:[name]   (durable)
+        + PUBLISH omnihub:event:service:down [name]                  (live notify)
 ```
 
-- **크래시 일관성**: `HDEL`(영속) + `PUBLISH`(통지)를 함께 수행한다. Agent 가 다운 중이어도 HDEL 이 남아 startup self-heal(`HGETALL omnihub:services`)에서 자연히 누락 처리된다.
-- **한계 — 하드 크래시**: SIGKILL/OOM 등으로 down 이벤트를 발행하지 못하면 자동 감지되지 않으며 stale manifest/tool 이 잔존한다. 능동 헬스체크/하트비트(TTL)는 **미구현(후속 과제)**.
+**(B) Tier 2 확장**(Supervisor 관리): Supervisor가 stop/remove(및 reconcile로 크래시 감지) 시 **`omnihub:services:{name}` 전체 DEL + `service:down` PUBLISH**. 확장 자신은 아무것도 안 한다(§7.3).
+
+**(C) Tier 1 확장**(kma — Supervisor 없음, Redis 미접근):
+```
+graceful 종료(SIGTERM)
+  → 확장: relay.deregister()   (best-effort) → relay가 omnihub:services:{name} HDEL
+                                              + omnihub:health:{name} DEL
+                                              + PUBLISH service:down {name}
+  ※ SIGTERM 핸들러의 네트워크 왕복이라 컨테이너 kill과 경합 → 실패 가능. 그래서 **health TTL이 진짜 backstop**.
+```
+
+**소비 측 (Agent)** — 두 경로:
+```
+service:down 수신 → unregister_ext_tools + extensions[name] 제거 + Fast-Path hot-compile   (graceful 즉시)
+health:{name} 부재 → 동일 드롭                                                              (크래시 backstop, TTL bound)
+재시작 → manifest 재등록 → Tool 재등록 (gRPC 채널은 호출 시점 생성이라 새 주소로 자동 복구)
+```
+
+- **크래시 일관성(graceful)**: manifest HDEL(영속)이 남아 startup self-heal(`HGETALL omnihub:services`, **health 살아있는 엔트리만 활성화**)에서 자연 누락된다.
+- **한계 — 하드 크래시**: SIGKILL/OOM으로 `service:down`을 못 내면, **`omnihub:health:{name}` TTL 만료(15s)** 가 backstop이다(확장은 `relay.heartbeat`로 health 유지 — ipc-contracts §8.3). 단, 이 backstop이 작동하려면 **Agent가 확장을 health-gating**(health 부재 시 도구/컨텍스트 드롭)해야 하며, 이는 **현재 미구현(`extension-lifecycle.md §9` 코드 후속)** — 그 전까지 하드 크래시는 stale tool이 TTL 후에도 잔존한다. (능동 manifest reap은 health-gating으로 정확성이 보장되므로 위생용 §9.)
 - **한계 — 재기동 레이스**: 구 인스턴스가 완전히 종료되기 전 신 인스턴스가 manifest 를 재발행하는 **동시 재기동**에서는, 늦게 도착한 down 이 살아있는 서비스를 일시 해제할 수 있다(다음 manifest 재발행 시 복구). 순차 재시작(`dev.sh restart`, systemd 기본)에서는 발생하지 않는다.
 
 ---

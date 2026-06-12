@@ -159,7 +159,7 @@ CREATE TABLE device_state_log (
 ```sql
 CREATE TABLE extension_log (
   ts         TIMESTAMPTZ NOT NULL,
-  service    TEXT        NOT NULL,   -- "weather", "security" 등
+  service    TEXT        NOT NULL,   -- "kma", "security" 등 (확장 service name)
   event_type TEXT        NOT NULL,   -- "current", "forecast" 등
   data       TEXT        NOT NULL    -- JSON 스냅샷
 );
