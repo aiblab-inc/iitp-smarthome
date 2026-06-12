@@ -115,13 +115,18 @@ CREATE TABLE automation_rules (
   { "type": "event",    "source": "ext:parking", "entity_id": "vehicle_entered",
     "attribute": "dir",   "comparison": "EQUAL", "value": "in" },
   { "type": "event",    "source": "ext:kma",     "entity_id": "current",
-    "attribute": "temp",  "comparison": "GREATER_OR_EQUAL", "value": 30 }
+    "attribute": "temp",  "comparison": "GREATER_OR_EQUAL", "value": 30 },
+  { "type": "event",    "source": "home",        "entity_id": "household",
+    "attribute": "present", "comparison": "EQUAL", "value": false },
+  { "type": "absence",  "source": "device",      "entity_id": "node-0009:1",
+    "attribute": "occupancy", "window_minutes": 240, "active_window": "08:00-22:00" }
 ]
 ```
 
-- **소관 분리**: `type ∈ {cron, datetime, rrule}` = Scheduler(svc-scheduler.md §4), `type = event` = Agent AutomationEngine. 서로의 항목은 무시.
-- **entity_id 포맷**: `device` = `"{node_id}:{ep}"`(`state:device:reg` 필드 키와 동일 형식) · ext 이벤트 기반 = 이벤트 type · ext 상태 기반 = context 상태 슬롯명.
+- **소관 분리**: `type ∈ {cron, datetime, rrule}` = Scheduler(svc-scheduler.md §4), `type ∈ {event, absence}` = Agent AutomationEngine. 서로의 항목은 무시.
+- **entity_id 포맷**: `device` = `"{node_id}:{ep}"`(`state:device:reg` 필드 키와 동일 형식) · ext 이벤트 기반 = 이벤트 type · ext 상태 기반 = context 상태 슬롯명 · `home` = user_id 또는 `"household"`(전 구성원).
 - **배열 = OR**(any-of 발화). AND 복합 조건은 현 엔진 미지원.
+- **`absence` 평가 규약 (D21-7)**: Agent 내 5분 주기 스캔 루프(absence 룰 보유 시만 가동)가 DuckDB 마지막 이벤트 조회(lookback — 재시작 견고)로 판정. `경과 = now − max(마지막 이벤트 ts, 당일 active_window 시작)` ≥ `window_minutes`이면 발화. `entity_id` 생략 = source 전체, `active_window` 생략 = 상시. **에피소드 억제**: `(rule_id, 마지막 이벤트 ts)`당 1회만 발화, 새 이벤트 도착 시 리셋(cooldown·dedup과 별개).
 
 ### 3.2 `execution_history` — 자동화 실행 이력
 
@@ -237,9 +242,9 @@ for key, json_str in redis_device_regs.items():
     #     ep(Gateway) → endpoint_id(캐시) rename 적용
 ```
 
-### 4.4 `sensor_view` — 센서 조회용 뷰
+### 4.4 `sensor_view` — 센서 조회·통계용 뷰 (D21-1)
 
-`query_sensor_history` Tool이 공간별 센서값을 조회하는 가상 뷰.  
+`query_sensor_history` Tool이 조회하는 가상 뷰. 메트릭 11종(폐쇄형) + **뷰 단 정규화**(단위 변환·불리언/enum 0/1 — 원본 `device_state_log`는 무변경 보존, R19 TRY_CAST 오류-세이프 유지).  
 **JOIN 대상:** Gateway SQLite가 아닌 DuckDB 내부 `device_registrations_cache` — 단일 DuckDB 인스턴스 내부에서만 JOIN한다.
 
 ```sql
@@ -247,17 +252,40 @@ CREATE VIEW sensor_view AS
 SELECT
   dl.ts,
   dr.space_id,
+  dl.node_id,
+  dl.endpoint_id,
   CASE dl.cluster_id
-    WHEN 1026 THEN 'temperature'
-    WHEN 1029 THEN 'humidity'
-    WHEN 1030 THEN 'occupancy'
-  END                                     AS metric,
-  TRY_CAST(dl.value AS DOUBLE)            AS value   -- 오류 세이프 파싱 (R19)
+    WHEN 1026 THEN 'temperature'   WHEN 1029 THEN 'humidity'
+    WHEN 1030 THEN 'occupancy'     WHEN 144  THEN 'power_w'
+    WHEN 1037 THEN 'co2'           WHEN 1066 THEN 'pm25'
+    WHEN 1069 THEN 'pm10'          WHEN 1024 THEN 'illuminance'
+    WHEN 6    THEN 'on_off'        WHEN 257  THEN 'lock'
+    WHEN 69   THEN 'contact'
+  END AS metric,
+  -- 뷰 단 정규화: 실사용 단위 + 0/1 (LLM은 항상 실제 단위 값을 받음)
+  CASE dl.cluster_id
+    WHEN 1026 THEN TRY_CAST(dl.value AS DOUBLE) / 100.0   -- °C
+    WHEN 1029 THEN TRY_CAST(dl.value AS DOUBLE) / 100.0   -- %RH
+    WHEN 144  THEN TRY_CAST(dl.value AS DOUBLE) / 1000.0  -- ActivePower mW → W
+    WHEN 6    THEN CASE dl.value WHEN 'true' THEN 1.0 WHEN 'false' THEN 0.0 END
+    WHEN 69   THEN CASE dl.value WHEN 'true' THEN 1.0 WHEN 'false' THEN 0.0 END
+    WHEN 1030 THEN CASE dl.value WHEN 'true' THEN 1.0 WHEN 'false' THEN 0.0
+                   ELSE TRY_CAST(dl.value AS DOUBLE) END   -- occupancy bitmap → 0/1
+    WHEN 257  THEN CASE TRY_CAST(dl.value AS INTEGER)
+                   WHEN 1 THEN 1.0 WHEN 2 THEN 0.0 END     -- lockState: locked=1 / unlocked=0 / 기타 NULL
+    ELSE TRY_CAST(dl.value AS DOUBLE)                      -- co2(ppm)·pm(µg/m³)·illuminance(원시값)
+  END AS value
 FROM device_state_log dl
 JOIN device_registrations_cache dr
   ON dl.node_id = dr.node_id AND dl.endpoint_id = dr.endpoint_id  -- 동일 컬럼명으로 자연 정합
-WHERE dl.cluster_id IN (1026, 1029, 1030);
+WHERE (dl.cluster_id, dl.attribute) IN (
+  (6,'onOff'), (69,'stateValue'), (144,'activePower'), (257,'lockState'),
+  (1024,'measuredValue'), (1026,'measuredValue'), (1029,'measuredValue'),
+  (1030,'occupancy'), (1037,'measuredValue'), (1066,'measuredValue'), (1069,'measuredValue'));
 ```
+
+- **illuminance는 Matter 로그스케일 원시값** 그대로 노출(lux 변환은 후속) — 도구 설명에 명시.
+- **파생 통계(kWh 시간가중 적분·duration_on 상태 지속시간)는 뷰가 아닌 도구 레이어의 사전 정의 SQL 템플릿**(LAG 윈도우)이 이 뷰 위에서 계산한다 — `svc-agent.md` `query_sensor_history` 참조.
 
 ---
 

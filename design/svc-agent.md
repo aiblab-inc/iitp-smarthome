@@ -48,6 +48,8 @@ class HomeContext:
         self.user_profiles: dict[str, dict] = {}
         # key: service_name string → value: {"manifest": {...}, "cached_states": {...}}
         self.extensions: dict[str, dict] = {}
+        # key: user_id → {present: bool, last_seen: ts} (추정 재실 — Gateway 단일 writer, D21-7)
+        self.presence: dict[str, dict] = {}
 
     def build_dynamic_extension_context(self) -> str:
         """등록된 확장 서비스의 기여 설정을 읽어 100% 인메모리로 기상/환경 맥락을 안전하게 동적 조립"""
@@ -101,6 +103,10 @@ Agent 기동
   → HomeProfileResponse 역직렬화 및 Redis Hash `omnihub:state:home:profiles` 동기 재스캔(self_heal)
   → HomeContext.spaces, devices, user_profiles 갱신
   → device_registrations_cache DuckDB upsert (sensor_view JOIN 정합)
+
+  Redis SUBSCRIBE omnihub:event:home:presence_updated   (D21-7)
+  → HGETALL omnihub:state:home:presence → HomeContext.presence 갱신 (GIL 원자적)
+  → AutomationEngine 트리거 평가 (source:"home", entity_id=user_id|"household")
 ```
 
 ### 2. 기기 상태 동기화
@@ -221,14 +227,26 @@ LLM: control_device(targets=[{node_id:"node-0001", ep:1}, {node_id:"node-0005", 
                           ▼ ToolMessage: 항목별 성공/실패 목록 반환
 ```
 
-### `query_sensor_history` Tool
+### `query_sensor_history` Tool — 이력·통계 단일 도구 (D21-1)
 
-DuckDB `sensor_view`를 쿼리하여 공간별 센서 이력을 반환한다.
+DuckDB `sensor_view`(db-schema.md §4.4 — 메트릭 11종·뷰 단 정규화)를 쿼리한다. **집계를 도구 안에 내장**해 features §5.1 원칙(DuckDB 수학 전처리 후 요약만 LLM 주입)을 충족한다. 전 파라미터 optional(조건부 필수 없음 — 단일 도구 유지).
 
 ```python
-def query_sensor_history(space_id: str, metric: str, hours: int = 24) -> list[dict]:
-    # SELECT * FROM sensor_view WHERE space_id=? AND metric=? AND ts > now - interval
+def query_sensor_history(
+    metric:   str,              # "temperature"|"humidity"|"occupancy"|"power_w"|"co2"
+                                # |"pm25"|"pm10"|"illuminance"|"on_off"|"lock"|"contact" (폐쇄형)
+    space_id: str | None = None,    # 대상: 공간 단위
+    node_id:  str | None = None, ep: int | None = None,  # 대상: 기기 단위 (미지정=전체)
+    hours:    int = 24,
+    agg:      str = "avg",      # "raw"|"avg"|"min"|"max"|"sum"|"last"|"kwh"|"duration_on"
+    bucket:   str = "none",     # "none"|"hour"|"day"
+    limit:    int = 50,         # raw 전용 가드 — 초과 시 최신 50행 + 잘림 안내
+) -> list[dict]: ...
 ```
+
+- **파생 통계**: `kwh` = `power_w` 샘플의 시간가중 적분(LAG 윈도우 사전 정의 SQL — 불규칙 이벤트 샘플 대응), `duration_on` = 0/1 메트릭(occupancy·on_off·lock·contact)의 상태 1 지속시간 합. **메트릭-집계 호환 검증**(kwh는 power_w 전용 등) 실패는 ToolMessage 에러.
+- **반환**: 집계+bucket = `[{bucket_ts, value}]` / 집계 단일 = `[{value}]` / raw = `[{ts, node_id, ep, value}]`(limit 가드).
+- **단위**: 뷰 정규화로 항상 실사용 단위(°C·%RH·W·ppm·µg/m³·0/1). illuminance만 Matter 로그스케일 원시값(도구 설명에 명시).
 
 ### 규칙 등록 도구 — `create_*_rule` 3종 (D21-2)
 
@@ -344,8 +362,9 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 
 | 트리거 | 처리 위치 | 이유 |
 |---|---|---|
-| `attribute_changed`, `weather` (반응형) | Agent 내부 AutomationEngine | 이미 수신 중인 Redis 이벤트를 직접 활용 |
-| `cron`, `datetime` (시간 기반) | Scheduler Service (외부) | 타이머 루프와 rrule 계산을 Agent 루프 밖으로 격리 |
+| `type=event` (반응형 — device·home·ext) | Agent 내부 AutomationEngine | 이미 수신 중인 Redis 이벤트를 직접 활용 |
+| `type=absence` (무활동) | Agent 내부 5분 스캔 루프 + DuckDB lookback | 이벤트 부재는 도착 기반 매칭 불가 — 이력 조회 판정(재시작 견고). `db-schema.md §3.1` |
+| `cron`, `datetime`, `rrule` (시간 기반) | Scheduler Service (외부) | 타이머 루프와 rrule 계산을 Agent 루프 밖으로 격리 |
 
 ### Cooldown & Debounce
 

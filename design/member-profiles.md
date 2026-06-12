@@ -84,8 +84,9 @@ DuckDB: behavioral_patterns (자동 학습)
 ├── 실제 기상/취침 패턴 (device_state_log 분석)
 └── 공간 이용 빈도 및 시간대 분포
 
-Redis: omnihub:state:home:presence:{user_id}
-└── 재실 여부 및 현재 위치 공간 (실시간)
+Redis: omnihub:state:home:presence (Hash {user_id → {present, last_seen}})
+└── 추정 재실 — 모바일 앱 WiFi 하트비트 + Gateway source IP 판정 (단일 writer=Gateway, D21-7.
+    현재 위치 공간 추적은 후속 — 사람 식별 가능한 원천 확보 시)
 ```
 
 ### 민감도 등급별 처리 원칙
@@ -360,7 +361,7 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
 
 | 단계 | 항목 | 전제 조건 |
 |---|---|---|
-| 1 | Redis `presence` 재실/위치 구현 | 없음 — 즉시 가능 |
+| 1 | Redis `presence` 재실 구현 (앱 하트비트 + Gateway IP 판정 — D21-7 확정, `svc-gateway.md` 라우트) | Capacitor 앱 골격 |
 | 2 | aib-auth `profile-definitions.json` 템플릿 적용 배포 | aib-auth 기동 환경 구성 |
 | 3 | Agent `getUserProfile()` 단일 API 연동 및 JSON 역직렬화 구축 | 2 완료 |
 | 4 | HomeContext `members` 섹션 구성 및 프롬프트 주입 | 3 완료 |

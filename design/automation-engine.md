@@ -24,6 +24,7 @@ graph TD
     KMA[ext:kma 날씨] -->|Redis Pub: omnihub:event:ext:kma:current_updated| EventQueue
     Sched[Scheduler Service] -->|Redis Pub: automation:trigger_fired| EventQueue
     Ext[확장 서비스 ext:name] -->|Redis Pub: ext:name:event_type| EventQueue
+    GWP[Gateway presence] -->|Redis Pub: home:presence_updated| EventQueue
 
     %% 엔진 처리 파이프라인
     subgraph Agent AutomationEngine
@@ -31,6 +32,7 @@ graph TD
         EventQueue -->|시간/확장 discrete 이벤트| RuleMatcher
         
         Debouncer -->|마지막 이벤트 전달| RuleMatcher[Rule Matcher & Evaluator]
+        AbsenceScan[absence 스캔 루프 5분<br/>DuckDB lookback] -->|무활동 판정| RuleMatcher
         RuleMatcher --> ActionGate{액션 클래스}
         
         ActionGate -->|control: 60초 Cooldown| GraphExec[automation_graph 실행]
@@ -85,13 +87,14 @@ graph TD
     *   `enabled = 1` (규칙 활성화 상태)
     *   `trigger_events`에 기록된 JSON 트리거 조건과 현재 들어온 이벤트가 매칭되는지 대조.
 *   **Unified Source & Entity 평가**:
-    *   `trigger_events` JSON 조건의 `source`("device" | "automation" | **`"ext:{name}"`**)와 `entity_id`를 기반으로 SQLite에서 1차 색인 선별합니다. (날씨=`ext:kma` — 확장은 모두 `ext:{name}`. 값 공간은 `comparison EQUAL` 매칭을 위해 폐쇄형 — `redis-keys.md §4`.)
+    *   `trigger_events` JSON 조건의 `source`("device" | "automation" | "home" | **`"ext:{name}"`**)와 `entity_id`를 기반으로 SQLite에서 1차 색인 선별합니다. (`home` = presence 등 Gateway 발행 홈 상태 — `entity_id` = user_id 또는 `"household"`.) (날씨=`ext:kma` — 확장은 모두 `ext:{name}`. 값 공간은 `comparison EQUAL` 매칭을 위해 폐쇄형 — `redis-keys.md §4`.)
     *   인메모리에서 `comparison` 연산자(`"EQUAL"` | `"GREATER_OR_EQUAL"` | `"LESS_OR_EQUAL"` | `"RANGE"`)를 기반으로 현재 기기/환경 수치 및 상태 값의 일치 여부를 매칭 완료합니다.
 *   **확장 이벤트 매핑 (`ext:{name}`)**: 엔진은 확장 도메인을 코드로 알지 못한다 — **선언으로 일반화**한다. `attribute` 권위는 두 갈래:
     *   **이벤트-페이로드 기반**(예: `ext:parking`): `entity_id`=이벤트 `type`(`vehicle_entered`), `attribute`=**payload 필드**(`dir`), `comparison`·`value`로 필터. **권위 = `events[].payload_schema.fields[].name`**.
     *   **상태 기반**(예: `ext:kma` 날씨 "기온>30→에어컨"): 이벤트는 갱신 신호일 뿐, 룰은 HomeContext **캐시 상태값**을 평가한다. `attribute`=상태 JSON 필드(`temp`), **권위 = `context_contributions` 상태 스키마**(payload_schema 아님).
     *   두 경우 모두 룰의 `attribute`는 선언된 권위 목록에서만 온다(`extension-contract.md §3`). 이 연결이 "엔진이 임의 확장을 코드 변경 없이 평가한다"를 성립시키는 유일 근거다.
     *   확장 이벤트는 폴링/discrete 발행이라 플래핑이 없음 → Matter용 `node_id:ep:attribute` **200ms Debounce 경로를 타지 않는다**(시간 기반 discrete 이벤트와 동일하게 즉시 매칭). Debounce는 아날로그 센서 튐 전용이다.
+*   **`absence` 트리거 평가 (D21-7)**: "이벤트의 부재"는 도착 기반 매칭이 불가하므로, 엔진이 **5분 주기 스캔 루프**(absence 룰 보유 시만 가동 — heartbeat·cleanup과 동일한 백그라운드 태스크 패턴)로 DuckDB `device_state_log` 마지막 이벤트를 조회(lookback — 재시작 견고)해 판정한다. 평가식·에피소드 억제(`(rule_id, 마지막 이벤트 ts)`당 1회) 규약은 `db-schema.md §3.1` 정본. 매칭 후 액션 분기(control/direct_control/notify)는 단계 1.5와 동일.
 
 ### 단계 1.5: 액션 클래스 분기 (control vs direct_control vs notify)
 

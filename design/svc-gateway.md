@@ -91,6 +91,12 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 |---|---|---|---|
 | `GET` | `/api/health/services` | `omnihub-residents` 그룹 (L1) | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
 
+### 재실 (Presence — D21-7)
+
+| 메서드 | 경로 | 요구 인가 | 설명 |
+|---|---|---|---|
+| `POST` | `/api/presence/heartbeat` | `omnihub-residents` 그룹 (L1) | 모바일 앱(Capacitor) 재실 하트비트. **Gateway가 단일 writer** — source IP의 LAN 사설대역 여부로 재실/외출 판정(앱 권한 불요), 마지막 LAN 하트비트 +10분 무신호 시 외출 전환. `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+
 ### 인증 관련
 
 > **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth v0.8.0의 revoke 백채널 제거에 따라 전면 삭제되었다(DESIGN.md D9 §3).

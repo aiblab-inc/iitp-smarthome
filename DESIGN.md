@@ -403,6 +403,7 @@ class HomeContext:
         self.unassigned_devices: list[dict] = []
         self.user_profiles: dict[str, dict] = {}  # user_id -> profileData (가족 동적 프로필 캐시)
         self.extensions: dict[str, Any] = {}
+        self.presence: dict[str, dict] = {}  # user_id -> {present, last_seen} (추정 재실 — Gateway 단일 writer, D21-7)
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 메모리 캐시를 원자적으로 강제 일치"""
@@ -834,7 +835,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **상세 설계 및 아키텍처 다이어그램**: [automation-engine.md](design/automation-engine.md)
 
 ### 1. Unified Source & Entity 기반 일반화 트리거 조건 DSL
-*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`(`device` | `automation` | **`"ext:{name}"`**), `entity_id`(식별자 — `device`는 `"{node_id}:{ep}"`), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태(`type:"event"` 항목, `db-schema.md §3.1` 정본 DSL)로 일반화하여 통합 스캔합니다. **trigger_events 배열은 OR**(any-of 발화)이며 AND 복합 조건은 현 엔진 미지원이다(후속 여지). (날씨는 별도 소스가 아니라 `ext:kma` — 확장은 모두 `ext:{name}`.)
+*   자동화 트리거 조건을 물리 기기 필드에 고정하지 않고, `source`(`device` | `automation` | `home` | **`"ext:{name}"`**), `entity_id`(식별자 — `device`는 `"{node_id}:{ep}"`, `home`은 user_id|`"household"`), `attribute`(속성명), `comparison`("EQUAL" | "GREATER_OR_EQUAL" | "LESS_OR_EQUAL" | "RANGE"), `value` 형태(`type:"event"` 항목, `db-schema.md §3.1` 정본 DSL)로 일반화하여 통합 스캔합니다. **`type:"absence"`**(무활동 — N분 이벤트 부재)는 Agent 내 5분 스캔 루프 + DuckDB lookback으로 평가한다(D21-7). **trigger_events 배열은 OR**(any-of 발화)이며 AND 복합 조건은 현 엔진 미지원이다(후속 여지). (날씨는 별도 소스가 아니라 `ext:kma` — 확장은 모두 `ext:{name}`.)
 *   **확장 이벤트(`ext:{name}`)**: 엔진은 확장을 코드로 알지 못하고 **manifest 선언으로 일반화**한다. attribute 권위가 두 갈래다:
     *   **이벤트-페이로드 기반**(예: `ext:parking` 입/출차 — 휘발성·discrete): `entity_id`=이벤트 `type`, `attribute`=payload 필드(권위 = `events[].payload_schema.fields[].name`).
     *   **상태 기반**(예: `ext:kma` 날씨 "기온>30"): 이벤트는 갱신 신호일 뿐, 룰은 HomeContext **캐시 상태값**을 평가한다. `attribute` 권위 = `context_contributions` 상태 JSON 필드(예 `temp`), payload_schema 아님. 상세 `extension-contract.md §3`·`automation-engine.md §4`.
@@ -1035,13 +1036,13 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 | # | 주제 | 요지 | 상태 |
 |---|---|---|---|
-| 1 | 센서 이력·통계 도구 | 3층 한 묶음: ① `sensor_view` CASE 확장(전력·CO₂·PM·조도 등 — 원천 데이터는 `device_state_log`에 이미 적재 중) ② `query_sensor_history`에 집계(`agg`)·버킷·기기 단위 파라미터 추가 또는 통계 도구 분리(features §5.1 "통계 전처리 후 요약만 주입" 원칙 준수) ③ 비숫자 값(불리언/enum) 0/1 정규화 규약(R19 확장) + kWh 시간가중 적분·상태 지속시간 등 파생 통계 쿼리 계층 | ⬜ |
+| 1 | 센서 이력·통계 도구 | sensor_view 11종 확장 + 단일 도구 집계 내장(kwh·duration_on 파생 포함) + 뷰 단 정규화. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-1) | ✅ |
 | 2 | 규칙 등록 도구 명세 | `create_*_rule` 3종 도구·trigger DSL·시각 주입·L2 인가 전달. **2026-06-13 결정 4건 확정·계약 문서 반영 완료** (요약: 아래 21.1-2) | ✅ |
 | 3 | 대화형 규칙 관리 도구 | 규칙 list/update/toggle/delete의 chat 도구 노출 + `UpdateAutomationRule` RPC 신설. **2026-06-13 확정·계약 문서 반영 완료** (요약: 아래 21.1-3) | ✅ |
 | 4 | 멀티 기기 제어 | `control_device`를 `targets[]` 배열로 확장 — N기기 1콜. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-4·5) | ✅ |
 | 5 | 즉석 알림 도구 | `send_notification(target, message)` — normal 고정·L1. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-4·5) | ✅ |
 | 6 | notify 룰 스키마 착지 | `automation_rules` notify 전용 컬럼 설계 — automation-engine.md §1.5 ↔ db-schema.md §3.1 충돌 해소. **2026-06-12 결정 9건 확정·계약 문서 반영 완료** (요약: 아래 21.1-6) | ✅ |
-| 7 | 부재(absence) 트리거·presence 인프라 | 트리거 DSL에 "N시간 이벤트 없음" 타입 부재 → 시니어 비활동 감지(features §2.1) 표현 불가. `state:home:presence:{user_id}`는 redis-keys.md 계약 밖·writer 미정(member-profiles.md §3, svc-scheduler.md:59 떠 있는 참조) | ⬜ |
+| 7 | 부재(absence) 트리거·presence 인프라 | `type:"absence"` DSL + Agent 스캔 루프, presence = 모바일 앱 WiFi 하트비트 + Gateway IP 판정. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-7) | ✅ |
 | 8 | 무LLM 비상 control 경로 | features §5.4 ↔ automation-engine.md 모순 해소 — `direct_control` 액션 클래스 도입. **2026-06-13 결정 6건 확정·계약 문서 반영 완료** (요약: 아래 21.1-8) | ✅ |
 | 9 | writable attribute 제어 경로 | **D21-8에 흡수 완료** — direct 액션 `op:"write"` 항목으로 `WriteAttribute` 룰 표면 확보(db-schema.md §3.1). 잔여: chat `control_device` 도구의 write 라우팅 노출은 D21-2 도구 명세에서 같은 D5 라우터 경로를 재사용 | ✅ |
 | 10 | `assign_device` 도구 정의 | `GatewayService.AssignDevice` 배선, L2, unassigned·space 실재 검증. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-10·11) | ✅ |
@@ -1059,6 +1060,12 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 > 2026-06-13 결정 6건 확정, 계약 문서 반영 완료. **정본**: db-schema.md §3.1(action 시퀀스 형식·검증·실패 규약) · ipc-contracts.md §5(proto) · automation-engine.md §2·§4 단계 1.5·§5(엔진 분기) · features.md §5.4(문구 정정) · DESIGN.md D15 §1.5.
 
 **요약**: 범용 결정론 제어 클래스 `direct_control`(비상은 대표 사용처 — 비상성은 트리거의 속성) · action = 명령 시퀀스 JSON `[{op:"invoke"|"write", ...}]`(**D21-9 흡수**) · 생성·실행 시점 모두 D5 라우터 검증(LLM만 생략, 의존성 = Redis + Matter gRPC) · 타이밍은 control과 동일 상속(200ms Debounce + 60s Cooldown) · 사후 브리핑 = 무LLM 결과 통지(notify 컬럼 `severity`·`audience`·`template` 선택 재사용, critical=전 채널 강제) · 실패는 전 항목 best-effort + `partial_failure` 이력 · 생성 권한 L2 통일·전 경로 허용.
+
+### 21.1-1 결정 기록 — 센서 이력·통계 도구 ✅
+
+> 2026-06-13 확정, 계약 문서 반영 완료. **정본**: db-schema.md §4.4(sensor_view) · svc-agent.md(query_sensor_history 명세).
+
+**요약**: 메트릭 11종 폐쇄형(온습도·재실·전력·CO₂·PM2.5/10·조도·on_off·lock·contact — `(cluster_id, attribute)` 쌍으로 등재) · **단일 도구 확장**(전 파라미터 optional — 대상 space/기기, `agg`에 파생 통계 `kwh` 시간가중 적분·`duration_on` 상태 지속시간 포함, bucket hour/day, raw는 limit 50 가드로 §5.1 원칙 준수) · **뷰 단 정규화**(온습도 /100, 전력 mW→W, 불리언/enum 0/1 — 원본 로그 무변경·R19 유지. illuminance는 로그스케일 원시값, lux 변환 후속). 에너지 시나리오(features §1.3·§3.3)의 데이터 접근 수단 확보.
 
 ### 21.1-2 결정 기록 — 규칙 등록 도구 (create_*_rule) ✅
 
@@ -1083,6 +1090,12 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 > 2026-06-13 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(assign_device 명세) · svc-gateway.md(`POST /api/devices/control` 라우트) · flow-device-event.md §2·§3.1 · DESIGN.md D16 §2.
 
 **요약**: **(10)** `assign_device(node_id, ep, label, space_id)` → `GatewayService.AssignDevice` 배선 — unassigned·space 실재 검증, L2, 후속 흐름(profile_updated→self-heal→hot_compile) 무변경. **(11)** UI 수동 제어 = **Gateway→Matter 직접**(`InvokeCommand`, `caller="user"` Gateway 주입) — `ControlDevice` RPC 신설 없음, Agent(LLM) 다운 시에도 수동 제어 생존(D21-8 무LLM 원칙과 일관). D16 caller 주입 주체를 "호출자(Gateway/Agent)"로 일반화. 부수: svc-gateway.md의 stale `/api/auth/revoke` 라우트 제거(D9 v0.8.0 킬스위치 제거 정본 정렬).
+
+### 21.1-7 결정 기록 — 부재 트리거·presence ✅
+
+> 2026-06-13 확정, 계약 문서 반영 완료. **정본**: db-schema.md §3.1(absence 평가·에피소드 규약) · redis-keys.md §2(presence 키·이벤트)·§4(source enum `+home`) · svc-gateway.md(heartbeat 라우트) · automation-engine.md §2·§4 · svc-agent.md(HomeContext.presence·트리거 분류) · member-profiles.md §3.
+
+**요약**: **(absence)** `type:"absence"` 트리거 — `{source, entity_id?, attribute, window_minutes, active_window?}`. Agent 내 5분 스캔 루프(absence 룰 보유 시만) + DuckDB 마지막 이벤트 lookback(재시작 견고, Scheduler 무변경). 평가식 `now − max(마지막 이벤트, 당일 창 시작) ≥ window`, 에피소드(`rule_id`+마지막 이벤트 ts)당 1회 발화. 시니어 비활동(features §2.1)·"외출 절전" 성립. **(presence)** 사용자 제안 채택 — Capacitor 앱(기확정 스택)이 `POST /api/presence/heartbeat`(L1) 주기 전송, **Gateway 단일 writer**가 source IP LAN 대역 판정(앱 권한 0) + 자체 만료(기본 10분). `state:home:presence` Hash(last-known-value, TTL 없음 — §11.2 준수) + 전환 시 `event:home:presence_updated`. 트리거 source enum에 `home` 추가(entity_id=user_id|`"household"`). **추정 재실 등급 — 보안성 판단 사용 금지**(모바일 백그라운드 제약으로 오외출 가능). absence와 보완 관계(재실 중 무활동 ≠ 외출).
 
 ### 21.2 정합성 정정 ✅ (전체 해소)
 
