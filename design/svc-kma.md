@@ -301,7 +301,7 @@ scheduler:
 
 ## 9. Service Manifest 등록
 
-확장은 `relay.register(capability)`로 아래를 **선언**한다(키는 자유 명명하지 않고 `slot`만 선언 → relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}` 도출). top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
+확장은 `relay.register(manifest)`로 아래를 **선언**한다(키는 자유 명명하지 않고 `slot`만 선언 → relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}` 도출). top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
 
 ```jsonc
 // 확장이 선언하는 capability (relay.register)
