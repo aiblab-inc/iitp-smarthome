@@ -92,7 +92,6 @@ AutomationState = {
 
 ```
 (A) 웹 UI: 실시간 push 없음. UI가 GetPendingSuggestions RPC로 폴링하여 표시.
-    (suggestion_updated 실시간 채널 폐기 — redis-keys.md §4)
 
 (B) 메신저(정보성 알림): Redis PUBLISH omnihub:event:notify:dispatch
     { "target_user_id": "owner", "message": "[자동화 제안] 매일 밤 11시 거실 소등 규칙..." }
