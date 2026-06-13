@@ -1150,7 +1150,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 점검 완료 — 주제 8건(M1~M8) 전건 확정·반영(23.1-1)** | ✅ |
 | 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP). **2026-06-13 분석 완료 — 주제 8건 등재(23.2-1), 확정 대기** | ⬜ |
 | 3 | svc-scheduler | 의미론 공백 확실. rrule 경계(DST 전환·윤일·월말), **미발화 보상 정책**(다운 중 지나간 cron·datetime을 따라잡는가 버리는가), 재시작 시 상태 복원, trigger_fired 발행 실패 시 거동 | ⬜ |
-| 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작 | ⬜ |
+| 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작. **+ `device_pairing` OTT scope 갭**(D23-2 검토 이월 — aib-auth v0.9.0에 미존재, 유효 scope 교체 + 페어링 플로우 정합 필요, auth.md §2.2) | ⬜ |
 | 5 | svc-ext-tools | D20(생명주기)·D13(job-proxy) 기점검 외 잔여 — CallTool 실패·타임아웃·재시도 의미론, manifest 갱신 시 Agent 도구 재등록 시점, Pydantic 검증 실패의 LLM 피드백 형식 | ⬜ |
 | 6 | 횡단(cross-cutting) | 어떤 서비스 렌즈로도 미점검 — 서비스 부분 다운 시나리오별 거동(헬스 게이팅은 Agent 측만 설계됨), Redis 유실 시 서비스별 복구 경로, trace 전파(`x-request-id`/`x-correlation-id`)의 끊김 지점 | ⬜ |
 

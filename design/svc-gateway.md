@@ -125,7 +125,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth v0.8.0의 revoke 백채널 제거에 따라 전면 삭제되었다(DESIGN.md D9 §3).
 
-> **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`websocket_handshake`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
+> **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
 
 > **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
@@ -142,7 +142,7 @@ WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
   ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT>" }
        (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
   ④ Gateway → auth-server S2S:
-       VerifyOneTimeToken(token, "websocket_handshake") → active, user { id } (role 무시) + OTT 소멸
+       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user { id } (role 무시) + OTT 소멸
        getUserScopes(id) → scopes[]  (기존 S2S, aib-auth 무변경 — auth.md §2.3 동일 패턴)
        → 세션에 { id, name, scopes } 바인딩 (Goroutine 시작). 실패 시 연결 종료
   ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify+getUserScopes로

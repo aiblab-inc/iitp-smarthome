@@ -82,7 +82,7 @@ Content-Type: application/json
 ① [Browser] → auth-server (직접)
    POST /api/auth/ott/issue
    Authorization: Bearer <JWT>        ← 일반 REST 헤더 경로 (안전)
-   { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
+   { "scope": "tmp:auth:ws:execute", "tokenType": "UUID", "ttlSeconds": 60 }
    → 201: { "ticket": "<OTT UUID>" }
    ※ OTT 발급은 auth-server가 직접 처리. Gateway는 ③의 검증(verify)만 담당.
 
@@ -95,7 +95,7 @@ Content-Type: application/json
      미인증 동시연결 상한으로 자원 소모 방어.
 
 ④ [Gateway] → auth-server S2S
-   s2sClient.VerifyOneTimeToken(token, "websocket_handshake")
+   s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
    → active: true, user { id }  (role 필드는 무시 — 인가 미사용) + OTT 즉시 소멸
    s2sClient.getUserScopes(id)        ← 기존 S2S API (메신저 §2.3과 동일). aib-auth 변경 불요
    → scopes[] 획득 → 세션에 { id, name, scopes } 바인딩
@@ -114,16 +114,18 @@ Content-Type: application/json
 
 `auth-server` OTT 엔진은 **토큰 단위로 용도를 격리**한다. scope 불일치 시 `403 Forbidden`, 이미 소모된 토큰은 `410 Gone`을 반환하여 Replay Attack을 원천 차단한다.
 
-#### ① `websocket_handshake` — WebSocket 연결 티켓
+#### ① `tmp:auth:ws:execute` — WebSocket 연결 티켓
 
 ```
 발급: POST /api/auth/ott/issue
-      { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
+      { "scope": "tmp:auth:ws:execute", "tokenType": "UUID", "ttlSeconds": 60 }
 검증: POST /api/auth/ott/internal/verify
-      { "token": "<OTT>", "expectedScope": "websocket_handshake" }
+      { "token": "<OTT>", "expectedScope": "tmp:auth:ws:execute" }
 ```
 
 #### ② `device_pairing` — 메신저 봇 페어링
+
+> ⚠️ **미해소 갭 (D23-2 검토, D23-4 이월):** `device_pairing`은 **aib-auth v0.9.0 OTT scope enum에 존재하지 않는다**(실재: `tmp:auth:ws:execute`·`tmp:auth:file:execute`·`tmp:auth:password:execute`·`tmp:auth:account:execute`). 아래 흐름의 scope는 유효 scope로 교체 필요(후보: 계정 연결 작업으로 보고 `tmp:auth:account:execute` 재사용). **메신저 페어링 플로우 전면 정합은 D23-4(메신저 점검)에서 messenger SQLite·인바운드/아웃바운드와 함께 확정**한다.
 
 Telegram/Discord 연동을 위한 페어링 흐름을 처리한다.
 
