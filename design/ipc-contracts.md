@@ -133,7 +133,9 @@ message WriteAttributeRequest {
 }
 message WriteAttributeResponse { bool ok = 1; string error = 2; }
 
-message GetNodeStateRequest  { string node_id = 1; }
+// 능동 read(Read Attribute) + Redis 캐시 갱신 — 온디맨드 자가치유 (D23-1 M6)
+// ep 미지정=노드 전체, 지정=해당 ep만. sleeping ICD는 도달 불가 → 캐시 last-known 반환.
+message GetNodeStateRequest  { string node_id = 1; optional int32 ep = 2; }
 message GetNodeStateResponse {
   string                      node_id      = 1;
   string                      availability = 2;  // "online" | "offline" | "sleeping" (노드 단위 — D23-1 M4)

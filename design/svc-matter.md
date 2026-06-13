@@ -256,10 +256,20 @@ Matter Event 수신 (matter.js 콜백)
 | `Commission` | `CommissionRequest` | `CommissionResponse` | 신규 기기 페어링 시작 |
 | `InvokeCommand` | `InvokeCommandRequest` | `InvokeCommandResponse` | 기기 명령 실행 |
 | `WriteAttribute` | `WriteAttributeRequest` | `WriteAttributeResponse` | 기기 속성 직접 쓰기 |
-| `GetNodeState` | `GetNodeStateRequest` | `GetNodeStateResponse` | 특정 노드 실시간 상태 조회 |
+| `GetNodeState` | `GetNodeStateRequest` | `GetNodeStateResponse` | 온디맨드 능동 read(Read Attribute)+캐시 갱신 — 자가치유(선택 `ep` 범위). sleeping ICD는 캐시 last-known 반환 (D23-1 M6: 구 ScanDeviceState 통합) |
 | `GetNodes` | `GetNodesRequest` | `GetNodesResponse` | 전체 커미셔닝 노드 목록 |
 | `RemoveNode` | `RemoveNodeRequest` | `RemoveNodeResponse` | 기기 삭제 (Decommission) |
 | `OpenCommissioningWindow` | `OpenCommissioningWindowRequest` | `OpenCommissioningWindowResponse` | 타 플랫폼 공유용 임시 페어링 코드 발급 |
+
+### GetNodeState 자가치유 의미 (D23-1 M6)
+
+`GetNodeState`는 캐시 조회가 아니라 **물리 기기 강제 읽기**다. 호출 시:
+- 대상(노드 전체 또는 `ep` 지정)을 matter.js Read Attribute로 능동 조회.
+- 결과를 `state:device:attr` 캐시에 **HSET 갱신**하고 응답으로 반환.
+- **PUBLISH 없음** — caller가 응답값으로 자기 상태(HomeContext)를 동기 동기화하므로, 단순 리프레시가 불필요한 자동화 트리거를 유발하지 않는다(`attribute_changed` 미발행).
+- **sleeping ICD**: 도달 불가하므로 force-read하지 않고 캐시 last-known + `availability="sleeping"`을 반환한다(블로킹 회피).
+
+기동 시 전체 활성 스캔(flow-device-event §4.1)은 별개로 컨트롤러가 직접 수행(catalog 발행)하며, `GetNodeState`는 런타임 온디맨드 단건 치유(§4.2)에 쓰인다.
 
 ### 타임아웃 (D8 기준)
 

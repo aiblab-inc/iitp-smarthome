@@ -114,7 +114,7 @@ graph TD
     
     %% 복구 프로토콜 3단계 (실시간 예외 복구)
     Runtime[런타임 기기 제어 실패 / 타임아웃 감지]
-    Runtime -->|Agent -> Matter gRPC 호출| ScanAPI[gRPC ScanDeviceState]
+    Runtime -->|Agent -> Matter gRPC 호출| ScanAPI[gRPC GetNodeState node_id, ep]
     ScanAPI -->|물리 상태 직접 강제 리프레시| MatterQuery[Read Attribute request to Node]
     MatterQuery -->|Redis & Memory 캐시 즉시 리셋| ForceSync[Redis/HomeContext 강제 자가 치유 완료]
 ```
@@ -124,9 +124,10 @@ graph TD
 *   **복구 로직**: Matter Controller가 페어링된 모든 활성 노드들로부터 현재 속성값들을 일시에 쿼리하여 Redis 캐시(`omnihub:state:device:reg` 및 개별 기기 캐시)를 최신 상태로 덮어씁니다.
 *   갱신 완료 후 Redis `omnihub:event:device:catalog` 이벤트를 발행하여 Agent와 Gateway가 로컬 메모리 캐시를 원자적으로 강제 자가 치유(`self_heal()`)하도록 유도합니다.
 
-### 4.2 2단계: Agent 온디맨드 복구 (gRPC ScanDeviceState)
+### 4.2 2단계: Agent 온디맨드 복구 (gRPC GetNodeState)
 *   **동작 시점**: 런타임 제어 실패, 타임아웃이 연속 감지되거나 특정 디바이스의 데이터 불일치가 의심될 때.
-*   **복구 로직**: Agent가 Matter Service에 동기식 gRPC 호출인 `ScanDeviceState(node_id, ep)`를 요청합니다.
-*   Matter Service는 해당 기기 속성을 직접 강제 읽기(Read Attribute)하여 리프레시된 실제 값을 반환하고 Redis 캐시를 갱신합니다. 이를 통해 폴링 부하 없이 불일치 상황을 온디맨드로 자가 치유합니다.
+*   **복구 로직**: Agent가 Matter Service에 동기식 gRPC 호출인 `GetNodeState(node_id, ep)`를 요청합니다(선택 `ep`로 단일 endpoint 범위 지정).
+*   Matter Service는 해당 기기 속성을 직접 강제 읽기(Read Attribute)하여 리프레시된 실제 값을 반환하고 Redis 캐시를 `HSET` 갱신합니다(`attribute_changed` 미발행 — caller가 응답으로 자기 상태 동기화). 이를 통해 폴링 부하 없이 불일치 상황을 온디맨드로 자가 치유합니다.
+*   **sleeping ICD**: 도달 불가하므로 force-read 대신 캐시 last-known + `availability="sleeping"`을 반환합니다(블로킹 회피).
 
-> ⚠️ **구현 현황: 미구현** — `ScanDeviceState(node_id, ep)` RPC는 현재 `matter.proto`에 정의되어 있지 않으며 코드에도 구현되지 않았습니다. 현재 proto에 존재하는 메서드는 `Commission`, `InvokeCommand`, `WriteAttribute`, `GetNodeState`, `GetNodes`, `RemoveNode`, `OpenCommissioningWindow` 7개입니다. 온디맨드 단일 노드 상태 조회에 가장 가까운 기존 메서드는 `GetNodeState`이며, 이는 서비스 기동 시 commissioned 노드 복원 용도로 사용됩니다. `ScanDeviceState`는 향후 구현이 필요한 backlog 항목입니다.
+> **D23-1 M6 통합:** 구 설계의 `ScanDeviceState(node_id, ep)`는 기존 `GetNodeState`와 의미가 중복되어 **폐기**하고, `GetNodeState`에 선택 `ep`를 추가해 통합했다. `GetNodeState`는 캐시 조회가 아닌 능동 read+캐시 갱신으로 정의된다(ipc-contracts §4·svc-matter DM5). matter.proto RPC는 7개 그대로 유지된다.
