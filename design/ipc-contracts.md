@@ -135,16 +135,16 @@ message WriteAttributeResponse { bool ok = 1; string error = 2; }
 
 message GetNodeStateRequest  { string node_id = 1; }
 message GetNodeStateResponse {
-  string                      node_id   = 1;
-  bool                        online    = 2;
+  string                      node_id      = 1;
+  string                      availability = 2;  // "online" | "offline" | "sleeping" (노드 단위 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 3;
 }
 
 message GetNodesRequest  {}
 message GetNodesResponse { repeated NodeSummary nodes = 1; }
 message NodeSummary {
-  string                      node_id   = 1;
-  bool                        online    = 2;
+  string                      node_id      = 1;
+  string                      availability = 2;  // "online" | "offline" | "sleeping" (노드 단위 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 3;
 }
 
@@ -395,6 +395,7 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | 토픽 | 이벤트 메시지 | 발행 주체 |
 |---|---|---|
 | `omnihub:event:device:attribute_changed` | `AttributeChangedEvent` | Matter Service |
+| `omnihub:event:device:availability` | `AvailabilityChangedEvent` | Matter Service (가용상태 정규화 3-상태 — D23-1 M4) |
 | `omnihub:event:device:matter_event` | `MatterEventMsg` | Matter Service (Matter 프로토콜 Event 전량 패스스루 — D23-1 M2) |
 | `omnihub:event:device:queued_result` | `QueuedCommandFailedEvent` | Matter Service (ICD 큐잉 **실패만** 발행 — D23-1 M3) |
 | `omnihub:event:device:catalog` | `CatalogEvent` | Matter Service |
@@ -436,6 +437,16 @@ message AttributeChangedEvent {
   string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
 }
 
+// omnihub:event:device:availability — 가용상태 정규화 3-상태 (D23-1 M4)
+// svc-matter가 NodeStates + 브리지 reachable(cl57) + 브리지 캐스케이드 + ICD(cl70)를
+// 종합해 산출. state HSET의 availability 필드(online·sleeping 2-불리언 통합)와 동시 발행.
+message AvailabilityChangedEvent {
+  string ts      = 1;  // ISO 8601
+  string node_id = 2;
+  int32  ep      = 3;
+  string state   = 4;  // "online" | "offline" | "sleeping"
+}
+
 // omnihub:event:device:matter_event — Matter 프로토콜 Event 전량 패스스루 (D23-1 M2)
 message MatterEventMsg {
   string                 ts           = 1;  // ISO 8601
@@ -463,9 +474,9 @@ message QueuedCommandFailedEvent {
 
 // omnihub:event:device:catalog
 message CatalogEvent {
-  string                      node_id   = 1;
-  omnihub.types.NodeInfo      info      = 2;
-  bool                        online    = 3;
+  string                      node_id      = 1;
+  omnihub.types.NodeInfo      info         = 2;
+  string                      availability = 3;  // "online" | "offline" | "sleeping" (노드 단위 스냅샷 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 4;
 }
 

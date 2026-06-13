@@ -76,10 +76,11 @@ omnihub:{kind}:{domain}:{detail}
 | 키 | kind/타입 | codec | HomeContext | merge | owner | index |
 |---|---|---|---|---|---|---|
 | `state:device:reg` | Hash {node:ep→{label,space_id}} | JSON_PER_FIELD | `devices` | UPSERT(필드별) | Gateway | — |
-| `state:device:attr:{node}:{ep}` | Hash {`cl:{cl}:{attr}`·online·sleeping→val} | FIELD_HASH | `devices` | UPSERT(멤버별) | Matter | `state:device:attr:index` |
+| `state:device:attr:{node}:{ep}` | Hash {`cl:{cl}:{attr}`·availability→val} | FIELD_HASH | `devices` | UPSERT(멤버별) | Matter | `state:device:attr:index` |
 | `state:device:unassigned` | Hash {node→catalog} | JSON_PER_FIELD | `unassigned_devices`(dict {node→catalog}) | REPLACE | Matter | — |
 | `state:device:cluster_meta` | Hash {cl→meta_json} | JSON_PER_FIELD | `cluster_meta` | REPLACE | Matter | — (HGET by cl) |
 | `event:device:attribute_changed` | event | — | — | — | Matter | — |
+| `event:device:availability` | event | — | — | — | Matter | 가용상태 정규화 3-상태(D23-1 M4: `online`/`offline`/`sleeping`) → Agent(HomeContext 격리·offline 차단/sleeping 큐 허용). `state:device:attr`의 `availability` 필드와 동시 갱신 |
 | `event:device:matter_event` | event | — | — | — | Matter | Matter 프로토콜 Event 전량 패스스루(D23-1 M2) → Agent(`evt:` 트리거·DuckDB 적재). 상태 키 갱신 없음(PUBLISH only) |
 | `event:device:queued_result` | event | — | — | — | Matter | ICD 큐잉 **실패만** 발행(D23-1 M3: EXPIRED·DELIVERY_FAILED) → Agent(rule=이력 보정+결과 통지 / user=notify household) |
 | `event:device:catalog` | event | — | — | — | Matter | — |
@@ -87,7 +88,7 @@ omnihub:{kind}:{domain}:{detail}
 | `event:device:commissioning_result` | event | — | — | — | Matter | — |
 | `event:device:unassigned_new` | event | — | — | — | Gateway* | *발행자 재확인 플래그 |
 
-- **FIELD_HASH codec**: `cl:{cl}:{attr}` → `clusters[cl][attr]` 중첩, `online`/`sleeping` → flat 필드 분리.
+- **FIELD_HASH codec**: `cl:{cl}:{attr}` → `clusters[cl][attr]` 중첩, `availability`(3-상태 `online`/`offline`/`sleeping`) → flat 필드 분리(D23-1 M4 — 기존 online·sleeping 2-불리언 통합).
 - **cluster_meta**: cluster 타입별 공통 능력(cl_name·commands·writable의 type/min/max/enum). Matter가 matter.js 스키마에서 추출, 커미셔닝 시 lazy + 재시작 재발행, idempotent. 렌더·명령검증 양방향 공용.
 - **attr index**: Matter가 커미셔닝 시 `SADD`, node_removed 시 `SREM`(원자적).
 
@@ -230,7 +231,7 @@ class KeyDesc:
 ### 11.4 크래시 시 정리(GC)
 - **정상 종료**: `event:sys:service_down` 발행 + `sys:services` HDEL + `sys:health` DEL (matter `index.js:618-621`).
 - **크래시**: `sys:health:{name}`는 TTL 15s로 자동 만료(liveness 정확). 단 `sys:services` manifest는 잔존 → **Supervisor reconcile**가 `sys:health` 부재 감지 시 해당 `sys:services` 엔트리 HDEL. §8의 desired↔actual 루프에 통합.
-- 멤버 단위 `state`(attr 등)는 크래시로 정리하지 않음 — last-known-value 의미(`online` 플래그·health가 신선도 신호). 복구 시 생산자가 덮어씀.
+- 멤버 단위 `state`(attr 등)는 크래시로 정리하지 않음 — last-known-value 의미(`availability` 필드·health가 신선도 신호). 복구 시 생산자가 덮어씀.
 
 ### 11.5 health TTL 규약 (확정·구현됨)
 - `HEALTH_TTL = 15s`, `HEALTH_INTERVAL = 5s` (3회 누락=사망). 상수 Python `core.py:79-80`/Node `index.js:134-135`; 실제 쓰기 Python `main.py:1150`(`set(…, ex=HEALTH_TTL)`)/Node `index.js:139`(`SET … EX 15`).

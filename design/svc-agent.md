@@ -41,7 +41,8 @@ class HomeContext:
     def __init__(self, redis_client):
         self.redis = redis_client
         self.spaces: list[dict] = []
-        # key: (node_id, ep) tuple → value: {label, space_id, online, clusters}
+        # key: (node_id, ep) tuple → value: {label, space_id, availability, clusters}
+        #   availability ∈ {"online","offline","sleeping"} (D23-1 M4)
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
         # key: user_id string → value: {birthdate, dependency_level, preferred_temp_min, ...} (aib-auth 동적 프로필 미러)
@@ -117,6 +118,14 @@ Redis SUBSCRIBE omnihub:event:device:attribute_changed
   → HomeContext.devices[(node_id, ep)].clusters[cl][attribute] 갱신 (GIL 원자적)
   → device_state_log DuckDB 적재 (ts, node_id, endpoint_id, cluster_id, attribute, value)
   → AutomationEngine.evaluate() 트리거 (200ms debounce 적용)
+
+Redis SUBSCRIBE omnihub:event:device:availability          # D23-1 M4
+  → AvailabilityChangedEvent { node_id, ep, state }   # state ∈ online|offline|sleeping
+  → HomeContext.devices[(node_id, ep)].availability 갱신 (GIL 원자적)
+  → offline:  "(오프라인 - 조작 불가)" 표기 + control_device 사전 차단
+     sleeping: "절전(명령 예약됨)" 표기 — 차단 안 함(제어는 ICD pending 큐로 queued:true)
+     online:   격리 해제
+  → AutomationEngine.evaluate() 트리거 (offline/online 전이를 트리거로 활용 가능)
 
 Redis SUBSCRIBE omnihub:event:device:matter_event          # D23-1 M2
   → MatterEventMsg { node_id, ep, cl, event, priority, event_number, payload }
@@ -479,6 +488,11 @@ AutomationState = {
   - 현재 상태: 오프라인 (기기 전원 단절 또는 통신 불가)
   - [주의]: 이 기기는 오프라인 상태이므로 제어 도구(control_device)를 실행할 수 없습니다.
   - 기기 식별자: node=node-0003 ep=1
+
+• 현관 누수센서 [주방] (절전 - 명령 예약됨)
+  - 지원 기능: BooleanState (누수 접점 감지)
+  - 현재 상태: 절전(ICD 배터리 기기) — 제어 시 깨어날 때까지 명령이 예약(queued)됩니다
+  - 기기 식별자: node=node-0004 ep=1
 
 === 미할당 장치 (unassigned_devices) ===
 • (참고: assign_device Tool을 사용하여 발견된 신규 매터 기기를 적절한 방과 이름으로 할당해야 합니다.)

@@ -100,7 +100,7 @@ Gateway: POST /devices/commission { pairing_code }
   → 동시에:
       Redis HSET omnihub:state:device:unassigned [node_id] [catalog_json]
       Redis PUBLISH omnihub:event:device:catalog
-      → CatalogEvent { node_id, info, online, endpoints[] }
+      → CatalogEvent { node_id, info, availability, endpoints[] }
 
 assign_device 완료 시:
   Redis HDEL omnihub:state:device:unassigned [node_id]
@@ -119,15 +119,58 @@ assign_device 완료 시:
 
 ---
 
-## DM2.1 — 실시간 기기 연결 유실 (Offline) 감지 및 즉각 차단 정책
+## DM2.1 — 가용상태(availability) 정규화·전파 및 LLM 격리 (D23-1 M4)
 
-실시간 물리 기기 상태 건전성을 통제하여 지연 및 추론 예외를 사전에 철저히 차단합니다.
+기기 가용상태는 Matter의 두 신호(컨트롤러 연결상태 / 브리지 reachable)와 브리지 토폴로지·ICD 여부가 결합돼야 결정된다. 이 입력은 **svc-matter만** 관측 가능하므로, svc-matter가 전부를 정규화하여 단일 3-상태 `availability ∈ {online, offline, sleeping}`(노드·ep별)을 산출·전파한다. Agent는 받은 값을 그대로 사용한다.
 
-*   **이탈 감지**: Matter Service는 `matter.js` 컨트롤러 수준에서 노드 연결 해제 이벤트(Offline/Disconnect 콜백)를 상시 감시 및 수신합니다.
-*   **상태 전파**: 기기 이탈이 포착되면 Redis 실시간 캐시 `omnihub:state:device:attr:(node_id):(ep)` 내의 `online` 속성값을 즉시 `"false"`로 `HSET`하고, `omnihub:event:device:attribute_changed` 채널에 속성 변경 이벤트를 발행합니다.
-*   **에이전트 인메모리 격리**: 
-    - Agent는 오프라인 이벤트를 즉각 반영해 `HomeContext` 상에서 기기를 **"(오프라인 - 조작 불가)"** 상태로 즉시 격리 표기하고 시스템 프롬프트에 주입합니다.
-    - 도구 제어(`control_device`) 호출 시 내부 사전 검증 레이어에서 즉시 예외를 차단하여, 불필요한 gRPC 타임아웃(5초) 낭비 없이 사용자에게 즉각 "현재 전원이 차단되어 조작 불가합니다"라는 명확하고 부드러운 피드백을 완성합니다.
+### 입력 신호 (matter.js)
+
+| 대상 | 신호 | API |
+|---|---|---|
+| 직접 연결 노드 | 컨트롤러 연결상태 `NodeStates` | `PairedNode.events.stateChanged` — `Connected(0)·Disconnected(1)·Reconnecting(2)·WaitingForDeviceDiscovery(3)` |
+| 브리지 하위 기기 | Bridged Device Basic Information `reachable`(필수) | cl 57 attribute + `reachableChanged` 이벤트(`reachableNewValue:boolean`) |
+| ICD 여부 | root에 ICD Management(cl 70) 보유 | `node.deviceInformation.isIntermittentlyConnected` |
+
+> 직접 노드의 Basic Information(cl 40) `reachable`은 optional·"implicitly True"라 신뢰 불가 — 직접 노드 가용성은 `NodeStates`가 유일한 진실이다.
+
+### 정규화 규칙
+
+```
+직접 노드:
+  NodeStates == Connected                          → online
+  NodeStates == Reconnecting                       → 직전 availability 유지 (debounce)
+  NodeStates == Disconnected/WaitingForDeviceDiscovery
+      → isIntermittentlyConnected(ICD)  ? sleeping  : offline
+
+브리지 하위 endpoint:
+  availability = (브리지노드 NodeStates == Connected) AND (endpoint cl57 reachable) ? online : offline
+  (브리지 하위는 sleeping 없음 — 브리지는 상시전원, ICD 아님)
+```
+
+- **브리지 offline 캐스케이드**: 브리지 노드의 `stateChanged`가 끊기면 하위 기기의 `reachableChanged`는 더 이상 도착하지 않는다. 따라서 브리지 노드가 非Connected가 되면 **그 하위 전 endpoint를 즉시 offline으로 캐스케이드**한다. 미적용 시 죽은 브리지 뒤 기기가 `online`으로 영구 고착된다.
+- **Reconnecting debounce**: `Reconnecting`(세션 끊김·주소는 앎)은 순간 단절일 수 있어 직전 availability를 유지하고, `WaitingForDeviceDiscovery`(주소 포기·MDNS 대기)에 도달해야 offline/sleeping으로 전환한다. matter.js 자체 상태기계를 debounce로 재사용 — 별도 타이머 불요. **ICD는 예외** — 非Connected면 즉시 sleeping(자는 게 정상).
+- **방전 ICD ≡ sleeping**: NodeStates에 sleeping 전용 값이 없어 방전된 ICD와 자는 ICD를 구분할 수 없다. 따라서 방전 ICD는 영구 offline으로 뜨지 않으며, 지속 불가 ICD는 **M3 pending 큐 만료(`EXPIRED`→`queued_result`)**로만 사후에 드러난다(M4+M3 결합).
+
+### 전파 (전용 채널)
+
+```
+availability 변화 감지
+  ① Redis HSET omnihub:state:device:attr:(node_id):(ep)
+       availability → "online" | "offline" | "sleeping"
+     (기존 online·sleeping 불리언 2-필드를 단일 availability 3-상태로 통합)
+
+  ② Redis PUBLISH omnihub:event:device:availability
+       AvailabilityChangedEvent { ts, node_id, ep, state }
+```
+
+- attribute report와 별개 채널(M2/M3와 동일 — 관심사 1개 = 채널 1개). availability는 Matter 클러스터 속성이 아니므로 `attribute_changed`에 의사-속성으로 싣지 않는다(폐기한 cl=0 안 회피).
+- HSET→PUBLISH 순서 보장(DM4와 동일). 노드 복귀(online 전환) 시 pending 큐 재전달(DM5.1)이 함께 동작한다.
+
+### Agent 격리 (소비)
+
+- Agent는 `availability` 채널을 구독해 `HomeContext`에 즉시 반영한다.
+- **offline**(고장·통신불가) → 기기를 "(오프라인 - 조작 불가)"로 표기, `control_device` 사전 검증에서 원천 차단(gRPC 타임아웃 낭비 없이 즉시 피드백).
+- **sleeping**(ICD 절전) → **차단하지 않는다**. 정상 상태이며 제어는 DM5.1 pending 큐로 접수(`queued: true`)된다. HomeContext 라벨 "절전(명령 예약됨)".
 
 ---
 
@@ -255,7 +298,7 @@ Matter Event 수신 (matter.js 콜백)
     "firmware_version": "1.2.3",
     "serial_number": "SN001"
   },
-  "online": true,
+  "availability": "online",
   "endpoints": [
     {
       "ep": 0,
@@ -308,6 +351,9 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
   "tools": [],
   "events": [
     "omnihub:event:device:attribute_changed",
+    "omnihub:event:device:availability",
+    "omnihub:event:device:matter_event",
+    "omnihub:event:device:queued_result",
     "omnihub:event:device:catalog",
     "omnihub:event:device:node_removed",
     "omnihub:event:device:commissioning_result"

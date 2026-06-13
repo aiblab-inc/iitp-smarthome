@@ -49,6 +49,7 @@ flowchart LR
 
     subgraph CH["Redis 채널"]
         C1(["event:device:attribute_changed"])
+        C12(["event:device:availability"])
         C10(["event:device:matter_event"])
         C11(["event:device:queued_result"])
         C2(["event:device:catalog · node_removed"])
@@ -68,7 +69,7 @@ flowchart LR
         MSGs["메신저 어댑터"]
     end
 
-    MATp -.-> C1 & C2 & C3 & C10 & C11
+    MATp -.-> C1 & C2 & C3 & C10 & C11 & C12
     GWp -.-> C4 & C5
     SCHp -.-> C6
     AGp -.-> C7 & C8
@@ -76,6 +77,7 @@ flowchart LR
 
     C1 -.->|"HomeContext 갱신 + event 트리거 평가"| AGs
     C1 -.->|"WS 상태 push"| GWs
+    C12 -.->|"가용상태 3-상태 → HomeContext 격리(offline 차단·sleeping 큐)"| AGs
     C10 -.->|"Matter Event 전량 패스스루 → evt: 트리거·DuckDB 적재"| AGs
     C11 -.->|"ICD 큐잉 실패 → 이력 보정·통지"| AGs
     C2 -.->|"기기 목록 동기화"| AGs
