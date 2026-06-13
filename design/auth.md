@@ -204,7 +204,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | 분류 | 해당 엔드포인트 | 요구 인가 |
 |---|---|---|
 | **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
-| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크 시 `getUserScopes`로 scope 바인딩(§2.1, D23-2 G5) |
+| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크의 verify가 반환하는 `userScopes`로 scope 바인딩(§2.1, D23-2 G5·v0.9.0) |
 | **기기 presence 토큰 발급** | POST `/api/presence/device/register` | `omnihub:resident` (거주자) |
 | **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
