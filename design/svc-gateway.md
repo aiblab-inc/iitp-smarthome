@@ -146,14 +146,24 @@ WebSocket 연결 요청 (OTT ticket)
   ④ 성공: user 정보를 WebSocket 세션 컨텍스트에 바인딩 (Goroutine 시작)
 
 메시지 수신 (클라이언트 → Gateway)
-  → AgentService.Chat(ChatRequest) gRPC 호출
+  → AgentService.Chat(ChatRequest) gRPC 호출 (ctx = 연결 ctx 파생)
   → Server Streaming 응답 수신:
-      ChatStreamResponse.token → WebSocket 즉시 릴레이 (Goroutine Write)
-      ChatStreamResponse.done  → WebSocket 스트림 완료 알림
-      ChatStreamResponse.error → WebSocket 에러 전달
+      ChatStreamResponse.token → send 채널로 enqueue (writer goroutine이 기록)
+      ChatStreamResponse.done  → 스트림 완료 알림 enqueue
+      ChatStreamResponse.error → 에러 enqueue
 ```
 
 **타임아웃:** Gateway → Agent Chat = **60초** (Server Streaming 전체 deadline. LLM 추론 시간 확보를 위해 단일 메시지 타임아웃이 아닌 스트림 전체 수명 기준). `DEADLINE_EXCEEDED` 시 Gateway가 클라이언트에 스트림 중단을 고지한다.
+
+### 연결 동시성·생명주기 (D23-2 G3)
+
+Gorilla WebSocket은 **연결당 동시 writer 1개만** 허용한다. 챗 토큰 릴레이와 브로드캐스트 push(`commissioning_result`·`node_removed`)가 한 연결에 동시 기록되면 race/panic이 발생하므로 **연결당 hub 패턴**으로 직렬화한다.
+
+- **단일 writer goroutine + 버퍼 `send` 채널**: 모든 출력(챗 토큰·`done`/`error`·브로드캐스트)은 `send` 채널로 enqueue하고, **오직 writer goroutine만 `conn.WriteMessage`**를 호출한다. 브로드캐스트도 직접 쓰지 않고 각 연결의 `send` 채널로 투입한다(기기 커미셔닝 흐름·기기 삭제 정리 §의 "전 WS 클라 push"는 이 채널 경유).
+- **read pump goroutine**: 클라이언트 챗 메시지를 수신하고 close/ping 제어프레임을 처리한다(`SetReadDeadline` + pong 핸들러). 읽기 오류·close 감지 시 **연결 ctx를 취소하고 `send` 채널을 닫아** writer를 종료시킨다.
+- **Chat 취소 전파(orphan 방지)**: Chat gRPC 호출 ctx는 연결 ctx에서 파생한다. WS 종료 시 ctx가 취소되어 **Agent Chat 서버스트림이 끝나고 LLM 추론이 중단**된다(떠난 클라에 대한 추론 낭비 차단). 같은 연결에서 새 메시지가 오면 **직전 진행 턴을 취소**한다(연결당 활성 턴 1개).
+- **느린 클라 backpressure**: `send` 버퍼가 한도 초과면 **해당 연결을 종료**한다(producer를 블로킹하지 않음).
+- **재연결·재개 없음**: 연결 드롭 시 진행 중 부분 응답은 손실되며, 클라이언트가 새 OTT로 재연결해 재질의한다. 서버측 스트림 재개(resume)는 두지 않는다.
 
 ---
 
@@ -201,7 +211,7 @@ POST /api/devices/commission { pairing_code }
 
 비동기 결과 → 사용자 통지:
   Gateway: Redis SUBSCRIBE omnihub:event:device:commissioning_result
-  → CommissioningResultEvent → 전 WS 클라이언트로 push:
+  → CommissioningResultEvent → 전 WS 클라이언트로 push(각 연결 send 채널 경유 — G3 동시쓰기 규약):
       { "type":"commissioning_result", "success":true,  "node_id":"..." }   # 성공
       { "type":"commissioning_result", "success":false, "reason":"..." }    # 실패
   성공 시 신규 기기는 Matter 가 이미 omnihub:state:device:unassigned 에 HSET +
@@ -218,7 +228,7 @@ POST /api/devices/commission { pairing_code }
 Gateway: Redis SUBSCRIBE omnihub:event:device:node_removed
   → NodeRemovedEvent { node_id }
   → HDEL omnihub:state:device:reg 의 node_id:* 전 필드 (해당 노드의 모든 ep 할당 제거)
-  → (선택) 전 WS 클라이언트로 기기 삭제 push
+  → (선택) 전 WS 클라이언트로 기기 삭제 push (각 연결 send 채널 경유 — G3)
 ```
 
 Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤 `node_removed`를 발행한다(svc-matter.md DM5.2). DuckDB 이력은 Agent가 보존한다.
