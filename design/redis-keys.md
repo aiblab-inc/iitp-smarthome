@@ -63,7 +63,7 @@ omnihub:{kind}:{domain}:{detail}
 | `state:home:spaces` | Hash {space_id→name} | RAW | `spaces`(dict) | REPLACE | Gateway | — |
 | `state:home:profiles` | Hash {user_id→JSON} | JSON_PER_FIELD | `user_profiles`(dict) | REPLACE | Gateway | **aib-auth 미러** |
 | `state:home:household` | Hash {field→값} | RAW | `household`(dict) | REPLACE | Gateway | address/timezone (dot→Hash 필드, D19) |
-| `state:home:presence` | Hash {user_id→JSON} | JSON_PER_FIELD | `presence`(dict) | REPLACE | Gateway | **추정 재실** `{present, last_seen}` — 모바일 앱이 mDNS 홈 비콘(`_omnihub._tcp`) 발견 여부를 자가판정해 보고(`on_home_network`), Gateway 단일 writer(D21-7·D23-2 G2). last-known-value(**TTL 없음** — §11.2 준수, Gateway 자체 만료 판정 기본 10분). 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `state:home:presence` | Hash {user_id→JSON} | JSON_PER_FIELD | `presence`(dict) | REPLACE | Gateway | **추정 재실** `{present, last_seen}` — 모바일 앱이 홈 지오펜스(home zone) enter/exit로 판정해 보고(`present`, 기기 presence 토큰), Gateway 단일 writer(D21-7·D23-2 G2). last-known-value(**TTL 없음** — §11.2 준수, Gateway 자체 만료 backstop 기본 30분). 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 | `event:home:profile_updated` | event | — | — | — | Gateway | → Agent self-heal |
 | `event:home:presence_updated` | event | — | — | — | Gateway | 재실/외출 **전환 시에만** 발행 → Agent `presence` 캐시 갱신 + 트리거(`source:"home"`) 평가 |
 

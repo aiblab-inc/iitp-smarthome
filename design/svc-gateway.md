@@ -98,17 +98,17 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 | 메서드 | 경로 | 요구 인가 | 설명 |
 |---|---|---|---|
 | `POST` | `/api/presence/device/register` | `omnihub:resident` (거주자) | 기기 presence 토큰 발급(1회 포그라운드, 인증). Gateway가 불투명 토큰 생성·`hash→{user_id, device_id}` SQLite 저장·반환 (아래 기기 토큰 §) |
-| `POST` | `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** | 모바일 앱(Capacitor) 재실 하트비트 — 본문 `{on_home_network: bool}`. 앱이 **mDNS로 홈 비콘(`_omnihub._tcp`) 발견 여부를 LAN단에서 자가판정**해 보고(프록시 IP 무관 — D23-2 G2). Gateway가 토큰 검증→user_id 매핑 후 **단일 writer**로 보고 flag + last-seen 타임아웃(10분 무신호 시 외출)으로 `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **사용자 JWT 불요**(백그라운드 무재로그인). **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `POST` | `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** | 모바일 앱(Capacitor) 재실 보고 — 본문 `{present: bool}`. 앱이 **홈 지오펜스(home zone) enter/exit**로 재실/외출을 판정해 **전환 시 이벤트 구동 보고**(프록시 IP 무관 — D23-2 G2). Gateway가 토큰 검증→user_id 매핑 후 **단일 writer**로 `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. exit 이벤트 유실 backstop으로 last-seen 만료(기본 30분) 적용. **사용자 JWT 불요**(백그라운드 무재로그인). **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 
-#### 홈 비콘 mDNS 광고 (D23-2 G2)
+#### 재실 판정 — 홈 지오펜스 (D23-2 G2)
 
-Gateway는 홈 LAN에 전용 mDNS 서비스 **`_omnihub._tcp.local`**을 상시 광고한다(Go zeroconf). 모바일 앱은 이를 브라우즈해 재실을 자가판정한다.
+모바일 앱이 **홈 지오펜스(region monitoring)**로 재실을 판정한다. mDNS·source IP 방식을 모두 대체한다.
 
-- **광고 TXT**: `household_id`(필수 — 공유 L2(아파트)에서 타 세대 비콘 오탐 차단), `version`(선택). 앱은 자신의 `household_id`와 일치하는 비콘만 인정.
-- **판정 근거**: mDNS는 **link-local 멀티캐스트라 라우터 경계를 넘지 않으므로**(svc-matter.md 개발환경 §) "비콘 발견 = 같은 홈 네트워크"가 정의상 성립. IP 대역 추측·XFF·hairpin 불요.
-- **앱 권한**: iOS 14+ Local Network 권한(1회 프롬프트), Android NSD(런타임 프롬프트 없음). Capacitor mDNS 플러그인(`@capacitor-community/zeroconf` 등) 사용. ← D21-7 "앱 권한 불요"를 본 항목이 일부 역전(iOS만 Local Network 1회).
-- **수신만**: 앱은 멀티캐스트 수신(passive)이라 인바운드 포트 0.
-- **서버는 클라 IP를 보지 않는다** — Gateway는 보고된 flag만 신뢰(추정 재실·저위험이므로 앱 자가보고 수용).
+- **판정**: OS region monitoring이 **귀가/외출 시 백그라운드에서 앱을 안정적으로 깨움**(OS 특권 트리거) → 앱이 zone enter→`{present:true}`, exit→`{present:false}`를 보고. 주기 폴링 불요(이벤트 구동). 백그라운드 실행창 의존(mDNS의 최대 약점)을 메커니즘으로 해소.
+- **홈 zone**: 중심 좌표는 **D19 `household.address` 지오코딩** 또는 온보딩 시 현재 위치로 1회 설정(앱이 집에 있을 때 캡처), 반경 ~100m. 새 서버 데이터 불요(주소 기존 보유).
+- **앱 권한**: 백그라운드 **Location 권한**(가장 민감 — D21-7 "권한 0"에서 한 단계 상향). iOS/Android 공통 region monitoring API.
+- **정밀도**: 건물 단위(WiFi 접속급 아님)지만 presence는 **household 단위 추정 재실**이라 "거주지 도착=재실"이면 충분. 지나가다 잠깐 오탐 가능 — 허용(보안 판단 금지).
+- **서버는 클라 IP를 보지 않는다** — Gateway는 토큰→user_id로 귀속하고 보고된 flag만 신뢰(추정 재실·저위험이므로 앱 자가보고 수용).
 
 #### 기기 presence 토큰 (D23-2 G2 — HA webhook식, Path 2)
 
@@ -116,7 +116,7 @@ Gateway는 홈 LAN에 전용 mDNS 서비스 **`_omnihub._tcp.local`**을 상시 
 
 - **등록**: `POST /api/presence/device/register`(인증 — `omnihub:resident`, 1회 포그라운드). Gateway가 256-bit 불투명 토큰 생성 → `hash(token) → {user_id, device_id, created_at}`를 SQLite `presence_devices`(db-schema §2.4)에 저장(**평문 미보존**) → 토큰 1회 반환(앱 보안 저장소 보관).
 - **보고**: 백그라운드는 `X-Presence-Token` 헤더만으로 `/api/presence/heartbeat` 호출. **Tyk keyless** 라우트(WebSocket `/ws` OTT 검증과 동일 선례 — auth.md §2.1) + Gateway가 토큰 해시 조회 → user_id 결정. **만료·재로그인 무관**.
-- **신원 바인딩**: 토큰이 (user_id, device)에 묶임 → presence는 user_id 키. **mDNS는 익명·수신전용**이라 신원을 싣지 않음(신원은 토큰만).
+- **신원 바인딩**: 토큰이 (user_id, device)에 묶임 → presence는 user_id 키. **지오펜스는 위치만 판정**(신원 미포함) — 신원은 토큰만이 운반.
 - **취소**: 로그아웃·기기 해제·사용자 요청 시 `presence_devices` 매핑 삭제(즉시 무효).
 - **범위·blast radius**: presence 기록 **전용**. 유출 시 해당 사용자 재실 위조에 한정(비보안·저위험) — 전체 세션 scope인 refresh token보다 피해 범위 작음.
 - **§2.4 예외**: Gateway가 좁은 device-presence 자격증명 저장소를 보유 — 사용자 auth/권한 저장소가 아닌 비보안 한정 예외(auth.md §2.4).
