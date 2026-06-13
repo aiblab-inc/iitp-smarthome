@@ -37,7 +37,7 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks
 | `X-User-Scopes` | 사용자 보유 scope 목록 (JWT `scopes` 클레임, **JSON 배열**) — **인가 판단의 단일 근거** |
 | `X-Request-Id` | Tyk 발급 물리 Trace ID |
 
-> **인가 근거는 scope:** OmniHub의 인가는 `X-User-Scopes` 헤더(JSON 배열)를 단일 근거로 한다. `X-User-Role`(`SYSTEM_ADMIN`/`USER`)은 여전히 신원 표시용으로 전달되지만 **더 이상 인가 판단의 기준이 아니다**. 권한 게이팅은 §2.5의 scope 모델(`omnihub:owner` / `omnihub:admin:critical`)을 따른다.
+> **인가 근거는 scope:** OmniHub의 인가는 `X-User-Scopes` 헤더(JSON 배열)를 단일 근거로 한다. `X-User-Role`(`SYSTEM_ADMIN`/`USER`)은 여전히 신원 표시용으로 전달되지만 **더 이상 인가 판단의 기준이 아니다**. 권한 게이팅은 §2.5의 scope 모델(`omnihub:resident` / `omnihub:admin:critical`)을 따른다.
 
 > **중요:** Tyk 헤더 주입은 **Tyk를 경유하는 웹/모바일 클라이언트 경로에 한정**된다. Telegram/Discord 메신저 봇은 Tyk를 거치지 않으므로 인바운드 경로에 `X-User-*` 헤더가 존재하지 않는다. 메신저 봇 신원 확인은 §2.3을 참조한다.
 
@@ -177,39 +177,41 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
 | Scope | 의미 | 부여 방식 |
 |---|---|---|
-| `omnihub:owner` | 세대 거주자 기본 권한 (member). 조회·실시간 제어 baseline | `OMNIHUB_RESIDENT` 역할의 autoGrant scope |
-| `omnihub:admin:critical` | 고위험 작업 elevation (현재 소비: 확장 최초 enable consent — D20) | PIN/MFA 승격 5분 단기 토큰 |
+| `omnihub:resident` | 거주자 baseline — **모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). 전 거주자가 보유 | `OMNIHUB_RESIDENT` 역할의 autoGrant scope (로그인 JWT 항시 포함) |
+| `omnihub:admin:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 최초 enable consent(D20) | PIN/MFA 승격 5분 단기 토큰 |
 
 #### `authorize()` 3-레이어 게이팅
 
-`authorize(w, r, requiredScope)`는 다음 순서로 검증한다.
+`authorize(w, r, requiredScope)`는 다음 순서로 검증한다(모델 A — 2계층, D23-2 G1).
 
-1. **L1 — 신원 검증**: `authenticate()`로 Tyk 주입 헤더에서 세션을 추출한다. 실패 시 `401 Unauthorized`.
-2. **L1 — 거주자 확인**: `omnihub:owner` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 즉 모든 보호 엔드포인트는 최소한 세대 거주자여야 접근 가능하다.
-3. **L2/L3 — 요구 scope 확인**: 엔드포인트가 요구하는 `requiredScope`를 보유하지 않으면 `403 Forbidden: insufficient scope`.
+1. **신원 검증**: `authenticate()`로 Tyk 주입 헤더에서 세션을 추출한다. 실패 시 `401 Unauthorized`.
+2. **거주자 확인**: `omnihub:resident` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 모든 보호 엔드포인트의 단일 baseline 게이트다.
+3. **고위험 승격 확인**: `requiredScope == "omnihub:admin:critical"`인 라우트는 해당 scope를 추가로 요구한다. 미보유 시 `403 Forbidden: insufficient scope`.
 
-인가는 정본 매트릭스(DESIGN.md D9 — 가족 접근 제어 3계층)를 따른다: **조회·기기 제어(L1)** 는 scope 없이 `X-User-Groups ∋ omnihub-residents` 멤버십으로, **변경 CRUD(L2)** 는 `requiredScope == "omnihub:owner"`로 게이팅한다. **L3(`omnihub:admin:critical`)의 유일 소비자는 확장 서비스 최초 enable consent**(D20, `extension-lifecycle.md §4`)이며, 킬스위치는 제거됨(elevation 메커니즘 보존).
+인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간·커미셔닝)** 와 **확장 최초 enable consent**(D20)는 `omnihub:admin:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
 
 #### 엔드포인트별 요구 인가 (정본 매트릭스 정렬 — D21-12)
 
 | 분류 | 해당 엔드포인트 | 요구 인가 |
 |---|---|---|
-| **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub-residents` 그룹 (L1) |
-| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub-residents` 그룹 (L1) — WS 핸드셰이크 OTT 검증 |
-| **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:owner` (L2) |
-| **기기 할당** | PUT `/api/devices/{node_id}/{ep}` | `omnihub:owner` (L2) |
-| **자동화 편집** | POST `/api/automation/rules`, PATCH/DELETE `/api/automation/rules/{id}` | `omnihub:owner` (L2) |
-| **자동화 제안 처리** | POST `/api/automation/suggestions/{id}/approve` · `/reject` | `omnihub:owner` (L2) |
-| **기기 추가(커미셔닝)** | POST `/api/devices/commission` | `omnihub:owner` (L2) |
-| **파괴적 작업** | DELETE `/api/devices/{node_id}`, DELETE `/api/spaces/{id}` | `omnihub:owner` (L2) |
+| **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
+| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 핸드셰이크 scope 전파 의존(G5) |
+| **재실 하트비트** | POST `/api/presence/heartbeat` | `omnihub:resident` (거주자) |
+| **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
+| **기기 할당** | PUT `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) |
+| **자동화 편집** | POST `/api/automation/rules`, PATCH/DELETE `/api/automation/rules/{id}` | `omnihub:resident` (거주자) |
+| **자동화 제안 처리** | POST `/api/automation/suggestions/{id}/approve` · `/reject` | `omnihub:resident` (거주자) |
+| **기기 추가(커미셔닝)** | POST `/api/devices/commission` | `omnihub:admin:critical` (critical) |
+| **파괴적 작업** | DELETE `/api/devices/{node_id}`, DELETE `/api/spaces/{id}` | `omnihub:admin:critical` (critical) |
+| **게스트 도어 PIN** | POST/DELETE `/api/devices/{node_id}/guest-access` | `omnihub:admin:critical` (critical) |
 
-> 🔴 **보안 시정 방향 (재진단 2026-06-13, D21-12):** 변경 CRUD를 `omnihub:owner`로 게이팅한 현 코드는 정본 매트릭스(L2)와 **정합**이다 — 이전 "admin:critical 상향 필요" 진단은 폐기한다. 시정 대상은 반대 방향 두 가지: ① `omnihub:admin:critical`로 과잉 게이팅된 DELETE `/api/spaces`·`/api/devices`·커미셔닝을 `omnihub:owner`로 **하향**, ② 조회류를 `omnihub-residents` 그룹(L1) 게이팅으로 **하향**.
+> **인가 모델 개정 (2026-06-13, D23-2 G1 — 모델 A):** `omnihub:resident`가 전 거주자 autoGrant라 "그룹 L1 / owner L2" 분리가 성립하지 않으므로 **단일 거주자 계층 + critical 승격**으로 정합화했다. 일반 작업=`omnihub:resident`, 물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:admin:critical`. 그룹 게이팅은 폐기(파싱만). D21-12의 "조회=그룹 게이팅·CRUD=owner 2방향 하향" 시정 방향은 본 개정으로 대체된다(정본: DESIGN.md D9 §2).
 
 ### 2.6 Groups 기반 권한 세분화 — 확장 포인트 (미구현)
 
 Groups는 scope와 직교하는 수평적 권한 그룹이다. Tyk가 JWT `groups` 클레임을 `X-User-Groups` 헤더로 주입하면 Gateway Go 코드에서 직접 파싱하여 활용한다. OPA 불필요. 현재는 파싱만 하며 인가 게이팅에는 사용하지 않는다.
 
-> 현재 단계에서 Groups 기반 게이팅은 구현하지 않는다. §2.5의 2단계 scope 모델(`omnihub:owner` / `omnihub:admin:critical`)이 단일 세대 규모에 충분하다. 향후 게스트 모드 등 수평 권한이 필요해지면 Group을 확장 포인트로 도입한다. 관리 UI 설계 시 그룹 배정 화면을 예약해둔다.
+> 현재 단계에서 Groups 기반 게이팅은 구현하지 않는다. §2.5의 2단계 scope 모델(`omnihub:resident` / `omnihub:admin:critical`)이 단일 세대 규모에 충분하다. 향후 게스트 모드 등 수평 권한이 필요해지면 Group을 확장 포인트로 도입한다. 관리 UI 설계 시 그룹 배정 화면을 예약해둔다.
 
 ### 2.7 세션 킬스위치 — 제거됨 (v0.8.0)
 

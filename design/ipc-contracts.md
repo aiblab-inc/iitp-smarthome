@@ -42,7 +42,7 @@ message Space {
 message User {
   string id   = 1;
   string name = 2;
-  repeated string scopes = 3;  // auth scope (예: "omnihub:owner") — 도구 인가 판단용.
+  repeated string scopes = 3;  // auth scope (예: "omnihub:resident") — 도구 인가 판단용.
                                // 채움: 웹=Gateway(Tyk X-User-Scopes) / 메신저=S2S getUserScopes.
                                // (role 필드 제거 — 도메인 인가는 scope 기반, DESIGN.md D9)
 }
@@ -610,7 +610,7 @@ message WeatherForecast {
 
    ChatRequest {
      message    = "거실 불 꺼줘"
-     user       = User { id: "user-01", name: "아빠", scopes: ["omnihub:owner"] }
+     user       = User { id: "user-01", name: "아빠", scopes: ["omnihub:resident"] }
      session_id = "sess-xyz"
    }
 

@@ -51,31 +51,31 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/spaces` | `omnihub-residents` 그룹 (L1) | 공간 목록 조회 |
-| `POST` | `/api/spaces` | `omnihub:owner` (L2) | 공간 추가 |
-| `PUT` | `/api/spaces/{space_id}` | `omnihub:owner` (L2) | 공간 이름 변경 |
-| `DELETE` | `/api/spaces/{space_id}` | `omnihub:owner` (L2) | 공간 삭제 |
+| `GET` | `/api/spaces` | `omnihub:resident` (거주자) | 공간 목록 조회 |
+| `POST` | `/api/spaces` | `omnihub:resident` (거주자) | 공간 추가 |
+| `PUT` | `/api/spaces/{space_id}` | `omnihub:resident` (거주자) | 공간 이름 변경 |
+| `DELETE` | `/api/spaces/{space_id}` | `omnihub:admin:critical` (critical) | 공간 삭제 |
 
 ### 기기 관리
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/devices` | `omnihub-residents` 그룹 (L1) | 전체 기기 목록 (할당 + 미할당) |
-| `POST` | `/api/devices/control` | `omnihub-residents` 그룹 (L1) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작 |
-| `POST` | `/api/devices/commission` | `omnihub:owner` (L2) | 신규 기기 커미셔닝 시작 |
-| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:owner` (L2) | 기기 레이블/공간 할당 |
-| `DELETE` | `/api/devices/{node_id}` | `omnihub:owner` (L2) | 기기 삭제 |
-| `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:owner` (L2) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7) |
-| `DELETE` | `/api/devices/{node_id}/guest-access/{user_index}` | `omnihub:owner` (L2) | 게스트 출입 회수 → `MatterService.RevokeGuestAccess` (D23-1 M7) |
+| `GET` | `/api/devices` | `omnihub:resident` (거주자) | 전체 기기 목록 (할당 + 미할당) |
+| `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작 |
+| `POST` | `/api/devices/commission` | `omnihub:admin:critical` (critical) | 신규 기기 커미셔닝 시작 |
+| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 할당 |
+| `DELETE` | `/api/devices/{node_id}` | `omnihub:admin:critical` (critical) | 기기 삭제 |
+| `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:admin:critical` (critical) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7, 인가 G1) |
+| `DELETE` | `/api/devices/{node_id}/guest-access/{user_index}` | `omnihub:admin:critical` (critical) | 게스트 출입 회수 → `MatterService.RevokeGuestAccess` (D23-1 M7, 인가 G1) |
 
 ### 자동화 규칙
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/automation/rules` | `omnihub-residents` 그룹 (L1) | 규칙 목록 조회 |
-| `POST` | `/api/automation/rules` | `omnihub:owner` (L2) | 규칙 생성 |
-| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:owner` (L2) | 규칙 수정·활성/비활성 토글 (`UpdateAutomationRule`/`ToggleAutomationRule` 프록시) |
-| `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:owner` (L2) | 규칙 삭제 |
+| `GET` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 목록 조회 |
+| `POST` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 생성 |
+| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | 규칙 수정·활성/비활성 토글 (`UpdateAutomationRule`/`ToggleAutomationRule` 프록시) |
+| `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | 규칙 삭제 |
 
 ### 자동화 제안
 
@@ -83,21 +83,21 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/automation/suggestions` | `omnihub-residents` 그룹 (L1) | 대기 중 제안 목록 조회 |
-| `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:owner` (L2) | 제안 승인 → 규칙 생성 |
-| `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:owner` (L2) | 제안 거절 |
+| `GET` | `/api/automation/suggestions` | `omnihub:resident` (거주자) | 대기 중 제안 목록 조회 |
+| `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:resident` (거주자) | 제안 승인 → 규칙 생성 |
+| `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:resident` (거주자) | 제안 거절 |
 
 ### 서비스 상태
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/health/services` | `omnihub-residents` 그룹 (L1) | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
+| `GET` | `/api/health/services` | `omnihub:resident` (거주자) | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
 
 ### 재실 (Presence — D21-7)
 
 | 메서드 | 경로 | 요구 인가 | 설명 |
 |---|---|---|---|
-| `POST` | `/api/presence/heartbeat` | `omnihub-residents` 그룹 (L1) | 모바일 앱(Capacitor) 재실 하트비트. **Gateway가 단일 writer** — source IP의 LAN 사설대역 여부로 재실/외출 판정(앱 권한 불요), 마지막 LAN 하트비트 +10분 무신호 시 외출 전환. `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `POST` | `/api/presence/heartbeat` | `omnihub:resident` (거주자) | 모바일 앱(Capacitor) 재실 하트비트. **Gateway가 단일 writer** — source IP의 LAN 사설대역 여부로 재실/외출 판정(앱 권한 불요), 마지막 LAN 하트비트 +10분 무신호 시 외출 전환. `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 
 ### 인증 관련
 
@@ -105,7 +105,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`websocket_handshake`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
 
-> 🔴 **보안 시정 방향 (재진단 2026-06-13, D21-12)**: 위 표는 정본 매트릭스(DESIGN.md D9 — L1 residents 그룹 / L2 owner / L3=확장 최초 enable consent 전용)로 정렬된 값이다. 변경 CRUD를 `omnihub:owner`로 게이팅한 현재 코드는 **정합**(이전 "admin:critical 상향 필요" 진단 폐기). 코드 시정 대상: ① `omnihub:admin:critical`로 과잉 게이팅된 DELETE `/api/spaces`·`/api/devices`·커미셔닝 → `omnihub:owner` **하향**, ② 조회류(GET) → `omnihub-residents` 그룹(L1) 게이팅 **하향**.
+> **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:admin:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
 ---
 

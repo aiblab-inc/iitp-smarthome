@@ -284,7 +284,7 @@ def query_sensor_history(
 
 - **trigger_events**: 정본 DSL(db-schema.md §3.1) — `type ∈ {cron, datetime, rrule}`(Scheduler 소관) / `type = event`(엔진 소관). 배열 = OR.
 - **등록 시점 검증**: 폐쇄형 값(source·comparison·severity·audience) 스키마 검사 + `entity_id` 실재 검사(device는 HomeContext 조회) + `create_direct_rule`은 D5 라우터 전수 검증(미존재 기기·미지원 명령·범위 밖 값 reject). 실패는 ToolMessage 에러로 보완 추론 유도.
-- **인가(L2)**: 실행 직전 `user.scopes ∋ omnihub:owner` 검사 — 미보유 시 ToolMessage 에러로 LLM이 정중히 거절 안내.
+- **인가(L2)**: 실행 직전 `user.scopes ∋ omnihub:resident` 검사 — 미보유 시 ToolMessage 에러로 LLM이 정중히 거절 안내.
 - **등록 후**: SQLite INSERT(`source='user'`) → `omnihub:event:automation:rules_updated` PUBLISH (D14 기존 경로).
 - **게이팅**: scheduler 사망 시 시간형 트리거 등록·수정에 경고(ipc-contracts.md §8.3).
 
@@ -317,7 +317,7 @@ UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존
 `assign_device(node_id, ep, label, space_id)` — 미할당 기기를 방·이름으로 할당한다("새 기기 안방등으로 등록해줘"). `GatewayService.AssignDevice` gRPC 배선(Agent는 기존 Gateway gRPC 클라이언트).
 
 - **검증**: 대상이 `HomeContext.unassigned_devices`에 실재 + `space_id`가 `spaces`에 존재(공간 이름→id는 LLM이 HomeContext에서 해석). 실패는 ToolMessage 에러.
-- **인가 L2** — 기존 매트릭스 "공간/기기 CRUD".
+- **인가 거주자(`omnihub:resident`)** — 모델 A 일반 CRUD(D23-2 G1).
 - **후속 흐름 무변경**: Gateway SQLite 갱신 → Redis 미러 → `profile_updated` PUBLISH → Agent self-heal → fast-path `hot_compile()`.
 
 ### 게스트 출입 도구 — `grant_guest_access` (D23-1 M7)
@@ -325,7 +325,7 @@ UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존
 `grant_guest_access(node_id, ep, guest_name, start_ts, end_ts)` — DoorLock에 방문 기간 한정 임시 PIN을 발급한다("손님 방문해 — 오늘 저녁부터 내일까지"). `MatterService.GrantGuestAccess` gRPC 배선(Agent의 기존 Matter gRPC 클라이언트). 응답 PIN을 사용자에게 전달(거실 디스플레이 게스트 Wi-Fi QR과 연계 — features §3.4).
 
 - **검증**: 대상이 DoorLock(cl 257) 보유 기기 + `availability != offline`. 시간 파싱(start/end)은 LLM이 자연어→epoch 해석.
-- **인가 L2** — 소유자 작업(공간/기기 CRUD 매트릭스). Gateway `POST /api/devices/{node}/guest-access`와 동일 레벨.
+- **인가 critical** — 물리 출입 부여는 고위험 → `user.scopes ∋ omnihub:admin:critical`(PIN/MFA 승격) 검사. 미보유 시 ToolMessage 에러로 LLM이 승격 필요를 안내. Gateway `POST /api/devices/{node}/guest-access`와 동일 레벨(D23-2 G1 — 모델 A critical 집합).
 - **만료·회수**: Matter YearDaySchedule가 윈도우 밖 PIN을 거부, 슬롯 회수는 Matter 자체 sweep(svc-matter DM5.3). Agent는 별도 타이머 불요.
 
 ### 확장 서비스 Tool (동적 등록)
