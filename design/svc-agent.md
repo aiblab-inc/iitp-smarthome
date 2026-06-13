@@ -143,8 +143,10 @@ Redis SUBSCRIBE omnihub:event:device:queued_result         # D23-1 M3 (ICD 큐�
 Redis SUBSCRIBE omnihub:event:device:catalog
   → CatalogEvent → HomeContext.unassigned_devices 추가
 
-Redis SUBSCRIBE omnihub:event:device:node_removed
+Redis SUBSCRIBE omnihub:event:device:node_removed          # D23-1 M5
   → NodeRemovedEvent → HomeContext.devices 또는 unassigned_devices에서 제거
+  → DuckDB 이력(device_state_log·execution_history)은 보존 — node_id는 stale 참조로 남김
+    (과거 통계·absence lookback 가치 유지. reg 정리는 Gateway, attr 정리는 Matter 소관)
 ```
 
 ### 3. 범용 확장 서비스 데이터 동기화 (Agnostic Extension Sync - 확정)

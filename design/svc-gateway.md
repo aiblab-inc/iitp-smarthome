@@ -186,6 +186,19 @@ POST /api/devices/commission { pairing_code }
 
 > **구현 메모:** Gateway 가 `commissioning_result` 를 구독해 WS 로 직접 push 한다(`main.go`). 성공/실패(특히 실패 사유)가 이 경로로만 사용자에게 도달한다. 과거 설계의 `unassigned_new` 간접 경로(`HSetUnassignedDevice`/`PublishUnassignedNew`)는 Matter 의 unassigned HSET + catalog 발행과 중복이라 **제거**됐다.
 
+## 기기 삭제 정리 (node_removed 구독 — D23-1 M5)
+
+`state:device:reg`는 Gateway 소유 키이므로, 노드 삭제 시 그 정리도 Gateway 책임이다(소유권 준수 — Matter가 타 서비스 키를 직접 지우지 않음).
+
+```
+Gateway: Redis SUBSCRIBE omnihub:event:device:node_removed
+  → NodeRemovedEvent { node_id }
+  → HDEL omnihub:state:device:reg 의 node_id:* 전 필드 (해당 노드의 모든 ep 할당 제거)
+  → (선택) 전 WS 클라이언트로 기기 삭제 push
+```
+
+Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤 `node_removed`를 발행한다(svc-matter.md DM5.2). DuckDB 이력은 Agent가 보존한다.
+
 ---
 
 ## 에러 처리 (D8 기준)

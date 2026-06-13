@@ -86,7 +86,6 @@ omnihub:{kind}:{domain}:{detail}
 | `event:device:catalog` | event | — | — | — | Matter | — |
 | `event:device:node_removed` | event | — | — | — | Matter | — |
 | `event:device:commissioning_result` | event | — | — | — | Matter | — |
-| `event:device:unassigned_new` | event | — | — | — | Gateway* | *발행자 재확인 플래그 |
 
 - **FIELD_HASH codec**: `cl:{cl}:{attr}` → `clusters[cl][attr]` 중첩, `availability`(3-상태 `online`/`offline`/`sleeping`) → flat 필드 분리(D23-1 M4 — 기존 online·sleeping 2-불리언 통합).
 - **cluster_meta**: cluster 타입별 공통 능력(cl_name·commands·writable의 type/min/max/enum). Matter가 matter.js 스키마에서 추출, 커미셔닝 시 lazy + 재시작 재발행, idempotent. 렌더·명령검증 양방향 공용.
@@ -221,7 +220,7 @@ class KeyDesc:
 ### 11.3 kind별 정리 메커니즘
 | kind | 정리 방법 | 트리거/값 | owner |
 |---|---|---|---|
-| `state`(엔티티 소멸) | DEL + SREM(원자) | node_removed→`attr:{node}:{ep}`+index SREM, unassign→`reg`/`unassigned` 필드 HDEL | Matter/Gateway |
+| `state`(엔티티 소멸) | DEL + SREM(원자) | node_removed→ Matter:`attr:{node}:{ep}`+index SREM·`unassigned[node]` HDEL / Gateway:`reg` `node:*` HDEL(node_removed 구독) / Agent:HomeContext(DuckDB 이력은 **보존**). unassign→`reg` 필드 HDEL | 각 소유자 |
 | `cache` | TTL + LRU | 도메인별 TTL(예: kma raw 짧게) | 생산자 |
 | `lock` | TTL lease | 작업 시간 상한(짧게) | 획득자 |
 | `audit` | 상한(Stream MAXLEN/trim) | append 시 cap | 시스템 |

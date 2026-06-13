@@ -402,7 +402,6 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:device:node_removed` | `NodeRemovedEvent` | Matter Service |
 | `omnihub:event:device:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
 | `omnihub:event:home:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
-| `omnihub:event:device:unassigned_new` | `UnassignedDeviceEvent` | Gateway |
 | `omnihub:event:notify:dispatch` | `NotificationEvent` | Agent |
 | `omnihub:event:automation:rules_updated` | `RulesUpdatedEvent` | Agent |
 | `omnihub:event:automation:trigger_fired` | `TriggerFiredEvent` | Scheduler |
@@ -492,13 +491,6 @@ message CommissioningResultEvent {
 
 // omnihub:event:home:profile_updated
 // → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
-
-// omnihub:event:device:unassigned_new
-message UnassignedDeviceEvent {
-  string node_id                      = 1;
-  int32  ep                           = 2;
-  repeated omnihub.types.NodeCluster clusters = 3;
-}
 
 // omnihub:event:notify:dispatch
 message NotificationEvent {

@@ -283,6 +283,30 @@ Matter Event 수신 (matter.js 콜백)
 - **재전달**: 노드 온라인 전환(wake) 콜백에서 pending 명령을 순차 전달한다. **전달 시점에 caller를 FIFO 추적 큐(flow-device-event.md §3.1)에 재주입**하므로, 이후 도착하는 attributeReport가 `triggered_by`와 결합되어 ICD에서도 user/rule 추적이 성립한다.
 - **결과 전파 — 실패만 발행**: 전달 성공은 별도 이벤트 없음(attributeReport가 진실의 원천 루프로 자연 전파). 만료(`EXPIRED`)·전달 오류(`DELIVERY_FAILED`) 시에만 `omnihub:event:device:queued_result`(`QueuedCommandFailedEvent`)를 발행한다. 소비: Agent — caller가 `rule:{id}`면 `execution_history` 보정 행 + 룰 결과 통지(D21-8 notify 재사용), `user`면 `notify:dispatch`(household, normal)로 알린다.
 
+### DM5.2 — RemoveNode(Decommission) 정리 계약 (D23-1 M5)
+
+`RemoveNode` 처리 시 노드 잔재의 정리는 **소유자별 분산**(OmniHub writer-owns 원칙)으로 수행한다. Matter가 자기 키를 먼저 정리하고 `node_removed`를 발행하면, 각 소유자가 수신해 자기 키를 정리한다(최종 일관성).
+
+```
+RemoveNode(node_id) gRPC
+  ① matter.js decommission 수행 + pending 큐(DM5.1) 폐기
+  ② Matter 자기 소유 키 정리 (원자 MULTI/EXEC):
+       DEL  omnihub:state:device:attr:(node_id):(ep)   — 노드의 전 endpoint
+       SREM omnihub:state:device:attr:index             — 해당 멤버
+       HDEL omnihub:state:device:unassigned [node_id]    — 미할당이었으면
+  ③ Redis PUBLISH omnihub:event:device:node_removed → NodeRemovedEvent { node_id }
+  ④ RemoveNodeResponse { ok } 반환
+
+구독자 정리 (node_removed 수신):
+  Gateway: HDEL omnihub:state:device:reg 의 node_id:* 전 필드 (reg는 Gateway 소유)
+  Agent:   HomeContext.devices / unassigned_devices 에서 제거
+           — DuckDB 이력(device_state_log·execution_history)은 **보존**
+             (node_id는 stale 참조로 남김 — 과거 통계·absence lookback 가치 유지)
+```
+
+- **소유권 준수**: `reg`는 Gateway 소유 키이므로 Matter가 직접 지우지 않는다. Gateway가 `node_removed`를 구독해 자기 키를 HDEL한다(svc-gateway.md). 따라서 Gateway는 `commissioning_result`에 더해 `node_removed`도 구독한다.
+- **순서**: Matter 자기 정리 → PUBLISH. 구독자는 수신 후 정리. 재커미셔닝 시 새 node_id가 부여되어 잔존 DuckDB 행과 충돌하지 않는다.
+
 ---
 
 ## DM6 — 기기 카탈로그 구조
