@@ -96,17 +96,16 @@ Content-Type: application/json
 
 ④ [Gateway] → auth-server S2S
    s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
-   → active: true, user { id }  (role 필드는 무시 — 인가 미사용) + OTT 즉시 소멸
-   s2sClient.getUserScopes(id)        ← 기존 S2S API (메신저 §2.3과 동일). aib-auth 변경 불요
-   → scopes[] 획득 → 세션에 { id, name, scopes } 바인딩
+   → active: true, user { id, name }, userScopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
+   → 세션에 { id, name, scopes = userScopes } 바인딩  (v0.9.0 verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
    → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
 ⑤ 주기 재인증 (in-band, ~15분 창): 앱이 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
-   → Gateway 재verify + getUserScopes 재조회 → scope·신선도 갱신 (연결 유지, 끊김 없음)
+   → Gateway 재verify → name·userScopes·신선도 갱신 (연결 유지, 끊김 없음)
    → 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
 ```
 
-> **`role` 미사용:** verify가 반환하는 `role`은 무시한다(인가는 scope 기반, §2.5). scope는 별도 `getUserScopes`로 획득. (선택적 최적화 — verify가 scopes를 직접 반환하면 1콜 절감, aib-auth 백로그.)
+> **verify 응답 (aib-auth v0.9.0):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **v0.9.0이 verify에 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 

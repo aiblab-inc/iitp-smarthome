@@ -142,11 +142,11 @@ WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
   ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT>" }
        (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
   ④ Gateway → auth-server S2S:
-       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user { id } (role 무시) + OTT 소멸
-       getUserScopes(id) → scopes[]  (기존 S2S, aib-auth 무변경 — auth.md §2.3 동일 패턴)
-       → 세션에 { id, name, scopes } 바인딩 (Goroutine 시작). 실패 시 연결 종료
-  ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify+getUserScopes로
-       scope·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
+       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user{id, name}, userScopes[] (roles[] 무시) + OTT 소멸
+       → 세션에 { id, name, scopes = userScopes } 바인딩 (v0.9.0 verify가 name+userScopes 직접 반환
+         → getUserScopes 불요, 단일콜). Goroutine 시작. 실패 시 연결 종료
+  ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify로
+       name·userScopes·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출 (ctx = 연결 ctx 파생)
