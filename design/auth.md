@@ -76,9 +76,7 @@ Content-Type: application/json
 
 #### WebSocket 핸드셰이크 흐름
 
-브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다.  
-JWT를 Query Parameter에 그대로 실으면 서버 액세스 로그·프록시 로그·브라우저 히스토리에 마스터 토큰이 영구 노출된다.  
-따라서 **OTT `websocket_handshake` scope**를 사용하여 마스터 JWT를 URL에서 분리한다.
+브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다. JWT를 Query Parameter에 실으면 로그·히스토리에 노출되고, OTT를 쿼리에 실어도 OTT가 URL에 남는다. 따라서 **연결은 keyless로 열고, 인증은 연결 후 in-band 메시지로 OTT를 전달**한다(URL에 비밀 0). 핸드셰이크와 주기 재인증이 동일 메커니즘으로 통일된다(D23-2 G4·G5).
 
 ```
 ① [Browser] → auth-server (직접)
@@ -86,21 +84,29 @@ JWT를 Query Parameter에 그대로 실으면 서버 액세스 로그·프록시
    Authorization: Bearer <JWT>        ← 일반 REST 헤더 경로 (안전)
    { "scope": "websocket_handshake", "tokenType": "UUID", "ttlSeconds": 60 }
    → 201: { "ticket": "<OTT UUID>" }
-
-   ※ OTT 발급은 auth-server가 직접 처리한다. Gateway에는 OTT 발급 핸들러가 없으며,
-     Gateway는 ③의 검증(verify)만 담당한다.
+   ※ OTT 발급은 auth-server가 직접 처리. Gateway는 ③의 검증(verify)만 담당.
 
 ② [Browser] → Tyk Gateway
-   wss://gateway/ws?token=<OTT>       ← 마스터 JWT URL 비노출 (쿼리 파라미터 키: token)
+   wss://gateway/ws                    ← keyless 연결 (URL에 토큰 없음)
 
-③ [OmniHub Gateway] → auth-server S2S
+③ [Browser] → Gateway (연결 직후 첫 in-band 메시지)
+   { "type":"auth", "token":"<OTT>" }
+   ※ 인증 데드라인(예: 5초) 내 유효 auth 메시지가 없으면 Gateway가 연결 종료.
+     미인증 동시연결 상한으로 자원 소모 방어.
+
+④ [Gateway] → auth-server S2S
    s2sClient.VerifyOneTimeToken(token, "websocket_handshake")
-   → active: true, user { id, role }  + OTT 즉시 소멸
-   → 실패: WebSocket 연결 거부 (403 Forbidden)
+   → active: true, user { id }  (role 필드는 무시 — 인가 미사용) + OTT 즉시 소멸
+   s2sClient.getUserScopes(id)        ← 기존 S2S API (메신저 §2.3과 동일). aib-auth 변경 불요
+   → scopes[] 획득 → 세션에 { id, name, scopes } 바인딩
+   → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
-④ 검증 성공 → user 정보를 세션 컨텍스트에 바인딩
-   → 이후 프레임은 바인딩 정보로 처리
+⑤ 주기 재인증 (in-band, ~15분 창): 앱이 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
+   → Gateway 재verify + getUserScopes 재조회 → scope·신선도 갱신 (연결 유지, 끊김 없음)
+   → 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
 ```
+
+> **`role` 미사용:** verify가 반환하는 `role`은 무시한다(인가는 scope 기반, §2.5). scope는 별도 `getUserScopes`로 획득. (선택적 최적화 — verify가 scopes를 직접 반환하면 1콜 절감, aib-auth 백로그.)
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
@@ -197,7 +203,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | 분류 | 해당 엔드포인트 | 요구 인가 |
 |---|---|---|
 | **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
-| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 핸드셰이크 scope 전파 의존(G5) |
+| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크 시 `getUserScopes`로 scope 바인딩(§2.1, D23-2 G5) |
 | **기기 presence 토큰 발급** | POST `/api/presence/device/register` | `omnihub:resident` (거주자) |
 | **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |

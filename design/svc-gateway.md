@@ -136,14 +136,17 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Streaming을 릴레이한다.
 
 ```
-WebSocket 연결 요청 (OTT ticket)
-  ① 클라이언트: auth-server에 직접 OTT 발급 요청 → { "ticket": "<OTT>" } 수신
-                (POST /api/auth/ott/issue — Gateway 미경유)
-  ② 클라이언트: wss://gateway/ws?token=<OTT> 요청 (쿼리 파라미터 키: token)
-  ③ Gateway → auth-server S2S: s2sClient.VerifyOneTimeToken(token, "websocket_handshake")
-            → active: true, user { id, role }  + OTT 즉시 소멸
-            → 실패(만료/소모/scope 불일치): 403 Forbidden 반환 후 연결 종료
-  ④ 성공: user 정보를 WebSocket 세션 컨텍스트에 바인딩 (Goroutine 시작)
+WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
+  ① 클라이언트: auth-server에 직접 OTT 발급 → { "ticket": "<OTT>" } (POST /api/auth/ott/issue — Gateway 미경유)
+  ② 클라이언트: wss://gateway/ws 연결 (Tyk keyless, URL에 토큰 없음)
+  ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT>" }
+       (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
+  ④ Gateway → auth-server S2S:
+       VerifyOneTimeToken(token, "websocket_handshake") → active, user { id } (role 무시) + OTT 소멸
+       getUserScopes(id) → scopes[]  (기존 S2S, aib-auth 무변경 — auth.md §2.3 동일 패턴)
+       → 세션에 { id, name, scopes } 바인딩 (Goroutine 시작). 실패 시 연결 종료
+  ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify+getUserScopes로
+       scope·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출 (ctx = 연결 ctx 파생)
