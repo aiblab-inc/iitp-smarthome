@@ -1145,7 +1145,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | # | 대상 | 점검 렌즈 (예시 질문 — 점검 시 전수 도출) | 상태 |
 |---|---|---|---|
 | 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 점검 완료 — 주제 8건(M1~M8) 전건 확정·반영(23.1-1)** | ✅ |
-| 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP) | ⬜ |
+| 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP). **2026-06-13 분석 완료 — 주제 8건 등재(23.2-1), 확정 대기** | ⬜ |
 | 3 | svc-scheduler | 의미론 공백 확실. rrule 경계(DST 전환·윤일·월말), **미발화 보상 정책**(다운 중 지나간 cron·datetime을 따라잡는가 버리는가), 재시작 시 상태 복원, trigger_fired 발행 실패 시 거동 | ⬜ |
 | 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작 | ⬜ |
 | 5 | svc-ext-tools | D20(생명주기)·D13(job-proxy) 기점검 외 잔여 — CallTool 실패·타임아웃·재시도 의미론, manifest 갱신 시 Agent 도구 재등록 시점, Pydantic 검증 실패의 LLM 피드백 형식 | ⬜ |
@@ -1168,5 +1168,18 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | M7 | DoorLock 임시 출입증 호출 표면 부재 | **2026-06-13 결정 확정·반영 완료** — matter.js 검증으로 Matter 네이티브 지원 확인(YearDayScheduleUser·DisposableUser·ExpiringUser). 결정: ① **만료=시간한정만**(YearDayScheduleUser+SetYearDaySchedule, 락이 윈도우 밖 거부) ② **Matter 고수준 RPC 2개 신설**(`GrantGuestAccess`/`RevokeGuestAccess`, 7→9 — 슬롯 할당+PIN 생성+명령 시퀀스 캡슐화, PIN 평문 미보존) ③ **인가 L2**(owner) ④ **표면=Agent 도구 `grant_guest_access` + Gateway `POST .../guest-access` 둘 다** ⑤ **회수=Matter 자체 레지스트리(`state:device:guest_credential`, PIN 제외)+60s sweep**(ClearUser, native가 보안 enforce하므로 sweep는 슬롯 위생). 입장 통지는 M2 LockOperation 재사용(선택). 정본: ipc-contracts §4·§8 · svc-matter DM3·DM5.3 · redis-keys §2 · svc-gateway · svc-agent · features §3.4 | ✅ |
 | M8 | minor 묶음 | **2026-06-13 결정 확정·반영 완료** — ① BLE 비활성 커버리지 한계 명문화(IP 도달 기기만 커미셔닝, 신규 Thread/Wi-Fi는 BLE 필요 — svc-matter 환경변수) ② 버전 **0.17.x 라인 정본화** — 정확 패치를 prose에 박지 않고 svc-matter DM1 caret 범위(`^0.17.1`) 단일 선언으로 일원화(타 문서는 "0.17.x 라인"만 참조 → 패치 릴리스 0.17.2 등은 문서 무수정, 해석 버전은 package-lock). DESIGN §690·risks 정정 ③ attribute 표기 통일 — `cl`=숫자·`attribute`=matter.js 이름(DM7 §447 outlier 정정, AttributeChangedEvent·redis-keys·sensor_view 관례) ④ `string_val` 추가(WriteAttributeRequest+AttributeChangedEvent oneof) ⑤ WriteAttributeRequest에 `transaction_id` 추가(write→report 추적, InvokeCommand 대칭). 정본: ipc-contracts §4·§8 · svc-matter DM1·DM7 · DESIGN · risks | ✅ |
 
+### 23.2-1 svc-gateway 점검 결과 — 주제 등재 (2026-06-13) ⬜
 
+> 방법론: D23-1 동형 — 설계 문서만 기준(svc-gateway.md · auth.md · DESIGN.md D9·D19 · ipc-contracts.md · redis-keys.md · db-schema.md), 코드 미참조. 확정은 한 주제씩("G1 시작해줘").
+
+| # | 주제 | 요지 | 상태 |
+|---|---|---|---|
+| G1 | 부트스트랩(D19) vs 평시 라우트 인가 정합 | D19 완료조건은 `bootstrapped ∧ address ∧ spaces>0`이며 **owner 프로필은 선택**(DESIGN §984)인데, `POST /api/spaces`는 **L2(`omnihub:owner`)** 요구(svc-gateway §55). 공간을 만들어야 부트스트랩이 끝나는데 그 시점에 owner scope 보유 주체가 미정 — aib-auth seed가 첫 admin에 owner를 부여하는가, 아니면 chicken-and-egg 갭인가. 부트스트랩 모드 인가 스토리 도출 | ⬜ |
+| G2 | presence 판정 경계 — Tyk 프록시 뒤 source IP | presence를 "source IP의 LAN 사설대역 여부"로 판정(svc-gateway §100)하나, 전 트래픽이 Tyk 경유(네트워크 경계도)라 Gateway가 보는 source IP = **Tyk IP**(실제 클라 IP 아님). XFF 등 실제 클라 IP 획득 경로 미문서화 → 판정 무력화 위험. 신뢰 프록시 XFF 처리 + 홈 LAN 대역 정의(CIDR·다중 AP/VLAN 서브넷) 미설계 | ⬜ |
+| G3 | WS 동시 쓰기 안전성 + 스트림 취소 | 단일 WS 연결에 토큰 릴레이 goroutine + `commissioning_result`·`node_removed` 브로드캐스트 push가 동시 Write(Gorilla는 **단일 writer**만 허용 — race/panic). 또 클라 연결 종료 시 in-flight `AgentService.Chat` gRPC 스트림 취소 전파(orphan LLM 추론)·재연결 처리 미설계 | ⬜ |
+| G4 | WS 장수명 세션 재인증 부재 | OTT를 핸드셰이크 시 1회 검증 후 WS는 무기한 유지(svc-gateway §117~124). 하부 JWT/세션 만료·revoke가 열린 WS에 미반영 → 만료/회수된 사용자가 계속 스트리밍. 세션 수명 상한·주기 재검증 정책 미설계 | ⬜ |
+| G5 | role→scopes stale + WS 경로 scope 전파 | `VerifyOneTimeToken → user{id, role}`(svc-gateway §122·auth.md §98)의 `role`은 D9 scope 모델(User={id,name,scopes[]})에서 폐기된 잔재. 또 REST는 Tyk가 `X-User-Scopes` 주입하지만 WS/Chat 경로의 도구 인가(L2 등) 근거 scope 전파 경로 미정 | ⬜ |
+| G6 | health 집계 출처·표면화 깊이(게이트웨이-로컬) | `/api/health/services`가 EXISTS로 walk하는 서비스 **열거 출처**(코어+확장 — `sys:services` manifest 기반인가) 미명시 + liveness 이진만 표면화(degraded 미표현). (헬스 게이팅 거동은 D23-6 횡단 소관) | ⬜ |
+| G7 | 스키마 관리 정책 정합 | Gateway는 `schema_migrations`+`apply_migrations` 마이그레이션(svc-gateway §216·db-schema §2.3·R14), Agent는 Greenfield DROP&CREATE(DESIGN §1115). 두 정책 공존의 경계 — 어느 DB가 사용자 데이터 보존(마이그레이션)·어느 것이 재생성인지, Greenfield 원칙과의 정합 미명세 | ⬜ |
+| G8 | minor 묶음 | ① OTT를 URL 쿼리(`?token=`)로 전달 → 액세스 로그/프록시 노출(1회용·단TTL 완화이나 명시 필요) ② `commissioning_result`·`node_removed`를 **전 WS 클라 브로드캐스트**(세대 단위 스코핑·사용자 격리 미검토) ③ SQLite+Redis 2-phase: HSET 성공 후 PUBLISH 실패 시 DB 롤백해도 Redis HSET 잔존 가능(원자성 경계) ④ dev/동일호스트 Gateway listen 포트를 Tyk(8080)와 구분 명시 | ⬜ |
 
