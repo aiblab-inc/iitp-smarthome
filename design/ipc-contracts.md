@@ -131,7 +131,9 @@ message WriteAttributeRequest {
     bool   bool_val   = 5;
     int32  int32_val  = 6;
     double double_val = 7;
+    string string_val = 8;  // char-string 속성 (D23-1 M8)
   }
+  string transaction_id = 9;  // write→report 추적 (InvokeCommand와 대칭 — D23-1 M8)
 }
 message WriteAttributeResponse { bool ok = 1; string error = 2; }
 
@@ -456,6 +458,7 @@ message AttributeChangedEvent {
     bool   bool_val     = 6;
     int32  int32_val    = 7;
     double double_val   = 8;
+    string string_val   = 11; // char-string 속성 (D23-1 M8)
   }
   string triggered_by   = 9;  // 발화 출처 ("user" | "rule:{rule_id}")
   string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID

@@ -687,7 +687,7 @@ RestartSec=5
 ## Matter Hub 설계 (gRPC & Redis 이벤트 연동)
 
 ### DM1 — Controller 초기화 & Storage
-*   **자체 SQLite 스토리지 연동**: `matter.js` v0.17.0 패키지가 기본 제공하는 `SqliteStorageDriver`를 활용하며, 설정 시 `storageDriver: "sqlite"` 값을 주입하여 드라이버 컴파일 없이 자동으로 기동되도록 셋업합니다. (Node.js v22+ 의 내장 `sqlite` 모듈을 우선 탐색 및 연동)
+*   **자체 SQLite 스토리지 연동**: `matter.js`(0.17.x 라인 — 버전 정본 svc-matter DM1) 패키지가 기본 제공하는 `SqliteStorageDriver`를 활용하며, 설정 시 `storageDriver: "sqlite"` 값을 주입하여 드라이버 컴파일 없이 자동으로 기동되도록 셋업합니다. (Node.js v22+ 의 내장 `sqlite` 모듈을 우선 탐색 및 연동)
 *   **지능형 디렉토리 폴백**: `storageDirectory` 경로는 기본 **/var/lib/omnihub**으로 구성하되(재부팅 시 페어링 유실 방지용 영구 데이터 저장 FHS 규격), 일반 권한 로컬 개발 환경일 경우 **~/.omnihub**으로 자동 폴백하도록 환경 변수 및 동적 체크 코드를 내장합니다.
 *   **DB 백업**: 매일 03:00 `sqlite3 /var/lib/omnihub/matter.db ".backup /backup/matter-YYYYMMDD.db"` · 7일 보존 (R09)
 
@@ -1144,7 +1144,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 | # | 대상 | 점검 렌즈 (예시 질문 — 점검 시 전수 도출) | 상태 |
 |---|---|---|---|
-| 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 분석 완료 — 주제 8건 등재(23.1-1), 확정 대기** | ⬜ |
+| 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 점검 완료 — 주제 8건(M1~M8) 전건 확정·반영(23.1-1)** | ✅ |
 | 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP) | ⬜ |
 | 3 | svc-scheduler | 의미론 공백 확실. rrule 경계(DST 전환·윤일·월말), **미발화 보상 정책**(다운 중 지나간 cron·datetime을 따라잡는가 버리는가), 재시작 시 상태 복원, trigger_fired 발행 실패 시 거동 | ⬜ |
 | 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작 | ⬜ |
@@ -1153,7 +1153,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 > frontend는 CLAUDE.md 원칙(최하위 우선순위)에 따라 점검 대상에서 제외.
 
-### 23.1-1 svc-matter 점검 결과 — 주제 등재 (2026-06-13) ⬜
+### 23.1-1 svc-matter 점검 결과 — 주제 등재 (2026-06-13) ✅ M1~M8 전건 확정
 
 > 방법론: D21 동형 — 설계 문서만 기준(svc-matter.md DM1~7 · DESIGN.md Matter Hub 절 · flow-device-event.md · ipc-contracts.md §4 · redis-keys.md §2 · db-schema.md §4), 코드 미참조. 확정은 한 주제씩 진행("M1 시작해줘").
 
@@ -1166,7 +1166,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | M5 | RemoveNode 정리 책임 + unassigned_new 발행자 | **2026-06-13 결정 확정·반영 완료** — ① **소유자별 분산 정리**(writer-owns): Matter가 자기 키(`attr`·`attr:index` SREM·`unassigned` HDEL) 정리 후 `node_removed` 발행 → Gateway가 구독해 `reg` `node:*` HDEL(소유권 준수, Matter cross-write 금지) + Agent가 HomeContext 제거 ② **DuckDB 이력 보존**(node_id stale 참조 유지 — 통계·lookback 가치, 재커미셔닝 시 새 node_id로 충돌 없음) ③ **unassigned_new 폐기 확정** — svc-gateway가 이미 제거(catalog 중복)했는데 redis-keys·ipc-contracts에 잔존하던 stale 참조 3곳(채널 행·토픽 행·`UnassignedDeviceEvent` 메시지) 제거. 정본: svc-matter DM5.2 · svc-gateway 기기삭제정리 · svc-agent · redis-keys §2·§11.3 · ipc-contracts §8 | ✅ |
 | M6 | ScanDeviceState RPC 계약 미반영 | **2026-06-13 결정 확정·반영 완료** — **GetNodeState로 통합**(신규 RPC 미도입, 7개 유지). ① `GetNodeState`를 캐시 조회가 아닌 **능동 read(Read Attribute)+캐시 HSET 갱신**으로 정의 ② `GetNodeStateRequest`에 **선택 `ep`**(미지정=노드 전체, 지정=단건) 추가 ③ **PUBLISH 없음**(caller가 응답으로 자기 상태 동기화 → 불필요 트리거 회피) ④ **sleeping ICD=캐시 last-known 반환**(force-read 블로킹 회피) ⑤ 구 `ScanDeviceState` 폐기 — flow-device-event §4.2·DESIGN §884를 GetNodeState로 교체. 정본: ipc-contracts §4 · svc-matter DM5 · flow-device-event §4.2 | ✅ |
 | M7 | DoorLock 임시 출입증 호출 표면 부재 | **2026-06-13 결정 확정·반영 완료** — matter.js 검증으로 Matter 네이티브 지원 확인(YearDayScheduleUser·DisposableUser·ExpiringUser). 결정: ① **만료=시간한정만**(YearDayScheduleUser+SetYearDaySchedule, 락이 윈도우 밖 거부) ② **Matter 고수준 RPC 2개 신설**(`GrantGuestAccess`/`RevokeGuestAccess`, 7→9 — 슬롯 할당+PIN 생성+명령 시퀀스 캡슐화, PIN 평문 미보존) ③ **인가 L2**(owner) ④ **표면=Agent 도구 `grant_guest_access` + Gateway `POST .../guest-access` 둘 다** ⑤ **회수=Matter 자체 레지스트리(`state:device:guest_credential`, PIN 제외)+60s sweep**(ClearUser, native가 보안 enforce하므로 sweep는 슬롯 위생). 입장 통지는 M2 LockOperation 재사용(선택). 정본: ipc-contracts §4·§8 · svc-matter DM3·DM5.3 · redis-keys §2 · svc-gateway · svc-agent · features §3.4 | ✅ |
-| M8 | minor 묶음 | ① BLE commissioning 상시 비활성(`MATTER_DISABLE_BLE=true`)의 기기 커버리지 한계 명시 ② matter.js 버전 표기 불일치(DESIGN.md 0.17.0 vs svc-matter.md 0.17.1) ③ DM7 `attribute_id`(숫자) vs 전 계약 attribute name(문자) 표기 충돌 ④ `WriteAttributeRequest` oneof에 string 타입 부재 ⑤ `transaction_id`가 InvokeCommand에만 존재(Write 경로 추적 불가) | ⬜ |
+| M8 | minor 묶음 | **2026-06-13 결정 확정·반영 완료** — ① BLE 비활성 커버리지 한계 명문화(IP 도달 기기만 커미셔닝, 신규 Thread/Wi-Fi는 BLE 필요 — svc-matter 환경변수) ② 버전 **0.17.x 라인 정본화** — 정확 패치를 prose에 박지 않고 svc-matter DM1 caret 범위(`^0.17.1`) 단일 선언으로 일원화(타 문서는 "0.17.x 라인"만 참조 → 패치 릴리스 0.17.2 등은 문서 무수정, 해석 버전은 package-lock). DESIGN §690·risks 정정 ③ attribute 표기 통일 — `cl`=숫자·`attribute`=matter.js 이름(DM7 §447 outlier 정정, AttributeChangedEvent·redis-keys·sensor_view 관례) ④ `string_val` 추가(WriteAttributeRequest+AttributeChangedEvent oneof) ⑤ WriteAttributeRequest에 `transaction_id` 추가(write→report 추적, InvokeCommand 대칭). 정본: ipc-contracts §4·§8 · svc-matter DM1·DM7 · DESIGN · risks | ✅ |
 
 
 

@@ -1,6 +1,6 @@
 # Matter Hub 서비스 설계
 
-> 기술 스택: Node.js · matter.js v0.17.1 · gRPC Server · Redis Publisher  
+> 기술 스택: Node.js · matter.js 0.17.x · gRPC Server · Redis Publisher  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [db-schema.md](db-schema.md)
 
 ---
@@ -17,8 +17,8 @@ Matter 프로토콜 기기와의 직접 통신을 전담한다.
 
 | 항목 | 결정 |
 |---|---|
-| 라이브러리 | `@matter/*` + `@project-chip/matter.js` v0.17.1 |
-| 버전 범위 | `^0.17.1` — 패치 자동 허용. **마이너·메이저 업그레이드 시 CHANGELOG 검토 후 수동 고정** |
+| 라이브러리 | `@matter/*` + `@project-chip/matter.js` (**0.17.x 라인**) |
+| 버전 범위 (**버전 정본**) | `^0.17.1` = `>=0.17.1 <0.18.0` (0.17.1부터 test PAA 인증서 기본 허용 동작 필요). 패치 릴리스(0.17.2 등)는 범위 내 **자동 포함 → 문서 무수정**. 정확 해석 버전은 `package-lock.json`이 보유. **타 문서는 정확 패치를 표기하지 않고 "0.17.x 라인"으로만 참조하며, 이 행만 마이너·메이저 업그레이드 시 갱신한다.** |
 | 컨트롤러 API | `CommissioningController` (`@project-chip/matter.js`) |
 | Storage | SQLite 백엔드 디스크 스토리지 (`matter.db`) |
 | 기본 저장 디렉토리 | `/var/lib/omnihub` (재부팅 시 소실을 방지하는 영속 데이터 FHS 표준 경로) |
@@ -32,7 +32,7 @@ matter.js는 스펙 진화 속도가 빠르므로 업그레이드 시 다음을 
 
 | 업그레이드 유형 | 절차 |
 |---|---|
-| **패치** (`0.17.x`) | `package.json` 범위(`^0.17.1`) 내 자동 허용. 별도 검토 불필요 |
+| **패치** (`0.17.x`, 예: 0.17.2) | 버전 정본 범위 내 자동 허용. 별도 검토·문서 수정 불필요 |
 | **마이너** (`0.18+`) | CHANGELOG에서 `CommissioningController` / `@project-chip/matter.js` deprecation·제거 항목 확인 후 수동 버전 고정 갱신 |
 | **메이저** | 컨트롤러 API 전면 재검토. DM1~DM5 영향 범위 사전 분석 필수 |
 
@@ -79,6 +79,8 @@ sudo ufw allow 5540/udp
 | `MATTER_ACCEPT_TEST_CERTS` | `true` | 테스트 PAA 인증서 허용 (프로덕션: `false`) |
 | `MATTER_DISABLE_BLE` | `true` | BLE commissioning 비활성화 |
 | `MATTER_STORAGE_DRIVER` | `sqlite` | storage driver (`sqlite` / `file` / `memory`) |
+
+> **BLE 비활성 커버리지 한계 (D23-1 M8):** `MATTER_DISABLE_BLE=true`(기본)에서는 **IP로 이미 도달 가능한 기기만 커미셔닝**된다(개발/테스트의 네트워크 상주 가상 기기, on-network commissioning). BLE로 Wi-Fi/Thread 자격증명을 주입해야 하는 **신규 Thread/Wi-Fi 기기**는 커미셔닝 불가다. 프로덕션에서 실물 신규 기기를 페어링하려면 `MATTER_DISABLE_BLE=false` + 호스트 BLE 접근 권한이 필요하다.
 
 ---
 
@@ -444,7 +446,7 @@ Matter Service 크래시 및 재기동 시 gRPC Client(Agent/Gateway) 측에서 
 *   이 탐색된 메타데이터를 구조화하여 `CatalogEvent`로 Redis 및 Agent에 고스란히 전파한다.
 
 ### 2. 스키마 무관여 상태 캐싱 (Agnostic State Caching)
-*   Redis 공유 상태 캐시(`omnihub:state:device:attr:(node_id):(ep)`)에 특정 속성명을 문자로 하드코딩 적재하지 않고, **`cl:(cluster_id):(attribute_id)` $\rightarrow$ `value`** 또는 동적 규격 문자열로 범용 저장한다. 
+*   Redis 공유 상태 캐시(`omnihub:state:device:attr:(node_id):(ep)`)에 특정 속성을 하드코딩 분기하지 않고, **`cl:(cluster_id):(attribute)` $\rightarrow$ `value`**로 범용 저장한다. 여기서 `cluster_id`는 숫자, `attribute`는 matter.js가 런타임에 제공하는 속성 **이름**이다(D23-1 M8 — `AttributeChangedEvent.attribute`·redis-keys §2·db-schema sensor_view와 동일 관례). 이름은 하드코딩이 아니라 동적 introspection 결과이므로 DM7 스키마 무관여 원칙과 일치한다.
 *   이로써 백엔드는 어떤 외계 클러스터나 속성이 들어와도 데이터베이스 스펙 수정 없이 동일한 해시 구조체로 유연하게 캐싱 및 릴레이할 수 있다.
 
 ### 3. 메타데이터 기반 LLM 및 UI 렌더링 (Metadata-driven Prompt & UI)
