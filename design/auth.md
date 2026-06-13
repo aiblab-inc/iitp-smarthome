@@ -169,6 +169,8 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 - **인가**: Tyk 주입 헤더(`X-User-Scopes`, JSON 배열)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
 - **메신저 페어링 정보** (`telegramId`, `discordId`): Messenger 서비스 자체 SQLite `messenger_links` 테이블에서 관리. auth-core 프로필에 저장하지 않는다.
 
+> **좁은 예외 (D23-2 G2):** 모바일 백그라운드 재실 하트비트용 **기기 presence 토큰**은 Gateway SQLite `presence_devices`(db-schema §2.4, 해시→user_id)에 보관한다. aib-auth에 장수명 기기 토큰 primitive가 없어 Gateway가 발급·검증(HA webhook식). 이는 **사용자 auth/권한 저장소가 아니라** presence 기록 전용·비보안·저위험 device 자격증명이며, 위 "권한 테이블 없음" 원칙의 명시적 한정 예외다.
+
 ### 2.5 Scope 기반 인가 모델 (D9 — 확정)
 
 인가는 Tyk가 주입한 `X-User-Scopes` 헤더(JWT `scopes` 클레임, JSON 배열)를 단일 근거로 한다. Gateway는 각 엔드포인트마다 `authorize(w, r, requiredScope)` 헬퍼로 게이팅한다. `role` 헤더는 신원 표시 용도로만 남으며 인가에 사용하지 않는다.
@@ -196,7 +198,8 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 |---|---|---|
 | **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
 | **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 핸드셰이크 scope 전파 의존(G5) |
-| **재실 하트비트** | POST `/api/presence/heartbeat` | `omnihub:resident` (거주자) |
+| **기기 presence 토큰 발급** | POST `/api/presence/device/register` | `omnihub:resident` (거주자) |
+| **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
 | **기기 할당** | PUT `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) |
 | **자동화 편집** | POST `/api/automation/rules`, PATCH/DELETE `/api/automation/rules/{id}` | `omnihub:resident` (거주자) |

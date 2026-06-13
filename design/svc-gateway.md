@@ -97,7 +97,8 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 | 메서드 | 경로 | 요구 인가 | 설명 |
 |---|---|---|---|
-| `POST` | `/api/presence/heartbeat` | `omnihub:resident` (거주자) | 모바일 앱(Capacitor) 재실 하트비트 — 본문 `{on_home_network: bool}`. 앱이 **mDNS로 홈 비콘(`_omnihub._tcp`) 발견 여부를 LAN단에서 자가판정**해 보고(프록시 IP 무관 — D23-2 G2). **Gateway 단일 writer** — 보고 flag + last-seen 타임아웃(10분 무신호 시 외출)으로 `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `POST` | `/api/presence/device/register` | `omnihub:resident` (거주자) | 기기 presence 토큰 발급(1회 포그라운드, 인증). Gateway가 불투명 토큰 생성·`hash→{user_id, device_id}` SQLite 저장·반환 (아래 기기 토큰 §) |
+| `POST` | `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** | 모바일 앱(Capacitor) 재실 하트비트 — 본문 `{on_home_network: bool}`. 앱이 **mDNS로 홈 비콘(`_omnihub._tcp`) 발견 여부를 LAN단에서 자가판정**해 보고(프록시 IP 무관 — D23-2 G2). Gateway가 토큰 검증→user_id 매핑 후 **단일 writer**로 보고 flag + last-seen 타임아웃(10분 무신호 시 외출)으로 `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. **사용자 JWT 불요**(백그라운드 무재로그인). **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 
 #### 홈 비콘 mDNS 광고 (D23-2 G2)
 
@@ -106,8 +107,19 @@ Gateway는 홈 LAN에 전용 mDNS 서비스 **`_omnihub._tcp.local`**을 상시 
 - **광고 TXT**: `household_id`(필수 — 공유 L2(아파트)에서 타 세대 비콘 오탐 차단), `version`(선택). 앱은 자신의 `household_id`와 일치하는 비콘만 인정.
 - **판정 근거**: mDNS는 **link-local 멀티캐스트라 라우터 경계를 넘지 않으므로**(svc-matter.md 개발환경 §) "비콘 발견 = 같은 홈 네트워크"가 정의상 성립. IP 대역 추측·XFF·hairpin 불요.
 - **앱 권한**: iOS 14+ Local Network 권한(1회 프롬프트), Android NSD(런타임 프롬프트 없음). Capacitor mDNS 플러그인(`@capacitor-community/zeroconf` 등) 사용. ← D21-7 "앱 권한 불요"를 본 항목이 일부 역전(iOS만 Local Network 1회).
-- **수신만**: 앱은 멀티캐스트 수신(passive)이라 인바운드 포트 0. 하트비트 보고는 기존대로 Tyk 경유 인증 호출(인가 우회 없음).
+- **수신만**: 앱은 멀티캐스트 수신(passive)이라 인바운드 포트 0.
 - **서버는 클라 IP를 보지 않는다** — Gateway는 보고된 flag만 신뢰(추정 재실·저위험이므로 앱 자가보고 수용).
+
+#### 기기 presence 토큰 (D23-2 G2 — HA webhook식, Path 2)
+
+백그라운드 하트비트가 단기 사용자 JWT(15분)나 refresh 회전(7일·실행창 의존)에 의존하지 않도록, 등록 시 발급한 **장수명 기기 토큰**을 쓴다(Home Assistant 컴패니언 `webhook_id` 패턴). aib-auth에는 장수명·좁은범위 기기 토큰 primitive가 없어(refresh/OTT/elevate뿐) Gateway가 직접 발급·검증한다.
+
+- **등록**: `POST /api/presence/device/register`(인증 — `omnihub:resident`, 1회 포그라운드). Gateway가 256-bit 불투명 토큰 생성 → `hash(token) → {user_id, device_id, created_at}`를 SQLite `presence_devices`(db-schema §2.4)에 저장(**평문 미보존**) → 토큰 1회 반환(앱 보안 저장소 보관).
+- **보고**: 백그라운드는 `X-Presence-Token` 헤더만으로 `/api/presence/heartbeat` 호출. **Tyk keyless** 라우트(WebSocket `/ws` OTT 검증과 동일 선례 — auth.md §2.1) + Gateway가 토큰 해시 조회 → user_id 결정. **만료·재로그인 무관**.
+- **신원 바인딩**: 토큰이 (user_id, device)에 묶임 → presence는 user_id 키. **mDNS는 익명·수신전용**이라 신원을 싣지 않음(신원은 토큰만).
+- **취소**: 로그아웃·기기 해제·사용자 요청 시 `presence_devices` 매핑 삭제(즉시 무효).
+- **범위·blast radius**: presence 기록 **전용**. 유출 시 해당 사용자 재실 위조에 한정(비보안·저위험) — 전체 세션 scope인 refresh token보다 피해 범위 작음.
+- **§2.4 예외**: Gateway가 좁은 device-presence 자격증명 저장소를 보유 — 사용자 auth/권한 저장소가 아닌 비보안 한정 예외(auth.md §2.4).
 
 ### 인증 관련
 
