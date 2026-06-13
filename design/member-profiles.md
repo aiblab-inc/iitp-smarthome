@@ -254,7 +254,7 @@ OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 
 ```
 
 ### 4.2 S2S 캐시 및 연동 메커니즘
-- **인메모리 캐시 및 ETag**: `GET /api/auth/internal/users/{id}/profile` API는 DB 인덱스가 없는 JSON 컬럼 구조이므로, 60초 TTL 인메모리 스레드-세이프 캐싱을 구현한다. 아웃바운드 시 `If-None-Match: <ETag>` 헤더를 삽입하여 변경이 없을 경우 `304 Not Modified` 처리를 통해 네트워크 대역폭과 DB 트랜잭션 부담을 제로화한다.
+- **인메모리 캐시 및 ETag**: `GET /api/internal/users/{id}/profile` API는 DB 인덱스가 없는 JSON 컬럼 구조이므로, 60초 TTL 인메모리 스레드-세이프 캐싱을 구현한다. 아웃바운드 시 `If-None-Match: <ETag>` 헤더를 삽입하여 변경이 없을 경우 `304 Not Modified` 처리를 통해 네트워크 대역폭과 DB 트랜잭션 부담을 제로화한다.
 - **핫 리로드 활용**: `profile-definitions.json` 파일의 수정 시각(mtime)을 5초 단위로 감시하는 aib-auth 핫리로드 기능을 이용해, 서비스 무중단으로 신규 프로필 필드를 수집/정비할 수 있는 확장성을 확보한다.
 
 ### 4.3 Agent 세션 시작 시 프로필 단일 조회 및 동적 나이 연산 흐름

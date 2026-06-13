@@ -47,6 +47,8 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks
 
 OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-server` 서비스와 백채널로 연동한다.
 
+> **aib-auth v0.9.0 경로 규약 (D23-2 검토):** 엔드포인트는 그룹별 top-level — `/auth/*`(사용자 인증·OTT 발급·elevate)·**`/internal/*`(S2S 백채널 — `/auth/*`의 형제, 중첩 아님)**·`/admin/*`·`/setup/*`. 예: OTT 검증=`/internal/ott/verify`, 프로필=`/internal/users/{id}/profile`, scope=`/internal/users/{id}/scopes`. 배포 시 **BASE_PATH(Tyk target_url 정렬)가 접두**된다(본 문서는 `/api` 기준 표기). S2S 인증=**Client Credentials Bearer**(X-Service-Key 폐기 확정).
+
 ### 2.1 S2S 백채널 수동 연동 규격
 
 `aib-auth` 플랫폼의 공식 서버 간(S2S) 백채널 SDK는 **Node.js (`@aiblab/auth-backend-sdk-node`)**와 **Java (`com.aiblab:auth-server-sdk-java`)** 진영만 공식 배포 패키지를 제공한다.
@@ -71,7 +73,7 @@ Content-Type: application/json
 #### Gateway S2S 구현 요구사항
 
 1. **Trace ID Relay**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(`context.Context`)에 보관하고, 아웃바운드 S2S 호출 시 두 헤더를 릴레이 주입한다. `X-Correlation-Id` 누락 시 `X-Request-Id` 값으로 폴백.
-2. **인메모리 ETag 캐시**: 단일 사용자 프로필 조회 API(`GET /api/auth/internal/users/{id}/profile`) 호출 시 TTL 60초 + `If-None-Match` / `304 Not Modified` 조건부 캐싱을 Go Gateway에 Thread-safe하게 구현한다.
+2. **인메모리 ETag 캐시**: 단일 사용자 프로필 조회 API(`GET /api/internal/users/{id}/profile`) 호출 시 TTL 60초 + `If-None-Match` / `304 Not Modified` 조건부 캐싱을 Go Gateway에 Thread-safe하게 구현한다.
 3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profileData`) 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 Redis UDS 캐시를 조회하여 사용자 프로필 상태를 획득한다.
 
 #### WebSocket 핸드셰이크 흐름
@@ -109,6 +111,8 @@ Content-Type: application/json
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
+> **aib-auth WS 가이드와의 차이 (D23-2 G4):** aib-auth `websocket_grpc_integration_guide`는 query-param 토큰(`?token=`) + 핸드셰이크 1회 인증(이후 Tyk JWT 만료에만 의존)을 기본 패턴으로 제시한다. OmniHub는 이를 넘어 **keyless 연결 + in-band OTT + 주기 재인증**을 채택했다 — ① URL 토큰 노출 제거, ② 세션 신선도 15분 상한 확보. verify(`/internal/ott/verify`)는 OTT 전달 방식과 무관하게 동작하므로 aib-auth와 완전 호환된다(OmniHub 측 강화).
+
 ### 2.2 OTT (One Time Token) 기반 운용 Scope
 
 `auth-server` OTT 엔진은 **토큰 단위로 용도를 격리**한다. scope 불일치 시 `403 Forbidden`, 이미 소모된 토큰은 `410 Gone`을 반환하여 Replay Attack을 원천 차단한다.
@@ -118,7 +122,7 @@ Content-Type: application/json
 ```
 발급: POST /api/auth/ott/issue
       { "scope": "tmp:auth:ws:execute", "tokenType": "UUID", "ttlSeconds": 60 }
-검증: POST /api/auth/ott/internal/verify
+검증: POST /api/internal/ott/verify
       { "token": "<OTT>", "expectedScope": "tmp:auth:ws:execute" }
 ```
 
@@ -134,7 +138,7 @@ Telegram/Discord 연동을 위한 페어링 흐름을 처리한다.
    { "scope": "device_pairing", "tokenType": "UUID", "ttlSeconds": 300 }
    → 201: { "token": "<UUID>", "expiresAt": "..." }
 ③ 사용자 → 메신저 봇: OTT 코드 전송
-④ 봇 → auth-server S2S API: POST /api/auth/ott/internal/verify
+④ 봇 → auth-server S2S API: POST /api/internal/ott/verify
    { "token": "<UUID>", "expectedScope": "device_pairing" }
    → 검증 성공: { "active": true, "user": { "id": ..., "role": "USER" } } + OTT 즉시 소멸
    → 검증 실패: 410 Gone (이미 소모) / 403 Forbidden (scope 불일치)
@@ -249,10 +253,10 @@ aib-auth v0.8.0 S2S API에 토큰 revoke 백채널이 부재하여 킬스위치�
   - `chronic_conditions` / `medications` / `emergency_contacts` (복합 JSON 배열/객체): `STRING` 데이터타입으로 지정하되, 클라이언트와 Agent 단에서 안전하게 JSON 직렬화/역직렬화하여 연동한다.
 
 #### ② S2S 프로필 연동 및 Redis 공유 캐싱
-- **API Endpoints**: `GET /api/auth/internal/users/{id}/profile` (S2S 전용, Client Credentials Bearer 토큰 인증 필수, Go Gateway 주도로만 호출)
+- **API Endpoints**: `GET /api/internal/users/{id}/profile` (S2S 전용, Client Credentials Bearer 토큰 인증 필수, Go Gateway 주도로만 호출)
 - **ETag 조건부 캐시**:
   - 동적 프로필 데이터는 DB JSON 타입으로 인덱스가 생성되지 않으므로 잦은 조회 시 성능 저하 방지를 위해 Go Gateway 단에서 **60초 TTL 인메모리 캐싱**과 서버가 내려주는 **ETag 값 기반의 `If-None-Match` 조건부 304 Not Modified** 처리를 강제한다.
-  - S2S 사용자 검색(`/api/auth/internal/users/search`) 사용 시 인덱스 부재 리스크가 있으므로 단일 세대 규모에 충분한 **`take` 최대 50 이하 제한**을 준수한다.
+  - S2S 사용자 검색(`/api/internal/users/search`) 사용 시 인덱스 부재 리스크가 있으므로 단일 세대 규모에 충분한 **`take` 최대 50 이하 제한**을 준수한다.
 - **SQLite 로컬 캐시 제거 및 Redis 단일 정합**: 모든 영구 프로필 데이터가 aib-auth에 존재하므로, OmniHub Agent는 별도의 SQLite `member_profiles` 영속 테이블을 운용하지 않는다. 대신 Gateway가 S2S 쿼리로 가져온 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`로 Mirroring 적재해 줌으로써, Agent 및 기타 마이크로서비스는 세션 구동 시 단일 Redis Hash 쿼리로 즉시 전체 홈 컨텍스트를 로딩한다.
 - **동적 프로필 갱신 전파 (옵션 A - 확정)**:
   - 사용자가 동적 프로필을 변경하여 Gateway가 Redis Hash `omnihub:state:home:profiles`를 갱신할 때마다, 즉각 기존 통합 프로필 갱신 채널인 **`omnihub:event:home:profile_updated`**로 변경 이벤트를 발행(`PUBLISH`)합니다.
