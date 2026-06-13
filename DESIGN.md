@@ -354,9 +354,9 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 
 #### 2. 가족 접근 제어 — Group & Scope 인가 모델 (2계층: 거주자/critical)
 
-> **2026-06-13 개정 (D23-2 G1, 모델 A):** 기존 "3계층(L1 그룹 / L2 owner / L3 critical)"을 **단일 거주자 계층 + critical 승격**으로 정합화한다. `omnihub:resident`가 전 거주자 autoGrant scope로 정의된 이상 "그룹 기반 L1 / owner 기반 L2" 분리는 성립하지 않으므로(아무 거주자나 owner를 통과 → L1=L2), 일반 작업을 단일 거주자 계층으로 합치고 **물리·파괴적 소수만 critical로 승격**한다. D21-12의 "조회·제어=residents 그룹 게이팅" 결정은 본 개정으로 대체된다.
+> **2026-06-13 개정 (D23-2 G1, 모델 A):** 기존 "3계층(L1 그룹 / L2 owner / L3 critical)"을 **단일 거주자 계층 + critical 승격**으로 정합화한다. `omnihub:resident`가 전 거주자 공통 부여 scope로 정의된 이상 "그룹 기반 L1 / owner 기반 L2" 분리는 성립하지 않으므로(아무 거주자나 owner를 통과 → L1=L2), 일반 작업을 단일 거주자 계층으로 합치고 **물리·파괴적 소수만 critical로 승격**한다. D21-12의 "조회·제어=residents 그룹 게이팅" 결정은 본 개정으로 대체된다.
 
-세대 내 사용자 인가는 aib-auth의 **Scope를 단일 근거**로 처리한다. aib-auth의 `role` 필드(`USER`/`SYSTEM_ADMIN`)는 OmniHub 도메인 인가에 사용하지 않는다.
+세대 내 사용자 인가는 aib-auth의 **Scope를 단일 근거**로 처리한다. aib-auth의 `role` 필드는 표시용 레이블이며 OmniHub 도메인 인가에 사용하지 않는다(고정 enum 폐지 — 특정 역할값에 의존하지 않음).
 
 **Group**
 
@@ -368,15 +368,15 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 
 | 스코프 | 발급 방식 | 용도 |
 |---|---|---|
-| `omnihub:resident` | 전 거주자 autoGrant (로그인 JWT 항시 포함) | **거주자 baseline — 모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). ※ **aib-auth seed config 요구사항**: `OMNIHUB_RESIDENT` 역할의 autoGrant scope를 `omnihub:resident`로 등록(구 `omnihub:owner`에서 개명 — D23-2 G1). 역할명은 대문자 enum 컨벤션 유지 |
-| `omnihub:admin:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 최초 enable consent |
+| `omnihub:resident` | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함) | **거주자 baseline — 모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). ※ **aib-auth seed config 요구사항**: `omnihub:resident` scope를 전 거주자에게 부여. 역할 `resident`(소문자)는 표시용 레이블일 뿐 인가 미사용. 구 scope `omnihub:owner`·역할 `OMNIHUB_RESIDENT`에서 개명(D23-2 G1) |
+| `omnihub:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 최초 enable consent |
 
 **인가 매트릭스 (2계층)**
 
 | 레이어 | 판단 근거 | 허용 작업 |
 |---|---|---|
 | **거주자** | JWT scope ∋ `omnihub:resident` | 조회 전반 · 기기 제어(on/off, WS chat¹) · presence 하트비트 · 공간 생성/이름변경 · 기기 할당 · 자동화 규칙 CRUD · 자동화 제안 승인/거절 |
-| **critical** | JWT scope ∋ `omnihub:admin:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 v0.8.0 제거(elevation 메커니즘 보존) |
+| **critical** | JWT scope ∋ `omnihub:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 v0.8.0 제거(elevation 메커니즘 보존) |
 
 ¹ WS chat의 `omnihub:resident` scope 강제는 WS 핸드셰이크 scope 전파에 의존한다(D23-2 G5에서 확정).
 
@@ -566,7 +566,7 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
     *   사용자가 웹 UI에서 발급받은 64-bit 엔트로피 OTT 코드를 메신저 봇이 수신하면, `auth-core` S2S SDK의 `verifyOneTimeToken` API를 호출해 단발성으로 즉시 검증 및 소멸(Single-use)시킵니다.
 *   **OmniHub `users` 테이블 완전 제거 및 아키텍처 초단순화**:
     *   OmniHub Gateway SQLite DB 내에서 `users` 테이블을 완전히 삭제하여 데이터 중복 소유권 및 동기화 오류 리스크를 원천 차단합니다.
-    *   가족 구성원의 스마트홈 인가는 Tyk Gateway가 주입하는 JWT scope 클레임(`omnihub:resident`=거주자 baseline, `omnihub:admin:critical`=고위험 승격)을 100% 신뢰하여 동기식으로 즉각 처리합니다(그룹은 게이팅 미사용). 상세 매핑은 D9 §2(가족 접근 제어 — 2계층) 참조.
+    *   가족 구성원의 스마트홈 인가는 Tyk Gateway가 주입하는 JWT scope 클레임(`omnihub:resident`=거주자 baseline, `omnihub:critical`=고위험 승격)을 100% 신뢰하여 동기식으로 즉각 처리합니다(그룹은 게이팅 미사용). 상세 매핑은 D9 §2(가족 접근 제어 — 2계층) 참조.
     *   알림 전송을 위한 메신저 페어링 정보(`telegramId`, `discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장한다. auth-core 동적 프로필에 저장하지 않으며, Messenger 서비스가 단일 관리 지점이다.
     *   **역할 인가**: Messenger는 역할을 캐시·동기화하지 않는다. owner/member 인가가 필요한 경로는 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다(role 캐시 컬럼·동기화 채널 불요).
 
@@ -1054,7 +1054,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | 9 | writable attribute 제어 경로 | **D21-8에 흡수 완료** — direct 액션 `op:"write"` 항목으로 `WriteAttribute` 룰 표면 확보(db-schema.md §3.1). 잔여: chat `control_device` 도구의 write 라우팅 노출은 D21-2 도구 명세에서 같은 D5 라우터 경로를 재사용 | ✅ |
 | 10 | `assign_device` 도구 정의 | `GatewayService.AssignDevice` 배선, L2, unassigned·space 실재 검증. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-10·11) | ✅ |
 | 11 | UI 기기 제어 경로 충돌 | **Gateway→Matter 직접으로 확정** — `ControlDevice` RPC 신설 없이 다이어그램·caller 규약 정정. **2026-06-13 확정·반영 완료** (요약: 아래 21.1-10·11) | ✅ |
-| 12 | Gateway·auth 인가 표 정렬 | **DESIGN.md D9 매트릭스로 정렬 확정** — 조회·제어=L1(residents 그룹), 변경 CRUD=L2(owner), L3=확장 최초 enable consent 전용(D20). svc-gateway·auth.md 표 정렬, auth.md §2.7 킬스위치 잔존 서술 제거. **2026-06-13 확정·반영 완료** · **⚠️ 2026-06-13 D23-2 G1로 대체** — `omnihub:resident`가 전 거주자 autoGrant라 "L1 그룹/L2 owner" 분리 불성립 → 모델 A(단일 거주자 계층 + critical 승격)로 재정의. 정본: D9 §2 | ✅→G1 |
+| 12 | Gateway·auth 인가 표 정렬 | **DESIGN.md D9 매트릭스로 정렬 확정** — 조회·제어=L1(residents 그룹), 변경 CRUD=L2(owner), L3=확장 최초 enable consent 전용(D20). svc-gateway·auth.md 표 정렬, auth.md §2.7 킬스위치 잔존 서술 제거. **2026-06-13 확정·반영 완료** · **⚠️ 2026-06-13 D23-2 G1로 대체** — `omnihub:resident`가 전 거주자 공통 부여라 "L1 그룹/L2 owner" 분리 불성립 → 모델 A(단일 거주자 계층 + critical 승격)로 재정의. 정본: D9 §2 | ✅→G1 |
 
 ### 21.1-6 결정 기록 — notify 룰 스키마 ✅
 
@@ -1167,7 +1167,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | M4 | online 복귀·표현 규약 공백 | **2026-06-13 결정 확정·반영 완료** — svc-matter가 가용상태를 단일 정규화(입력이 svc-matter에만 있음). ① 3-상태 `availability ∈ {online,offline,sleeping}` 산출 — 직접노드=`PairedNode.stateChanged`(NodeStates) / 브리지하위=`(브리지 Connected) AND (cl57 reachable)` + **브리지 offline 캐스케이드** / ICD(cl70 `isIntermittentlyConnected`)=非Connected→sleeping ② Reconnecting debounce는 matter.js 상태기계 재사용(WaitingForDeviceDiscovery에서 전환, ICD 즉시 sleeping) ③ **전용 채널** `event:device:availability`+`AvailabilityChangedEvent`, HSET `availability` 필드(online·sleeping 2-불리언 통합) — cl=0 의사-속성안 폐기 ④ Agent: offline=조작 차단 / sleeping=차단 안 함(DM5.1 큐) ⑤ 방전 ICD는 M3 큐 만료로만 노출(M4+M3 결합). 정본: svc-matter DM2.1 · ipc-contracts §8 · redis-keys §2 · svc-agent · message-flows · DESIGN DM2.1 | ✅ |
 | M5 | RemoveNode 정리 책임 + unassigned_new 발행자 | **2026-06-13 결정 확정·반영 완료** — ① **소유자별 분산 정리**(writer-owns): Matter가 자기 키(`attr`·`attr:index` SREM·`unassigned` HDEL) 정리 후 `node_removed` 발행 → Gateway가 구독해 `reg` `node:*` HDEL(소유권 준수, Matter cross-write 금지) + Agent가 HomeContext 제거 ② **DuckDB 이력 보존**(node_id stale 참조 유지 — 통계·lookback 가치, 재커미셔닝 시 새 node_id로 충돌 없음) ③ **unassigned_new 폐기 확정** — svc-gateway가 이미 제거(catalog 중복)했는데 redis-keys·ipc-contracts에 잔존하던 stale 참조 3곳(채널 행·토픽 행·`UnassignedDeviceEvent` 메시지) 제거. 정본: svc-matter DM5.2 · svc-gateway 기기삭제정리 · svc-agent · redis-keys §2·§11.3 · ipc-contracts §8 | ✅ |
 | M6 | ScanDeviceState RPC 계약 미반영 | **2026-06-13 결정 확정·반영 완료** — **GetNodeState로 통합**(신규 RPC 미도입, 7개 유지). ① `GetNodeState`를 캐시 조회가 아닌 **능동 read(Read Attribute)+캐시 HSET 갱신**으로 정의 ② `GetNodeStateRequest`에 **선택 `ep`**(미지정=노드 전체, 지정=단건) 추가 ③ **PUBLISH 없음**(caller가 응답으로 자기 상태 동기화 → 불필요 트리거 회피) ④ **sleeping ICD=캐시 last-known 반환**(force-read 블로킹 회피) ⑤ 구 `ScanDeviceState` 폐기 — flow-device-event §4.2·DESIGN §884를 GetNodeState로 교체. 정본: ipc-contracts §4 · svc-matter DM5 · flow-device-event §4.2 | ✅ |
-| M7 | DoorLock 임시 출입증 호출 표면 부재 | **2026-06-13 결정 확정·반영 완료** — matter.js 검증으로 Matter 네이티브 지원 확인(YearDayScheduleUser·DisposableUser·ExpiringUser). 결정: ① **만료=시간한정만**(YearDayScheduleUser+SetYearDaySchedule, 락이 윈도우 밖 거부) ② **Matter 고수준 RPC 2개 신설**(`GrantGuestAccess`/`RevokeGuestAccess`, 7→9 — 슬롯 할당+PIN 생성+명령 시퀀스 캡슐화, PIN 평문 미보존) ③ **인가** — M7 시점 L2(owner)로 정했으나 **D23-2 G1에서 critical(`omnihub:admin:critical`)로 승격**(모델 A: 물리 출입 부여=고위험) ④ **표면=Agent 도구 `grant_guest_access` + Gateway `POST .../guest-access` 둘 다** ⑤ **회수=Matter 자체 레지스트리(`state:device:guest_credential`, PIN 제외)+60s sweep**(ClearUser, native가 보안 enforce하므로 sweep는 슬롯 위생). 입장 통지는 M2 LockOperation 재사용(선택). 정본: ipc-contracts §4·§8 · svc-matter DM3·DM5.3 · redis-keys §2 · svc-gateway · svc-agent · features §3.4 | ✅ |
+| M7 | DoorLock 임시 출입증 호출 표면 부재 | **2026-06-13 결정 확정·반영 완료** — matter.js 검증으로 Matter 네이티브 지원 확인(YearDayScheduleUser·DisposableUser·ExpiringUser). 결정: ① **만료=시간한정만**(YearDayScheduleUser+SetYearDaySchedule, 락이 윈도우 밖 거부) ② **Matter 고수준 RPC 2개 신설**(`GrantGuestAccess`/`RevokeGuestAccess`, 7→9 — 슬롯 할당+PIN 생성+명령 시퀀스 캡슐화, PIN 평문 미보존) ③ **인가** — M7 시점 L2(owner)로 정했으나 **D23-2 G1에서 critical(`omnihub:critical`)로 승격**(모델 A: 물리 출입 부여=고위험) ④ **표면=Agent 도구 `grant_guest_access` + Gateway `POST .../guest-access` 둘 다** ⑤ **회수=Matter 자체 레지스트리(`state:device:guest_credential`, PIN 제외)+60s sweep**(ClearUser, native가 보안 enforce하므로 sweep는 슬롯 위생). 입장 통지는 M2 LockOperation 재사용(선택). 정본: ipc-contracts §4·§8 · svc-matter DM3·DM5.3 · redis-keys §2 · svc-gateway · svc-agent · features §3.4 | ✅ |
 | M8 | minor 묶음 | **2026-06-13 결정 확정·반영 완료** — ① BLE 비활성 커버리지 한계 명문화(IP 도달 기기만 커미셔닝, 신규 Thread/Wi-Fi는 BLE 필요 — svc-matter 환경변수) ② 버전 **0.17.x 라인 정본화** — 정확 패치를 prose에 박지 않고 svc-matter DM1 caret 범위(`^0.17.1`) 단일 선언으로 일원화(타 문서는 "0.17.x 라인"만 참조 → 패치 릴리스 0.17.2 등은 문서 무수정, 해석 버전은 package-lock). DESIGN §690·risks 정정 ③ attribute 표기 통일 — `cl`=숫자·`attribute`=matter.js 이름(DM7 §447 outlier 정정, AttributeChangedEvent·redis-keys·sensor_view 관례) ④ `string_val` 추가(WriteAttributeRequest+AttributeChangedEvent oneof) ⑤ WriteAttributeRequest에 `transaction_id` 추가(write→report 추적, InvokeCommand 대칭). 정본: ipc-contracts §4·§8 · svc-matter DM1·DM7 · DESIGN · risks | ✅ |
 
 ### 23.2-1 svc-gateway 점검 결과 — 주제 등재 (2026-06-13) ⬜
@@ -1176,7 +1176,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 | # | 주제 | 요지 | 상태 |
 |---|---|---|---|
-| G1 | 부트스트랩(D19) vs 평시 라우트 인가 정합 | **2026-06-13 결정 확정·반영 완료** — ① chicken-and-egg는 **거짓 경보**: D19 흐름 ②(로그인→`omnihub:resident` scope JWT)가 ④(spaces) 전에 부여하므로 성립. §984 "owner 프로필 선택"은 D4 member-profile(개인화)이지 scope 아님. 부트스트랩 재진입 잠금은 aib-auth `/setup/bootstrap`(keyless) 소관. ② 단, 더 깊은 모순 발견 → **인가 모델 A로 재정의**: 거주자 scope가 전 거주자 autoGrant라 구 "L1 그룹/L2 owner" 분리 불성립(L1=L2 붕괴) + L1 판정 3중 진술 → **단일 거주자 계층(`omnihub:resident`) + critical 승격**으로 정합화하고 scope를 `omnihub:owner`→`omnihub:resident`로 개명. ③ A 부작용(L2→거주자 격하로 게스트 PIN 등 무승격) 차단: **게스트 도어 PIN·DELETE 기기/공간·커미셔닝을 `omnihub:admin:critical`(L3)로 승격**, 그 외 거주자(owner), 그룹 게이팅 폐기. 정본: DESIGN D9 §2 · auth.md §2.5 · svc-gateway 라우트표 (D21-12·D22 step3 정합 갱신, WS scope 전파는 G5) | ✅ |
+| G1 | 부트스트랩(D19) vs 평시 라우트 인가 정합 | **2026-06-13 결정 확정·반영 완료** — ① chicken-and-egg는 **거짓 경보**: D19 흐름 ②(로그인→`omnihub:resident` scope JWT)가 ④(spaces) 전에 부여하므로 성립. §984 "owner 프로필 선택"은 D4 member-profile(개인화)이지 scope 아님. 부트스트랩 재진입 잠금은 aib-auth `/setup/bootstrap`(keyless) 소관. ② 단, 더 깊은 모순 발견 → **인가 모델 A로 재정의**: 거주자 scope가 전 거주자 공통 부여라 구 "L1 그룹/L2 owner" 분리 불성립(L1=L2 붕괴) + L1 판정 3중 진술 → **단일 거주자 계층(`omnihub:resident`) + critical 승격**으로 정합화하고 scope를 `omnihub:owner`→`omnihub:resident`로 개명. ③ A 부작용(L2→거주자 격하로 게스트 PIN 등 무승격) 차단: **게스트 도어 PIN·DELETE 기기/공간·커미셔닝을 `omnihub:critical`(L3)로 승격**, 그 외 거주자(owner), 그룹 게이팅 폐기. 정본: DESIGN D9 §2 · auth.md §2.5 · svc-gateway 라우트표 (D21-12·D22 step3 정합 갱신, WS scope 전파는 G5) | ✅ |
 | G2 | presence 판정 경계 — Tyk 프록시 뒤 source IP | presence를 "source IP의 LAN 사설대역 여부"로 판정(svc-gateway §100)하나, 전 트래픽이 Tyk 경유(네트워크 경계도)라 Gateway가 보는 source IP = **Tyk IP**(실제 클라 IP 아님). XFF 등 실제 클라 IP 획득 경로 미문서화 → 판정 무력화 위험. 신뢰 프록시 XFF 처리 + 홈 LAN 대역 정의(CIDR·다중 AP/VLAN 서브넷) 미설계 | ⬜ |
 | G3 | WS 동시 쓰기 안전성 + 스트림 취소 | 단일 WS 연결에 토큰 릴레이 goroutine + `commissioning_result`·`node_removed` 브로드캐스트 push가 동시 Write(Gorilla는 **단일 writer**만 허용 — race/panic). 또 클라 연결 종료 시 in-flight `AgentService.Chat` gRPC 스트림 취소 전파(orphan LLM 추론)·재연결 처리 미설계 | ⬜ |
 | G4 | WS 장수명 세션 재인증 부재 | OTT를 핸드셰이크 시 1회 검증 후 WS는 무기한 유지(svc-gateway §117~124). 하부 JWT/세션 만료·revoke가 열린 WS에 미반영 → 만료/회수된 사용자가 계속 스트리밍. 세션 수명 상한·주기 재검증 정책 미설계 | ⬜ |

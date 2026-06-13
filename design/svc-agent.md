@@ -325,7 +325,7 @@ UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존
 `grant_guest_access(node_id, ep, guest_name, start_ts, end_ts)` — DoorLock에 방문 기간 한정 임시 PIN을 발급한다("손님 방문해 — 오늘 저녁부터 내일까지"). `MatterService.GrantGuestAccess` gRPC 배선(Agent의 기존 Matter gRPC 클라이언트). 응답 PIN을 사용자에게 전달(거실 디스플레이 게스트 Wi-Fi QR과 연계 — features §3.4).
 
 - **검증**: 대상이 DoorLock(cl 257) 보유 기기 + `availability != offline`. 시간 파싱(start/end)은 LLM이 자연어→epoch 해석.
-- **인가 critical** — 물리 출입 부여는 고위험 → `user.scopes ∋ omnihub:admin:critical`(PIN/MFA 승격) 검사. 미보유 시 ToolMessage 에러로 LLM이 승격 필요를 안내. Gateway `POST /api/devices/{node}/guest-access`와 동일 레벨(D23-2 G1 — 모델 A critical 집합).
+- **인가 critical** — 물리 출입 부여는 고위험 → `user.scopes ∋ omnihub:critical`(PIN/MFA 승격) 검사. 미보유 시 ToolMessage 에러로 LLM이 승격 필요를 안내. Gateway `POST /api/devices/{node}/guest-access`와 동일 레벨(D23-2 G1 — 모델 A critical 집합).
 - **만료·회수**: Matter YearDaySchedule가 윈도우 밖 PIN을 거부, 슬롯 회수는 Matter 자체 sweep(svc-matter DM5.3). Agent는 별도 타이머 불요.
 
 ### 확장 서비스 Tool (동적 등록)

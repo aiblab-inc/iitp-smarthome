@@ -46,7 +46,7 @@ omnihub:{kind}:{domain}:{detail}
 - 둘 다 동일 `load_descriptor`를 통과해 HomeContext에 적재. 처리는 통일, 출처만 다름. (§10)
 
 ### 1.6 키가 아닌 것 (제외)
-- `omnihub:resident`, `omnihub:admin:critical` → **auth scope**(`X-User-Scopes`), aib-auth 도메인. `omnihub:` 문자열을 공유하나 Redis 키 아님.
+- `omnihub:resident`, `omnihub:critical` → **auth scope**(`X-User-Scopes`), aib-auth 도메인. `omnihub:` 문자열을 공유하나 Redis 키 아님.
 - `omnihub:omnihub` → Unix user:group(소켓 권한). 키 아님.
 
 ### 1.7 확장 격리
