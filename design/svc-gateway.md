@@ -65,6 +65,8 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 | `POST` | `/api/devices/commission` | `omnihub:owner` (L2) | 신규 기기 커미셔닝 시작 |
 | `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:owner` (L2) | 기기 레이블/공간 할당 |
 | `DELETE` | `/api/devices/{node_id}` | `omnihub:owner` (L2) | 기기 삭제 |
+| `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:owner` (L2) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7) |
+| `DELETE` | `/api/devices/{node_id}/guest-access/{user_index}` | `omnihub:owner` (L2) | 게스트 출입 회수 → `MatterService.RevokeGuestAccess` (D23-1 M7) |
 
 ### 자동화 규칙
 

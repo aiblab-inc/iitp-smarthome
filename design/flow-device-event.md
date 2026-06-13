@@ -130,4 +130,4 @@ graph TD
 *   Matter Service는 해당 기기 속성을 직접 강제 읽기(Read Attribute)하여 리프레시된 실제 값을 반환하고 Redis 캐시를 `HSET` 갱신합니다(`attribute_changed` 미발행 — caller가 응답으로 자기 상태 동기화). 이를 통해 폴링 부하 없이 불일치 상황을 온디맨드로 자가 치유합니다.
 *   **sleeping ICD**: 도달 불가하므로 force-read 대신 캐시 last-known + `availability="sleeping"`을 반환합니다(블로킹 회피).
 
-> **D23-1 M6 통합:** 구 설계의 `ScanDeviceState(node_id, ep)`는 기존 `GetNodeState`와 의미가 중복되어 **폐기**하고, `GetNodeState`에 선택 `ep`를 추가해 통합했다. `GetNodeState`는 캐시 조회가 아닌 능동 read+캐시 갱신으로 정의된다(ipc-contracts §4·svc-matter DM5). matter.proto RPC는 7개 그대로 유지된다.
+> **D23-1 M6 통합:** 구 설계의 `ScanDeviceState(node_id, ep)`는 기존 `GetNodeState`와 의미가 중복되어 **폐기**하고, `GetNodeState`에 선택 `ep`를 추가해 통합했다. `GetNodeState`는 캐시 조회가 아닌 능동 read+캐시 갱신으로 정의된다(ipc-contracts §4·svc-matter DM5). M6는 신규 RPC를 추가하지 않았다(이후 M7이 게스트 출입 RPC 2개를 별도 신설 — DM5.3).

@@ -320,6 +320,14 @@ UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존
 - **인가 L2** — 기존 매트릭스 "공간/기기 CRUD".
 - **후속 흐름 무변경**: Gateway SQLite 갱신 → Redis 미러 → `profile_updated` PUBLISH → Agent self-heal → fast-path `hot_compile()`.
 
+### 게스트 출입 도구 — `grant_guest_access` (D23-1 M7)
+
+`grant_guest_access(node_id, ep, guest_name, start_ts, end_ts)` — DoorLock에 방문 기간 한정 임시 PIN을 발급한다("손님 방문해 — 오늘 저녁부터 내일까지"). `MatterService.GrantGuestAccess` gRPC 배선(Agent의 기존 Matter gRPC 클라이언트). 응답 PIN을 사용자에게 전달(거실 디스플레이 게스트 Wi-Fi QR과 연계 — features §3.4).
+
+- **검증**: 대상이 DoorLock(cl 257) 보유 기기 + `availability != offline`. 시간 파싱(start/end)은 LLM이 자연어→epoch 해석.
+- **인가 L2** — 소유자 작업(공간/기기 CRUD 매트릭스). Gateway `POST /api/devices/{node}/guest-access`와 동일 레벨.
+- **만료·회수**: Matter YearDaySchedule가 윈도우 밖 PIN을 거부, 슬롯 회수는 Matter 자체 sweep(svc-matter DM5.3). Agent는 별도 타이머 불요.
+
 ### 확장 서비스 Tool (동적 등록)
 
 Extension manifest의 `tools[]`를 읽어 LangGraph Tool로 동적 등록한다.

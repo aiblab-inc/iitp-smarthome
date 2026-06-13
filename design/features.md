@@ -147,7 +147,7 @@
 
 **아키텍처:**
 - "손님 방문해" 자연어 요청 시 Agent SQLite 임시 게스트 스케줄 반영.
-- 거실 디스플레이에 게스트 Wi-Fi QR코드 자동 표시. 도어락 일회성 PIN 번호 생성 및 발급.
+- 거실 디스플레이에 게스트 Wi-Fi QR코드 자동 표시. **도어락 시간한정 임시 PIN** 생성·발급(`grant_guest_access` → `MatterService.GrantGuestAccess`, Matter YearDayScheduleUser — D23-1 M7 / svc-matter DM5.3). 방문 기간 밖 PIN은 락이 거부.
 
 ### 3.5 가족 추억 앨범 및 기념일 매니저 (Family Memory & Celebration Manager)
 

@@ -105,6 +105,8 @@ service MatterService {
   rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
   rpc OpenCommissioningWindow(OpenCommissioningWindowRequest) returns (OpenCommissioningWindowResponse);
+  rpc GrantGuestAccess(GrantGuestAccessRequest) returns (GrantGuestAccessResponse);   // D23-1 M7
+  rpc RevokeGuestAccess(RevokeGuestAccessRequest) returns (RevokeGuestAccessResponse); // D23-1 M7
 }
 
 message CommissionRequest  { string pairing_code = 1; }
@@ -152,6 +154,27 @@ message NodeSummary {
 
 message RemoveNodeRequest  { string node_id = 1; }
 message RemoveNodeResponse { bool ok = 1; string error = 2; }
+
+// 게스트 시간한정 임시 출입 (D23-1 M7) — DoorLock(257) YearDayScheduleUser
+// Matter가 슬롯 할당+PIN 생성(락 Min/MaxPINCodeLength 준수)+SetUser/SetCredential/SetYearDaySchedule 시퀀스 캡슐화
+message GrantGuestAccessRequest {
+  string node_id    = 1;
+  int32  ep         = 2;
+  string guest_name = 3;
+  int64  start_ts   = 4;  // Epoch seconds (local offset) — YearDaySchedule localStartTime
+  int64  end_ts     = 5;  // Epoch seconds (local offset) — YearDaySchedule localEndTime
+}
+message GrantGuestAccessResponse {
+  bool   ok               = 1;
+  string error            = 2;
+  string pin              = 3;  // 생성된 PIN — 응답으로만 반환(평문 미보존)
+  int32  user_index       = 4;
+  int32  credential_index = 5;
+  int32  year_day_index   = 6;
+}
+
+message RevokeGuestAccessRequest  { string node_id = 1; int32 ep = 2; int32 user_index = 3; }
+message RevokeGuestAccessResponse { bool ok = 1; string error = 2; }  // ClearUser(사용자+자격증명+스케줄 일괄)
 
 message OpenCommissioningWindowRequest {
   string node_id          = 1;

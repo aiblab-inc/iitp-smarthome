@@ -79,6 +79,7 @@ omnihub:{kind}:{domain}:{detail}
 | `state:device:attr:{node}:{ep}` | Hash {`cl:{cl}:{attr}`·availability→val} | FIELD_HASH | `devices` | UPSERT(멤버별) | Matter | `state:device:attr:index` |
 | `state:device:unassigned` | Hash {node→catalog} | JSON_PER_FIELD | `unassigned_devices`(dict {node→catalog}) | REPLACE | Matter | — |
 | `state:device:cluster_meta` | Hash {cl→meta_json} | JSON_PER_FIELD | `cluster_meta` | REPLACE | Matter | — (HGET by cl) |
+| `state:device:guest_credential` | Hash {key→{node,ep,user_index,guest_name,end_ts}} | JSON_PER_FIELD | — | UPSERT/HDEL | Matter | 게스트 시간한정 출입(D23-1 M7). **PIN 평문 제외**. 회수·UI·만료 sweep 출처(svc-matter DM5.3) |
 | `event:device:attribute_changed` | event | — | — | — | Matter | — |
 | `event:device:availability` | event | — | — | — | Matter | 가용상태 정규화 3-상태(D23-1 M4: `online`/`offline`/`sleeping`) → Agent(HomeContext 격리·offline 차단/sleeping 큐 허용). `state:device:attr`의 `availability` 필드와 동시 갱신 |
 | `event:device:matter_event` | event | — | — | — | Matter | Matter 프로토콜 Event 전량 패스스루(D23-1 M2) → Agent(`evt:` 트리거·DuckDB 적재). 상태 키 갱신 없음(PUBLISH only) |

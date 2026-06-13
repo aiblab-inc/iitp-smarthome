@@ -197,7 +197,7 @@ availability 변화 감지
 | 1024 | IlluminanceMeasurement | measuredValue 구독 (조도 모니터링) |
 | 69 | BooleanState | stateValue 구독 (도어/창문 접점·누수 1차 감지) |
 | 92 | SmokeCoAlarm | ExpressedState/SmokeState 구독 (연기·CO 화재 경보) |
-| 257 | DoorLock | lockState 구독, LockDoor/UnlockDoor, **User/Credential 추가/삭제/스케줄 제어 (임시 패스 구현)** |
+| 257 | DoorLock | lockState 구독, LockDoor/UnlockDoor, **게스트 시간한정 임시 출입**(`GrantGuestAccess`/`RevokeGuestAccess` — YearDayScheduleUser, DM5.3 / D23-1 M7) |
 | 258 | WindowCovering | currentPositionLiftPercentage, UpOrOpen/DownOrClose |
 | 91 | AirQuality | airQuality 구독 (공기질 단순 등급 모니터링) |
 | 1037 | CarbonDioxideConcentrationMeasurement | measuredValue 구독 |
@@ -260,6 +260,8 @@ Matter Event 수신 (matter.js 콜백)
 | `GetNodes` | `GetNodesRequest` | `GetNodesResponse` | 전체 커미셔닝 노드 목록 |
 | `RemoveNode` | `RemoveNodeRequest` | `RemoveNodeResponse` | 기기 삭제 (Decommission) |
 | `OpenCommissioningWindow` | `OpenCommissioningWindowRequest` | `OpenCommissioningWindowResponse` | 타 플랫폼 공유용 임시 페어링 코드 발급 |
+| `GrantGuestAccess` | `GrantGuestAccessRequest` | `GrantGuestAccessResponse` | DoorLock 게스트 시간한정 PIN 발급 (슬롯 할당+SetUser/SetCredential/SetYearDaySchedule) — D23-1 M7 |
+| `RevokeGuestAccess` | `RevokeGuestAccessRequest` | `RevokeGuestAccessResponse` | 게스트 출입 회수 (ClearUser) — D23-1 M7 |
 
 ### GetNodeState 자가치유 의미 (D23-1 M6)
 
@@ -316,6 +318,34 @@ RemoveNode(node_id) gRPC
 
 - **소유권 준수**: `reg`는 Gateway 소유 키이므로 Matter가 직접 지우지 않는다. Gateway가 `node_removed`를 구독해 자기 키를 HDEL한다(svc-gateway.md). 따라서 Gateway는 `commissioning_result`에 더해 `node_removed`도 구독한다.
 - **순서**: Matter 자기 정리 → PUBLISH. 구독자는 수신 후 정리. 재커미셔닝 시 새 node_id가 부여되어 잔존 DuckDB 행과 충돌하지 않는다.
+
+### DM5.3 — 게스트 시간한정 임시 출입 (D23-1 M7)
+
+DoorLock(257)에 방문 기간 동안만 유효한 게스트 PIN을 발급한다. Matter 네이티브 `YearDayScheduleUser`를 사용해 **락 자체가 시간 윈도우 밖 PIN을 거부**한다. 슬롯 할당·명령 시퀀스의 복잡성은 Matter Service가 캡슐화한다(`GrantGuestAccess` 단일 RPC).
+
+**발급 시퀀스 (`GrantGuestAccess`):**
+```
+① 슬롯 할당 — 락의 NumberOfTotalUsersSupported 조회 + 기존 사용자 상태로 빈 userIndex/credentialIndex/yearDayIndex 선정
+② PIN 생성 — 락의 Min/MaxPINCodeLength 범위 내 난수(crypto). ASCII 숫자열을 credentialData 바이트로
+③ SetUser(operationType=Add, userIndex, userName=guest_name, userStatus=OccupiedEnabled,
+          userType=YearDayScheduleUser(1), credentialRule=Single)
+④ SetCredential(operationType=Add, credential={Pin(1), credentialIndex}, credentialData=PIN,
+          userIndex, userStatus=OccupiedEnabled, userType=YearDayScheduleUser)
+⑤ SetYearDaySchedule(yearDayIndex, userIndex, localStartTime=start_ts, localEndTime=end_ts)
+⑥ 레지스트리 기록 + PIN을 응답으로 반환(평문 미보존)
+```
+
+**게스트 레지스트리 (회수·UI·추적):**
+- Redis `state:device:guest_credential` Hash `{credential_key → {node_id, ep, user_index, guest_name, end_ts}}` — **PIN 평문 제외**.
+- 회수(`RevokeGuestAccess`)·만료 sweep·UI 목록의 단일 출처.
+
+**만료 슬롯 회수 (Matter 자체 sweep):**
+- Matter Service가 주기(60s) sweep로 레지스트리에서 `end_ts` 경과 항목을 찾아 `ClearUser(userIndex)` 후 레지스트리 제거.
+- 보안은 YearDaySchedule가 이미 enforce(윈도우 밖 거부)하므로 sweep는 **슬롯 위생·best-effort**다. 레지스트리가 Redis에 있어 Matter 재시작에도 회수 책임이 유지된다.
+
+**입장 통지(선택):** 게스트가 PIN으로 열면 `LockOperation` 이벤트(M2 `matter_event`, `userIndex`로 게스트 식별)가 흐르므로, Agent가 household 통지("게스트 출입")로 재사용 가능.
+
+> **Timed Invoke:** Matter 스펙상 DoorLock 보안 명령은 timed interaction이 권장되나 matter.js가 강제 메타데이터를 노출하지 않는다(검증됨). 구현 시 `setUser`/`setCredential` 호출의 timed invoke 요구를 재확인한다.
 
 ---
 
