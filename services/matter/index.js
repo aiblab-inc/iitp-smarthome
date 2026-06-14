@@ -130,12 +130,12 @@ const redis = fs.existsSync(REDIS_SOCKET)
       return new Redis({ host: h, port: Number(p) || 6379 });
     })();
 
-// ── Self-heartbeat (omnihub:health:matter) ──────────────────────────────────────
+// ── Self-heartbeat (omnihub:sys:health:matter) ──────────────────────────────────
 const HEALTH_TTL_S = 15;
 const HEALTH_INTERVAL_MS = 5000;
 let healthTimer = null;
 function startHealthHeartbeat() {
-  const key = 'omnihub:health:matter';
+  const key = 'omnihub:sys:health:matter';
   const beat = () => redis.set(key, new Date().toISOString(), 'EX', HEALTH_TTL_S)
     .catch(e => log.warn('health heartbeat write failed', { err: e.message }));
   beat(); // 즉시 1회
@@ -156,6 +156,10 @@ const eventsProto = protoRoot.loadSync(
 const AttributeChangedEvent    = eventsProto.lookupType('omnihub.events.AttributeChangedEvent');
 const CommissioningResultEvent = eventsProto.lookupType('omnihub.events.CommissioningResultEvent');
 const NodeRemovedEvent         = eventsProto.lookupType('omnihub.events.NodeRemovedEvent');
+// D22-3 신규(M2·M3·M4) — Phase B/C에서 발행. 토대로 미리 lookup.
+const MatterEventMsg           = eventsProto.lookupType('omnihub.events.MatterEventMsg');
+const AvailabilityChangedEvent = eventsProto.lookupType('omnihub.events.AvailabilityChangedEvent');
+const QueuedCommandFailedEvent = eventsProto.lookupType('omnihub.events.QueuedCommandFailedEvent');
 
 // ── node_id 변환 ──────────────────────────────────────────────────────────────
 // OmniHub node_id = "node-{matterNodeId(bigint)}"
@@ -191,27 +195,45 @@ function traceLog(call) {
 
 // DM4: HSET 먼저, PUBLISH 이후 (Agent가 이벤트 수신 후 HGETALL 시 최신 보장)
 async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'device', transactionId = '') {
-  await redis.hset(`omnihub:device:${nodeId}:${ep}:state`, `cl:${cl}:${attribute}`, String(value));
+  const stateKey = `omnihub:state:device:attr:${nodeId}:${ep}`;
+  await redis.hset(stateKey, `cl:${cl}:${attribute}`, String(value));
+  await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${ep}`);
 
   const payload = {
     ts: new Date().toISOString(),
     node_id: nodeId, ep, cl, attribute,
     triggered_by: triggeredBy, transaction_id: transactionId,
   };
-  if (typeof value === 'boolean')                            payload.int32_val = value ? 1 : 0;
+  // M8: proto oneof(bool_val/int32_val/double_val/string_val) 타입별 분기.
+  if (typeof value === 'boolean')                                 payload.bool_val = value;
+  else if (typeof value === 'string')                            payload.string_val = value;
   else if (typeof value === 'number' && Number.isInteger(value)) payload.int32_val = value;
-  else if (typeof value === 'number')                        payload.double_val = value;
-  else                                                       payload.int32_val = parseInt(value) || 0;
+  else if (typeof value === 'number')                            payload.double_val = value;
+  else                                                           payload.string_val = String(value);
 
   const buf = AttributeChangedEvent.encode(AttributeChangedEvent.create(payload)).finish();
-  await redis.publish('omnihub:event:matter:attribute_changed', buf);
+  await redis.publish('omnihub:event:device:attribute_changed', buf);
 }
 
 async function publishCommissioningResult(success, nodeId, reason) {
   const buf = CommissioningResultEvent.encode(
     CommissioningResultEvent.create({ success, node_id: nodeId, reason }),
   ).finish();
-  await redis.publish('omnihub:event:matter:commissioning_result', buf);
+  await redis.publish('omnihub:event:device:commissioning_result', buf);
+}
+
+// M1: cluster_meta(cl 단위 전역) 발행 — 커미셔닝/기동 시 노드 보유 cl 전량 idempotent UPSERT.
+async function hsetClusterMeta(node) {
+  const metaByCl = {};
+  for (const device of node.getDevices()) {
+    for (const cc of device.getAllClusterClients()) {
+      const cl = cc.id ?? 0;
+      if (!(cl in metaByCl)) metaByCl[cl] = JSON.stringify(extractClusterMeta(cl));
+    }
+  }
+  if (Object.keys(metaByCl).length) {
+    await redis.hset('omnihub:state:device:cluster_meta', metaByCl);
+  }
 }
 
 // ICD Management cluster (Matter spec 0x0046 = 70) 보유 여부로 배터리 슬리핑 장치 판별
@@ -229,17 +251,22 @@ async function setNodeOnlineState(node, nodeId, online) {
 
   if (icd && !online) {
     // ICD 슬리핑: online 유지, sleeping=true 표시
+    // (Phase A: 키만 정본 정렬. cl=0 의사-속성 폐기·availability 3-상태 전환은 M4/Phase B.)
     await Promise.all(
-      devices.map(d => redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, 'sleeping', 'true'))
+      devices.map(async d => {
+        await redis.hset(`omnihub:state:device:attr:${nodeId}:${d.number}`, 'sleeping', 'true');
+        await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${d.number}`);
+      })
     );
     await publishAttributeChange(nodeId, 0, 0, 'sleeping', 1, 'system', '');
     log.info('ICD node sleeping', { nodeId });
   } else {
     // 일반 오프라인 또는 복귀 (ICD 포함)
     await Promise.all(
-      devices.map(d => {
+      devices.map(async d => {
         const fields = online ? { online: 'true', sleeping: 'false' } : { online: 'false' };
-        return redis.hset(`omnihub:device:${nodeId}:${d.number}:state`, fields);
+        await redis.hset(`omnihub:state:device:attr:${nodeId}:${d.number}`, fields);
+        await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${d.number}`);
       })
     );
     if (online) {
@@ -276,7 +303,7 @@ async function buildCatalog(node, nodeId) {
     })),
   }));
 
-  return { node_id: nodeId, info, online: true, endpoints };
+  return { node_id: nodeId, info, availability: 'online', endpoints };
 }
 
 // ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
@@ -324,6 +351,7 @@ for (const matterNodeId of controller.getCommissionedNodes()) {
   const node = await controller.getNode(matterNodeId);
   setupNodeSubscription(node, matterNodeId);
   if (!node.isConnected) node.connect();
+  await hsetClusterMeta(node).catch(e => log.warn('cluster_meta restore failed', { err: e.message }));
   log.info('Restored commissioned node', { nodeId: toOmniNodeId(matterNodeId) });
 }
 
@@ -340,7 +368,7 @@ const matterServiceHandlers = {
           const node   = await controller.getNode(matterNodeId);
           return {
             node_id: nodeId,
-            online: node.isConnected,
+            availability: node.isConnected ? 'online' : 'offline',  // Phase A 2-상태 placeholder (M4 3-상태)
             endpoints: node.getDevices().map(d => ({
               ep: d.number, device_type: d.deviceType ?? 0,
               clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
@@ -363,7 +391,7 @@ const matterServiceHandlers = {
       const node = await controller.getNode(toMatterNodeId(node_id));
       callback(null, {
         node_id,
-        online: node.isConnected,
+        availability: node.isConnected ? 'online' : 'offline',  // Phase A 2-상태 placeholder (M6 능동 read·3-상태)
         endpoints: node.getDevices().map(d => ({
           ep: d.number, device_type: d.deviceType ?? 0,
           clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
@@ -420,8 +448,8 @@ const matterServiceHandlers = {
 
   WriteAttribute: async (call, callback) => {
     const reqLog = traceLog(call);
-    const { node_id, ep, cl, attribute, value: valueField } = call.request;
-    reqLog.info('gRPC WriteAttribute', { node_id, ep, cl, attribute });
+    const { node_id, ep, cl, attribute, value: valueField, transaction_id } = call.request;
+    reqLog.info('gRPC WriteAttribute', { node_id, ep, cl, attribute, transaction_id });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
 
@@ -495,9 +523,10 @@ const matterServiceHandlers = {
 
         await publishCommissioningResult(true, nodeId, '');
 
+        await hsetClusterMeta(node);  // M1: cluster_meta 발행
         const catalog = await buildCatalog(node, nodeId);
-        await redis.hset('omnihub:unassigned_devices', nodeId, JSON.stringify(catalog));
-        await redis.publish('omnihub:event:matter:catalog', JSON.stringify(catalog));
+        await redis.hset('omnihub:state:device:unassigned', nodeId, JSON.stringify(catalog));
+        await redis.publish('omnihub:event:device:catalog', JSON.stringify(catalog));
 
       } catch (err) {
         reqLog.error('Commissioning failed', { reason: err.message });
@@ -521,7 +550,7 @@ const matterServiceHandlers = {
       }
 
       const buf = NodeRemovedEvent.encode(NodeRemovedEvent.create({ node_id })).finish();
-      await redis.publish('omnihub:event:matter:node_removed', buf);
+      await redis.publish('omnihub:event:device:node_removed', buf);
 
       callback(null, { ok: true });
     } catch (err) {
@@ -583,8 +612,8 @@ function startServer() {
         try { fs.chmodSync(GRPC_ENDPOINT.path, 0o770); } catch { /* ignore */ }
       }
       log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind });
-      // 정규 매니페스트 등록: omnihub:services 해시 (모든 서비스 동급 패턴, 설계 D7).
-      // HSET 먼저, PUBLISH 이후 — Agent 가 service:manifest 수신 후 HGET 시 최신 보장(DM4).
+      // 정규 매니페스트 등록: omnihub:sys:services 해시 (모든 서비스 동급 패턴, redis-keys §8.1).
+      // HSET 먼저, PUBLISH 이후 — Agent 가 service_manifest 수신 후 HGET 시 최신 보장(DM4).
       const manifest = JSON.stringify({
         name: 'matter',
         version: '1.0.0',
@@ -592,16 +621,17 @@ function startServer() {
         tools: [],
         // events[] = Agent 가 구독·소비할 채널. commissioning_result 는 Gateway 가
         // 직접 구독(→WS push)하므로 여기 포함하지 않는다(matter 는 계속 발행함).
+        // availability·matter_event·queued_result 는 M2~M4(Phase B/C)에서 발행 시 추가.
         events: [
-          'omnihub:event:matter:attribute_changed',
-          'omnihub:event:matter:catalog',
-          'omnihub:event:matter:node_removed',
+          'omnihub:event:device:attribute_changed',
+          'omnihub:event:device:catalog',
+          'omnihub:event:device:node_removed',
         ],
         context_contributions: {},
       });
-      redis.hset('omnihub:services', 'matter', manifest)
-        .then(() => redis.publish('omnihub:event:service:manifest', 'matter'))
-        .then(() => log.info('Manifest registered', { store: 'omnihub:services', field: 'matter' }))
+      redis.hset('omnihub:sys:services', 'matter', manifest)
+        .then(() => redis.publish('omnihub:event:sys:service_manifest', 'matter'))
+        .then(() => log.info('Manifest registered', { store: 'omnihub:sys:services', field: 'matter' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
       startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
     },
@@ -615,11 +645,11 @@ const server = startServer();
 // matter.js runtime 종료 완료 시 gRPC 서버와 Redis 연결 정리
 Environment.default.get(RuntimeService).stopped.on(async () => {
   if (healthTimer) clearInterval(healthTimer);
-  // graceful: manifest HDEL + health DEL(durable) → service:down PUBLISH(live notify).
-  // 모든 서비스 동급 패턴(kma 와 동일). 영구 종료 시 omnihub:services 의 stale matter 방지.
-  await redis.hdel('omnihub:services', 'matter').catch(() => {});
-  await redis.del('omnihub:health:matter').catch(() => {});
-  await redis.publish('omnihub:event:service:down', 'matter').catch(() => {});
+  // graceful: manifest HDEL + health DEL(durable) → service_down PUBLISH(live notify).
+  // 모든 서비스 동급 패턴(kma 와 동일). 영구 종료 시 omnihub:sys:services 의 stale matter 방지.
+  await redis.hdel('omnihub:sys:services', 'matter').catch(() => {});
+  await redis.del('omnihub:sys:health:matter').catch(() => {});
+  await redis.publish('omnihub:event:sys:service_down', 'matter').catch(() => {});
   await new Promise(res => server.tryShutdown(res));
   await redis.quit();
   log.info('Manifest/health 정리 및 service:down 발행, gRPC·Redis 연결 종료');
