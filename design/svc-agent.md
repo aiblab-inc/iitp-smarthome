@@ -56,6 +56,10 @@ class HomeContext:
         """등록된 확장 서비스의 기여 설정을 읽어 100% 인메모리로 기상/환경 맥락을 안전하게 동적 조립"""
         context_lines = []
         for name, ext_info in self.extensions.items():
+            # 확장 health-gating (D23-6 X4): sys:health:{name} 부재(하드 크래시 TTL 만료) 확장은
+            # 컨텍스트 드롭 — stale-as-live 금지(health-alive JOIN, ipc-contracts §8.3). 도구도 동일 게이팅.
+            if name not in self.healthy_services:   # 백그라운드 health 폴링 맵(코어+확장)
+                continue
             manifest = ext_info.get("manifest", {})
             contrib = manifest.get("context_contributions")
             if not contrib:
@@ -109,6 +113,16 @@ Agent 기동
   → HGETALL omnihub:state:home:presence → HomeContext.presence 갱신 (GIL 원자적)
   → AutomationEngine 트리거 평가 (source:"home", entity_id=user_id|"household")
 ```
+
+**Redis 유실 복구 — reconnect 시 재구독+self-heal (D23-6 X2):** 위 SUBSCRIBE·self_heal은 **Agent 생명주기**(기동·이벤트)에 묶여 있어, 제어망 Redis만 재시작(Agent 생존)하면 구독이 끊기고 캐시 출처가 비는 갭이 있었다. Agent는 **Redis client reconnect 핸들러**로 복구한다(`redis-keys.md §11.6`):
+```
+Redis reconnect 감지
+  → ① 전 채널 재SUBSCRIBE (profile_updated·presence_updated·attribute_changed·notify 등)
+  → ② 그 다음 self_heal: HGETALL spaces·reg·profiles·attr → HomeContext 전면 재구축
+     (순서 규칙 — SUBSCRIBE→HGETALL: 소유자 재미러보다 먼저 읽어 비어도, 이미 구독 중이라
+      소유자의 post-mirror PUBLISH를 받아 재독 → 빈 HomeContext 고착 없음)
+```
+정본 없는 `presence`는 재미러 대상 아님 — 다음 지오펜스 전환까지 빈 상태라 그 사이 `source:"home"` 자동화가 일시 오작동 가능(추정 재실·저위험 수용, §11.6).
 
 ### 2. 기기 상태 동기화
 
@@ -164,6 +178,10 @@ Redis SUBSCRIBE omnihub:event:sys:service_manifest
   → Redis GET/HGETALL [redis_cache_key] 실행 (최신 캐시 로딩)
   → 읽어온 JSON 상태 데이터를 HomeContext.extensions[service_name]["cached_states"]에 GIL 원자적으로 적재 갱신
   → 크래시/연결 끊김 감지 시 extensions[service_name] 목록 자동 격리 및 복구
+     · graceful = service:down 수신 → 즉시 격리(unregister)
+     · 하드 크래시 = service:down 불발 → sys:health:{name} TTL 만료가 유일 신호
+       → health 폴링 게이팅(X4)이 도구·context 드롭(health-alive JOIN, ipc-contracts §8.3·extension-lifecycle §228)
+     · 복구 = relay.register(health SET+manifest 재발행) → 재활성
 ```
 
 ### 4. DuckDB device_registrations_cache 미러링

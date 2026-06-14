@@ -64,6 +64,8 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 
 타이머 발화 시 Redis `omnihub:event:automation:trigger_fired`로 `TriggerFiredEvent` proto를 직렬화하여 발행한다.
 
+> **Trace 루트 생성(D23-6 X5)**: Scheduler 발화는 상류 Tyk 요청이 없으므로 **발화마다 root trace를 생성**(`correlation_id = request_id` 자기 루트)해 `TriggerFiredEvent.trace`에 stamp한다 → Agent가 계승해 자동화 실행·notify까지 인과 체인 유지. 정본 `ipc-contracts.md §8.5`(필드 추가는 D22).
+
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `rule_id` | string | 발화 대상 자동화 규칙 ID |

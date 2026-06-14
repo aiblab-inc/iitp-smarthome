@@ -219,3 +219,4 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 **결정:**
 1. **이중 Redis 물리 격리:** 인증망 Redis(TCP 6379, localhost)와 제어망 Redis(UDS, `/var/run/omnihub/redis.sock`, 770 perm)를 완전히 분리된 2개 독립 프로세스로 이중화.
 2. **systemd 의존성 밀착:** `omnihub-redis.service` 유닛 구성. 모든 코어 마이크로서비스 systemd unit에 `Requires=omnihub-redis.service` 및 `After=omnihub-redis.service` 엄격 주입.
+3. **유실 후 복구 (D23-6 X2):** 제어망 Redis는 의도적 비영속(X1)이라 재시작=전 키 유실 — 각 서비스의 **Redis reconnect 핸들러**가 정본(SQLite/DuckDB/aib-auth)에서 재미러(소유자 `HSET→PUBLISH` / 소비자 `SUBSCRIBE→HGETALL`)하여 자가 복구한다. 정본 없는 critical 알림 Stream의 무손실 범위는 N5·X1 한정. 상세 `redis-keys.md §11.6`.

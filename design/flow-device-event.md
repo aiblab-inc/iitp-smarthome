@@ -123,6 +123,7 @@ graph TD
 *   **동작 시점**: Matter Service 프로세스 시작 시 또는 네트워크 컨트롤러 어댑터가 재연결되었을 때.
 *   **복구 로직**: Matter Controller가 페어링된 모든 활성 노드들로부터 현재 속성값들을 일시에 쿼리하여 Redis 캐시(`omnihub:state:device:reg` 및 개별 기기 캐시)를 최신 상태로 덮어씁니다.
 *   갱신 완료 후 Redis `omnihub:event:device:catalog` 이벤트를 발행하여 Agent와 Gateway가 로컬 메모리 캐시를 원자적으로 강제 자가 치유(`self_heal()`)하도록 유도합니다.
+*   **Redis 유실 vs Matter 재시작 비용 분리 (D23-6 X2)**: 위 물리 Active Scan(전 노드 쿼리, 기기 I/O)은 **Matter 자기 프로세스 시작·기기-네트워크 컨트롤러 재연결**(인메모리 상태도 소실)에만 쓴다. **제어망 Redis만 재시작**(Matter 생존)한 경우는 matter.js 구독이 attribute 값을 인메모리로 보유하므로 — Matter의 **Redis-reconnect 핸들러**가 그 **인메모리 상태에서 `attr:*`·`reg`를 재HSET**(기기 I/O 없음, 저비용)한 뒤 `catalog` PUBLISH한다(순서 규칙: HSET→PUBLISH). Redis 재미러 일반 계약은 `redis-keys.md §11.6`.
 
 ### 4.2 2단계: Agent 온디맨드 복구 (gRPC GetNodeState)
 *   **동작 시점**: 런타임 제어 실패, 타임아웃이 연속 감지되거나 특정 디바이스의 데이터 불일치가 의심될 때.

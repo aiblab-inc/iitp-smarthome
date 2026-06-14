@@ -58,7 +58,8 @@ flowchart LR
         C5(["event:home:presence_updated"])
         C6(["event:automation:trigger_fired"])
         C7(["event:automation:rules_updated"])
-        C8(["event:notify:dispatch"])
+        C8(["notify:dispatch — normal: event / critical: STREAM"])
+        C13(["event:home:ws_active_changed"])
         C9(["event:ext:kma:current/forecast_updated"])
     end
 
@@ -70,7 +71,7 @@ flowchart LR
     end
 
     MATp -.-> C1 & C2 & C3 & C10 & C11 & C12
-    GWp -.-> C4 & C5
+    GWp -.-> C4 & C5 & C13
     SCHp -.-> C6
     AGp -.-> C7 & C8
     ETp -.-> C9
@@ -87,12 +88,14 @@ flowchart LR
     C6 -.->|"시간형 트리거 → 룰 실행"| AGs
     C7 -.->|"스케줄 리로드"| SCHs
     C8 -.->|"알림 발송 {target_user_id, message, severity}"| MSGs
+    C8 -.->|"웹 토스트(활성 WS, N6)"| GWs
+    C13 -.->|"WS-active 전환 → 보류 normal flush(N6)"| MSGs
     C9 -.->|"ext 트리거 평가 · 날씨 캐시"| AGs
 ```
 
 요점:
 
 - **자동화 트리거 이원화**: 시간형(`cron|datetime|rrule`)은 Scheduler가 `trigger_fired` 발행, 이벤트형(`event`/`absence`)은 Agent가 `attribute_changed`·`presence_updated`를 구독해 자체 평가.
-- **알림 단일 출구**: notify 룰·direct_control 결과 통지·`send_notification` 도구 모두 `event:notify:dispatch` 하나로 발행.
+- **알림 출구(severity가 substrate를 가름, D23-4 N5)**: notify 룰·direct_control 결과 통지·`send_notification` 도구 모두 `notify:dispatch`로 발행하되, **normal → `event:notify:dispatch`(pub/sub, best-effort)** / **critical → `stream:notify:dispatch`(durable Stream, consumer-group ack/redeliver)**. 메신저 어댑터는 둘 다 소비(`integration-messengers.md §2.7`).
 - **확장은 Redis 직접 접근 불가**: kma 등 확장의 이벤트는 ext-tools relay가 대행 발행(D20, `extension-lifecycle.md §5`).
 - 시스템 상태 키(`sys:health:{service}`, `sys:service_manifest` 등)는 Pub/Sub 흐름이 아니어서 도식에서 제외.

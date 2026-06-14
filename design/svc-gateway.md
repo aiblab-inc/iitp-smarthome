@@ -61,7 +61,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
 | `GET` | `/api/devices` | `omnihub:resident` (거주자) | 전체 기기 목록 (할당 + 미할당) |
-| `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작 |
+| `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작. **Matter↓ 시: 헬스 선검사 없이 gRPC 호출 실패(`UNAVAILABLE`)→정제 `503`으로 매핑**(호출 실패가 곧 게이트, TOCTOU 회피·기계 게이팅=Agent only 유지; dead=즉시, hung=deadline까지 대기 — D23-6 X3 §8.4) |
 | `POST` | `/api/devices/commission` | `omnihub:critical` (critical) | 신규 기기 커미셔닝 시작 |
 | `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 할당 |
 | `DELETE` | `/api/devices/{node_id}` | `omnihub:critical` (critical) | 기기 삭제 |
@@ -168,6 +168,18 @@ Gorilla WebSocket은 **연결당 동시 writer 1개만** 허용한다. 챗 토�
 - **느린 클라 backpressure**: `send` 버퍼가 한도 초과면 **해당 연결을 종료**한다(producer를 블로킹하지 않음).
 - **재연결·재개 없음**: 연결 드롭 시 진행 중 부분 응답은 손실되며, 클라이언트가 새 OTT로 재연결해 재질의한다. 서버측 스트림 재개(resume)는 두지 않는다.
 
+### WS-active 신호 + 웹 알림 토스트 (옴니채널 fabric, D23-4 N6)
+
+§6.2 옴니채널 조율을 위해 Gateway는 **WS 연결 사실을 신호로 노출**하고 **웹 알림 토스트의 출구**가 된다. (`integration-messengers.md §6.2`가 정본 동작.)
+
+- **WS-active 신호(소유)**: Gateway는 인증 WS 연결의 user_id별 **연결 카운트(refcount)**를 hub 레지스트리로 추적한다. 첫 연결(0→1)에서 `state:home:ws_active:{user_id}` SET(짧은 TTL ~30s), 연결 유지 중 주기 갱신(TTL refresh), 마지막 종료(1→0)에서 DEL. 전환(active↔inactive) 시 `event:home:ws_active_changed{user_id, active}` 발행. **키 존재⟺대시보드 응시**. 지오펜스 `presence`(G2)와 별개 — ws_active는 liveness-tied라 TTL 보유(Gateway 크래시 시 TTL 만료로 자동 inactive, stale-active 잔존 방지).
+  - **용어 정정**: §6.2의 "재실/외출"은 이 **WS-active(대시보드 응시)**를 뜻하며, G2의 "재실"(지오펜스 물리 재실)과 다른 개념이다(혼용 금지).
+- **웹 알림 소비자(출구)**: Gateway가 notify를 소비해 활성 WS로 토스트를 push한다(`hub send` 채널 경유, 그 user 연결들만).
+  - **normal** → `event:notify:dispatch` SUBSCRIBE. 대상 user `ws_active` 존재 시 토스트, 부재면 skip(메신저가 처리).
+  - **critical** → `stream:notify:dispatch`를 **groupless `XREAD` tail(`$`부터)**로 읽음(consumer group 아님 — 항상 즉시 ack는 무의미, best-effort live toaster엔 tail이 정합). 활성 WS 있으면 토스트, 없으면 무시.
+  - **웹 토스트 메시지**: `{type:"notify", message, severity}`(WS 출력 프레임). N3 채널 선택·N5 ack는 Gateway 웹 경로에 무관(웹은 자기 연결 push).
+- **웹 critical = live-only, replay 없음**: 화재 1분 후 대시보드를 연 사용자는 웹에서 그 경보를 보지 못한다(critical 내구성은 메신저 stream이 보장 — N5). 알림 센터/이력 UI는 **N6 범위 밖**(향후 항목, 명시적 경계).
+
 ---
 
 ## gRPC Server — GatewayService
@@ -200,6 +212,14 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 *   공간 변경 시와 동일하게 `omnihub:event:home:profile_updated` 채널로 전체 프로필 업데이트 이벤트를 발행한다.
 
 **상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초. **HSET+PUBLISH는 단일 Redis 트랜잭션(MULTI/EXEC — go-redis `TxPipeline`)으로 원자 적용**한다(D23-2 G8) — 부분 적용(HSET 성공+PUBLISH 실패로 stale HSET 잔존) 제거. 둘 다 적용 or 전무이므로, 위 "Redis 실패→DB 롤백" 규칙이 DB↔Redis 완전 정합을 보장한다(self-heal이 Redis를 정본으로 읽어도 안전).
+
+### Redis 유실 시 재미러 (cold-start re-mirror, D23-6 X2)
+
+위 HSET들은 **변경 시점**에만 일어난다 — 제어망 Redis가 재시작돼 전 키가 사라지면(X1: Redis 비영속), 변경이 없는 한 빈 상태가 고착된다. Gateway는 **Redis client reconnect 핸들러**로 전체 재미러를 트리거한다(프로세스 재시작과 독립, `redis-keys.md §11.6`).
+
+*   **gateway.db 소유분(로컬·확실) = 무조건 재미러**: `state:home:spaces`·`state:home:household`·`state:device:reg`를 SQLite에서 전량 재HSET → `profile_updated`/`household_updated` PUBLISH(순서: HSET→PUBLISH, 소비자 self-heal 유도).
+*   **aib-auth 미러(`profiles`·`messenger_routing`) = best-effort**: 외부 aib-auth 의존이라 복구 중 함께 down일 수 있다 → 전체 재미러를 여기에 **블로킹하지 않고**, S2S로 거주자(`omnihub-residents` 그룹 멤버) 프로필을 재조회해 재HSET하되 **aib-auth 복구 시 재시도**. 빈 profiles는 이미 graceful(개인화 점진, `DESIGN §975`). 완료분마다 `profile_updated` PUBLISH.
+*   **FLUSHALL-while-connected**(disconnect 없는 admin 조작)는 reconnect 미발화 → 수동 재시작 필요(admin-op 경계, `redis-keys.md §11.6`).
 
 ### 확장 서비스 데이터 획득 격리 (Agnostic Direct-Load)
 *   **Agent 우회 배제**: Gateway는 날씨(Weather)나 공기질(Indoor-Air) 등의 확장 서비스 데이터를 획득하기 위해 Agent 서비스에 RPC를 위임하거나 의존하는 설계를 완전히 배제합니다.

@@ -21,7 +21,9 @@
         └── 아웃바운드: Redis SUBSCRIBE omnihub:event:notify:dispatch
 ```
 
-**중요:** 메신저 봇은 Tyk API Gateway를 거치지 않는다. 따라서 인바운드 경로에 `X-User-*` 신뢰 헤더가 존재하지 않는다. 신원 확인은 auth-core S2S SDK를 통해 직접 수행한다.
+**중요:** 메신저 봇은 Tyk API Gateway를 거치지 않는다. 따라서 인바운드 경로에 `X-User-*` 신뢰 헤더가 존재하지 않는다. 신원 확인은 auth-core S2S SDK를 통해 직접 수행한다. **Tyk 미경유라 trace의 `X-Request-Id`도 없다 → Messenger가 루트 trace를 생성**한다(`correlation_id`=chat/conversation id로 사용자 메시지 연속성, `request_id`=메시지당 신규) → `ChatRequest` gRPC metadata로 전파(D23-6 X5, `ipc-contracts.md §8.5`).
+
+**Messenger = 순수 transport (텍스트 작성 책임 상위, N8)**: Messenger는 본문을 렌더링하지 않는다 — 채팅 응답 본문은 **Agent(LLM)**가 작성(스트리밍 토큰)하고, notify 본문은 **automation-engine 템플릿**(`render_template`)이 작성한 `NotificationEvent.message`다. Messenger는 그 텍스트를 채널 포맷으로 감싸 전달만 한다(telegram=평문, discord=Embed). 토큰 스트리밍은 두 provider 모두 **누적 후 완료 시 일괄 발송**(텔레그램·디스코드 모두 부분-메시지 실시간 스트리밍 미사용 — §3.2·§4.2).
 
 ---
 
@@ -41,19 +43,26 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
            → ChatRequest{message, user: User{id, scopes}, session_id} 구성
            → AgentService.Chat gRPC 호출 (agent-grpc.sock, Server Streaming, 60초 deadline)
            → 스트리밍 토큰 수신 → 메신저로 실시간 전달
+           → Agent↓(gRPC UNAVAILABLE): "점검 중입니다" 정제 메시지로 회신 (raw 오류 노출 금지 — D23-6 X3 §8.4)
 ```
 
 ### 2.2 아웃바운드 — Agent 알림 → 메신저
 
 ```
-Redis SUBSCRIBE omnihub:event:notify:dispatch
+두 substrate 동시 소비 (D23-4 N5, severity가 transport를 가름):
+  ① normal:   Redis SUBSCRIBE omnihub:event:notify:dispatch   (ephemeral, best-effort)
+  ② critical: XREADGROUP <provider> omnihub:stream:notify:dispatch  (durable, ack/redeliver — §2.7)
   → NotificationEvent{target_user_id, message, severity}
   → messenger_routing[target_user_id].accounts 조회 (forward)
-  → 미조회(연동 계정 없음): 경고 로그 후 skip
+  → 미조회(연동 계정 없음): 경고 로그 후 skip (critical은 XACK — 도달 대상 없음)
   → 채널 선택 (N3):
-      severity=critical → 연동된 전 채널 발송 (quiet hours 관통, §6.2)
+      severity=critical → 연동된 전 채널 발송 (quiet hours 관통, §6.2). 보류 우회 즉시 발송.
       severity=normal   → messenger_active[user_id].channel(최근 대화처)에만
                           (없으면 연동된 것 중 1개). quiet hours 존중 (§6.2)
+  → WS-active 보류 (N6, normal만, §6.2):
+      ws_active:{user_id} EXISTS → 5분 보류(held-list). ws_active_changed=inactive 시 flush /
+        만료 시 ws_active 재확인(active=drop·inactive=발송)
+      부재 → 즉시 발송
 ```
 
 ### 2.3 페어링 (웹 프로필 self-assert — D23-4 N1)
@@ -74,11 +83,53 @@ Redis SUBSCRIBE omnihub:event:notify:dispatch
 
 ### 2.4 세션 관리
 
-메신저의 `chat_id` 또는 채널 ID를 Agent의 `session_id`(=`thread_id`)와 매핑하여 대화 맥락을 유지한다.
+**user 단위로** `session_id`(=`thread_id`)를 키잉한다 — telegram=`tg-{telegram_id}`, discord=`dc-{author.id}`(DM이라 author=대화상대). **채널/길드 ID로 키잉하지 않는다**(N7 — 길드 채널 키잉은 다중 사용자 thread 공유로 맥락 누수). 대화는 사적 DM에서만 일어나므로 user별 session = 채널별 session이 일치한다.
 
-### 2.5 역할(Role) 인가
+### 2.5 인가 scope 획득 (N8)
 
-Messenger는 역할을 캐시·동기화하지 않는다. owner/member 인가가 필요한 경로는 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다(role 캐시 컬럼·동기화 채널 불요).
+Messenger는 역할을 캐시·동기화하지 않는다. **메신저 인바운드는 Tyk를 거치지 않아 `X-User-*` 신뢰 헤더가 없고, OTT verify 경로도 아니다**(WS 경로의 verify 단일콜 최적화 — G5 — 는 여기 적용 안 됨). 따라서 요청 시점에 **S2S `getUserScopes(user_id)`**(`/internal/users/{id}/scopes`)로 scope를 직접 조회한다.
+
+- **per-message S2S 왕복 = 유지가 정답**: 채팅은 대화형(메시지당 1회, 저지연)이고 scope는 실시간 변동 가능하므로 캐시 없이 매 요청 조회한다(G5에서 확정 — 메신저는 verify 미경유라 단일콜 최적화 불가).
+- **active scope만 전달**: `getUserScopes`는 `{active, elevatable}`을 반환한다. `ChatRequest.user.scopes`에는 **`active`만** 싣는다 → Agent 도구 인가가 현재 부여 권한으로만 게이팅된다.
+- **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계)**: critical은 elevatable이라 active에 미포함이고, 승격(`/auth/token/elevate` PIN/MFA·패스키)은 **웹 UI 전용**이다 — 메신저엔 승격 표면이 없다. 따라서 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간·커미셔닝, `auth.md §157`)은 채팅 메신저로 발동되지 않는다. 이는 누락이 아니라 **명시적 보안 경계**다(`auth.md §110`).
+
+### 2.6 아웃바운드 발송 실패 처리 (D23-4 N4)
+
+각 provider 서비스가 외부 메신저 API 발송에 실패했을 때(§3.3/§4.3)의 공통 규약. 구 설계의 "로그+skip만"을 대체한다.
+
+- **폴백은 신규 메커니즘을 만들지 않는다.** per-provider 독립 서비스라 한 서비스 안에서 "telegram 실패→discord 전환"은 불가(decoupled 모델 위반, 자기 transport만 앎).
+  - **critical**: N3 fan-out(연동된 전 채널이 각자 독립 발송, §2.2)이 곧 이중화다. 한 채널이 죽어도 다른 채널이 독립 도달 → 별도 cross-channel 폴백 불필요.
+  - **normal**: last-active 채널에만 발송하고, 아래 재시도까지 소진하면 **best-effort 손실을 수용한다**(정의상 normal — 무손실 보장 대상 아님).
+- **재시도 = provider-local bounded, E2 taxonomy 재사용**(`svc-ext-tools.md §7`의 닫힌 분류를 두 번 만들지 않음):
+  - **transient(재시도 대상)**: `rate_limited`·`upstream_*`·`unavailable` + 네트워크/timeout. → 짧은 지수 백오프로 bounded 재시도.
+  - **permanent(즉시 중단)**: `auth_failed`(봇 토큰 무효)·invalid recipient(사용자가 봇을 차단·계정 삭제 → 해당 provider 401/403). → 재시도 무의미하므로 중단.
+  - 재시도는 핸들러 인라인(짧은 백오프, 총합은 가입 deadline 마진 내). **권고 기본값**: 최대 3회 / 0.5s→1s→2s — 정확값은 D22 코드 소관(계약은 "bounded·E2 분류"). 재시도 중 프로세스 크래시로 인한 유실은 이 절이 아니라 N5(전달 내구성 substrate)가 처리한다.
+- **재시도 소진 후 무손실 보장은 N5로 이연한다.** critical이 모든 채널에서 재시도까지 소진해 미도달한 경우의 durable 보장(ack/replay)은 N5 substrate 결정 사항이며, 그 메커니즘이 확정되기 전까지 N4는 escalation 로직을 두지 않는다.
+- **emergency_contacts escalation은 범위 밖**이다. `emergency_contacts`(`member-profiles.md §64`)는 거주자가 아닌 외부 contact이며, 현 설계에 이를 전달할 모달리티(SMS·전화)가 없다 — 새 전송 모달리티가 필요한 별도 미래 항목이지 N4 재시도 기능이 아니다.
+- **permanent 실패 = stale-binding 신호**: 봇 차단·삭제된 계정으로 판정된 recipient는 `messenger_routing` 바인딩이 낡았다는 신호다. 경고 로그로 표면화한다(자동 정리·표면화 상세는 minor — N8 정렬).
+
+### 2.7 critical 알림 전달 내구성 (D23-4 N5)
+
+`severity`가 전송 **substrate**를 가른다(`redis-keys.md §6`). normal은 ephemeral pub/sub(§2.2 ①, best-effort — N4 손실 수용·§6.2 now-or-never)로 유지하고, **critical은 durable Redis Stream `omnihub:stream:notify:dispatch`** 로 전달해 구독자 부재·서비스 재시작 중 발화(화재·누수·도어락)의 무손실을 보장한다.
+
+- **at-least-once + consumer-group fan-out (2단 경계 보존)**: Agent는 provider를 모른 채 단일 Stream에 `XADD` 1회(생산측). 각 provider 서비스가 **자기 이름의 consumer group**(`telegram`·`discord`·향후 `web`)을 자가 등록 — 모든 group이 모든 엔트리를 독립 수신해 pub/sub fan-out을 대체한다. (list-per-provider는 Agent가 transport를 알아야 해 2단 경계 위반 → Stream이 유일 정합.)
+- **부트스트랩**: 각 provider가 기동 시 `XGROUP CREATE <provider> omnihub:stream:notify:dispatch $ MKSTREAM`(멱등, `BUSYGROUP` 무시). 기존 group은 재시작에도 잔존하므로 PEL·미독 백로그가 보존된다.
+- **소비·ack 루프**:
+  ```
+  while True:
+      # 1. 자기 PEL 재청구 (재시작·중단 복구) → 2. 신규(>)
+      entries = XREADGROUP group=<provider> consumer=<id> streams={notify:dispatch: '>'} block=...
+      for id, evt in entries:
+          outcome = await deliver(evt)          # §3.3/§4.3 + §2.6 bounded 재시도
+          if outcome in (SENT, PERMANENT, NO_RECIPIENT) or delivery_count(id) > K:
+              XACK <stream> <provider> id        # 성공·봇차단(stale-binding 로그)·수신자부재·poison-cap
+          # transient 소진(미-ack) → PEL 잔류 → 다음 XAUTOCLAIM sweep가 재시도
+      XAUTOCLAIM <stream> <provider> <id> min-idle=<T> 0   # 가동 중 재전달 타이머
+  ```
+- **ack 정책**: ① 발송 성공 ② N4 permanent(봇 차단·삭제 → ack + stale-binding 로그) ③ 수신자 부재(연동 계정 없음) ④ **poison-cap K회 초과**에서 `XACK`. critical은 quiet/last-active를 우회하므로 "의도적 드롭" ack 경로는 없다.
+- **poison/delivery-count cap K**: 재청구마다 전달 횟수를 세고 **K회 초과 시 dead-letter**(`XACK` + **Agent SQLite에 durable 기록** 후 중단). 비전달성 critical(poison payload·영구 5xx·버그)이 `XAUTOCLAIM`으로 무한 반복되는 것을 차단한다 — **N4가 N5로 이연한 "재시도 소진 후 종착"이 이 항목**이다. (dead-letter 정본=DB sink, Redis "audit Stream" 비의존 — D23-6 X1.)
+- **내구성 경계 = retention + Redis 생존 전제 (D23-6 X1)**: `XACK`은 그 group의 PEL만 비우고, 엔트리는 `MAXLEN ~1000`(Agent가 `XADD` 시 인라인 trim) 전까지 잔존한다. 단일 세대 critical 볼륨은 미미해 사실상 수개월. **단 제어망 Redis는 비영속(AOF 없음, X1)** — 무손실 보장은 **"Redis 생존 + 소비자/메신저 재시작"** 범위까지다. **Redis 자체 유실은 카타스트로피 등급**(이벤트 파이프라인 전면 다운 → 다운 중 신규 critical 미생성, 복구 시 matter Active Scan 재독으로 진행 중 비상 재발화 → 창 내 일시 critical만 손실 수용). retention보다 오래 다운된 consumer는 trim된 분을 잃는다.
+- **중복 허용**: 발송 성공 후 ack 전 크래시 시 같은 critical이 재전달될 수 있다(at-least-once). critical에선 **중복 ≫ 누락**이므로 수용한다.
 
 ---
 
@@ -98,6 +149,10 @@ Telegram Service (Python)
 
 ```python
 async def handle_telegram_message(update: Update):
+    # DM 전용 (N7, discord와 동형): 그룹 채팅 메시지는 처리하지 않는다(공유 채널 회신=민감정보 누수).
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("개인 대화로 말씀해 주세요.")   # 1회 안내 후 무시
+        return
     telegram_id = str(update.effective_user.id)
 
     # 신원 역조회 (messenger_routing 투영의 로컬 역색인 — SQLite 없음, §2.1)
@@ -109,7 +164,7 @@ async def handle_telegram_message(update: Update):
     await redis.hset("omnihub:state:home:messenger_active", user_id,
                      json.dumps({"channel": "telegram", "ts": now_iso()}))  # last-active (N3)
     session_id = f"tg-{telegram_id}"
-    scopes = await s2s_client.getUserScopes(user_id)  # 요청 시점 scope (§2.5)
+    scopes = (await s2s_client.getUserScopes(user_id)).active  # active만 전달 (§2.5 N8 — critical=elevatable 제외)
 
     # AgentService.Chat Server Streaming
     async for response in agent_stub.Chat(ChatRequest(
@@ -127,6 +182,7 @@ async def handle_telegram_message(update: Update):
 ### 3.3 아웃바운드 알림
 
 ```python
+# normal=pub/sub 구독 / critical=Stream consumer-group 루프(§2.7)가 호출. 반환값으로 ack 판정.
 async def handle_notification(event: NotificationEvent):
     routing = await get_routing(event.target_user_id)   # messenger_routing 투영
     tg_id = (routing or {}).get("accounts", {}).get("telegram")
@@ -137,7 +193,12 @@ async def handle_notification(event: NotificationEvent):
         return
     if event.severity != "critical" and _in_quiet_hours(routing):  # quiet hours 존중 (§6.2)
         return
-    await bot.send_message(chat_id=tg_id, text=event.message)
+    # 발송 실패 처리 (§2.6 N4): E2 분류 기반 bounded 재시도.
+    # transient(rate_limited·upstream_*·unavailable·네트워크/timeout)=지수 백오프 재시도,
+    # permanent(auth_failed·봇 차단/삭제된 계정 → 401/403)=중단 + stale-binding 경고 로그.
+    # normal은 소진 시 best-effort 손실 수용. critical 무손실 보장은 N5 substrate.
+    await send_with_retry(lambda: bot.send_message(chat_id=tg_id, text=event.message),
+                          provider="telegram", user_id=event.target_user_id)
 ```
 
 ### 3.4 기대 효과
@@ -156,9 +217,11 @@ async def handle_notification(event: NotificationEvent):
 Discord API (WSS/HTTPS)
   ↕ Discord Gateway WebSocket / REST
 Discord Service (Python)
-  ├── 인바운드: discord_user_id 추출 → messenger_routing 투영 역색인 → AgentService.Chat gRPC
-  └── 아웃바운드: Redis SUBSCRIBE notification → messenger_routing 투영 조회 → Discord API 발송
+  ├── 인바운드: DM(DMChannel)만 처리 → discord_user_id 추출 → 역색인 → AgentService.Chat gRPC
+  └── 아웃바운드: Redis SUBSCRIBE/XREAD notification → messenger_routing 투영 조회 → DM 발송
 ```
+
+> **DM 전용 모델 + 공유 서버 전제 (N7)**: 상호작용은 **개인 DM 1:1**로만 한다(길드 채널 처리 안 함, §4.2). 단 Discord는 봇이 사용자에게 DM하려면 **봇과 사용자가 최소 1개 공통 서버(길드)를 공유**해야 한다(없으면 `user.send()`가 `Forbidden`). 따라서 온보딩 전제: **세대 비공개 Discord 서버 1개에 봇 초대 + 구성원 가입**(길드는 'DM 가능 전제'용 배관일 뿐, 대화는 DM에서). 구현: 봇에 **Message Content Intent**(privileged) 활성화 — DM 본문 수신용(단일 세대 비공개 봇은 검증 불요). 텔레그램은 이 전제가 없다(`/start`로 누구나 DM 개시).
 
 ### 4.2 인바운드 처리
 
@@ -166,6 +229,11 @@ Discord Service (Python)
 @client.event
 async def on_message(message: discord.Message):
     if message.author.bot:
+        return
+    # DM 전용 (N7): 길드 채널 메시지는 처리하지 않는다 — 공유 채널 회신은 민감 상태(presence/health/device)
+    #   를 채널 전원에게 노출(session 격리와 무관한 누수). 길드는 'DM 가능 전제'용 공유 서버일 뿐(§4.1).
+    if not isinstance(message.channel, discord.DMChannel):
+        await message.reply("개인 DM으로 말씀해 주세요.")   # 1회 안내 후 무시
         return
 
     discord_id = str(message.author.id)
@@ -178,8 +246,8 @@ async def on_message(message: discord.Message):
 
     await redis.hset("omnihub:state:home:messenger_active", user_id,
                      json.dumps({"channel": "discord", "ts": now_iso()}))  # last-active (N3)
-    session_id = f"dc-{message.channel.id}"   # ⚠️ 길드 채널 공유 시 맥락 누수 — per-user 격리는 N7에서 확정
-    scopes = await s2s_client.getUserScopes(user_id)  # 요청 시점 scope (§2.5)
+    session_id = f"dc-{message.author.id}"   # per-user 격리 (telegram tg-{user}와 동형, N7 — DMChannel이라 author=대화상대)
+    scopes = (await s2s_client.getUserScopes(user_id)).active  # active만 전달 (§2.5 N8 — critical=elevatable 제외)
 
     # AgentService.Chat Server Streaming
     full_response = ""
@@ -197,6 +265,7 @@ async def on_message(message: discord.Message):
 ### 4.3 아웃바운드 알림 (Rich Embed)
 
 ```python
+# normal=pub/sub 구독 / critical=Stream consumer-group 루프(§2.7)가 호출. 반환값으로 ack 판정.
 async def handle_notification(event: NotificationEvent):
     routing = await get_routing(event.target_user_id)   # messenger_routing 투영
     dc_id = (routing or {}).get("accounts", {}).get("discord")
@@ -209,7 +278,10 @@ async def handle_notification(event: NotificationEvent):
         return
     user = await client.fetch_user(int(dc_id))
     embed = discord.Embed(description=event.message, color=0x00aeff)
-    await user.send(embed=embed)   # DM (per-user)
+    # 발송 실패 처리 (§2.6 N4): telegram과 동형 — E2 분류 bounded 재시도,
+    # permanent(봇 차단/삭제)=중단+stale-binding 로그, normal 소진=best-effort 손실.
+    await send_with_retry(lambda: user.send(embed=embed),   # DM (per-user)
+                          provider="discord", user_id=event.target_user_id)
 ```
 
 ### 4.4 기대 효과
@@ -225,7 +297,7 @@ async def handle_notification(event: NotificationEvent):
 1. **화이트리스트:** `profileData.accounts`에 메신저 ID가 등록된 멤버만 접근할 수 있다(`messenger_routing` 투영 역색인). 미등록 ID는 거부된다. 공개 봇이라도 외부인은 멤버 프로필에 자기 ID를 넣을 수 없어 차단된다.
 2. **신원 단일 정본 = aib-auth:** 메신저 ID는 **aib-auth `profileData.accounts`**에 보관(통합 신원). `gateway.db`·Messenger 자체 SQLite(`messenger_links`)를 두지 않는다(D23-4 N1). Messenger는 무상태이며 민감정보 제외 투영(`messenger_routing`)만 소비한다.
 3. **Tyk 헤더 없음:** 메신저 봇 인바운드에는 `X-User-*` 헤더가 없으므로 투영 역색인으로 신원을 확인한다.
-4. **세션 격리:** 각 메신저 채널/DM은 독립된 `session_id`를 가지며 대화 맥락이 혼용되지 않는다.
+4. **세션 격리(per-user, N7):** `session_id`를 **user 단위**로 키잉(telegram `tg-{user}`·discord `dc-{author.id}`)하고 상호작용을 **사적 DM 전용**으로 제한한다 — 길드/그룹 채널 메시지는 처리하지 않는다(채널 키잉의 thread 공유 맥락 누수 + 공유 채널 회신의 민감정보 노출 차단). 두 provider 동형.
 
 ---
 
@@ -238,11 +310,18 @@ async def handle_notification(event: NotificationEvent):
 1. **클릭 시점 상태 확인**: 사용자가 메신저 "승인/거절" 버튼(`InlineKeyboardButton`)을 누르면, Messenger는 처리 전 Agent RPC로 해당 제안의 현재 상태를 조회한다.
 2. **이미 처리된 제안**: 상태가 `approved`/`dismissed`이면 동작을 무시하고, **`editMessageReplyMarkup`/`editMessageText`**로 버튼을 소거하며 본문을 `[✔ 처리 완료됨]`으로 교체한다. 과거 대화에 남은 버튼의 중복 클릭에 의한 오작동을 예방한다.
 
-### 6.2 사용자 접속 맥락 인지형 알림 라우팅 (Context-aware Routing)
-화면 브라우저와 모바일 폰이 동시에 소리내며 울리는 알림 폭격 피로도를 억제하기 위해, 사용자의 활성 웹소켓 접속 여부를 실시간 파악하여 알림 경로를 라우팅한다.
+### 6.2 사용자 접속 맥락 인지형 알림 라우팅 (Context-aware Routing, D23-4 N6)
 
-*   **재실(Home) 모드**: Gateway에 해당 사용자의 웹 브라우저 WebSocket 연결 상태가 활성(Active) 상태인 경우, 사용자가 대시보드 화면을 응시하고 있는 것으로 간주한다.
-    *   *동작*: 단순 실시간 상태 변동 알림은 메신저 푸시를 최대 **5분간 보류(Hold)**하며 웹 UI 토스트로만 노출한다. 5분 이내 웹소켓 끊김 감지 시 보류된 알림을 메신저로 최종 릴레이한다.
-*   **외출(Away) 모드**: Gateway WebSocket 연결 상태가 비활성(Inactive)인 경우, 모바일 외출 환경으로 판정하여 **즉시 1순위로 Telegram/Discord 메신저 푸시(Direct Push)**를 전송한다.
-*   **긴급 바이패스**: 누수 감지, 화재 센서 발화, 도어락 긴급 강제 개방 등의 **크리티컬 경보 등급 알림**은 재실/외출 상태와 무관하게 모든 채널로 즉시 **동시 비집고 들어가는 강제 방송(Direct Broadcast)**을 시행한다. 판정 근거는 `NotificationEvent.severity = "critical"` 필드다(ipc-contracts.md §8.2) — 재실 5분 보류·quiet hours 존중은 `severity = "normal"`에만 적용된다.
+화면 브라우저와 모바일 폰이 동시에 울리는 알림 폭격을 억제하기 위해, 사용자의 **WS-active**(대시보드 응시 = 인증 WebSocket 연결 활성, `redis-keys.md state:home:ws_active`) 여부로 normal 알림 경로를 라우팅한다.
+
+> **용어**: 여기서 "WS-active/inactive"는 **대시보드 응시 여부**다 — G2의 "재실"(지오펜스 물리 재실, `state:home:presence`)과 **다른 개념**이다(혼용 금지).
+
+**소유 분리(가용성 근거)**: Gateway가 WS-active 사실과 **웹 토스트 출구**를 소유(`svc-gateway.md` WS-active §), Messenger가 **메신저 transport의 보류·릴레이**를 소유한다. Gateway-중앙 라우터로 두지 않는 이유 — 그러면 사용자가 외출(웹 없음·메신저 유일 채널)일 때 Gateway 다운이 곧 normal 미도달이 된다. Messenger가 notify를 직접 소비하므로 그 경로는 Gateway와 독립 생존한다.
+
+*   **WS-active 시 (대시보드 응시)**: Gateway가 웹 UI 토스트로 노출한다. Messenger(last-active provider)는 normal 메신저 푸시를 최대 **5분 보류(Hold)** — `ws_active:{user_id}` `EXISTS`=true면 user_id별 held-list에 적재(항목별 deadline +5분).
+    *   *릴레이*: Messenger가 `event:home:ws_active_changed` 구독 → 해당 user **active→inactive** 수신 시 held-list를 flush(발송, §2.6 재시도 적용).
+    *   *만료 = 재확인(blind-drop 금지)*: deadline 도달 시 `ws_active`를 재확인 — 여전히 active면 drop(웹서 봤다고 간주) / inactive(TTL 만료·Gateway 크래시 포함)면 발송. 누락된 전환 이벤트·크래시에 견고.
+    *   *크래시 중 held 유실*은 best-effort(normal 손실 수용, N4·N5 일치).
+*   **WS-inactive 시 (대시보드 미응시)**: Messenger가 즉시 메신저 푸시(Direct Push)한다(`ws_active` 부재).
+*   **긴급 바이패스(critical)**: `NotificationEvent.severity = "critical"`은 WS-active와 무관하게 모든 채널 즉시 강제 방송 — Messenger는 보류 우회 즉시 발송(durable stream, N5), Gateway는 활성 WS에 웹 토스트(웹은 live-only·replay 없음). 재실 5분 보류·quiet hours 존중은 `severity = "normal"`에만 적용된다.
 

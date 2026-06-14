@@ -108,7 +108,7 @@ graph TD
 | 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | control과 동일 — 200ms Debounce(Matter) + **60s Cooldown** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
 | 거주자 매칭 | 해당 없음 | 선택 **결과 통지** — notify 컬럼(`severity`·`audience`·`template`) 재사용, 무LLM. 비워두면 통지 없음 | **Agent가 audience(`household \| user:{user_id}`)를 `profiles`로 user_id 집합 전개** → `NotificationEvent{target_user_id, message, severity}` 발행. **Messenger가 `messenger_routing 투영`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
 
-- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message, severity}`를 발행한다(다중 구성원=user_id별 N건. severity `normal | critical`은 Messenger 라우팅 등급 — `integration-messengers.md §6.2`). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_routing 투영`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
+- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. `NotificationEvent{target_user_id, message, severity}`를 발행하되 **severity가 transport를 가른다**(D23-4 N5): **normal → `omnihub:event:notify:dispatch`**(pub/sub, best-effort) / **critical → `omnihub:stream:notify:dispatch`**(durable Stream, at-least-once — `redis-keys.md §6`·`integration-messengers.md §2.7`). 둘 다 Messenger 소비(다중 구성원=user_id별 N건. severity는 Messenger 라우팅 등급도 겸함 — `integration-messengers.md §6.2`). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_routing 투영`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
 - 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드는 `seed_key` 멱등(`ON CONFLICT DO NOTHING`)으로 재enable 시 기존 룰을 보존한다(`db-schema.md §3.1`).
 
 > 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행하고, `direct_control` 분기는 D5 검증 → Matter gRPC 직접 실행 → (선택) 결과 통지 후 단계 4로 직행한다(LLM·단계 2~3 미경유).
@@ -196,11 +196,18 @@ class AutomationEngine:
             #     Agent는 사람(user_id)까지만 안다 — 전송수단(messenger_routing 투영)은 Messenger 소유.
             message = render_template(rule.template, event.payload if event else {})  # SafeFormatter {field} 치환 + 1,000자 truncate
             user_ids = self.context.resolve_audience(rule.audience)  # profiles 캐시 기반. 미존재 user_id는 경고 후 skip
+            severity = rule.severity or "normal"
             for uid in user_ids:
-                # 정본 계약 NotificationEvent{target_user_id, message, severity} — 구성원당 1건
-                await self.redis.publish("omnihub:event:notify:dispatch",
-                                         {"target_user_id": uid, "message": message,
-                                          "severity": rule.severity or "normal"})
+                # 정본 계약 NotificationEvent{target_user_id, message, severity} — 구성원당 1건.
+                # severity가 transport를 가른다 (D23-4 N5, redis-keys §6):
+                #   critical → durable Stream(at-least-once, consumer-group ack/redeliver)
+                #   normal   → ephemeral pub/sub(best-effort, N4 손실 수용)
+                evt = {"target_user_id": uid, "message": message, "severity": severity}
+                if severity == "critical":
+                    await self.redis.xadd("omnihub:stream:notify:dispatch", evt,
+                                          maxlen=1000, approximate=True)  # 인라인 trim (Agent 소유)
+                else:
+                    await self.redis.publish("omnihub:event:notify:dispatch", evt)
             await self.db.log_execution_history(rule.id, triggered_by, result="notified")
             return
 

@@ -431,7 +431,9 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:device:node_removed` | `NodeRemovedEvent` | Matter Service |
 | `omnihub:event:device:commissioning_result` | `CommissioningResultEvent` | Matter Service (구독: Gateway → WS push) |
 | `omnihub:event:home:profile_updated` | `HomeProfileResponse` (gateway.proto 재사용) | Gateway |
-| `omnihub:event:notify:dispatch` | `NotificationEvent` | Agent |
+| `omnihub:event:home:ws_active_changed` | `{user_id, active}` (JSON) | Gateway (**WS-active 전환** — D23-4 N6, Messenger 보류 flush) |
+| `omnihub:stream:notify:dispatch` | `NotificationEvent` | Agent (**critical** — durable Stream, consumer-group ack/redeliver — D23-4 N5). 소비: Messenger(provider group)·Gateway(웹 토스트 groupless XREAD tail, N6) |
+| `omnihub:event:notify:dispatch` | `NotificationEvent` | Agent (**normal** — ephemeral pub/sub, best-effort). 소비: Messenger·Gateway(웹 토스트, N6) |
 | `omnihub:event:automation:rules_updated` | `RulesUpdatedEvent` | Agent |
 | `omnihub:event:automation:trigger_fired` | `TriggerFiredEvent` | Scheduler |
 | `omnihub:event:ext:kma:current_updated` | `WeatherCurrentEvent` | kma 확장 (relay 경유) |
@@ -522,13 +524,14 @@ message CommissioningResultEvent {
 // omnihub:event:home:profile_updated
 // → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
 
-// omnihub:event:notify:dispatch
+// critical → omnihub:stream:notify:dispatch (durable Stream) / normal → omnihub:event:notify:dispatch (pub/sub)
 message NotificationEvent {
   string target_user_id = 1;
   string message        = 2;
-  string severity       = 3;  // "normal" | "critical" — Messenger 라우팅 등급
-                              // normal: 재실 보류·quiet hours 존중 / critical: 전 채널 강제 방송
-                              // (integration-messengers.md §6.2)
+  string severity       = 3;  // "normal" | "critical" — Messenger 라우팅 등급 + transport 분기(D23-4 N5)
+                              // normal: pub/sub·재실 보류·quiet hours 존중 / critical: Stream(at-least-once)·전 채널 강제 방송
+                              // (integration-messengers.md §2.7·§6.2)
+  // TraceContext trace = 4;  // 인과 체인 trace (D23-6 X5, §8.5) — 필드 추가는 D22
 }
 
 // omnihub:event:automation:rules_updated
@@ -543,6 +546,7 @@ message TriggerFiredEvent {
   string expression   = 3;  // cron 표현식 (cron 타입)
   string at           = 4;  // 단발성 실행 일시 (datetime 타입)
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601
+  // TraceContext trace = 6;  // Scheduler 발화당 root trace (D23-6 X5, §8.5) — 필드 추가는 D22
 }
 
 // omnihub:event:ext:kma:current_updated
@@ -573,8 +577,37 @@ message WeatherForecast {
 
 - **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
 - 대상: gateway·agent·matter·scheduler·ext-tools·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). 코어(ext-tools 포함)는 self-SET. relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
-- **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule`·`update_automation_rule`의 시간형 트리거 등록·수정에 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
+- **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule`·`update_automation_rule`의 시간형 트리거 등록·수정에 경고, **ext-tools↓→ext-tools 제공 도구 제외**(matter와 동형, D23-6 X3 — 코어 제어 루프는 생존). 개별 확장(kma 등)은 per-`sys:health:{ext}`로 동형 게이팅(X4). 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지). 부분 다운 전체 거동은 §8.4.
+- **확장 health-gating**(D23-6 X4, G6 이월): 개별 확장(kma 등)도 코어와 동형으로 `sys:health:{ext}`로 게이팅한다 — Tier-1 하드 크래시는 `service:down`을 못 내 **health TTL 만료가 유일 backstop**이기 때문(extension-lifecycle §228). **활성화 규칙 = health-alive JOIN**: Agent는 `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나)로, **health 키 존재 엔트리만** 그 확장의 ① 도구 노출 ② HomeContext `context_contributions` 프롬프트 주입을 활성화한다. `sys:health:{ext}` 부재(TTL 만료) 시 **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 시 stale 기기상태 미표시와 동일 원칙). **manifest reap과 디커플**: 게이팅은 `sys:health` 기준이라 stale manifest(`sys:services` 잔존, §9 reap 전)가 있어도 health 부재면 비활성 — reap은 위생용일 뿐. **양방향**: 확장 복구(relay.register→health SET+manifest 재발행) 시 재활성. **X3와 계층**: `sys:health:ext-tools` 부재=relay 전체↓(전 확장 도구↓) / per-`sys:health:{ext}`=개별 확장↓. (svc-agent §176 "크래시 감지 시 자동 격리"를 하드 크래시 경로로 실현.)
 - **Gateway 집계**: `GET /api/health/services` — **사람 표시용**(거주자 상태판) liveness 집계. **기계 게이팅 소비자 없음**(Agent는 위 B처럼 `sys:health`를 직접 폴링; HTTP API 경유 아님). **열거 출처 = 고정 코어목록(agent·matter·scheduler) ∪ `HKEYS sys:services`**(집합 dedup) — gateway·agent는 `sys:services` 미등록(extension-contract 엣지·허브 미등록 규칙)이라 코어목록으로 보강 필수. 각 `sys:health:{name}`에 pipelined `EXISTS`, Gateway 자신은 응답 가능=`up`(self). **반환 = per-service 이진맵 + `overall` 롤업**(**필수 3종**(agent·matter·scheduler) 누락=`down` / 그 외 누락(ext-tools·확장)=`degraded` / 전부 생존=`healthy`). 롤업의 "코어"는 **criticality 필수 3종**을 가리킨다 — ext-tools는 아키텍처상 코어(Redis 직접)지만 보조 기능(webhook·검색)이라 누락 시 `degraded`(홈 제어 코어 루프는 생존, D23-5 E6). per-service degraded는 신호원(heartbeat 이진)·소비자 모두 없어 불채택.
+
+### 8.4 서비스 부분 다운 거동 매트릭스 (D23-6 X3)
+
+> 범위: **단일 서비스 다운**. 다중 다운은 효과의 합집합. 게이팅 정본은 §8.3(Agent-only).
+
+**조직 원리 = 기기 제어 이중 경로**: 제어는 독립 2경로를 가진다 — **Gateway-direct REST**(`POST /api/devices/control`, Agent 우회·D21-11)와 **messenger→Agent→Matter chat**(Gateway 우회·N7 검증). 따라서 제어는 **{Gateway, Agent} 중 하나가 다운돼도 생존**한다(서로의 우회로). 단 **Matter↓는 둘 다 무력화**(Matter가 유일 actuator, 두 경로 모두 `InvokeCommand`에서 종착).
+
+**"raw 실패 금지" 원칙**: 어떤 다운 경로도 사용자에게 날 오류를 노출하지 않는다 — **Agent 경로=선제 게이팅**(LLM이 미리 알고 설명·우회), **결정론 경로(Gateway-direct·messenger gRPC)=fail-fast→정제 오류**.
+
+| 다운 서비스 | Chat(Agent) 경로 | Gateway-direct REST | 메신저 경로 | 자동화/알림 | 비고 |
+|---|---|---|---|---|---|
+| **Matter** | `control_device` 도구 **선제 제외**+프롬프트 안내(§8.3) | `InvokeCommand` **fail-fast→503**(헬스 선검사 아님 — 호출 실패가 곧 게이트, TOCTOU 회피·게이팅=Agent only 유지). **단 hung Matter는 gRPC deadline까지 대기 후 503**(dead=즉시) | (messenger도 Agent→Matter라 동일 차단) | 영향 없음(actuator만) | 가용상태 online/offline은 M4 별도 |
+| **Scheduler** | 시간형 룰 생성·수정에 **경고**(§8.3). 반응형 event 룰은 Agent 평가라 **무관** | 영향 없음 | 영향 없음 | **예약 발화 정지** — 다운 중 trigger 미발화, 복구 시 S3(cron/rrule skip)·S4(datetime grace)로 경계. 반응형은 정상 | — |
+| **Agent** | **차단**(messenger gRPC 호출 실패→"점검 중" 정제 메시지) | **생존**(D21-11 무LLM 직접 제어) | 인바운드 chat **차단**(정제 안내) | **자동화 + 전 notify *생산* 정지**(생산자 전원 Agent측 — notify 액션·direct_control 결과·`send_notification`, redis-keys §6). 메신저는 N5 stream에 **이미 적재된 critical만 배출**(생산 정지, 전달 인프라는 유휴) | 수동 제어(Gateway-direct)는 생존 |
+| **Gateway** | WS chat·웹 토스트·REST·presence ingest **사망** | 사망(REST=Gateway) | **생존**(직접 Agent gRPC + `messenger_routing` 투영 읽기·getUserScopes S2S — Gateway 무의존). **메신저로 기기 제어도 생존**(messenger→Agent→Matter) | notify **생산·전달 생존**(Agent·Messenger). 웹 토스트만 사망 | presence ingest 정지→presence stale→`source:"home"` 자동화 degrade(X2 뉘앙스). **Redis 손상 시는 X2 재미러가 Gateway 필요**(전제: Redis 생존) |
+| **ext-tools** | ext-tools 제공 도구 **제외**(`sys:health:ext-tools` 부재 게이팅 — matter/scheduler와 동형, §8.3에 추가). 코어 제어 루프 생존(E6 degraded) | 영향 없음 | 영향 없음 | 영향 없음 | **X3/X4 합성(계층적)**: `sys:health:ext-tools`=relay 전체 게이팅(X3) / per-`sys:health:{ext}`=개별 확장 게이팅(X4) |
+
+### 8.5 Trace 전파 (정본 통합, D23-6 X5)
+
+> `CLAUDE.md` 로깅 규격·`auth.md §1·§2.5`(Tyk 헤더)·`flow-device-event.md §3.1`(gRPC metadata)에 흩어진 trace 계약을 **정본 통합**하고 **비동기 경계**를 신설한다. 코드(proto 필드 추가·context 키 채움)는 **D22**.
+
+**키 2종**: `request_id`(per-hop 물리 trace, Tyk 발급 또는 비-Tyk 기원이 생성)·`correlation_id`(end-to-end 인과 체인). `correlation_id` 누락 시 `request_id`로 폴백(`auth.md §2.5`).
+
+- **동기 경계(기존·정본화)**: Tyk가 `X-Request-Id` 발급(keyless 라우트 포함 — 모든 프록시 요청에 발급) → Gateway가 `context.Context`에 보관 → 다운스트림 gRPC **metadata**로 전파(`auth.md §75` S2S 릴레이 · `flow-device-event §3.1` `caller`/`transaction_id`와 동거).
+- **비동기 경계(신규)**: Redis 이벤트는 **envelope 금지**(§12.3 — 토픽=discriminator)라 **per-message `TraceContext trace` 필드**로 운반한다. **단 `event:automation:trigger_fired`·`event:notify:dispatch` 2개에만 부착**(저빈도, 인간이 디버깅하는 인과 체인 — "왜 이 룰이 새벽에?"·"알림이 왜 안 왔나"). **device 이벤트(attribute_changed·matter_event·availability·catalog…)는 미부착** — 고빈도·**물리 기원**(상류 요청 없음)이라 매 보고마다 ID 발급은 무가치하고, 반응 체인은 `rule_id`+`execution_history`(S4 `rule_name` 스냅샷)+`device_state_log`+ts로 재구성. 생산자가 자기 trace를 stamp, 소비자가 `correlation_id` 계승(+필요 시 child `request_id`).
+- **루트 ID 생성(비-Tyk 기원 — 핵심 공백)**: 상류 세션이 없으면 `correlation_id = request_id`(자기 루트). ⓐ **Scheduler tick**: 발화마다 신규 root 생성→`trigger_fired.trace`. ⓑ **relay 주기 발행**(kma 등): 발행마다 신규 root. ⓒ **messenger 인바운드**: `correlation_id = chat/conversation id`(사용자 메시지 간 연속성), `request_id`=메시지당 신규 → `ChatRequest` gRPC metadata. ⓓ **presence 하트비트**: Tyk keyless도 `X-Request-Id` 발급되므로 그대로(세션 correlation 없어 폴백).
+- **공유 logger ambient 컨텍스트(디버깅 가치의 실현부)**: ingress가 trace 컨텍스트를 확립하면 매 로그 라인이 이를 읽어 `trace.{request_id, correlation_id}`를 **수동 스레딩 0으로** 방출한다. 언어별 패턴 — **Go**=`context.Context` value + slog handler / **Python**=`contextvars` + structlog processor / **Node**=`AsyncLocalStorage` + pino mixin.
+- **TraceContext 메시지**(D22 proto): `message TraceContext { string request_id = 1; string correlation_id = 2; }` — `TriggerFiredEvent`·`NotificationEvent`에 `TraceContext trace` 필드 추가(코드 D22). gateway-code-review L1의 "context 키 미채움"도 D22 코드 수정.
 
 ---
 

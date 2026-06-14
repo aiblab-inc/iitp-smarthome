@@ -27,6 +27,11 @@ omnihub:{kind}:{domain}:{detail}
 | `sys` | 운영 불능 | health만 | 금지 | 일부 | 인프라(registry/health/config) |
 
 - **TTL 의무 ⇔ eviction 후보**: `maxmemory-policy=volatile-lru`에서 TTL 있는 키만 축출 대상. state/audit/sys엔 TTL 금지(축출 불가 보장), cache/lock엔 TTL 필수. 수명·정리 메커니즘 전체는 **§11** 참조.
+- **"영속" 열의 의미 = 정본 위치, Redis durability 아님 (D23-6 X1)**: 제어망 Redis는 **의도적으로 비영속**(AOF/RDB 미설정 — `DESIGN.md` X1). 따라서 "영속" 열은 *축출 금지(LRU 비대상) + **정본(authoritative copy)이 어딘가에 존재**함*을 뜻하지, *Redis가 재시작을 넘겨 보존함*을 뜻하지 않는다. 세 개념을 분리:
+  - **eviction**: `volatile-lru` — TTL 키만 축출(state/audit/sys 비대상).
+  - **정본 위치**: `state`=SQLite/DuckDB(소유 서비스), `audit`=**DB sink**(아래), `cache`=재계산 가능, `event`=정본 없음(그 순간만), `sys:health`=heartbeat 재생.
+  - **Redis 재시작 durability**: **없음**(전 키). Redis 유실 시 `state`·`cache`는 정본서 재구축(`§11`·X2), 정본 없는 것(critical 알림 Stream)은 N5의 한정된 범위로만 보장.
+- **`audit` 정본 = DB sink (X1)**: `audit` kind는 "강하게 필요 영속"이지만 그 영속은 **Redis가 아니라 DB가 보유**한다. 현재 유일 구체 사용처는 N5 dead-letter(전달 불가 critical 기록) → **Agent SQLite에 durable 기록**(Redis "audit Stream" 의존 아님). Redis는 기껏해야 일시 버퍼.
 
 ### 1.3 의미 도메인 어휘
 ```
@@ -65,9 +70,11 @@ omnihub:{kind}:{domain}:{detail}
 | `state:home:messenger_routing` | Hash {user_id→JSON} | JSON_PER_FIELD | — | REPLACE | Gateway | **메신저 라우팅 투영**(D23-4 N1) — `profileData`에서 **민감정보 제외** 투영: `{accounts:{telegram,discord,...}, quiet_start, quiet_end}`. Messenger가 역색인(provider,external_id→user_id)·아웃바운드·quiet 집행에 소비. `profile_updated` 시 갱신 |
 | `state:home:messenger_active` | Hash {user_id→JSON} | JSON_PER_FIELD | — | REPLACE | Messenger | **last-active 채널**(D23-4 N1·N3) — `{channel, ts}`. Messenger가 인바운드 수신 시 갱신. normal 알림을 최근 대화 채널로 라우팅(critical=전 채널) |
 | `state:home:household` | Hash {field→값} | RAW | `household`(dict) | REPLACE | Gateway | address/timezone (dot→Hash 필드, D19) |
-| `state:home:presence` | Hash {user_id→JSON} | JSON_PER_FIELD | `presence`(dict) | REPLACE | Gateway | **추정 재실** `{present, last_seen}` — 모바일 앱이 홈 지오펜스(home zone) enter/exit로 판정해 보고(`present`, 기기 presence 토큰), Gateway 단일 writer(D21-7·D23-2 G2). last-known-value(**TTL 없음** — §11.2 준수, Gateway 자체 만료 backstop 기본 30분). 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `state:home:presence` | Hash {user_id→JSON} | JSON_PER_FIELD | `presence`(dict) | REPLACE | Gateway | **추정 재실(지오펜스 물리)** `{present, last_seen}` — 모바일 앱이 홈 지오펜스(home zone) enter/exit로 판정해 보고(`present`, 기기 presence 토큰), Gateway 단일 writer(D21-7·D23-2 G2). last-known-value(**TTL 없음** — §11.2 준수, Gateway 자체 만료 backstop 기본 30분). 보안성 판단(빈집 전제 개방 등) 사용 금지. **WS-active(아래 `ws_active`)와 별개 개념** |
+| `state:home:ws_active:{user_id}` | 개별 키(String JSON) | RAW | — | REPLACE | Gateway | **WS-active(대시보드 응시, D23-4 N6)** `{since}` — 사용자가 ≥1개 인증 WS 연결을 보유 중이면 존재(키 존재⟺active). **짧은 TTL ~30s**, Gateway가 연결 유지 중 갱신(refcount: 첫 연결 SET·마지막 종료 DEL). **liveness-tied라 TTL이 정합**(presence와 다름 — 크래시 시 TTL 만료로 자동 inactive). Messenger가 normal 보류 판정에 `EXISTS` 읽기(§6.2). 지오펜스 `presence`와 무관 |
 | `event:home:profile_updated` | event | — | — | — | Gateway | → Agent self-heal |
-| `event:home:presence_updated` | event | — | — | — | Gateway | 재실/외출 **전환 시에만** 발행 → Agent `presence` 캐시 갱신 + 트리거(`source:"home"`) 평가 |
+| `event:home:presence_updated` | event | — | — | — | Gateway | (지오펜스) 재실/외출 **전환 시에만** 발행 → Agent `presence` 캐시 갱신 + 트리거(`source:"home"`) 평가 |
+| `event:home:ws_active_changed` | event | — | — | — | Gateway | WS-active **전환 시에만** 발행 `{user_id, active}`(D23-4 N6) → **Messenger**가 active→inactive 수신 시 보류 normal flush(§6.2). 트리거 source 아님(알림 라우팅 전용) |
 | `event:home:household_updated` | event | — | — | — | Gateway | `PUT /api/household`(주소·타임존 변경) 시 발행(D23-3 S2) → **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). 변경 시에만 |
 
 ---
@@ -131,11 +138,20 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 
 | 키 | kind | 생산자 | 소비자 | 페이로드 |
 |---|---|---|---|---|
-| `event:notify:dispatch` | event | Agent(notify 액션·direct_control 결과 통지·`send_notification` 도구) | Messenger | {target_user_id, message, severity} |
+| `stream:notify:dispatch` | STREAM | Agent(**critical** notify) | Messenger(provider별 consumer group) | {target_user_id, message, severity} |
+| `event:notify:dispatch` | event | Agent(**normal** notify) | Messenger | {target_user_id, message, severity} |
 
-- **severity**: `normal | critical` 폐쇄형 — Messenger 라우팅 등급(normal=재실 보류·quiet hours 존중 / critical=전 채널 강제, `integration-messengers.md §6.2`).
-- **state 없음**: dedup은 **인메모리**(`notify_dedup_cache`). Messenger는 무상태 — 신원 바인딩은 `state:home:messenger_routing` 투영(Gateway 미러, D23-4 N1), 자체 SQLite 없음.
+- **severity가 transport를 라우팅(D23-4 N5)**: severity는 Messenger 채널 선택 등급일 뿐 아니라 **전송 substrate를 가른다** — **critical → Stream**(durable, 아래), **normal → pub/sub event**(ephemeral, best-effort, N4 손실 수용·§6.2 now-or-never). 폐쇄형 `normal | critical`. (채널 선택 등급 의미는 `integration-messengers.md §6.2` 유지.)
+- **critical 전달 내구성(N5)** — `stream:notify:dispatch`:
+  - **at-least-once + consumer group fan-out**: Agent가 단일 Stream에 `XADD` 1회(provider를 모름 — 2단 경계 보존). 각 provider 서비스가 **자기 consumer group**(`telegram`·`discord`·향후 `web`)을 자가 등록 → 모든 group이 모든 엔트리 수신(pub/sub fan-out 대체). list-per-provider는 Agent가 transport를 알아야 해 2단 경계 위반이라 불가 → Stream이 유일 정합.
+  - **ack 정책**: provider가 ① 발송 성공 ② N4 permanent 실패(봇 차단·삭제 → ack + stale-binding 로그) ③ poison-cap 도달 시 `XACK`. (critical은 quiet/last-active 우회라 "의도적 드롭" ack 경로 없음.)
+  - **재전달 타이머 = XAUTOCLAIM sweep**: 각 provider consumer가 재시작 시 자기 PEL 재청구(`XREADGROUP` id `0`→`>`), 가동 중엔 주기적 `XAUTOCLAIM`(min-idle)로 미-ack 엔트리 재시도. 메신저 다운 중 발화한 critical은 Stream에 적재 → 복귀 시 무손실 전달.
+  - **poison/delivery-count cap K**: 재청구마다 전달 횟수 카운트, **K회 초과 시 dead-letter**(`XACK` + **Agent SQLite에 durable 기록**, 중단) — 비전달성 critical(poison·stuck recipient·버그)의 무한 XAUTOCLAIM 루프 차단. **N4가 이연한 "재시도 소진 후" 종착이 이것.** (dead-letter 정본=DB sink, Redis 비의존 — X1.)
+  - **내구성 경계 = retention + Redis 생존 전제 (X1)**: `XACK`은 그 group의 PEL만 비움, 엔트리는 `MAXLEN`(`~` 근사) trim까지 잔존. Agent가 `XADD` 시 인라인 trim 소유. 단일 세대 critical 볼륨 미미 → 사실상 수개월. **단, Redis 자체는 비영속(AOF 없음, X1)** — 무손실 보장은 **"Redis 생존 + 소비자/메신저 재시작"** 범위까지다. **Redis 유실은 카타스트로피 등급**(이벤트 파이프라인 전면 다운 → 다운 중 신규 critical 미생성; 복구 시 matter Active Scan 재독으로 진행 중 비상 재발화 → 창 내 일시 critical만 손실 수용). §11.3 trim과 동일.
+  - **bootstrap**: `XGROUP CREATE ... $ MKSTREAM` 멱등(BUSYGROUP 무시). 첫 critical이 어떤 group보다 먼저면 수신자 부재 = 어차피 도달 대상 없음.
+- **dedup·무상태 불변**: dedup은 **인메모리**(`notify_dedup_cache`, Agent 생산측 — XADD/PUBLISH 분기 전). Messenger는 무상태 — 신원 바인딩은 `state:home:messenger_routing` 투영(Gateway 미러, D23-4 N1), 자체 SQLite 없음.
 - **2단 경계**: Agent가 audience→user_id(`state:home:profiles`), Messenger가 user_id→transport(`state:home:messenger_routing` 투영 — D23-4 N1, 자체 SQLite `messenger_links` 폐기). 채널 선택은 `state:home:messenger_active` last-active 기반(normal=최근채널/critical=전채널, N3).
+- **N6 전방 정합**: 웹은 향후 같은 Stream의 또 다른 consumer group(N6에서 신설). normal은 pub/sub 유지라 §6.2 "normal 5분 보류→릴레이"는 보류자 인메모리 best-effort(보류자 크래시 시 드롭) — normal 손실허용과 일치하나 durable-hold는 불가(N6 결정 시 인지).
 
 ---
 
@@ -227,7 +243,9 @@ class KeyDesc:
 | `state`(엔티티 소멸) | DEL + SREM(원자) | node_removed→ Matter:`attr:{node}:{ep}`+index SREM·`unassigned[node]` HDEL / Gateway:`reg` `node:*` HDEL(node_removed 구독) / Agent:HomeContext(DuckDB 이력은 **보존**). unassign→`reg` 필드 HDEL | 각 소유자 |
 | `cache` | TTL + LRU | 도메인별 TTL(예: kma raw 짧게) | 생산자 |
 | `lock` | TTL lease | 작업 시간 상한(짧게) | 획득자 |
-| `audit` | 상한(Stream MAXLEN/trim) | append 시 cap | 시스템 |
+| `stream:notify:dispatch` | 상한(Stream MAXLEN/trim) | append(`XADD`) 시 cap | notify=Agent |
+| `audit` | **DB sink 정본**(Redis 비의존, X1) — dead-letter는 Agent SQLite durable 기록 | 기록 시 | Agent |
+| `ws_active:{user_id}` | TTL ~30s + 마지막 연결 종료 DEL | 연결 유지 중 갱신 | Gateway |
 | `sys:health:{name}` | TTL 15s + 종료 DEL | heartbeat 5s×3 | 각 서비스 |
 | `sys:services` | 종료 HDEL + 크래시 reconcile | health 만료→Supervisor HDEL | 서비스/Supervisor |
 
@@ -239,3 +257,23 @@ class KeyDesc:
 ### 11.5 health TTL 규약 (확정·구현됨)
 - `HEALTH_TTL = 15s`, `HEALTH_INTERVAL = 5s` (3회 누락=사망). 상수 Python `core.py:79-80`/Node `index.js:134-135`; 실제 쓰기 Python `main.py:1150`(`set(…, ex=HEALTH_TTL)`)/Node `index.js:139`(`SET … EX 15`).
 - 멀티 리더 liveness: 소비자는 키 존재=생존으로 판정(별도 조율 불요).
+
+### 11.6 Redis 전체 유실 복구 — reconnect 구동 재미러 (D23-6 X2)
+
+제어망 Redis는 비영속(X1)이므로 **재시작 시 전 키 유실**이다. 기존 self-heal(Matter Active Scan `flow-device-event §4.1`·Gateway 미러·Agent `self_heal`)은 모두 **서비스 생명주기**(자기 기동/크래시)에 묶여 있어, **Redis만 재시작하고 서비스는 살아있는** 경우 아무도 재미러하지 않는 갭이 있었다. X2가 **Redis 생명주기에 묶인 트리거**를 도입한다.
+
+- **트리거 = Redis client reconnect 핸들러 (전 서비스)**: 각 서비스의 Redis 클라이언트가 reconnect 콜백을 등록한다. Redis 재시작 → 연결 끊김+재연결 → 콜백 발화 → 그 서비스가 자기 sync 역할 재실행(프로세스 재시작과 독립). 폴링 sentinel 불요(비-TTL `state`는 LRU 축출 불가 → 유일한 전체 유실=재시작=항상 disconnect). **경계**: FLUSHALL-while-connected(disconnect 없는 admin 조작)는 reconnect 미발화 → **수동 서비스 재시작 필요**(admin-op 경계, 비지원).
+- **순서 규칙 (race-closing, 필수 — pub/sub는 replay 없음)**:
+  - **소유자**: `HSET(재미러)` → **그 다음 `PUBLISH`(변경 이벤트, 필수)**.
+  - **소비자**: `SUBSCRIBE` → **그 다음 `HGETALL`(self-heal 읽기)**.
+  - 닫힘 증명: 소비자 HGETALL이 소유자 HSET 뒤면 정상 데이터; 앞이면 소비자는 이미 SUBSCRIBE 상태 → 소유자 PUBLISH 수신 → 재독. **post-mirror PUBLISH는 선택 아닌 필수**(없으면 빈 상태 고착).
+- **소유자 재미러 — 비용 분리(Redis 유실·소유자 생존 vs 소유자 재시작)**:
+  - **Matter**: Redis-reconnect(Matter 생존) → **인메모리 구독 attribute 상태에서 재HSET**(matter.js 구독이 값 보유 → 기기 I/O 없음, 저비용). 물리 **Active Scan은 Matter 자기 재시작에만**(인메모리도 소실 시). 둘 다 끝에 `catalog` PUBLISH.
+  - **Gateway**: `state:home:spaces/household`·`state:device:reg`는 **gateway.db(로컬·확실) → 무조건 재미러**. **aib-auth 미러(`profiles`·`messenger_routing`)는 외부 의존**(복구 중 aib-auth도 down 가능) → **best-effort + aib-auth 복구 시 재시도**, 전체 재미러를 여기에 블로킹하지 않음(빈 profiles는 이미 graceful — `DESIGN §975`). 끝에 `profile_updated` PUBLISH.
+  - 각 서비스 `sys:services` 재등록 + `sys:health` 재SET(§11.4·§5 relay.register와 동형).
+- **소비자(Agent) self-heal**: reconnect → `SUBSCRIBE` → `HGETALL`(spaces·reg·profiles·attr → HomeContext 재구축), 위 순서 규칙 준수.
+- **정본 없는 휘발 상태 정책 (재구축 안 함, 손실 수용)**: `presence`·`messenger_active`·`ws_active`·`fast_path`는 정본이 없어 재미러 대상이 아니다 — **각자 라이브 소스에서 자가 재유입**:
+  - `presence`(지오펜스): 다음 enter/exit 보고까지 빈 상태. ⚠️ **presence-조건 자동화(`source:"home"`)가 그 사이 일시 오작동**(미발화 또는 "빈집" 오판) — `추정 재실·저위험, 보안 판단 금지` 규약상 수용(behavior 명시).
+  - `messenger_active`: 다음 인바운드까지 빈 → normal은 N3 fallback(연동 중 1개)으로 발송.
+  - `ws_active`: Gateway refresh(≤30s)로 자가 복구(그 사이 normal이 보류 대신 즉시 메신저 발송 — 무해).
+  - `fast_path`: 사용자 재설정까지 기본값.
