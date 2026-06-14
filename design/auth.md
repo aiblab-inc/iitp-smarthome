@@ -47,7 +47,7 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks
 
 OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플랫폼의 `auth-server` 서비스와 백채널로 연동한다.
 
-> **aib-auth v0.9.0 경로 규약 (D23-2 검토):** 엔드포인트는 그룹별 top-level — `/auth/*`(사용자 인증·OTT 발급·elevate)·**`/internal/*`(S2S 백채널 — `/auth/*`의 형제, 중첩 아님)**·`/admin/*`·`/setup/*`. 예: OTT 검증=`/internal/ott/verify`, 프로필=`/internal/users/{id}/profile`, scope=`/internal/users/{id}/scopes`. 배포 시 **BASE_PATH(Tyk target_url 정렬)가 접두**된다(본 문서는 `/api` 기준 표기). S2S 인증=**Client Credentials Bearer**(X-Service-Key 폐기 확정).
+> **aib-auth 경로 규약 (D23-2 검토):** 엔드포인트는 그룹별 top-level — `/auth/*`(사용자 인증·OTT 발급·elevate)·**`/internal/*`(S2S 백채널 — `/auth/*`의 형제, 중첩 아님)**·`/admin/*`·`/setup/*`. 예: OTT 검증=`/internal/ott/verify`, 프로필=`/internal/users/{id}/profile`, scope=`/internal/users/{id}/scopes`. 배포 시 **BASE_PATH(Tyk target_url 정렬)가 접두**된다(본 문서는 `/api` 기준 표기). S2S 인증=**Client Credentials Bearer**(X-Service-Key 폐기 확정).
 
 ### 2.1 S2S 백채널 수동 연동 규격
 
@@ -99,7 +99,7 @@ Content-Type: application/json
 ④ [Gateway] → auth-server S2S
    s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
    → active: true, user { id, name }, userScopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
-   → 세션에 { id, name, scopes = userScopes } 바인딩  (v0.9.0 verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
+   → 세션에 { id, name, scopes = userScopes } 바인딩  (verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
    → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
 ⑤ 주기 재인증 (in-band, ~15분 창): 앱이 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
@@ -107,7 +107,7 @@ Content-Type: application/json
    → 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
 ```
 
-> **verify 응답 (aib-auth v0.9.0):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **v0.9.0이 verify에 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩.
+> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 2026-06-15):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
@@ -128,11 +128,11 @@ Content-Type: application/json
 
 #### ② 메신저 봇 페어링 — OTT 폐기, 프로필 self-assert (D23-4 N1 해소)
 
-> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth v0.9.0 OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profileData.accounts`, 역조회는 §2.3.
+> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profileData.accounts`, 역조회는 §2.3.
 
 ### 2.3 메신저 봇 신원 조회 — aib-auth 프로필 바인딩 (D23-4 N1)
 
-메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profileData.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다.
+메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profileData.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다. **단 이 search는 flat key 매칭만 보장**(2026-06-15 `swagger.json` 대조) — 폴백 사용 시 중첩 `accounts.telegram` 직접 역조회는 비보장이므로 provider별 flat profile key 저장 필요. 런타임 정상 경로는 `messenger_routing` 역색인이라 영향 없음.
 
 상세 인바운드/아웃바운드(채널 선택·quiet)는 `integration-messengers.md §2.1·§2.2`.
 
@@ -171,7 +171,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | 분류 | 해당 엔드포인트 | 요구 인가 |
 |---|---|---|
 | **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
-| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크의 verify가 반환하는 `userScopes`로 scope 바인딩(§2.1, D23-2 G5·v0.9.0) |
+| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크의 verify가 반환하는 `userScopes`로 scope 바인딩(§2.1, D23-2 G5) |
 | **기기 presence 토큰 발급** | POST `/api/presence/device/register` | `omnihub:resident` (거주자) |
 | **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
@@ -190,9 +190,9 @@ Groups는 scope와 직교하는 수평적 권한 그룹이다. Tyk가 JWT `group
 
 > 현재 단계에서 Groups 기반 게이팅은 구현하지 않는다. §2.5의 2단계 scope 모델(`omnihub:resident` / `omnihub:critical`)이 단일 세대 규모에 충분하다. 향후 게스트 모드 등 수평 권한이 필요해지면 Group을 확장 포인트로 도입한다. 관리 UI 설계 시 그룹 배정 화면을 예약해둔다.
 
-### 2.7 세션 킬스위치 — 제거됨 (v0.8.0)
+### 2.7 세션 킬스위치 — 제거됨
 
-aib-auth v0.8.0 S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 현재 유일 소비자는 확장 최초 enable consent다(D20).
+aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 현재 유일 소비자는 확장 최초 enable consent다(D20).
 
 ### 2.8 동적 프로필 (Dynamic Profile) 연동 규격
 

@@ -376,19 +376,19 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 | 레이어 | 판단 근거 | 허용 작업 |
 |---|---|---|
 | **거주자** | JWT scope ∋ `omnihub:resident` | 조회 전반 · 기기 제어(on/off, WS chat¹) · presence 하트비트 · 공간 생성/이름변경 · 기기 할당 · 자동화 규칙 CRUD · 자동화 제안 승인/거절 |
-| **critical** | JWT scope ∋ `omnihub:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 v0.8.0 제거(elevation 메커니즘 보존) |
+| **critical** | JWT scope ∋ `omnihub:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 제거됨(elevation 메커니즘 보존) |
 
-¹ WS chat의 `omnihub:resident` scope 강제는 in-band OTT 핸드셰이크 시 verify가 반환하는 `userScopes`로 scope를 바인딩해 성립한다(D23-2 G4·G5 확정, aib-auth v0.9.0).
+¹ WS chat의 `omnihub:resident` scope 강제는 in-band OTT 핸드셰이크 시 verify가 반환하는 `userScopes`로 scope를 바인딩해 성립한다(D23-2 G4·G5 확정 — verify가 userScopes 반환).
 
 **aib-auth RP 전제 사항 (2건)**
 1.  **User-level scope grant**: Admin이 특정 user에게 scope를 부여하면 이후 발급되는 로그인 JWT에 해당 scope가 자동 포함됨.
-2.  **S2S 그룹 멤버 관리 API**: Gateway S2S 클라이언트(Client Credentials)가 그룹 멤버 추가/제거를 직접 호출 가능한 내부 API 제공 (예: `POST /internal/groups/:id/members` — auth-server 직접 백채널, v0.8.0 native 경로).
+2.  **S2S 그룹 멤버 관리 API**: Gateway S2S 클라이언트(Client Credentials)가 그룹 멤버 추가/제거를 직접 호출 가능한 내부 API 제공 (예: `POST /internal/groups/:id/members` — auth-server 직접 백채널, native 경로).
 
-#### 3. 세션 킬스위치 (Session Killswitch) — ⚠️ v0.8.0에서 제거됨
+#### 3. 세션 킬스위치 (Session Killswitch) — ⚠️ 제거됨
 
-> **제거 결정 (2026-06):** aib-auth v0.8.0 S2S API에 토큰 revoke 백채널 엔드포인트가 더 이상 존재하지 않는다(`/internal` 그룹에 revoke 라우트 부재). 이에 따라 OmniHub D9 세션 킬스위치 관련 코드(`RevokeUserSessions`, `handleAuthRevoke`, `/api/auth/revoke/` 라우트)와 S2S `revokeToken(userId)` 호출은 전면 제거되었다.
+> **제거 결정 (2026-06):** aib-auth S2S API에 토큰 revoke 백채널 엔드포인트가 존재하지 않는다(`/internal` 그룹에 revoke 라우트 부재 — 2026-06-15 `swagger.json` 대조 확인). 이에 따라 OmniHub D9 세션 킬스위치 관련 코드(`RevokeUserSessions`, `handleAuthRevoke`, `/api/auth/revoke/` 라우트)와 S2S `revokeToken(userId)` 호출은 전면 제거되었다.
 >
-> v0.8.0에서 가능한 세션 폐기 수단: `/auth/logout`(사용자 본인 세션), `PATCH /admin/users/{id}/status`(관리자 계정 비활성화), 운영 플레이북의 직접 DB UPDATE. **S2S service 토큰으로 특정 사용자 전체 세션을 강제 폐기하는 엔드포인트는 부재**한다. 킬스위치 재도입이 필요하면 별도 설계 주제로 다룬다(L3 elevation 메커니즘은 위 매트릭스에 보존).
+> 현행 스펙에서 가능한 세션 폐기 수단: `/auth/logout`(사용자 본인 세션), `PATCH /admin/users/{id}/status`(관리자 계정 비활성화), 운영 플레이북의 직접 DB UPDATE. **S2S service 토큰으로 특정 사용자 전체 세션을 강제 폐기하는 엔드포인트는 부재**한다. 킬스위치 재도입이 필요하면 별도 설계 주제로 다룬다(L3 elevation 메커니즘은 위 매트릭스에 보존).
 
 ---
 
@@ -547,7 +547,7 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
 
 *   **API별 경계 경로 분리 및 권한 통제**:
     *   **Debug UI API (`/debug`)**: `"use_keyless": true` 설정으로 무인증 개방하여 로컬/샌드박스 개발을 위한 Debug HTML 및 에셋 서빙을 보장합니다.
-    *   **WebSocket API (`/ws`)**: `"use_keyless": true`. 연결은 keyless로 열고, **연결 후 in-band `{type:"auth", token:<OTT>}` 메시지**로 인증한다(URL에 토큰 비노출). Gateway가 OTT를 S2S verify로 검증·scope 바인딩(v0.9.0 verify가 name+userScopes 직접 반환 → getUserScopes 불요), ~15분 창 in-band 재인증(D23-2 G4·G5, auth.md §2.1). 미인증 데드라인 5초.
+    *   **WebSocket API (`/ws`)**: `"use_keyless": true`. 연결은 keyless로 열고, **연결 후 in-band `{type:"auth", token:<OTT>}` 메시지**로 인증한다(URL에 토큰 비노출). Gateway가 OTT를 S2S verify로 검증·scope 바인딩(verify가 name+userScopes 직접 반환 → getUserScopes 불요), ~15분 창 in-band 재인증(D23-2 G4·G5, auth.md §2.1). 미인증 데드라인 5초.
     *   **재실 하트비트 (`/api/presence/heartbeat`)**: `"use_keyless": true` (D23-2 G2). 백그라운드 보고가 단기 JWT에 의존하지 않도록, Gateway가 `X-Presence-Token`(기기 presence 토큰, SQLite `presence_devices` 해시 조회)을 직접 검증한다. `/ws` OTT와 동형 패턴. (발급 라우트 `/api/presence/device/register`는 일반 JWT 경로.)
     *   **메인 Gateway API (`/`)**: `"use_keyless": false` 설정으로 완벽 통제하고, RS256 JWT 서명 검증을 의무화합니다.
 *   **RS256 JWT 서명 검증 및 식별 필드 매핑**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 완벽하게 검증합니다 (`enable_jwt: true`, `jwt_jwks_url` 바인딩). 특히, Tyk의 세션 및 클라이언트 정책 식별자가 JWT Header의 `kid`값으로 오인되어 캐시 룩업 에러(`key not found`)를 내는 것을 방지하기 위해, `"jwt_identity_base_field"`와 `"jwt_client_base_field"`를 모두 사용자 고유 UUID인 **`"sub"`**로 정확히 매핑하여 인가를 완성합니다.
@@ -563,7 +563,7 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
     *   웹소켓 최초 핸드셰이크 시 OmniHub Gateway가 전달받은 AccessToken을 **`auth-core` Python S2S Server SDK**의 `verifyUser` API를 백채널로 호출하여 동기식 검증합니다.
     *   S2S SDK를 `shared-py` 공통 의존성으로 추가해 간결하게 신원을 확보합니다.
 *   **메신저 신원 바인딩 = 웹 프로필 self-assert (D23-4 N1 — OTT 페어링 폐기)**:
-    *   ~~OTT 페어링 흐름~~은 폐기되었다(aib-auth v0.9.0 OTT enum에 메신저/기기 페어링 scope 미존재). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다 — 정본 = aib-auth `profileData.accounts`(`{telegram, discord, ...}`), Gateway가 유일성 검사. 상세 `integration-messengers.md §2.3`·`auth.md §2.2`.
+    *   ~~OTT 페어링 흐름~~은 폐기되었다(aib-auth OTT enum에 메신저/기기 페어링 scope 미존재). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다 — 정본 = aib-auth `profileData.accounts`(`{telegram, discord, ...}`), Gateway가 유일성 검사. 상세 `integration-messengers.md §2.3`·`auth.md §2.2`.
 *   **OmniHub `users` 테이블 완전 제거 및 아키텍처 초단순화**:
     *   OmniHub Gateway SQLite DB 내에서 `users` 테이블을 완전히 삭제하여 데이터 중복 소유권 및 동기화 오류 리스크를 원천 차단합니다.
     *   가족 구성원의 스마트홈 인가는 Tyk Gateway가 주입하는 JWT scope 클레임(`omnihub:resident`=거주자 baseline, `omnihub:critical`=고위험 승격)을 100% 신뢰하여 동기식으로 즉각 처리합니다(그룹은 게이팅 미사용). 상세 매핑은 D9 §2(가족 접근 제어 — 2계층) 참조.
@@ -1104,7 +1104,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 > 2026-06-13 확정, 계약 문서 반영 완료. **정본**: svc-agent.md(assign_device 명세) · svc-gateway.md(`POST /api/devices/control` 라우트) · flow-device-event.md §2·§3.1 · DESIGN.md D16 §2.
 
-**요약**: **(10)** `assign_device(node_id, ep, label, space_id)` → `GatewayService.AssignDevice` 배선 — unassigned·space 실재 검증, L2, 후속 흐름(profile_updated→self-heal→hot_compile) 무변경. **(11)** UI 수동 제어 = **Gateway→Matter 직접**(`InvokeCommand`, `caller="user"` Gateway 주입) — `ControlDevice` RPC 신설 없음, Agent(LLM) 다운 시에도 수동 제어 생존(D21-8 무LLM 원칙과 일관). D16 caller 주입 주체를 "호출자(Gateway/Agent)"로 일반화. 부수: svc-gateway.md의 stale `/api/auth/revoke` 라우트 제거(D9 v0.8.0 킬스위치 제거 정본 정렬).
+**요약**: **(10)** `assign_device(node_id, ep, label, space_id)` → `GatewayService.AssignDevice` 배선 — unassigned·space 실재 검증, L2, 후속 흐름(profile_updated→self-heal→hot_compile) 무변경. **(11)** UI 수동 제어 = **Gateway→Matter 직접**(`InvokeCommand`, `caller="user"` Gateway 주입) — `ControlDevice` RPC 신설 없음, Agent(LLM) 다운 시에도 수동 제어 생존(D21-8 무LLM 원칙과 일관). D16 caller 주입 주체를 "호출자(Gateway/Agent)"로 일반화. 부수: svc-gateway.md의 stale `/api/auth/revoke` 라우트 제거(D9 킬스위치 제거 정본 정렬).
 
 ### 21.1-7 결정 기록 — 부재 트리거·presence ✅
 
@@ -1182,7 +1182,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | M7 | DoorLock 임시 출입증 호출 표면 부재 | **2026-06-13 결정 확정·반영 완료** — matter.js 검증으로 Matter 네이티브 지원 확인(YearDayScheduleUser·DisposableUser·ExpiringUser). 결정: ① **만료=시간한정만**(YearDayScheduleUser+SetYearDaySchedule, 락이 윈도우 밖 거부) ② **Matter 고수준 RPC 2개 신설**(`GrantGuestAccess`/`RevokeGuestAccess`, 7→9 — 슬롯 할당+PIN 생성+명령 시퀀스 캡슐화, PIN 평문 미보존) ③ **인가** — M7 시점 L2(owner)로 정했으나 **D23-2 G1에서 critical(`omnihub:critical`)로 승격**(모델 A: 물리 출입 부여=고위험) ④ **표면=Agent 도구 `grant_guest_access` + Gateway `POST .../guest-access` 둘 다** ⑤ **회수=Matter 자체 레지스트리(`state:device:guest_credential`, PIN 제외)+60s sweep**(ClearUser, native가 보안 enforce하므로 sweep는 슬롯 위생). 입장 통지는 M2 LockOperation 재사용(선택). 정본: ipc-contracts §4·§8 · svc-matter DM3·DM5.3 · redis-keys §2 · svc-gateway · svc-agent · features §3.4 | ✅ |
 | M8 | minor 묶음 | **2026-06-13 결정 확정·반영 완료** — ① BLE 비활성 커버리지 한계 명문화(IP 도달 기기만 커미셔닝, 신규 Thread/Wi-Fi는 BLE 필요 — svc-matter 환경변수) ② 버전 **0.17.x 라인 정본화** — 정확 패치를 prose에 박지 않고 svc-matter DM1 caret 범위(`^0.17.1`) 단일 선언으로 일원화(타 문서는 "0.17.x 라인"만 참조 → 패치 릴리스 0.17.2 등은 문서 무수정, 해석 버전은 package-lock). DESIGN §690·risks 정정 ③ attribute 표기 통일 — `cl`=숫자·`attribute`=matter.js 이름(DM7 §447 outlier 정정, AttributeChangedEvent·redis-keys·sensor_view 관례) ④ `string_val` 추가(WriteAttributeRequest+AttributeChangedEvent oneof) ⑤ WriteAttributeRequest에 `transaction_id` 추가(write→report 추적, InvokeCommand 대칭). 정본: ipc-contracts §4·§8 · svc-matter DM1·DM7 · DESIGN · risks | ✅ |
 
-### 23.2-1 svc-gateway 점검 결과 — 주제 등재 (2026-06-13) ⬜
+### 23.2-1 svc-gateway 점검 결과 — 주제 등재 (2026-06-13) ✅ G1~G8 전건 확정
 
 > 방법론: D23-1 동형 — 설계 문서만 기준(svc-gateway.md · auth.md · DESIGN.md D9·D19 · ipc-contracts.md · redis-keys.md · db-schema.md), 코드 미참조. 확정은 한 주제씩("G1 시작해줘").
 
@@ -1192,12 +1192,12 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | G2 | presence 판정 경계 — Tyk 프록시 뒤 source IP | **2026-06-13 결정 확정·반영 완료** — 갭 실재 확인: 전 트래픽 Tyk 경유라 Gateway source IP=Tyk(클라 IP 아님) → 서버 IP 판정 무력화. **위치 판정 → 홈 지오펜스 전환**: 앱이 **홈 지오펜스(region monitoring) enter/exit**로 재실 판정 → 전환 시 이벤트 구동 보고. region monitoring의 OS 특권 백그라운드 wake로 **딥 백그라운드 신뢰성 확보**(mDNS의 최대 약점 해소) + 비콘/LAN 탐지 로직 제거(단순화). 홈 zone = `household.address` 지오코딩/온보딩 캡처(~100m). IP·XFF·CIDR 미사용. **백그라운드 인증(Path 2 — HA webhook식)**: aib-auth에 장수명 기기 토큰 primitive 부재 → 등록(`/api/presence/device/register`, 인증) 시 Gateway가 불투명 **기기 presence 토큰** 발급·`presence_devices`(SQLite 해시→user_id) 저장, 백그라운드 하트비트는 **Tyk keyless + `X-Presence-Token`**(`/ws` OTT 선례) → 단기 JWT·refresh 무의존(재로그인 없음). 신원=토큰 바인딩(지오펜스는 위치만). §2.4 좁은 예외. 트레이드오프: **백그라운드 Location 권한**(D21-7 "권한 0"에서 상향)·건물 단위 정밀도. 추정 재실·보안 판단 금지 유지. 정본: svc-gateway 재실 §·기기토큰 § · db-schema §2.4 · auth.md §2.4·§2.5 · redis-keys §2 · DESIGN §21.1-7·keyless | ✅ |
 | G3 | WS 동시 쓰기 안전성 + 스트림 취소 | **2026-06-13 결정 확정·반영 완료** — 갭 실재(토큰 릴레이 + commissioning_result·node_removed 브로드캐스트가 한 연결에 동시 Write → Gorilla 단일 writer 위반). **연결당 hub 패턴**: ① 단일 writer goroutine + 버퍼 `send` 채널(모든 출력·브로드캐스트 enqueue, writer만 `WriteMessage`) ② read pump goroutine(close/ping 처리, 종료 시 연결 ctx 취소+`send` 닫음) ③ **Chat ctx=연결 ctx 파생** → WS 종료 시 Agent Chat 스트림·LLM 추론 중단(orphan 차단), 같은 연결 신규 메시지는 직전 턴 취소(활성 턴 1개) ④ 느린 클라=연결 종료(producer 비블로킹) ⑤ 재개 없음(드롭 시 재질의). 정본: svc-gateway WS §(연결 동시성·생명주기) | ✅ |
 | G4 | WS 장수명 세션 재인증 부재 | **2026-06-13 결정 확정·반영 완료(G5와 통합)** — **연결 keyless + in-band OTT 핸드셰이크/재인증**: 연결 후 `{type:"auth", token:<OTT>}` 메시지로 인증(URL 노출 제거), **~15분 창 in-band 재OTT**로 신선도 유지(연결 유지·끊김 없음). 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 close(staleness 15분 상한, aib-auth 세션상태로 자연 강제). 미인증 데드라인 5초 + 미인증 동시연결 상한(DoS 방어). 정본: auth.md §2.1 · svc-gateway WS § · DESIGN keyless | ✅ |
-| G5 | role→scopes stale + WS 경로 scope 전파 | **2026-06-13 확정 → 2026-06-14 aib-auth v0.9.0 단순화** — OTT verify의 `roles[]`는 무시(인가=scope). **v0.9.0 verify가 `user.name`+`userScopes[]`를 직접 반환** → WS 핸드셰이크/재인증이 verify **단일콜**로 name+scope 바인딩(별도 `getUserScopes` 불요 — 당초 백로그 최적화가 v0.9.0에서 실현). → 세션 바인딩 → `ChatRequest.user{id,name,scopes}`로 Agent 도구 인가. critical은 elevatable이라 active(userScopes) 미포함 → 승격 후 재인증 시 반영. (메신저 인바운드는 OTT verify 없는 경로라 getUserScopes 유지.) 정본: auth.md §2.1·§2.5 · svc-gateway WS § | ✅ |
+| G5 | role→scopes stale + WS 경로 scope 전파 | **2026-06-13 확정 → 2026-06-14 aib-auth verify 능력 반영 단순화** — OTT verify의 `roles[]`는 무시(인가=scope). **verify가 `user.name`+`userScopes[]`를 직접 반환** → WS 핸드셰이크/재인증이 verify **단일콜**로 name+scope 바인딩(별도 `getUserScopes` 불요 — 당초 백로그 최적화가 현행 스펙에서 실현). → 세션 바인딩 → `ChatRequest.user{id,name,scopes}`로 Agent 도구 인가. critical은 elevatable이라 active(userScopes) 미포함 → 승격 후 재인증 시 반영. (메신저 인바운드는 OTT verify 없는 경로라 getUserScopes 유지.) 정본: auth.md §2.1·§2.5 · svc-gateway WS § | ✅ |
 | G6 | health 집계 출처·표면화 깊이(게이트웨이-로컬) | **2026-06-14 결정 확정·반영 완료** — 용도 규명: `/api/health/services`는 **사람 표시용**(거주자 상태판) 단일 용도, **기계 게이팅 소비자 없음**(Agent는 `sys:health`를 직접 인메모리 폴링해 도구 게이팅 — §8.3, HTTP API 경유 아님). ⓐ **열거 출처 확정**: 고정 코어목록(agent·matter·scheduler) ∪ `HKEYS sys:services`(집합 dedup) — gateway·agent는 `sys:services` 미등록이라 코어목록 보강 필수, 각 `sys:health:{name}` pipelined `EXISTS`, Gateway self=`up`. ⓑ **이진맵 + `overall` 롤업**(코어↓=`down`/확장만↓=`degraded`/전부=`healthy`); per-service degraded는 신호원(heartbeat 이진)·소비자 모두 없어 불채택. **확장 health-gating 갭(확장 도구·HomeContext `context_contributions`를 health로 게이팅 — 현재 Agent는 코어만)은 D23-6 이월**(extension-lifecycle §228). 정본: ipc-contracts §8.3 · svc-gateway 서비스 상태 § | ✅ |
 | G7 | 스키마 관리 정책 정합 | **2026-06-14 결정 확정·반영 완료** — "정책 충돌"이 아니라 **권위 위계 + 경계 미명세**로 규명: R14(✅)가 steady-state 정본(Gateway/Agent 둘 다 `schema_migrations`), §1118의 "DROP&CREATE"는 "문서=목표·코드=현재" 하위의 **코드 현황+dev 편의**라 정책을 덮지 못함. **두 축 분리로 정합화** — ① **durable→마이그레이션 보존**(Gateway SQLite 전체 + Agent `automation_rules` 유저작성 규칙) / **휘발·파생→재생성**(`checkpoints` R22 Auto-Truncate · DuckDB 7일 롤링·파생 뷰; DuckDB 마이그레이션 머신 부재는 정상) ② **dev/prod 위상**: 릴리스前 dev·D22는 DROP&CREATE 허용(prod 데이터 0) → 결과 스키마가 **마이그레이션 v1 baseline**으로 동결, 이후 durable 테이블은 순번 마이그레이션. "Greenfield=하위호환 미고려"는 dev 단계 한정(배포 세대 데이터 파기 아님). 정본: R14(경계·위상) · db-schema §3.5 · DESIGN §1118 재프레이밍 | ✅ |
 | G8 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — ① OTT URL 쿼리 노출은 **G4로 이미 해소**(keyless+in-band, URL 비노출). ② 브로드캐스트 스코핑: **단일 세대**라 홈 전역 이벤트(`commissioning_result`·`node_removed`)는 전 WS 연결 push가 정본(멀티테넌시·per-user 격리 비해당, 전 연결=동일 홈 거주자) — 근거 명문화. ③ 2-phase: **HSET+PUBLISH를 Redis MULTI/EXEC(`TxPipeline`)로 원자화** → 부분적용 제거 + 기존 "Redis 실패→DB 롤백"이 DB↔Redis 완전 정합 보장. ④ **Gateway 비컨테이너/dev 기본 포트 8081**(Tyk 8080 분리; 컨테이너는 namespace 격리라 8080 무방). 정본: svc-gateway 커미셔닝/삭제 §·§198·에러표·아키텍처도 · DESIGN §533 | ✅ |
 
-### 23.3-1 svc-scheduler 점검 결과 — 주제 등재 (2026-06-14)
+### 23.3-1 svc-scheduler 점검 결과 — 주제 등재 (2026-06-14) ✅ S1~S6 전건 확정
 
 > 방법론: D23-1·2 동형 — 설계 문서만 기준(svc-scheduler.md · flow-scheduling.md · DESIGN.md D15·D6 · ipc-contracts.md §5·§8 · redis-keys.md · risks R15), 코드 미참조. 확정은 한 주제씩("S1 시작해줘").
 
@@ -1210,7 +1210,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | S5 | trigger_fired PUBLISH 실패 거동 미명세 | **2026-06-14 결정 확정·반영 완료 (B안)** — **근본 원인=마킹·발행 디커플링**: §8이 `firedCache`를 먼저 찍고 PUBLISH는 미문서 `triggerChan` 소비자에서 일어나 "마킹됐으나 미발행→그 분 영구 유실" 버그. **해소 ① mark-after-success**: PUBLISH를 인라인화(triggerChan 제거)하고 `err==nil`일 때만 마킹 → 실패 시 다음 10초 틱이 같은 창에서 무료 재시도(≈6회/분). **② 재시도 안전 근거=하위단 at-most-once**(datetime DELETE-게이트 S4·control Cooldown·notify dedup·direct_control best-effort) → firedCache는 best-effort로 강등. **③ R15 위반 해소(B)**: datetime 발화 판정을 exact-minute→**창 `[at, at+grace]`**로 확대 → Scheduler 살아있어도 grace 내내 재시도(R15를 생애주기 무관 보장, cold start grace 소급은 이 창의 특수예). cron/rrule 창은 `(lastScan, now]` 불변(S3 no-catch-up·late-fire 몰림 방지). firedCache 키=occurrence-instant(UTC)로 §8.1 권고 정본화(DST fall-back 양분 구분). 정본: svc-scheduler §8·§8.1·§6.1·§9 · flow-scheduling §4 | ✅ |
 | S6 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — **① health heartbeat 문서 갭 발견·해소**: redis-keys §229·§233은 전 서비스에 `sys:health` self-heartbeat(5s/TTL15s/graceful DEL)를 요구하나 svc-scheduler엔 0건 → §10에 Liveness 라이프사이클(코어=직접 heartbeat·종료 시 DEL+HDEL+service_down) 반영(코드는 D22). manifest는 계약 확정·코드 D22. **② proto 주석 rrule 정렬**: `events.proto:67`+`ipc-contracts §540` 주석을 `"cron"|"datetime"|"rrule"`로 수정, svc-scheduler §75 헷지 제거. **③ 틱 분-누락 신뢰성=S5가 해소**: occurrence-instant 창 매칭이라 틱이 목표 분에 착지 불요(구 exact-minute 취약점 제거), 다중 회차 겹침은 fire-once(S3) — §8 도입부 cross-ref만 추가. **별도 발견·해소: `events.proto:64`+`events.pb.go:515` 채널 주석이 stale `event:scheduler:trigger_fired` → 정본 `event:automation:trigger_fired`로 정정**(redis-keys §104 정본; .pb.go의 triggered_by 주석도 rrule 정렬). 정본: svc-scheduler §8·§10·§75 · ipc-contracts §540 · events.proto · events.pb.go | ✅ |
 
-### 23.4-1 메신저 어댑터 점검 결과 — 주제 등재 (2026-06-14)
+### 23.4-1 메신저 어댑터 점검 결과 — 주제 등재 (2026-06-14) ✅ N1~N8 전건 확정
 
 > 방법론: 동형 — 설계 문서 기준(integration-messengers.md · auth.md §2 OTT · automation-engine §4 notify · ipc-contracts §8.2 · redis-keys §6 · member-profiles). 메신저 서비스는 전체 미구현(계획 단계). 확정은 한 주제씩("N1 시작해").
 
@@ -1225,7 +1225,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | N7 | Discord session_id 채널 공유 | **2026-06-14 결정 확정·반영 완료** — **양 provider를 per-user·사적 DM 전용으로 통일**: ① discord session_id `dc-{channel.id}`→**`dc-{author.id}`**(telegram `tg-{user}`와 동형, 메모리 누수 해소) ② **DM/개인대화 전용** — 길드(discord)·그룹(telegram) 채널 메시지는 "DM으로 말씀해 주세요" 1회 안내 후 무시(공유 채널 회신=presence/health/device 누수, session 격리 무관). **Discord API 제약 반영**: 봇 DM은 봇·사용자 공통 길드 1개 필요(없으면 `Forbidden`) → 온보딩 전제 **세대 비공개 서버+봇 초대+구성원 가입**(길드=DM 배관, 대화는 DM) + Message Content Intent(privileged) 필요. 텔레그램은 전제 없음(`/start`). `§5.4` 세션격리 주장이 참이 됨. 정본: integration-messengers §2.4·§4.1·§4.2·§3.2·§5.4 | ✅ |
 | N8 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — ① **getUserScopes per-message 유지가 정답**(메신저=Tyk·OTT verify 미경유라 G5 단일콜 최적화 비적용, scope 실시간 변동 → 매 요청 조회). endpoint `/internal/users/{id}/scopes` 정합 확인. **§2.5 정정**: 구 "X-User-Scopes 신뢰"는 오류(Tyk 미경유) → getUserScopes로 정정. ② **active scope만 전달**(`{active,elevatable}` 중 active를 `ChatRequest.user.scopes`로 — 코드 `.active`). ③ **`omnihub:critical` 메신저 발동 불가 = 의도된 보안 경계**(critical=elevatable·active 미포함, 승격은 웹 전용; auth §110). ④ **Messenger=순수 transport**(본문은 Agent LLM/automation 템플릿이 작성, Messenger는 포맷 wrapping만; 토큰은 누적 후 일괄 발송 — 양 provider 스트리밍 미사용). ⑤ **(N5 발견) stale `messenger_links` 정정**: DESIGN §571·§855·§565-567(OTT 페어링) 3곳이 N1 폐기분을 정본으로 서술 → `messenger_routing` 투영·self-assert·notify transport 분기로 정정. 정본: integration-messengers §1·§2.5 · DESIGN §565-567·§571·§855. **잔여 플래그(N8 범위 밖)**: DESIGN §562-564의 WS 핸드셰이크 `verifyUser` 서술은 G5(in-band OTT verify) 이전 stale — G-series 후속 정리 대상 | ✅ |
 
-### 23.5-1 svc-ext-tools 점검 결과 — 주제 등재 (2026-06-14)
+### 23.5-1 svc-ext-tools 점검 결과 — 주제 등재 (2026-06-14) ✅ E1~E8 전건 확정
 
 > 방법론: 동형 — 설계 문서 기준(svc-ext-tools.md · extension-contract.md · ipc-contracts §7·§8.3 · ext-tools.proto · DESIGN D13 job-proxy)+ 구현 스텁(`core.py make_ext_tool`, ext-tools 서버는 미구현) 교차. D13(job-proxy)·D20(생명주기)은 기점검 — E4·E5는 재설계가 아니라 **이미 확정된 D13을 svc-ext-tools.md/redis-keys.md에 정합 반영**. 확정은 한 주제씩("E1 시작해").
 > **선결 확인:** ext-tools는 **코어 백엔드**(extension-contract §9·§24 — 직접 HSET 정당, 확장-relay 모델과 무관). § 참조는 svc-ext-tools.md 기준.
@@ -1252,4 +1252,25 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | X3 | 서비스 부분 다운 거동 매트릭스 (미명세 경로) | **2026-06-15 결정 확정·반영 완료** — **부분 다운 거동 매트릭스 신설(ipc-contracts §8.4)**, 단일-서비스-다운 기준(다중=합집합). **조직 원리=기기 제어 이중 경로**: Gateway-direct REST(Agent 우회·D21-11) + messenger→Agent→Matter(Gateway 우회·N7) → 제어는 {Gateway,Agent} 한쪽 다운에 생존, **Matter↓만 둘 다 무력화**(유일 actuator). **"raw 실패 금지" 원칙**: Agent 경로=선제 게이팅 / 결정론 경로=fail-fast→정제 오류. **구체 결정**: ① **Matter↓ 비대칭=의도**: Chat=선제 도구 제외, Gateway-direct=`InvokeCommand` 실패→**503 매핑**(헬스 선검사 아님, TOCTOU 회피·게이팅=Agent only 유지; hung은 deadline 대기) ② **ext-tools↓→Agent 게이팅 맵에 추가**(matter 동형, 코어 루프 생존; X4와 계층 합성 — ext-tools=relay 전체/per-ext=개별) ③ **Gateway↓→메신저·notify·메신저 경유 제어 생존**(직접 Agent gRPC+투영 읽기; 웹 토스트·REST·presence ingest만 사망) ④ **Agent↓→자동화+전 notify *생산* 정지**(생산자 전원 Agent측, redis-keys §6 — 메신저는 N5 적재분만 배출; advisor 정정), 수동 제어(Gateway-direct) 생존, messenger gRPC 실패→"점검 중" 정제. ⑤ **Scheduler↓→예약 발화 정지**(S3/S4 경계), 반응형 event 룰 무관. 정본: ipc-contracts §8.3·§8.4 · svc-gateway 라우트 · integration-messengers §2.1 | ✅ |
 | X4 | 확장 health-gating (D23-2 G6 이월) | **2026-06-15 결정 확정·반영 완료** — Agent 게이팅을 코어(matter·scheduler·ext-tools, X3)와 **동형으로 개별 확장에 확대**. **활성화 규칙=health-alive JOIN**: `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나) → **health 키 존재 엔트리만** ① 도구 노출 ② HomeContext `context_contributions` 주입 활성화. 하드 크래시(`service:down` 불발)는 health TTL 만료가 유일 신호 → **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 동일 원칙). **manifest reap과 디커플**(게이팅=health 기준이라 stale manifest 무해, reap은 §9 위생 후속). **양방향**(복구 시 relay.register→재활성). svc-agent §176 "크래시 자동 격리"를 하드 크래시 경로(health TTL)로 실현. 코드=D22. 정본: ipc-contracts §8.3·§8.4 · svc-agent §1·§3 · extension-lifecycle §228(갭 해소) | ✅ |
 | X5 | trace 전파 — 정본 문서화 + 비동기 경계 | **2026-06-15 결정 확정·반영 완료** — **정본 통합 = `ipc-contracts.md §8.5` 신설**(CLAUDE.md·auth.md §75·flow-device-event §3.1 종합). **범위 제어(advisor — over-build 방지)**: 비동기 trace 필드는 **`trigger_fired`·`notify:dispatch` 2개에만**(저빈도·인간 디버깅 체인) — device 이벤트는 제외(고빈도·물리 기원·`rule_id`+execution_history+device_state_log+ts로 재구성). **메커니즘=per-message `TraceContext` 필드**(envelope는 §12.3에서 이미 금지). **루트 ID 생성(핵심 공백 해소)**: 세션 없으면 `correlation_id=request_id` — Scheduler tick(발화당)·relay 발행(발행당)·messenger(correlation=chat id·request=메시지당)·presence(Tyk keyless도 X-Request-Id 발급). **공유 logger ambient 계약**: Go `context.Context`+slog / Python `contextvars`+structlog / Node `AsyncLocalStorage`+pino — ingress 확립, 매 로그 자동 방출(수동 스레딩 0). **코드(proto 필드·context 키 채움)=D22**. 정본: ipc-contracts §8.5(+NotificationEvent·TriggerFiredEvent 주석) · auth.md §75 · svc-scheduler §5 · integration-messengers §1 | ✅ |
+
+## D24 — 외부 의존 실현 가능성 대조 검증 (External-Dependency Feasibility) ✅
+
+> 출처: 2026-06-15 — D21·D23은 모두 **코드/소스 미참조**(설계 문서만 기준)였다. 실현 가능성("이대로 구현 가능한가")은 그 방법론이 단 한 번도 열어보지 않은 **외부 능력 단언**(matter.js·aib-auth·rrule-go API)에 달려 있다. 이를 **실제 소스에 file:line 대조**하는 별도 검증 패스. 결론: **load-bearing 외부 단언 전건 실재 — 설계는 실현 가능**. 내부 계약 정합성도 가벼운 패스로 dangling·모순 0건 확인. 정정은 버전 라벨 1종(아래)만 발생.
+
+### 24.1 외부 능력 대조 결과
+
+| 의존 | 대조 소스 | 핵심 단언 | 판정 | 증거 |
+|---|---|---|---|---|
+| **matter.js** | `~/Documents/matter.js`(로컬 dev 체크아웃 `0.0.0-git` — 검증 심볼은 안정 API 영역; 핀 `^0.17.1`은 실릴리스라 유지) | M1 클러스터 ID 11종 · M2 Event 패스스루(`subscribeAllAttributesAndEvents`) · M4 availability(`PairedNode.NodeStates`·cl57 reachable·`isIntermittentlyConnected`) · M6 능동 Read · M7 DoorLock 임시증(`SetYearDaySchedule`+UserType `YearDay/Disposable/Expiring`) · M8 BLE-옵셔널 IP 커미셔닝 | ✅ | M1 11종 ID 정확 · M2 `PairedNode.ts:801/672/689` · M4 `PairedNode.ts:83/267`·`NodePhysicalProperties.ts:33`(=설계 매핑과 동일) · M6 `ClusterClient.ts:88` · M7 `door-lock.d.ts:1148/3888/3903` · M8 `CommissioningController.ts:399` |
+| **aib-auth** | `~/Documents/aib-auth/docs`(정본 스펙 `swagger.json`=`0.0.0-dev`) | verify→`{active,user{id,email,name},roles,groups,userScopes[],scope}`(G5/N8 단일콜) · getUserScopes `{active,elevatable}` · `search?profileKey`(N1 역조회 폴백) · elevate(step-up) · `/setup/bootstrap` keyless · Tyk `X-Request-Id`/`X-Correlation-Id` · **S2S 강제 세션 revoke 부재**(킬스위치 제거 근거) | ✅ | verify `swagger.json:1517-1600` 필드 단위 일치 · getUserScopes `:1944` · search `:1760`(flat key) · elevate `api_reference.md:1591` · bootstrap `:133` · trace guide `:19` · revoke=`/auth/logout`(self)·MFA-disable 부수효과뿐, S2S `/internal` revoke 라우트 부재 확인 |
+| **rrule-go** | `~/go/pkg/mod/.../rrule-go@v1.8.2` | S1 발화 경로 `.After(now-1min, true)` | ✅ | `RRule.After(dt time.Time, inc bool)` `rrule.go:933` · `Set.After` `rruleset.go:205` — 시그니처 정확 일치 |
+
+### 24.2 검증 중 발생한 정정·주의
+
+| 항목 | 내용 |
+|---|---|
+| **버전 핀 제거(유일 정정)** | aib-auth 문서엔 `v0.7.0`/`v0.8.0`/`v0.9.0` 라벨이 **부재**(정본=`0.0.0-dev`, 직전 릴리스만 CHANGELOG v1.1.0). CLAUDE.md 핀(v0.7.0)·설계 가정(v0.9.0)·킬스위치 라벨(v0.8.0) 모두 **근거 없는 라벨**이나 *능력*은 실재 → **사용자 결정: 버전 핀 제거, 능력 기준 의존**. CLAUDE.md·DESIGN.md·auth.md·integration-messengers.md·svc-gateway.md 21곳 정정. |
+| **M4-c 거짓 음성 회피** | 1차 분석이 `isIntermittentlyConnected` "부재"로 오판(cluster `.d.ts`만 검색). 실제 `NodePhysicalProperties.ts:33`에서 IcdManagement 존재로 파생되는 boolean으로 **실재** — 설계가 정확. 수정 전 소스 재확인으로 멀쩡한 설계 훼손 회피. |
+| **N1 S2S 폴백 정밀화(주의)** | aib-auth `search?profileKey`는 **flat key 매칭**만 문서화. 런타임 인바운드 신원해소는 `messenger_routing` Redis 투영 역색인이라 영향 없으나, 선택적 S2S 폴백을 쓸 경우 provider별 **flat key 저장** 필요(중첩 `accounts.telegram` 직접 역조회 비보장). auth.md §2.3 주석. |
+| **D22 코드 우선 플래그** | 구현 코드 3곳(`scheduler/main.go:33·389`·`agent/main.py:798`)이 구 `event:scheduler:trigger_fired` 잔존 — design/proto는 정합. D22 착수 시 동반 정정 안 하면 trigger_fired 전달이 깨짐. |
 

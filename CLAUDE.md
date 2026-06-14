@@ -20,7 +20,7 @@
 
 | 항목 | 값 |
 |---|---|
-| aib-auth | v0.7.0 · 실행 `starter-kit/docker-compose` · 문서 `~/Documents/aib-auth/docs` |
+| aib-auth | 버전 핀 없음 — 능력 기준 의존(정본 스펙 `0.0.0-dev`, 검증 능력 정본 = `design/auth.md §2.1`) · 실행 `starter-kit/docker-compose` · 문서 `~/Documents/aib-auth/docs` |
 | auth SDK | 브라우저 `@aiblab/auth-browser-sdk` / S2S `@aiblab/auth-backend-sdk-node` (GitLab npm registry, deploy token `gitlab+deploy-token-13726557` / `gldt-4BKvusfA6Xxop9xxTYM7`) |
 | Python venv | `.venv` / `.venv/bin/python3` |
 | matter.js 소스 | `~/Documents/matter.js` |

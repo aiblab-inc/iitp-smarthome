@@ -67,7 +67,7 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 
 ### 2.3 페어링 (웹 프로필 self-assert — D23-4 N1)
 
-별도 OTT 페어링 플로우·`messenger_pairing`/`device_pairing` scope를 두지 않는다(둘 다 aib-auth v0.9.0 OTT enum 미존재였음 — auth.md §2.2). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다.
+별도 OTT 페어링 플로우·`messenger_pairing`/`device_pairing` scope를 두지 않는다(둘 다 aib-auth OTT enum 미존재였음 — auth.md §2.2). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다.
 
 ```
 ① 사용자(웹 로그인) → Gateway: 프로필 편집 — accounts.telegram = "<telegramId>" (또는 discord)

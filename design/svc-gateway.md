@@ -123,7 +123,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 ### 인증 관련
 
-> **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth v0.8.0의 revoke 백채널 제거에 따라 전면 삭제되었다(DESIGN.md D9 §3).
+> **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth의 S2S revoke 백채널 부재에 따라 전면 삭제되었다(DESIGN.md D9 §3).
 
 > **OTT 발급은 Gateway가 담당하지 않는다.** WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. (메신저 페어링은 OTT를 쓰지 않는다 — 웹 프로필 self-assert, D23-4 N1·auth.md §2.2.) 상세는 [auth.md §2.1](auth.md) 참조.
 
@@ -143,7 +143,7 @@ WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
        (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
   ④ Gateway → auth-server S2S:
        VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user{id, name}, userScopes[] (roles[] 무시) + OTT 소멸
-       → 세션에 { id, name, scopes = userScopes } 바인딩 (v0.9.0 verify가 name+userScopes 직접 반환
+       → 세션에 { id, name, scopes = userScopes } 바인딩 (verify가 name+userScopes 직접 반환
          → getUserScopes 불요, 단일콜). Goroutine 시작. 실패 시 연결 종료
   ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify로
        name·userScopes·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
