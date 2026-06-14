@@ -1,12 +1,13 @@
 syntax = "proto3";
 package omnihub.events;
 
+import "google/protobuf/struct.proto";
 import "types.proto";
 import "agent.proto";
 
 option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events;events";
 
-// omnihub:event:matter:attribute_changed
+// omnihub:event:device:attribute_changed
 message AttributeChangedEvent {
   string ts             = 1;  // ISO 8601
   string node_id        = 2;
@@ -17,46 +18,79 @@ message AttributeChangedEvent {
     bool   bool_val     = 6;
     int32  int32_val    = 7;
     double double_val   = 8;
+    string string_val   = 11; // char-string 속성 (D23-1 M8)
   }
   string triggered_by   = 9;  // 발화 출처 ("user" | "rule:{rule_id}")
   string transaction_id = 10; // 제어 명령과의 결합을 위한 UUID 트랜잭션 ID
 }
 
-// omnihub:event:matter:catalog
+// omnihub:event:device:availability — 가용상태 정규화 3-상태 (D23-1 M4)
+// svc-matter가 NodeStates + 브리지 reachable(cl57) + 브리지 캐스케이드 + ICD(cl70)를
+// 종합해 산출. state HSET의 availability 필드(online·sleeping 2-불리언 통합)와 동시 발행.
+message AvailabilityChangedEvent {
+  string ts      = 1;  // ISO 8601
+  string node_id = 2;
+  int32  ep      = 3;
+  string state   = 4;  // "online" | "offline" | "sleeping"
+}
+
+// omnihub:event:device:matter_event — Matter 프로토콜 Event 전량 패스스루 (D23-1 M2)
+message MatterEventMsg {
+  string                 ts           = 1;  // ISO 8601
+  string                 node_id      = 2;
+  int32                  ep           = 3;
+  int32                  cl           = 4;
+  string                 event        = 5;  // 이벤트명 ("operationCompletion", "lockOperation", "initialPress" 등)
+  string                 priority     = 6;  // "debug" | "info" | "critical"
+  uint64                 event_number = 7;  // 기기 발급 일련번호 — 재구독 시 중복 수신 dedup 기준
+  google.protobuf.Struct payload      = 8;  // 이벤트 필드 전량 (스키마 무관여 — DM7)
+}
+
+// omnihub:event:device:queued_result — ICD 큐잉 명령 실패만 발행 (D23-1 M3)
+// 성공은 발행하지 않는다 — attributeReport(진실의 원천 루프)가 자연 전파.
+message QueuedCommandFailedEvent {
+  string ts             = 1;  // ISO 8601
+  string node_id        = 2;
+  int32  ep             = 3;
+  int32  cl             = 4;
+  string command        = 5;
+  string transaction_id = 6;
+  string caller         = 7;  // "user" | "rule:{rule_id}"
+  string reason         = 8;  // "EXPIRED"(5분 TTL 만료) | "DELIVERY_FAILED"(wake 후 전달 오류)
+}
+
+// omnihub:event:device:catalog
 message CatalogEvent {
-  string                      node_id   = 1;
-  omnihub.types.NodeInfo      info      = 2;
-  bool                        online    = 3;
+  string                      node_id      = 1;
+  omnihub.types.NodeInfo      info         = 2;
+  string                      availability = 3;  // "online" | "offline" | "sleeping" (노드 단위 스냅샷 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 4;
 }
 
-// omnihub:event:matter:node_removed
+// omnihub:event:device:node_removed
 message NodeRemovedEvent { string node_id = 1; }
 
-// omnihub:event:matter:commissioning_result
+// omnihub:event:device:commissioning_result
 message CommissioningResultEvent {
   bool   success = 1;
   string node_id = 2;
   string reason  = 3;
 }
 
-// omnihub:event:gateway:profile_updated
+// omnihub:event:home:profile_updated
 // → omnihub.gateway.HomeProfileResponse를 직렬화하여 발행
 
-// omnihub:event:gateway:unassigned_new
-message UnassignedDeviceEvent {
-  string node_id                      = 1;
-  int32  ep                           = 2;
-  repeated omnihub.types.NodeCluster clusters = 3;
-}
-
-// omnihub:event:agent:notification
+// critical → omnihub:stream:notify:dispatch (durable Stream) / normal → omnihub:event:notify:dispatch (pub/sub)
 message NotificationEvent {
   string target_user_id = 1;
   string message        = 2;
+  string severity       = 3;  // "normal" | "critical" — Messenger 라우팅 등급 + transport 분기(D23-4 N5)
+                              // normal: pub/sub·재실 보류·quiet hours 존중 / critical: Stream(at-least-once)·전 채널 강제 방송
+                              // (integration-messengers.md §2.7·§6.2)
+  TraceContext trace    = 4;  // 인과 체인 trace (D23-6 X5, ipc-contracts §8.5)
 }
 
-// omnihub:event:agent:rules_updated
+// omnihub:event:automation:rules_updated
 message RulesUpdatedEvent {
   repeated omnihub.agent.ScheduledRule rules = 1;
 }
@@ -68,6 +102,12 @@ message TriggerFiredEvent {
   string expression   = 3;  // cron 표현식 (cron 타입)
   string at           = 4;  // 단발성 실행 일시 (datetime 타입)
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601
+  TraceContext trace  = 6;  // Scheduler 발화당 root trace (D23-6 X5, ipc-contracts §8.5)
 }
 
-
+// 비동기 경계 인과 체인 trace (D23-6 X5, ipc-contracts §8.5)
+// trigger_fired·notify:dispatch 2개 이벤트에만 부착(저빈도·인간 디버깅 체인).
+message TraceContext {
+  string request_id     = 1;  // per-hop 물리 trace (Tyk 발급 또는 비-Tyk 기원 생성)
+  string correlation_id = 2;  // end-to-end 인과 체인 (누락 시 request_id 폴백)
+}

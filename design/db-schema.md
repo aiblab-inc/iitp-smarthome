@@ -190,9 +190,30 @@ CREATE TABLE pending_suggestions (
 );
 ```
 
-### 3.5 `schema_migrations`
+### 3.5 `notification_dead_letter` — 전달불가 critical 알림 감사 sink (D23-6 X1·N5)
 
-Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다. **대상은 durable 테이블 `automation_rules`**(사용자 생성 규칙 보존). `checkpoints`는 휘발(R22 Auto-Truncate), DuckDB(§4)는 재생성이라 마이그레이션 대상 아님. 경계·dev/prod 위상 정본 = **R14**.
+critical 알림 Stream(`stream:notify:dispatch`) 소비 중 **poison/delivery-count cap K 초과** 또는 영구 실패로 전달 불가 판정된 메시지를 `XACK` 후 여기에 durable 기록한다. **정본=Agent SQLite**(Redis "audit Stream" 비의존 — X1). 무한 `XAUTOCLAIM` 재청구 루프 차단의 종착점(N4가 N5로 이연한 "재시도 소진 후 종착").
+
+```sql
+CREATE TABLE notification_dead_letter (
+  id             TEXT    PRIMARY KEY,                   -- uuid
+  stream_id      TEXT,                                  -- Redis Stream(stream:notify:dispatch) 엔트리 ID
+  target_user_id TEXT    NOT NULL,
+  message        TEXT    NOT NULL,
+  severity       TEXT    NOT NULL DEFAULT 'critical',   -- 사실상 critical 고정
+  delivery_count INTEGER NOT NULL,                      -- poison cap K 초과 시점 누적 전달 시도
+  reason         TEXT    NOT NULL,                      -- 'poison_cap' | 'permanent_error' | 'no_recipient' 등
+  correlation_id TEXT,                                  -- trace 계승 (D23-6 X5)
+  failed_at      TEXT    NOT NULL                       -- ISO 8601
+);
+```
+
+- **쓰기 주체:** Messenger 서비스(무상태)가 dead-letter를 기록한다. **정본 위치 = `agent.db`**(X1). 쓰기 경로(메신저 직접 SQLite write vs Agent gRPC/이벤트 경유 — MSA 단일 writer 소유 모델과의 정합)는 **D22-8 결정**(미동결).
+- **durable 베이스라인:** Agent durable 테이블이므로 마이그레이션 v1 baseline(§3.6)에 포함된다.
+
+### 3.6 `schema_migrations`
+
+Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다. **대상은 durable 테이블 — `automation_rules`**(사용자 생성 규칙 보존)·**`notification_dead_letter`**(감사 sink). `checkpoints`는 휘발(R22 Auto-Truncate), DuckDB(§4)는 재생성이라 마이그레이션 대상 아님. 경계·dev/prod 위상 정본 = **R14**. **v1 baseline (D22-2, Q8 — 전면 재작성)**: D22 재생성 스키마가 마이그레이션 v1으로 동결되며, 이후 durable 테이블 변경은 v2+ 순번 마이그레이션.
 
 ---
 

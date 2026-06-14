@@ -15,6 +15,7 @@ service AgentService {
   // 자동화 규칙 CRUD (Gateway REST → Agent gRPC 프록시)
   rpc ListAutomationRules(ListAutomationRulesRequest) returns (ListAutomationRulesResponse);
   rpc CreateAutomationRule(CreateAutomationRuleRequest) returns (AutomationRuleMsg);
+  rpc UpdateAutomationRule(UpdateAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc ToggleAutomationRule(ToggleAutomationRuleRequest) returns (AutomationRuleMsg);
   rpc DeleteAutomationRule(DeleteAutomationRuleRequest) returns (DeleteAutomationRuleResponse);
 
@@ -53,11 +54,19 @@ message AutomationRuleMsg {
   string rule_id        = 1;
   string name           = 2;
   string trigger_events = 3;
-  string action         = 4;
+  string action         = 4;   // control: 자연어 / direct_control: 명령 시퀀스 JSON / notify: 빈 문자열
   bool   enabled        = 5;
-  string source         = 6;
+  string source         = 6;   // "user" | "predicted" | "ext:{name}"(확장 시드)
   string created_at     = 7;
   string updated_at     = 8;
+  // 액션 클래스 (db-schema.md §3.1)
+  string action_type    = 9;   // "control" | "notify" | "direct_control"
+  string severity       = 10;  // notify 필수 / direct_control 결과 통지(선택): "normal" | "critical"
+  string audience       = 11;  // notify 필수 / direct_control 선택: "household" | "user:{user_id}"
+  string dedup_field    = 12;  // notify 선택
+  int32  dedup_window   = 13;  // notify 선택(초, 0=기본 60)
+  string template       = 14;  // notify 필수 / direct_control 결과 통지(선택)
+  string seed_key       = 15;  // 확장 시드 룰만 "{name}:{event_type}"
 }
 
 message ListAutomationRulesRequest {}
@@ -68,7 +77,31 @@ message ListAutomationRulesResponse {
 message CreateAutomationRuleRequest {
   string name           = 1;
   string trigger_events = 2;
-  string action         = 3;
+  string action         = 3;  // control: 자연어 / direct_control: 명령 시퀀스 JSON / notify: 빈 값
+  string action_type    = 4;  // "control"(기본) | "notify" | "direct_control"
+  string severity       = 5;  // notify 필수 / direct_control 결과 통지(선택): "normal" | "critical"
+  string audience       = 6;  // notify 필수 / direct_control 선택: "household" | "user:{user_id}"
+  string dedup_field    = 7;  // notify 선택
+  int32  dedup_window   = 8;  // notify 선택(초, 0=기본 60)
+  string template       = 9;  // notify 필수 / direct_control 결과 통지(선택)
+}
+// 사용자 직접 notify·direct_control 룰 생성 허용 — 시드와 동등, 인가는 L2(자동화 CRUD) 매트릭스.
+// 사용자 생성 룰은 source='user', seed_key 없음.
+// direct_control은 생성 시점에 D5 라우터 전수 검증(미존재 기기·미지원 명령·범위 밖 값 reject — db-schema.md §3.1).
+
+message UpdateAutomationRuleRequest {
+  string rule_id = 1;                 // 필수
+  // 이하 전부 선택 — 전달된 필드만 수정(부분 수정).
+  // seed_key·source·action_type은 불변(클래스 변경은 삭제+재생성).
+  // seed_key 보존 수정이 시드 룰 커스터마이즈의 정합 경로(extension-contract.md §3.1, 재시드 중복 방지).
+  optional string name           = 2;
+  optional string trigger_events = 3;
+  optional string action         = 4;
+  optional string severity       = 5;
+  optional string audience       = 6;
+  optional string dedup_field    = 7;
+  optional int32  dedup_window   = 8;
+  optional string template       = 9;
 }
 
 message ToggleAutomationRuleRequest {

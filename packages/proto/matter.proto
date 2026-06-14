@@ -14,6 +14,8 @@ service MatterService {
   rpc GetNodes(GetNodesRequest) returns (GetNodesResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
   rpc OpenCommissioningWindow(OpenCommissioningWindowRequest) returns (OpenCommissioningWindowResponse);
+  rpc GrantGuestAccess(GrantGuestAccessRequest) returns (GrantGuestAccessResponse);   // D23-1 M7
+  rpc RevokeGuestAccess(RevokeGuestAccessRequest) returns (RevokeGuestAccessResponse); // D23-1 M7
 }
 
 message CommissionRequest  { string pairing_code = 1; }
@@ -27,7 +29,7 @@ message InvokeCommandRequest {
   google.protobuf.Struct params         = 5;
   string                 transaction_id = 6; // 트랜잭션 추적 및 순서 보장을 위한 UUID
 }
-message InvokeCommandResponse { bool ok = 1; string error = 2; bool queued = 3; }
+message InvokeCommandResponse { bool ok = 1; string error = 2; bool queued = 3; } // queued=true: ICD/비동기 큐잉됨
 
 message WriteAttributeRequest {
   string node_id   = 1;
@@ -38,27 +40,52 @@ message WriteAttributeRequest {
     bool   bool_val   = 5;
     int32  int32_val  = 6;
     double double_val = 7;
+    string string_val = 8;  // char-string 속성 (D23-1 M8)
   }
+  string transaction_id = 9;  // write→report 추적 (InvokeCommand와 대칭 — D23-1 M8)
 }
 message WriteAttributeResponse { bool ok = 1; string error = 2; }
 
-message GetNodeStateRequest  { string node_id = 1; }
+// 능동 read(Read Attribute) + Redis 캐시 갱신 — 온디맨드 자가치유 (D23-1 M6)
+// ep 미지정=노드 전체, 지정=해당 ep만. sleeping ICD는 도달 불가 → 캐시 last-known 반환.
+message GetNodeStateRequest  { string node_id = 1; optional int32 ep = 2; }
 message GetNodeStateResponse {
-  string                      node_id   = 1;
-  bool                        online    = 2;
+  string                      node_id      = 1;
+  string                      availability = 2;  // "online" | "offline" | "sleeping" (노드 단위 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 3;
 }
 
 message GetNodesRequest  {}
 message GetNodesResponse { repeated NodeSummary nodes = 1; }
 message NodeSummary {
-  string                      node_id   = 1;
-  bool                        online    = 2;
+  string                      node_id      = 1;
+  string                      availability = 2;  // "online" | "offline" | "sleeping" (노드 단위 — D23-1 M4)
   repeated omnihub.types.NodeEndpoint endpoints = 3;
 }
 
 message RemoveNodeRequest  { string node_id = 1; }
 message RemoveNodeResponse { bool ok = 1; string error = 2; }
+
+// 게스트 시간한정 임시 출입 (D23-1 M7) — DoorLock(257) YearDayScheduleUser
+// Matter가 슬롯 할당+PIN 생성(락 Min/MaxPINCodeLength 준수)+SetUser/SetCredential/SetYearDaySchedule 시퀀스 캡슐화
+message GrantGuestAccessRequest {
+  string node_id    = 1;
+  int32  ep         = 2;
+  string guest_name = 3;
+  int64  start_ts   = 4;  // Epoch seconds (local offset) — YearDaySchedule localStartTime
+  int64  end_ts     = 5;  // Epoch seconds (local offset) — YearDaySchedule localEndTime
+}
+message GrantGuestAccessResponse {
+  bool   ok               = 1;
+  string error            = 2;
+  string pin              = 3;  // 생성된 PIN — 응답으로만 반환(평문 미보존)
+  int32  user_index       = 4;
+  int32  credential_index = 5;
+  int32  year_day_index   = 6;
+}
+
+message RevokeGuestAccessRequest  { string node_id = 1; int32 ep = 2; int32 user_index = 3; }
+message RevokeGuestAccessResponse { bool ok = 1; string error = 2; }  // ClearUser(사용자+자격증명+스케줄 일괄)
 
 message OpenCommissioningWindowRequest {
   string node_id          = 1;
