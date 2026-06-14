@@ -396,16 +396,18 @@ service ExtToolsService {
 }
 
 message CallToolRequest {
-  string                 method = 1;  // 어댑터 메서드명 ("call_webhook", "mcp_brave_search" 등)
+  string                 method = 1;  // 어댑터 메서드명 ("search_local_places", "mcp_brave_search" 등)
   google.protobuf.Struct args   = 2;  // 동적 인자 (Pydantic으로 서버 측 검증)
 }
 
 message CallToolResponse {
   bool                   ok     = 1;
-  google.protobuf.Struct result = 2;  // 성공 시 결과 데이터
-  string                 error  = 3;  // 실패 시 에러 메시지
+  google.protobuf.Struct result = 2;  // 성공 시 결과 데이터. 실패 시 선택적 {"detail": ...} (필드별 사유)
+  string                 error  = 3;  // 실패 시 error_code (닫힌 taxonomy — svc-ext-tools §5.1, D23-5 E2)
 }
 ```
+
+> `error`는 자유 문장이 아니라 닫힌 taxonomy 코드(`invalid_args`·`timeout`·`delivery_uncertain`·`rate_limited`·`auth_failed`·`blocked_url`·`unknown_method`·`upstream_*`·`unavailable`). `retriable`은 Agent가 코드에서 도출, ToolMessage `{ok,error_code,message,retriable}`로 통일 렌더(svc-ext-tools §5.1).
 
 어댑터별 동적 Tool 노출은 서비스 Manifest(`tools[]`)로 처리한다. proto는 단일 `CallTool` 추상화이며, Agent는 manifest를 읽어 LangGraph Tool로 동적 등록한다. 상세 규칙은 [extension-contract.md](extension-contract.md)를 따른다.
 
@@ -537,7 +539,7 @@ message RulesUpdatedEvent {
 // omnihub:event:automation:trigger_fired
 message TriggerFiredEvent {
   string rule_id      = 1;
-  string triggered_by = 2;  // "cron" | "datetime"
+  string triggered_by = 2;  // "cron" | "datetime" | "rrule"
   string expression   = 3;  // cron 표현식 (cron 타입)
   string at           = 4;  // 단발성 실행 일시 (datetime 타입)
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601
@@ -567,12 +569,12 @@ message WeatherForecast {
 
 | 키 | 형식 | 쓰기 | 읽기 |
 |---|---|---|---|
-| `omnihub:sys:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): **relay가 `register` 시 `omnihub:sys:health:{name}` SET**(등록=생존, self-heal 경합 차단), 이후 `relay.heartbeat()` 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
+| `omnihub:sys:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler·ext-tools): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): **relay가 `register` 시 `omnihub:sys:health:{name}` SET**(등록=생존, self-heal 경합 차단), 이후 `relay.heartbeat()` 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
 
 - **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
-- 대상: gateway·agent·matter·scheduler·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
+- 대상: gateway·agent·matter·scheduler·ext-tools·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). 코어(ext-tools 포함)는 self-SET. relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
 - **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule`·`update_automation_rule`의 시간형 트리거 등록·수정에 경고. 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지).
-- **Gateway 집계**: `GET /api/health/services` — 코어+등록 확장(`omnihub:sys:services` HKEYS)의 생존을 pipelined EXISTS로 반환.
+- **Gateway 집계**: `GET /api/health/services` — **사람 표시용**(거주자 상태판) liveness 집계. **기계 게이팅 소비자 없음**(Agent는 위 B처럼 `sys:health`를 직접 폴링; HTTP API 경유 아님). **열거 출처 = 고정 코어목록(agent·matter·scheduler) ∪ `HKEYS sys:services`**(집합 dedup) — gateway·agent는 `sys:services` 미등록(extension-contract 엣지·허브 미등록 규칙)이라 코어목록으로 보강 필수. 각 `sys:health:{name}`에 pipelined `EXISTS`, Gateway 자신은 응답 가능=`up`(self). **반환 = per-service 이진맵 + `overall` 롤업**(**필수 3종**(agent·matter·scheduler) 누락=`down` / 그 외 누락(ext-tools·확장)=`degraded` / 전부 생존=`healthy`). 롤업의 "코어"는 **criticality 필수 3종**을 가리킨다 — ext-tools는 아키텍처상 코어(Redis 직접)지만 보조 기능(webhook·검색)이라 누락 시 `degraded`(홈 제어 코어 루프는 생존, D23-5 E6). per-service degraded는 신호원(heartbeat 이진)·소비자 모두 없어 불채택.
 
 ---
 

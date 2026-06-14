@@ -61,10 +61,10 @@ message RulesUpdatedEvent {
   repeated omnihub.agent.ScheduledRule rules = 1;
 }
 
-// omnihub:event:scheduler:trigger_fired
+// omnihub:event:automation:trigger_fired
 message TriggerFiredEvent {
   string rule_id      = 1;
-  string triggered_by = 2;  // "cron" | "datetime"
+  string triggered_by = 2;  // "cron" | "datetime" | "rrule"
   string expression   = 3;  // cron 표현식 (cron 타입)
   string at           = 4;  // 단발성 실행 일시 (datetime 타입)
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601

@@ -106,11 +106,12 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 | `version` | ✅ | 서비스 버전 |
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **절대경로=UDS** (`/var/run/omnihub/{name}-grpc.sock`), **`host:port`=TCP** (개발환경 옵션). Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
+| `tools[].dispatch` | 선택 | `"sync"`(기본) \| `"async"`. **async**=롱러닝 도구의 범용 디스패치 원시(특정 백엔드 비종속 — 도구 노출 서비스/확장 누구나) — CallTool이 결과 대신 즉시 `{job_id, status:"accepted"}` 반환, 결과는 비동기 통지 채널로 전달. Agent는 fire-and-notify로 처리하고 도구설명에 "완료 시 알림" 노출(D23-5 E4, `svc-ext-tools.md §10`). 드라이버 예: D13 job-proxy(운영 차기). 생략=동기 |
 | `events[]` | 조건부 | **Agent 가 구독·소비할** 이벤트 **객체** 목록(Agent 가 manifest 의 events[] 전부를 구독). 각 항목의 채널 = `omnihub:event:ext:{name}:{type}`. 서비스가 발행하더라도 Agent 가 아닌 다른 소비자(예: Gateway) 전용 이벤트는 포함하지 않는다. 발행 이벤트 전체 카탈로그는 `ipc-contracts.md §8.1` 참조. 없으면 빈 배열 |
 | `events[].type` | ✅ | 이벤트 타입 식별자(채널 suffix). 채널 = `omnihub:event:ext:{name}:{type}` |
 | `events[].payload_schema.fields[]` | 선택 | 이벤트 페이로드 필드 권위 목록. 각 항목 `name`·`type`(`string`/`number`/`enum`)·`values`(enum 시). **자동화 Matcher·notify 템플릿이 참조하는 필드의 유일 권위** — 자동화 룰의 `attribute`는 반드시 이 목록의 `name`에서 온다(D15). 생략 시 이 이벤트는 트리거·알림 대상이 아닌 **순수 구독 토픽** |
 | `events[].automation.trigger_source` | 선택 | 이 이벤트를 자동화 트리거 소스로 노출하는 식별자. 확장은 `ext:{name}`. D15 `trigger_events.source`와 매칭(`automation-engine.md §4`). 생략 시 자동화 트리거 비노출 |
-| `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부 — 시드는 `seed_key='{name}:{event_type}'` 멱등, `db-schema.md §3.1`) · `severity`(`normal \| critical`, 생략 시 `normal` — critical=전 채널 강제·보류 관통) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 지원값 **`household \| user:{user_id}`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `dedup_window`(초, 생략 시 60) · `template`(payload 필드 렌더 문자열 — SafeFormatter `{field}` 치환·1,000자 가드). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`profiles`), user_id→전송수단은 **Messenger**(`messenger_links`) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
+| `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부 — 시드는 `seed_key='{name}:{event_type}'` 멱등, `db-schema.md §3.1`) · `severity`(`normal \| critical`, 생략 시 `normal` — critical=전 채널 강제·보류 관통) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 지원값 **`household \| user:{user_id}`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `dedup_window`(초, 생략 시 60) · `template`(payload 필드 렌더 문자열 — SafeFormatter `{field}` 치환·1,000자 가드). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`profiles`), user_id→전송수단은 **Messenger**(`messenger_routing` 투영, D23-4 N1) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
 | `context_contributions[].section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
 | `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태 JSON이 캐싱되는 Redis String Key. **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **relay가 `omnihub:state:ext:{name}:{slot}`로 도출**해 이 필드를 채운다(키 권위=relay, `extension-lifecycle.md §5`). Agent의 String GET 소비는 동일 |
@@ -261,9 +262,9 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
   },
   "tools": [
     {
-      "name": "call_webhook",
-      "description": "지정된 URL로 HTTP POST 요청을 보냅니다.",
-      "input_schema": { "url": "string", "payload": "object" }
+      "name": "search_local_places",
+      "description": "세대 주변 장소를 검색한다(고정 호스트, svc-ext-tools §9).",
+      "input_schema": { "query": "string", "category": "string", "radius_m": "integer" }
     },
     {
       "name": "mcp_brave_search",
@@ -294,22 +295,29 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ### 5.1 수신 시 처리
 
+manifest 수신은 그 서비스 capability의 **전체 swap**이다(D23-5 E3) — scheduler `rules_updated`의 "전체 Clear 후 swap"(svc-scheduler §6.2)과 동일 철학. 추가-병합(additive)이 아니라 **그 서비스로 태깅된 기존 tools·구독·캐시를 먼저 비우고 manifest 기준으로 재구성**해 add/remove/change를 균일·멱등 처리한다(부분 갱신 시 stale 도구/구독/캐시 잔존 방지). delta 계산은 단일 세대 규모에 불요.
+
 ```python
 async def handle_manifest(service_name: str):
     manifest_json = await redis.hget("omnihub:sys:services", service_name)
     manifest = json.loads(manifest_json)
+
+    # [전체 swap] 그 서비스의 기존 capability를 먼저 비운다 (additive 아님, E3)
+    unregister_ext_tools(service_name)                 # 그 서비스 도구 전체 해제
+    await redis_subscriber.unsubscribe_service(service_name)  # 그 서비스 구독 전체 해제
+    reset_cached_states(service_name)                  # context_contributions 캐시 키 초기화
 
     # [공통 확장 도구 프로토콜 적용]
     # sockets.grpc가 있는 모든 확장 서비스는 별도 커스텀 stub 없이 ext-tools.proto의 ExtToolsServiceClient Stub을 일괄 생성 바인딩합니다.
     if grpc_sock := manifest.get("sockets", {}).get("grpc"):
         create_grpc_client(manifest["name"], grpc_sock)  # ExtToolsServiceClient 적용
 
-    # LangGraph Tool 동적 등록
+    # LangGraph Tool 재등록 (manifest 정본)
     for tool_def in manifest.get("tools", []):
         # 모든 동적 툴은 공통 CallTool(method=tool_name, args=...) RPC를 런타임 호출하도록 바인딩
         register_tool(tool_def, grpc_client=grpc_clients[manifest["name"]])
 
-    # Redis 이벤트 구독
+    # Redis 이벤트 재구독 + cached_states 키 재설정 (manifest 정본)
     for topic in manifest.get("events", []):
         await redis_subscriber.subscribe(topic)
 

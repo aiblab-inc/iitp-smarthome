@@ -192,7 +192,7 @@ omnihub/
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
 | **서비스 디스커버리** | Redis `omnihub:event:sys:service_manifest` 채널과 Redis Hash `omnihub:sys:services`를 이용해 동적 처리 |
-| **서비스 Liveness** | self-heartbeat + 멀티 리더. 각 서비스가 `omnihub:sys:health:{svc}`를 5초 간격 SET(EX 15s), graceful 종료 시 DEL(TTL=하드크래시 백스톱). Agent는 의존(matter/scheduler) 생존을 인메모리 폴링해 LLM 도구 게이팅(matter↓→`control_device` 제외+안내, scheduler↓→예약 경고), Gateway는 `GET /api/health/services`로 집계. 상세 `design/ipc-contracts.md §8.3` |
+| **서비스 Liveness** | self-heartbeat + 멀티 리더. 각 서비스가 `omnihub:sys:health:{svc}`를 5초 간격 SET(EX 15s), graceful 종료 시 DEL(TTL=하드크래시 백스톱). Agent는 의존(matter/scheduler) 생존을 인메모리 폴링해 LLM 도구 게이팅(matter↓→`control_device` 제외+안내, scheduler↓→예약 경고), Gateway는 `GET /api/health/services`로 집계(사람 표시용 — 게이팅 아님). 상세 `design/ipc-contracts.md §8.3` |
 | **프론트엔드 스택** | **Vite + React + Vanilla CSS** 기반 SPA + **Capacitor 모바일 래핑 (네이티브 iOS/Android Matter SDK 연동)** |
 | **프론트엔드 레이아웃** | **싱글 캔버스 와이드 그리드** (월패드/태블릿 특화 올인원 뷰 - 좌측 채팅, 중앙 기기제어, 우측 가족상태 + 모바일 1열 스택 반응형 지원) |
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
@@ -530,7 +530,7 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
 | Gateway → Agent `Chat` | 60초 | `DEADLINE_EXCEEDED` | Gateway가 클라이언트에 스트림 중단 고지 |
 | Agent → Matter `InvokeCommand` | 5초 | `UNAVAILABLE` | LLM에 에러 반환 → 사용자에게 "기기 응답 없음" 안내 |
 | Agent → Ext-Tools | 10초 | `DEADLINE_EXCEEDED` | LLM에 에러 반환 → 대체 지식 추론 |
-| Gateway → Redis (HSET/PUBLISH) | 2초 | Redis ConnectionError | DB 롤백 후 HTTP 500 에러 처리 |
+| Gateway → Redis (HSET+PUBLISH, MULTI/EXEC 원자) | 2초 | Redis ConnectionError | DB 롤백 후 HTTP 500 에러 처리 (부분적용 없음 — G8) |
 
 *   **Redis 연결 유실 복구 정책**: 모든 마이크로서비스 내 Redis 클라이언트는 최대 30초 동안 **지수 백오프 재시도**를 수행하며 연결 자동 복구를 시도합니다.
 *   **gRPC UDS 연결 유실 및 크래시 복구 정책 (ServiceConfig Retry)**:
@@ -738,6 +738,8 @@ RestartSec=5
 ---
 
 ## D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계 ✅
+
+> ⚠️ **운영 차기 예정(Phase-2):** job-proxy 드라이버·CCTV/백업 도구·콜백 ingress·`tools:` 채널은 차기 운영 대상이다. **재사용 가능한 비동기 디스패치 원시(manifest `tools[].dispatch:async`)는 D23-5 E4에서 일반 계약으로 확정**됐고(job-proxy 비종속), 본 D13은 그 원시의 한 드라이버 사례다. 설계는 유지하되 구현·운영은 차기. 콜백 수신=ext-tools·내부 전용 원칙은 E5(`svc-ext-tools.md §10.4`).
 
 LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 시스템 백업 및 아카이빙(`system_backup`) 등 자원 소모가 크고 장시간 실행되는 도구를 트리거할 때, 이를 마이크로서비스 내부에서 동기 실행할 경우 마이크로서비스가 응답 불능에 빠지거나 gRPC 연결이 타임아웃됩니다.
 
@@ -949,8 +951,8 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공은 소비자가 수행한다(단일 책임).
 
-- **주소** → Gateway `omnihub:state:home:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 Redis 구독으로 자동 재도출.
-- **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:state:home:household.timezone` 소비.
+- **주소** → Gateway `omnihub:state:home:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 `omnihub:event:home:household_updated` 구독으로 자동 재도출(D23-3 S2).
+- **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:state:home:household.timezone`을 단일 정본으로 소비(`config.yaml`·`TZ` env 미사용), `household_updated` 구독으로 변경 재로드(D23-3 S2).
 
 ### 3. 데이터 모델
 
@@ -998,8 +1000,8 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 ### 6. 떨어지는 구현 작업
 
-- weather: `config.yaml`의 `address` 제거 → Redis `omnihub:state:home:household.address` 구독 (격자 도출은 자체 CSV 유지)
-- scheduler: `config.yaml`의 `timezone` → Redis `omnihub:state:home:household.timezone`
+- weather: `config.yaml`의 `address` 제거 → Redis `omnihub:state:home:household.address` 소비 + `event:home:household_updated` 구독 (격자 도출은 자체 CSV 유지)
+- scheduler: `config.yaml`·`TZ` env의 `timezone` 제거 → Redis `omnihub:state:home:household.timezone` 소비 + `event:home:household_updated` 구독 (D23-3 S2, svc-scheduler §7)
 - 🔴 보안: kma `config.yaml`의 `KMA_API_KEY` 평문 제거 → env 전용 (svc-kma.md §보안 미시정 해소)
 
 ### 7. NOT in scope / 후속
@@ -1115,14 +1117,14 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 > 출처: 2026-06-13 — D21로 계약(proto·DB 스키마·도구 표면·인가)이 대폭 개정되어 기존 코드와의 갭이 누적됨. 문서=목표, 코드=현재. 추후 일괄 진행("D22 시작해줘" 또는 "D22-N 시작해줘").
 >
-> **확인된 갭 증거(2026-06-13)**: `types.proto`에 `User.role` 잔존(scopes[] 미전환) · `agent.proto`에 `UpdateAutomationRule`·`targets[]` 부재 · `gateway.proto`는 `AssignDevice` 기반영(부분 갱신 상태) · `services/agent/*.py`에 `action_type`/`seed_key`/`severity` 전무(신 자동화 모델 0% 반영) · 스키마는 `db.py` 생성식 — Greenfield 원칙상 마이그레이션 스크립트 없이 DROP & CREATE.
+> **확인된 갭 증거(2026-06-13)**: `types.proto`에 `User.role` 잔존(scopes[] 미전환) · `agent.proto`에 `UpdateAutomationRule`·`targets[]` 부재 · `gateway.proto`는 `AssignDevice` 기반영(부분 갱신 상태) · `services/agent/*.py`에 `action_type`/`seed_key`/`severity` 전무(신 자동화 모델 0% 반영) · 스키마는 `db.py` 생성식 — **현재 코드 상태(dev 단계 DROP&CREATE)**. 정책 정본은 **R14**(durable=마이그레이션·휘발=재생성, D23-2 G7): D22 재생성 결과가 **마이그레이션 v1 baseline**으로 동결되고, 이후 `automation_rules` 등 durable 테이블은 순번 마이그레이션. ("Greenfield=하위호환 미고려"는 dev 단계 한정 — 배포 세대 데이터 파기 아님.)
 
 ### 22.1 작업 순서 (의존성 순 — 계약 → 데이터 → 진입점 → 두뇌 → 주변 → UI)
 
 | # | 작업 | 요지 | 상태 |
 |---|---|---|---|
 | 1 | proto 정렬 + 재생성 | `types.proto` User `{id,name,scopes[]}`(role 제거) · `agent.proto` UpdateAutomationRule RPC·Create 신필드·AutomationRuleMsg 9~15 · `events.proto` NotificationEvent severity → `generate.sh` 재생성. **컴파일 에러가 전 서비스 갭 목록이 됨** — 1번을 건너뛰면 proto·코드가 서로 다른 시점의 설계를 가리키는 기간이 길어짐 | ⬜ |
-| 2 | DB 스키마 + sensor_view (`agent/db.py`) | automation_rules 신스키마(action_type CHECK 3클래스·notify 5컬럼·seed_key UNIQUE·trigger_events DSL·source enum) · execution result enum · sensor_view 정규화 재작성(db-schema.md §3.1·§4.4 정본). 도구·엔진이 전부 이 위에 앉으므로 선행 필수 | ⬜ |
+| 2 | DB 스키마 + sensor_view (`agent/db.py`) | automation_rules 신스키마(action_type CHECK 3클래스·notify 5컬럼·seed_key UNIQUE·trigger_events DSL·source enum) · execution result enum · sensor_view 정규화 재작성(db-schema.md §3.1·§4.4 정본). 도구·엔진이 전부 이 위에 앉으므로 선행 필수. **이 재생성 스키마가 마이그레이션 v1 baseline으로 동결**(R14·G7) — 이후 durable 테이블은 순번 마이그레이션 | ⬜ |
 | 3 | Gateway 인가·라우트 | scopes 기반 `authorize()` **모델 A 2계층**(거주자=`omnihub:resident` / critical=게스트 PIN·DELETE 기기·공간·커미셔닝, auth.md §2.5·D9 §2 — D23-2 G1) · 그룹 게이팅 미사용 · `POST /api/devices/control`(GW→Matter 직접, caller="user") · `POST /api/presence/heartbeat`(Tyk keyless + `X-Presence-Token` 검증, 본문 `{present}`, 앱 홈 지오펜스 판정 — G2) + `POST /api/presence/device/register`(기기 토큰 발급) + `presence_devices` SQLite(해시→user_id) · `state:home:presence`·`presence_updated` 발행 · revoke 라우트 제거 · Update 프록시 추가 | ⬜ |
 | 4 | Agent 도구 표면 | `control_device(targets[])` · `query_sensor_history` · `create_control/notify/direct_rule` 3종 · `list/update/toggle/delete_automation_rule` · `send_notification` · `assign_device`(svc-agent.md 도구 명세 정본). 1·2에만 의존 — 5와 병렬 가능 | ⬜ |
 | 5 | AutomationEngine 3클래스 실행기 | 단계 1.5 분기(control/notify/direct_control) · notify 렌더(SafeFormatter)·dedup·severity publish · direct_control 시퀀스·partial_failure · absence 5분 스캔 루프 + DuckDB lookback · event 트리거 평가기(automation-engine.md 정본) | ⬜ |
@@ -1148,11 +1150,11 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | # | 대상 | 점검 렌즈 (예시 질문 — 점검 시 전수 도출) | 상태 |
 |---|---|---|---|
 | 1 | svc-matter | 물리 계층, 실패 비용 최대. 커미셔닝 실패·재시도 흐름, ICD 큐잉(`queued=true`) 이후 결과 전달 경로, 노드 오프라인 감지·재구독 견고성, 16개 클러스터 매핑의 누락 케이스. **2026-06-13 점검 완료 — 주제 8건(M1~M8) 전건 확정·반영(23.1-1)** | ✅ |
-| 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP). **2026-06-13 분석 완료 — 주제 8건 등재(23.2-1), 확정 대기** | ⬜ |
-| 3 | svc-scheduler | 의미론 공백 확실. rrule 경계(DST 전환·윤일·월말), **미발화 보상 정책**(다운 중 지나간 cron·datetime을 따라잡는가 버리는가), 재시작 시 상태 복원, trigger_fired 발행 실패 시 거동 | ⬜ |
-| 4 | 메신저 어댑터 | 페어링 만료·재페어링, 채널 발송 실패 폴백, **quiet hours 집행 주체**(D21 보류 항목 — Agent vs Messenger), critical 전 채널 강제의 구체 동작. **+ `device_pairing` OTT scope 갭**(D23-2 검토 이월 — aib-auth v0.9.0에 미존재, 유효 scope 교체 + 페어링 플로우 정합 필요, auth.md §2.2) | ⬜ |
-| 5 | svc-ext-tools | D20(생명주기)·D13(job-proxy) 기점검 외 잔여 — CallTool 실패·타임아웃·재시도 의미론, manifest 갱신 시 Agent 도구 재등록 시점, Pydantic 검증 실패의 LLM 피드백 형식 | ⬜ |
-| 6 | 횡단(cross-cutting) | 어떤 서비스 렌즈로도 미점검 — 서비스 부분 다운 시나리오별 거동(헬스 게이팅은 Agent 측만 설계됨), Redis 유실 시 서비스별 복구 경로, trace 전파(`x-request-id`/`x-correlation-id`)의 끊김 지점 | ⬜ |
+| 2 | svc-gateway | 전 트래픽 진입점. WS 연결 생명주기(재연결·세션 만료 중 스트림 처리), 헬스 집계·표면화, 부트스트랩 흐름(D19)과 평시 라우트의 정합, presence 판정 경계(LAN 대역 설정·다중 AP). **2026-06-13~14 점검 완료 — 주제 8건(G1~G8) 전건 확정·반영(23.2-1)** | ✅ |
+| 3 | svc-scheduler | **2026-06-14 점검 완료 — S1~S6 전건 확정·반영(23.3-1)**. rrule 경계 계약(DST·윤일·월말, S1), 타임존 단일정본(S2), 미발화 보상 비대칭(S3), datetime 원자 소비·idempotency(S4), PUBLISH 실패 거동·occurrence-instant 창 모델(S5), minor 묶음+health heartbeat 갭(S6). | ✅ |
+| 4 | 메신저 어댑터 | **2026-06-14 분석 완료 — 주제 8건 등재(23.4-1), 확정 대기**. OTT scope 정합(N1), 페어링 lifecycle(N2), 채널 선택 중복(N3), 발송 실패 폴백(N4), critical 전달 내구성(N5), 옴니채널 라우팅 fabric·웹 소비자 부재(N6), Discord session 공유(N7), minor 묶음(N8) | ⬜ |
+| 5 | svc-ext-tools | **2026-06-14 점검 완료 — E1~E8 전건 확정·반영(23.5-1)**. 타임아웃 데드라인 전파·비멱등 의미론(E1), 통일 에러 taxonomy·결과 캡(E2), manifest 전체 swap(E3), 비동기 디스패치 일반 원시(E4), 콜백 ingress 원칙·job-proxy 차기(E5), ext-tools sys:health(E6), call_webhook 폐기·SSRF 하드닝(E7), MCP lifecycle·kakao S2 정합(E8). | ✅ |
+| 6 | 횡단(cross-cutting) | 어떤 서비스 렌즈로도 미점검 — 서비스 부분 다운 시나리오별 거동(헬스 게이팅은 Agent 측만 설계됨), Redis 유실 시 서비스별 복구 경로, trace 전파(`x-request-id`/`x-correlation-id`)의 끊김 지점. **+ 확장 health-gating 갭(D23-2 G6 이월)**: 확장 도구·HomeContext `context_contributions`를 `sys:health`로 게이팅 — 현재 Agent는 코어(matter·scheduler)만 → 확장 하드 크래시 시 stale tool/context 잔존(extension-lifecycle §228) | ⬜ |
 
 > frontend는 CLAUDE.md 원칙(최하위 우선순위)에 따라 점검 대상에서 제외.
 
@@ -1182,7 +1184,51 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | G3 | WS 동시 쓰기 안전성 + 스트림 취소 | **2026-06-13 결정 확정·반영 완료** — 갭 실재(토큰 릴레이 + commissioning_result·node_removed 브로드캐스트가 한 연결에 동시 Write → Gorilla 단일 writer 위반). **연결당 hub 패턴**: ① 단일 writer goroutine + 버퍼 `send` 채널(모든 출력·브로드캐스트 enqueue, writer만 `WriteMessage`) ② read pump goroutine(close/ping 처리, 종료 시 연결 ctx 취소+`send` 닫음) ③ **Chat ctx=연결 ctx 파생** → WS 종료 시 Agent Chat 스트림·LLM 추론 중단(orphan 차단), 같은 연결 신규 메시지는 직전 턴 취소(활성 턴 1개) ④ 느린 클라=연결 종료(producer 비블로킹) ⑤ 재개 없음(드롭 시 재질의). 정본: svc-gateway WS §(연결 동시성·생명주기) | ✅ |
 | G4 | WS 장수명 세션 재인증 부재 | **2026-06-13 결정 확정·반영 완료(G5와 통합)** — **연결 keyless + in-band OTT 핸드셰이크/재인증**: 연결 후 `{type:"auth", token:<OTT>}` 메시지로 인증(URL 노출 제거), **~15분 창 in-band 재OTT**로 신선도 유지(연결 유지·끊김 없음). 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 close(staleness 15분 상한, aib-auth 세션상태로 자연 강제). 미인증 데드라인 5초 + 미인증 동시연결 상한(DoS 방어). 정본: auth.md §2.1 · svc-gateway WS § · DESIGN keyless | ✅ |
 | G5 | role→scopes stale + WS 경로 scope 전파 | **2026-06-13 확정 → 2026-06-14 aib-auth v0.9.0 단순화** — OTT verify의 `roles[]`는 무시(인가=scope). **v0.9.0 verify가 `user.name`+`userScopes[]`를 직접 반환** → WS 핸드셰이크/재인증이 verify **단일콜**로 name+scope 바인딩(별도 `getUserScopes` 불요 — 당초 백로그 최적화가 v0.9.0에서 실현). → 세션 바인딩 → `ChatRequest.user{id,name,scopes}`로 Agent 도구 인가. critical은 elevatable이라 active(userScopes) 미포함 → 승격 후 재인증 시 반영. (메신저 인바운드는 OTT verify 없는 경로라 getUserScopes 유지.) 정본: auth.md §2.1·§2.5 · svc-gateway WS § | ✅ |
-| G6 | health 집계 출처·표면화 깊이(게이트웨이-로컬) | `/api/health/services`가 EXISTS로 walk하는 서비스 **열거 출처**(코어+확장 — `sys:services` manifest 기반인가) 미명시 + liveness 이진만 표면화(degraded 미표현). (헬스 게이팅 거동은 D23-6 횡단 소관) | ⬜ |
-| G7 | 스키마 관리 정책 정합 | Gateway는 `schema_migrations`+`apply_migrations` 마이그레이션(svc-gateway §216·db-schema §2.3·R14), Agent는 Greenfield DROP&CREATE(DESIGN §1115). 두 정책 공존의 경계 — 어느 DB가 사용자 데이터 보존(마이그레이션)·어느 것이 재생성인지, Greenfield 원칙과의 정합 미명세 | ⬜ |
-| G8 | minor 묶음 | ① OTT를 URL 쿼리(`?token=`)로 전달 → 액세스 로그/프록시 노출(1회용·단TTL 완화이나 명시 필요) ② `commissioning_result`·`node_removed`를 **전 WS 클라 브로드캐스트**(세대 단위 스코핑·사용자 격리 미검토) ③ SQLite+Redis 2-phase: HSET 성공 후 PUBLISH 실패 시 DB 롤백해도 Redis HSET 잔존 가능(원자성 경계) ④ dev/동일호스트 Gateway listen 포트를 Tyk(8080)와 구분 명시 | ⬜ |
+| G6 | health 집계 출처·표면화 깊이(게이트웨이-로컬) | **2026-06-14 결정 확정·반영 완료** — 용도 규명: `/api/health/services`는 **사람 표시용**(거주자 상태판) 단일 용도, **기계 게이팅 소비자 없음**(Agent는 `sys:health`를 직접 인메모리 폴링해 도구 게이팅 — §8.3, HTTP API 경유 아님). ⓐ **열거 출처 확정**: 고정 코어목록(agent·matter·scheduler) ∪ `HKEYS sys:services`(집합 dedup) — gateway·agent는 `sys:services` 미등록이라 코어목록 보강 필수, 각 `sys:health:{name}` pipelined `EXISTS`, Gateway self=`up`. ⓑ **이진맵 + `overall` 롤업**(코어↓=`down`/확장만↓=`degraded`/전부=`healthy`); per-service degraded는 신호원(heartbeat 이진)·소비자 모두 없어 불채택. **확장 health-gating 갭(확장 도구·HomeContext `context_contributions`를 health로 게이팅 — 현재 Agent는 코어만)은 D23-6 이월**(extension-lifecycle §228). 정본: ipc-contracts §8.3 · svc-gateway 서비스 상태 § | ✅ |
+| G7 | 스키마 관리 정책 정합 | **2026-06-14 결정 확정·반영 완료** — "정책 충돌"이 아니라 **권위 위계 + 경계 미명세**로 규명: R14(✅)가 steady-state 정본(Gateway/Agent 둘 다 `schema_migrations`), §1118의 "DROP&CREATE"는 "문서=목표·코드=현재" 하위의 **코드 현황+dev 편의**라 정책을 덮지 못함. **두 축 분리로 정합화** — ① **durable→마이그레이션 보존**(Gateway SQLite 전체 + Agent `automation_rules` 유저작성 규칙) / **휘발·파생→재생성**(`checkpoints` R22 Auto-Truncate · DuckDB 7일 롤링·파생 뷰; DuckDB 마이그레이션 머신 부재는 정상) ② **dev/prod 위상**: 릴리스前 dev·D22는 DROP&CREATE 허용(prod 데이터 0) → 결과 스키마가 **마이그레이션 v1 baseline**으로 동결, 이후 durable 테이블은 순번 마이그레이션. "Greenfield=하위호환 미고려"는 dev 단계 한정(배포 세대 데이터 파기 아님). 정본: R14(경계·위상) · db-schema §3.5 · DESIGN §1118 재프레이밍 | ✅ |
+| G8 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — ① OTT URL 쿼리 노출은 **G4로 이미 해소**(keyless+in-band, URL 비노출). ② 브로드캐스트 스코핑: **단일 세대**라 홈 전역 이벤트(`commissioning_result`·`node_removed`)는 전 WS 연결 push가 정본(멀티테넌시·per-user 격리 비해당, 전 연결=동일 홈 거주자) — 근거 명문화. ③ 2-phase: **HSET+PUBLISH를 Redis MULTI/EXEC(`TxPipeline`)로 원자화** → 부분적용 제거 + 기존 "Redis 실패→DB 롤백"이 DB↔Redis 완전 정합 보장. ④ **Gateway 비컨테이너/dev 기본 포트 8081**(Tyk 8080 분리; 컨테이너는 namespace 격리라 8080 무방). 정본: svc-gateway 커미셔닝/삭제 §·§198·에러표·아키텍처도 · DESIGN §533 | ✅ |
+
+### 23.3-1 svc-scheduler 점검 결과 — 주제 등재 (2026-06-14)
+
+> 방법론: D23-1·2 동형 — 설계 문서만 기준(svc-scheduler.md · flow-scheduling.md · DESIGN.md D15·D6 · ipc-contracts.md §5·§8 · redis-keys.md · risks R15), 코드 미참조. 확정은 한 주제씩("S1 시작해줘").
+
+| # | 주제 | 요지 | 상태 |
+|---|---|---|---|
+| S1 | rrule 타이머 루프 미구현 + 반복 트리거 경계 공백 | **2026-06-14 결정 확정·반영 완료** — ① rrule 발화 경로 추가(순수 갭): `Job.Rrule` 필드 · `TickerLoop` rrule 분기(`rrule-go .After(now-1min,true)`, cron 동형) · §6.1 cold start 반복 트리거에 rrule 포함. ② **발화 경계 계약(§8.1 신설)**: DST **spring-forward 존재하지 않는 시각 → skip(전 타입 통일, roll-forward 금지)** · DST fall-back 중복 시각 → **at-most-once**(dedup은 occurrence-instant 키, 벽시계 문자열 firedCache는 DST 미보장·재시작 지속성은 S4) · 윤일 2/29·월말 31 → 리터럴("말일"은 rrule `BYMONTHDAY=-1`). 구현 권고: 발화 판정을 `(직전 틱, now]` 인스턴트 창으로 통일(무상태). 스코프: 타임존 정본=S2, 재시작 idempotency=S4. proto 주석 rrule 누락=S6. 정본: svc-scheduler §4·§6.1·§8·§8.1 | ✅ |
+| S2 | 타임존 정본 3중 모순 | **2026-06-14 결정 확정·반영 완료** — "모순"이 아니라 **D2(§946)가 이미 권위 결정**(config.yaml 분산=정합성 위반→Gateway 단일 소유)했고 svc-scheduler §7/§8이 stale였음. **정본 = `state:home:household.timezone`**(Gateway 소유, 온보딩 ③ `PUT /api/household` 설정, Redis 미러) — `config.yaml`·`TZ` env 폐기, fallback `Asia/Seoul`(온보딩 전·miss). **변경 전파(A)**: `event:home:household_updated` 채널 신설 — Gateway가 household 변경 시 발행, scheduler 구독→Location 재초기화(무중단)·weather 주소 재도출(§952 약속 실현). 발견: kma config.yaml에 stale `scheduler.timezone` 블록 잔존 → 제거. 정본: svc-scheduler §2·§7·§8·§10 · redis-keys §67 · svc-gateway 캐시관리 § · DESIGN D2 §952·§1002 · svc-kma config | ✅ |
+| S3 | cron/rrule 미발화 보상 정책 미확정 | **2026-06-14 결정 확정·반영 완료** — **반복(cron·rrule)=catch-up 없음**(놓친 회차 영구 스킵, 다음 회차 재개): 근거 ① 자가치유 ② 늦은-발화 부작용+중복발화 회피(인메모리 `firedCache` 크래시 유실 → 영속 발화상태 없이는 catch-up 불가, 무상태 §6.2 훼손). **1회성(datetime)=grace_period 유지**(다음 회차 없어 영구손실, 발화후 제거로 중복 차단). 비대칭은 의도된 정본 — "전 타입 grace 통일" 불채택. (idempotency 일반론은 S4.) 정본: svc-scheduler §9 | ✅ |
+| S4 | datetime "1회 발화 후 제거" 주체·시점 + 재시작 중복발화 idempotency | **2026-06-14 결정 확정·반영 완료** — **(가) Agent 원자 DELETE-게이트 / at-most-once**: 삭제 주체=Agent(DB 소유, Scheduler 무상태). datetime trigger_fired 시 `DELETE ... RETURNING`으로 원자 소비 — 1행=실행, 0행=이미 소비(중복 흡수). 이 DELETE가 영속 idempotency 토큰(firedCache는 intra-process best-effort로 강등). consume→execute 순서(중복 물리작동 회피, 크래시 손실은 R15 수용). **실행 결과 무관 기록**(success/partial_failure/error 전부 1행). **발견·해소: `execution_history.rule_id` FK가 DELETE를 차단/CASCADE 소실 → FK 제거**(감사 로그는 규칙보다 장수) + **`rule_name` 스냅샷 추가**(소비·삭제된 규칙 가독). 무시(0행·Graceful Ignore)는 행위 없어 미기록. cron/rrule은 소비 없음(S3). 정본: db-schema §3.2 · svc-scheduler §4 · flow-scheduling §4 · automation-engine `handle_scheduler_event` | ✅ |
+| S5 | trigger_fired PUBLISH 실패 거동 미명세 | **2026-06-14 결정 확정·반영 완료 (B안)** — **근본 원인=마킹·발행 디커플링**: §8이 `firedCache`를 먼저 찍고 PUBLISH는 미문서 `triggerChan` 소비자에서 일어나 "마킹됐으나 미발행→그 분 영구 유실" 버그. **해소 ① mark-after-success**: PUBLISH를 인라인화(triggerChan 제거)하고 `err==nil`일 때만 마킹 → 실패 시 다음 10초 틱이 같은 창에서 무료 재시도(≈6회/분). **② 재시도 안전 근거=하위단 at-most-once**(datetime DELETE-게이트 S4·control Cooldown·notify dedup·direct_control best-effort) → firedCache는 best-effort로 강등. **③ R15 위반 해소(B)**: datetime 발화 판정을 exact-minute→**창 `[at, at+grace]`**로 확대 → Scheduler 살아있어도 grace 내내 재시도(R15를 생애주기 무관 보장, cold start grace 소급은 이 창의 특수예). cron/rrule 창은 `(lastScan, now]` 불변(S3 no-catch-up·late-fire 몰림 방지). firedCache 키=occurrence-instant(UTC)로 §8.1 권고 정본화(DST fall-back 양분 구분). 정본: svc-scheduler §8·§8.1·§6.1·§9 · flow-scheduling §4 | ✅ |
+| S6 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — **① health heartbeat 문서 갭 발견·해소**: redis-keys §229·§233은 전 서비스에 `sys:health` self-heartbeat(5s/TTL15s/graceful DEL)를 요구하나 svc-scheduler엔 0건 → §10에 Liveness 라이프사이클(코어=직접 heartbeat·종료 시 DEL+HDEL+service_down) 반영(코드는 D22). manifest는 계약 확정·코드 D22. **② proto 주석 rrule 정렬**: `events.proto:67`+`ipc-contracts §540` 주석을 `"cron"|"datetime"|"rrule"`로 수정, svc-scheduler §75 헷지 제거. **③ 틱 분-누락 신뢰성=S5가 해소**: occurrence-instant 창 매칭이라 틱이 목표 분에 착지 불요(구 exact-minute 취약점 제거), 다중 회차 겹침은 fire-once(S3) — §8 도입부 cross-ref만 추가. **별도 발견·해소: `events.proto:64`+`events.pb.go:515` 채널 주석이 stale `event:scheduler:trigger_fired` → 정본 `event:automation:trigger_fired`로 정정**(redis-keys §104 정본; .pb.go의 triggered_by 주석도 rrule 정렬). 정본: svc-scheduler §8·§10·§75 · ipc-contracts §540 · events.proto · events.pb.go | ✅ |
+
+### 23.4-1 메신저 어댑터 점검 결과 — 주제 등재 (2026-06-14)
+
+> 방법론: 동형 — 설계 문서 기준(integration-messengers.md · auth.md §2 OTT · automation-engine §4 notify · ipc-contracts §8.2 · redis-keys §6 · member-profiles). 메신저 서비스는 전체 미구현(계획 단계). 확정은 한 주제씩("N1 시작해").
+
+| ID | 주제 | 핵심 갭/모순 (분석) | 상태 |
+|---|---|---|---|
+| N1 | 페어링 OTT scope 정합 (D23-2 이월) | **2026-06-14 결정 확정·반영 완료 (재구성)** — scope 교체가 아니라 **OTT 페어링 자체 폐기 + 신원 바인딩을 aib-auth 프로필로 이전**. 근거: aib-auth `GET /internal/users/search?profileKey=...`(역방향 조회) + `state:home:profiles`(이미 aib-auth 미러) 존재. **① 바인딩 정본 = `profileData.accounts`(provider 맵 {telegram,discord,...}), 웹 self-assert**(OTT·scope 갭 소멸). **② `messenger_links` SQLite 폐기 → Messenger 무상태**. **③ Gateway가 민감정보 제외 투영 `state:home:messenger_routing`(accounts+quiet) 작성**(건강 등 §308 격리=최소권한). **④ 채널 선택=Messenger 동적 last-active**(`state:home:messenger_active`): normal=최근 대화채널/critical=전채널 → **N3 내장 해결**. ⑤ Discord=Telegram 동형(DM 기준). 유일성 (provider,external_id)→user_id 1:1. 정본: integration-messengers §2·§3·§5 · auth §2.2·§2.3·§2.4 · redis-keys §6(2키 신설) · db-schema §5(폐기) · automation-engine/extension-contract/extension-lifecycle(2단 경계 정합) | ✅ |
+| N2 | 페어링 lifecycle | **2026-06-14 N1에서 해결·반영** — 바인딩이 프로필 필드(`profileData.accounts`)라: 재페어링=프로필 편집(Gateway 유일성 검사), unpair=계정 제거, **member 삭제 시 프로필째 사라져 자동 정리**(별도 cleanup 불요). 정본: integration-messengers §2.3 · auth §2.3 · db-schema §5 | ✅ |
+| N3 | notify 채널 선택 (normal 다중 링크 중복) | **2026-06-14 N1에서 해결·반영** — Messenger **동적 last-active**(`state:home:messenger_active`): normal=최근 대화채널에만(중복 제거)/critical=연동 전채널. 각 provider 서비스가 `critical이거나 자기==last-active`일 때만 발송. 정적 preferred 불요, Agent 무관. 정본: integration-messengers §2.2·§3.3·§4.3 · redis-keys §6 | ✅ |
+| N4 | 발송 실패 폴백·재시도 | running 메신저 내 send 실패(API 장애·네트워크) 시 §3.3/§4.3은 **로그+skip만** — 재시도·폴백·escalation(emergency_contacts 연계) 부재. critical 미도달이 치명 | ⬜ |
+| N5 | critical 알림 전달 내구성 | `notify:dispatch`는 ephemeral Pub/Sub(redis-keys §135 "state 없음") — **구독자 부재/재시작 중 critical 발화(화재·누수·도어락) 시 무손실 보장 없음**(no persist/replay/ack). 타이머 경로(S4/S5)보다 약한 보장. critical 전용 at-least-once/ack/durable 계약 필요 | ⬜ |
+| N6 | 옴니채널 라우팅 fabric (§6.2 깨짐) | **부분 완화(N1)**: quiet hours config가 `messenger_routing` 투영에 포함돼 **Messenger가 직접 집행 가능**(코드 `_in_quiet_hours`). **잔여 ⬜**: ① **웹 notify 소비자 부재** — §6.2 웹 토스트·critical 전채널(웹 포함)인데 `notify:dispatch` 구독자=Messenger 단독(Gateway 미구독) → 웹 경로 전달 불가 ② **WS-active 신호 부재**(home/away 판정, geofence presence와 별개) ③ 집행 주체(home-hold 5분) 확정 | ⬜ |
+| N7 | Discord session_id 채널 공유 | `dc-{channel.id}`(§4.2)라 길드 채널 다중 사용자가 **thread_id 공유 → 대화 메모리·맥락 누수**(telegram `tg-{user}`는 per-user). per-user/DM 격리 필요 | ⬜ |
+| N8 | minor 묶음 | ① 메신저 인바운드 `getUserScopes(user_id)` per-message S2S 왕복(§2.1·§3.2) — Tyk 미경유라 유지가 맞는지·`/internal/users/{id}/scopes` 정합 ② Telegram 스트리밍 미지원 버퍼링(명시됨, 확인) ③ `omnihub:critical`은 메신저 경로로 승격 불가(web MFA 필요)=**의도된 보안 경계**(명기) ④ message 렌더 위치=Agent(완료 텍스트) 확인 | ⬜ |
+
+### 23.5-1 svc-ext-tools 점검 결과 — 주제 등재 (2026-06-14)
+
+> 방법론: 동형 — 설계 문서 기준(svc-ext-tools.md · extension-contract.md · ipc-contracts §7·§8.3 · ext-tools.proto · DESIGN D13 job-proxy)+ 구현 스텁(`core.py make_ext_tool`, ext-tools 서버는 미구현) 교차. D13(job-proxy)·D20(생명주기)은 기점검 — E4·E5는 재설계가 아니라 **이미 확정된 D13을 svc-ext-tools.md/redis-keys.md에 정합 반영**. 확정은 한 주제씩("E1 시작해").
+> **선결 확인:** ext-tools는 **코어 백엔드**(extension-contract §9·§24 — 직접 HSET 정당, 확장-relay 모델과 무관). § 참조는 svc-ext-tools.md 기준.
+
+| ID | 주제 | 핵심 갭/모순 (분석) | 상태 |
+|---|---|---|---|
+| E1 | CallTool 타임아웃 예산·재시도·비멱등 의미론 | **2026-06-14 결정 확정·반영 완료 (A)** — **예산 비중첩 모순**(gRPC 10s vs HTTP 8s×재시도=16s) 해소: **데드라인 전파** — gRPC 데드라인이 단일 master 예산, 서버가 `time_remaining()`에서 per-attempt 타임아웃·재시도 가부를 잔여 예산−margin(1s)에서 도출, 재시도는 `잔여 ≥ 다음 시도`일 때만. 고정 8s는 *선호값*으로 강등(잔여로 clamp). **비멱등 timeout 의미론**: POST/webhook 서버 재시도 0회 유지(더블파이어 차단) + 데드라인 시 httpx best-effort 취소 + timeout을 "실패"가 아닌 **"전송 불확실(at-most-once 시도·전달 미보장)"**로 구분 표면화 → **LLM 자동 재호출 방지**(멱등 GET timeout은 안전 재시도 대상이라 구분). 에러 토큰 형식은 E2. 정본: svc-ext-tools §7·§9.6 | ✅ |
+| E2 | CallTool 에러·검증 피드백 계약 | **2026-06-14 결정 확정·반영 완료 (A)** — **통일 에러 계약**: 모든 실패를 단일 ToolMessage `{ok:false, error_code, message, retriable}`로. 와이어는 `error`=닫힌 taxonomy 코드 + `result.detail`(선택)만 운반, **`retriable`은 Agent가 코드→가부 닫힌 표에서 도출**(proto 무변경, 렌더링 D22). taxonomy 9종(invalid_args·timeout·delivery_uncertain·rate_limited·auth_failed·blocked_url·unknown_method·upstream_*·unavailable), 각 retriable 지정(E1 delivery_uncertain=X). **검증 2층(A)**: 클라 ArgsModel=값싼 타입/필수 선검사, 서버 Pydantic=권위 → 실패는 `invalid_args`+`detail`로 통일, LLM 1왕복 자가수정. input_schema는 거친 타입 유지(제약 피드백 주도, 스키마 강화 B 불채택). **결과 크기 하드 캡 4000자**(truncate 마커; 어댑터 자체 제한 1차). §7 토큰 정렬(rate_limited·invalid_args). 정본: svc-ext-tools §5.1·§5.2·§7 · ipc-contracts §7 · ext-tools.proto | ✅ |
+| E3 | manifest 부분 갱신 시 도구 재등록 = additive-only | **2026-06-14 결정 확정·반영 완료** — `handle_manifest`(§5.1)가 additive(추가만)라 부분 갱신 시 빠진 tool/구독/캐시가 stale 잔존. **해소: manifest 수신 = 그 서비스 capability 전체 swap**(scheduler `rules_updated` §6.2와 동일 철학) — 기존 tools `unregister_ext_tools` + 구독 `unsubscribe_service` + `cached_states` 초기화 후 manifest 기준 재구성. add/remove/change 균일·멱등, delta 불요(단일 세대). **swap 범위 = tools + events 구독 + cached_states 전부**(동일 additive 버그 공유). 정본: extension-contract §5.1 · svc-ext-tools §3 | ✅ |
+| E4 | D13 비동기 job-proxy 모델 svc-ext-tools 미반영 | **2026-06-14 결정 확정·반영 완료 (A)** — D13(✅, "즉시 job_id+접수응답")을 svc-ext-tools.md에 반영(§10 신설). **디스패치 모드 = manifest `tools[].dispatch`(`sync` 기본\|`async`)** — Agent가 async를 보고 fire-and-notify 처리, 도구설명에 "완료 시 알림" 노출(LLM이 "시작됨" 안내). **CallTool 비동기 반환**: 롱러닝은 데드라인 내 즉시 `{ok:true, result:{job_id, status:"accepted"}}`(CallToolResponse 재사용, 별도 RPC 없음) — spec JSON 작성+aib-jobproxy 비차단 기동. **결과는 ToolMessage 아닌 이벤트**(`tools:progress`→Gateway WS, `tools:job_completed`→Messenger) — LLM 호출은 accepted에서 종료. **일반 원시로 확정**: 비동기 디스패치는 job-proxy 비종속 — manifest `tools[].dispatch`라 도구 노출 서비스/확장 누구나 사용(느린 API·롱러닝 MCP·미래 확장). **job-proxy는 한 드라이버 사례로 강등, 운영 차기 예정**(D13 Phase-2 마커). 정본: svc-ext-tools §10(일반)·§10.4(job-proxy 차기) · extension-contract §3.1 `tools[].dispatch` · DESIGN D13 | ✅ |
+| E5 | job 콜백 ingress 소유·포트 모순 + tools: 채널 미등재 | **2026-06-14 결정 확정·반영 완료 (원칙 확정·구체 이연)** — 콜백·`tools:` 채널은 **job-proxy 전용**이고 job-proxy 운영이 **차기 예정**(E4 재구성)이므로 구체 해소를 차기로 이연. **원칙만 명문화**: 콜백 수신 주체=**ext-tools**(격리 잡→Redis 소유 코어의 좁은 신뢰 경계, relay 잡 버전)·**내부 전용**(Tyk:8080 아님 — D13 §759 `:8080`은 stale). **구체 ingress 주소(loopback TCP vs UDS)와 `tools:progress`·`tools:job_completed`의 redis-keys 등재는 차기(Phase-2)** — 현재 redis-keys 미등재 유지. 정본: svc-ext-tools §10.4 · DESIGN D13(Phase-2 마커) | ✅ |
+| E6 | ext-tools liveness/sys:health 갭 (S6① 평행) | **2026-06-14 결정 확정·반영 완료 (A)** — ext-tools는 코어 백엔드(Redis 직접)이므로 **`sys:health:ext-tools` self-heartbeat**(5s/TTL15s/graceful DEL) — scheduler(S6①)와 동형. §8.3 코어 writer 목록·대상에 ext-tools 추가, svc-ext-tools §8에 heartbeat 단계+graceful teardown(DEL+HDEL+service_down) 반영(코드 미구현=서버 자체 미구현). **롤업 criticality 명문화**: "코어 누락=down"의 코어=**필수 3종**(agent·matter·scheduler); ext-tools는 아키텍처상 코어지만 보조 기능이라 누락 시 **`degraded`**(홈 제어 코어 루프 생존) — ipc-contracts §8.3·svc-gateway §94 동시 정정. **§7 모순 해소**: "단발 gRPC 타임아웃→전체 도구 해제"는 폐기 → 개별 호출 실패는 그 호출만 ToolMessage 에러, 서비스 사망 판정은 `service:down`/`sys:health` TTL 부재로만(transient≠사망). 부수: §8 cold start 순서를 §417(바인딩 완료 후 등록)로 정렬. 정본: svc-ext-tools §7·§8 · ipc-contracts §8.3 · svc-gateway §94 | ✅ |
+| E7 | call_webhook SSRF (LLM 공급 URL — 최고위험면) | **2026-06-14 결정 확정·반영 완료** — **근본 해소: generic `call_webhook`(임의-URL POST) 폐기.** 호출자가 LLM(인젝션 영향권)인데 목적지 없는 범용 POST가 최고위험 SSRF/exfil 표면 → 외부 연동은 **목적별 전용 어댑터**(고정/구성 엔드포인트·타입 검증·서명·자격증명, kakao §9 레퍼런스)로만. LLM은 url 자유지정 불가 → A/B(allowlist vs 임의) 논쟁 소멸. **SSRF 하드닝 baseline**(호스트 성분 받는 잔여 어댑터용): ①스킴 allowlist(http/https) ②`is_global` default-deny(denylist 폐기 — 169.254 메타데이터·100.64·IPv4-mapped 등 자동 차단) ③해석 IP pin(rebinding TOCTOU 차단) ④리다이렉트 비추종. 정본: svc-ext-tools §4·§7 · extension-contract §4 · ext-tools.proto·ipc-contracts §7(예시 메서드명 정렬) | ✅ |
+| E8 | minor 묶음 | **2026-06-14 결정 확정·반영 완료** — **① kakao §9.7 S2 채널 정합**: "household 변경 이벤트" 모호 표기 → `event:home:household_updated`(S2 정본) 구독으로 명시(§952 weather 주소 재도출의 소비자). **② MCP 어댑터 lifecycle**(기존 메커니즘 합성): tool 목록 변경/크래시/복구 → ext-tools manifest 재발행 → Agent E3 전체 swap reconcile; 크래시 시 드롭+bounded 재연결; **MCP 장애는 ext-tools `sys:health` 무관**(E6 — adapter 가용성 ≠ liveness). 부수: `unknown method`→`unknown_method`(E2 taxonomy 정렬). 정본: svc-ext-tools §4·§9.7 | ✅ |
 

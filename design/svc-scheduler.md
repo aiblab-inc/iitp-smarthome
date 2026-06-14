@@ -27,7 +27,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 | 방향 | 방식 | 내용 |
 |---|---|---|
 | 발행 | Redis PUBLISH | `omnihub:event:automation:trigger_fired` |
-| 구독 | Redis SUBSCRIBE | `omnihub:event:automation:rules_updated` |
+| 구독 | Redis SUBSCRIBE | `omnihub:event:automation:rules_updated` · `omnihub:event:home:household_updated`(타임존 변경 → Location 재초기화, S2) |
 | 초기화 | gRPC 클라이언트 | `AgentService.GetScheduledRules` 동기 호출 |
 
 ---
@@ -53,7 +53,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 | type | 예시 | 비고 |
 |---|---|---|
 | `cron` | `{ "type": "cron", "expression": "0 18 * * 1-5" }` | Go 네이티브 `robfig/cron` v3 라이브러리로 파싱, 반복 발화 |
-| `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 }` | 1회 발화 후 제거. 스케줄러 재시작 시 유예 시간 내 소급 가능 |
+| `datetime` | `{ "type": "datetime", "at": "2026-06-01T08:00:00", "grace_period_minutes": 15 }` | 1회성. 발화 후 **Agent가 규칙 행을 원자 소비(DELETE)** — Scheduler는 무상태라 DB 미접근(삭제 주체=Agent, S4). 재시작 시 유예 시간 내 소급 가능(미소비 시) |
 | `rrule` | `{ "type": "rrule", "rrule": "DTSTART;TZID=Asia/Seoul:20260601T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR" }` | RFC 5545 iCal 문자열. `github.com/teambition/rrule-go` 라이브러리로 파싱, 반복 발화 |
 
 그 외 항목(`type=event` — 반응형 Unified DSL, `db-schema.md §3.1`)은 Agent 내부 AutomationEngine이 처리한다. Scheduler는 무시한다.
@@ -72,7 +72,7 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 | `at` | string | 예약 시각 ISO 8601 (datetime 타입만) |
 | `fired_at` | string | 실제 발화 시각 ISO 8601 |
 
-> **참고:** `events.proto`의 `TriggerFiredEvent.triggered_by` 필드 주석에는 현재 `"cron" | "datetime"`만 열거되어 있으나, `"rrule"`도 유효한 값이다. 해당 주석은 추후 업데이트가 필요하다.
+> `triggered_by`의 유효값은 `"cron" | "datetime" | "rrule"`이다(D23-3 S6에서 `events.proto`·`ipc-contracts.md` 주석 정렬 완료).
 
 **Agent의 수신 처리 (Graceful ignore):**
 ```
@@ -88,10 +88,10 @@ trigger_fired 수신 → rule_id로 automation_rules SQLite 조회
 ### 6.1 Cold Start 시 인메모리 맵 빌드 및 과거 예약 소급 처리
 Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 호출해 최신 규칙 목록을 일괄 가져온 후 다음과 같이 인메모리 예약 규칙 맵을 구성합니다.
 
-1. **cron 트리거**: 규칙을 인메모리 맵에 등록하고 10초 주기 스캔 루프에서 `robfig/cron/v3` 파서를 기반으로 해당 분(Minute)의 정합성을 매칭합니다.
-2. **datetime 트리거 (Grace Period 적용)**:
-   * 예약 시각(`at`)이 현재 시각 이전(`at < now`)이더라도, 지정된 `grace_period_minutes` 유예 시간 범위 내에 존재한다면(즉, `at + grace_period_minutes >= now`), 유효한 소급 예약으로 판단하여 기동 즉시 1회 소급 발화 이벤트를 발행합니다.
-   * 유예 시간을 초과한 과거의 일회성 예약은 복구 대상에서 완전히 무시하고 스킵합니다.
+1. **cron·rrule 트리거 (반복성)**: 규칙을 인메모리 맵에 등록하고 10초 주기 스캔 루프에서 파서(`robfig/cron/v3` / `teambition/rrule-go`)로 발화 창 `(lastScan, now]`을 매칭합니다. cold start 시 `lastScan`을 `now`로 초기화하므로 과거분을 소급하지 않고 다음 도래분부터 발화합니다(미발화 보상은 S3 소관).
+2. **datetime 트리거 (Grace Period 적용)**: 별도 소급 코드 없이 §8 발화 창 `[at, at+grace_period]`가 cold start 직후 첫 틱에서 그대로 평가됩니다(S5 정본화).
+   * 예약 시각(`at`)이 과거여도 `at + grace_period >= now`이면 창 안이라 기동 즉시 발화 이벤트를 발행합니다(grace 소급 = 살아있는 동안의 grace 재시도와 동일 메커니즘 — §9 S5).
+   * 유예 시간을 초과한(`now > at + grace_period`) 과거의 일회성 예약은 창 밖이라 발화하지 않고 스킵합니다.
 
 ### 6.2 실시간 갱신 (규칙 CRUD 시)
 
@@ -110,25 +110,29 @@ delta 계산이나 복잡한 동시성 인터럽트(Timer Stop) 없이 규칙 �
 
 ## 7. Timezone 설정
 
-모든 cron/datetime/rrule 트리거의 기준 시간대는 환경 변수 `TZ`로 지정한다. 서버 localtime에 의존하지 않는다.
+모든 cron/datetime/rrule 트리거의 기준 시간대는 **`omnihub:state:home:household.timezone`을 단일 정본으로 소비**한다(DESIGN D2 §953·§965, D23-3 S2). 주소·타임존은 Gateway가 소유하고(온보딩 ③ `PUT /api/household`로 사용자 설정), 서비스별 `config.yaml`·`TZ` env로 분산 관리하지 않는다(D2가 폐기한 정합성 위반). 서버 localtime에도 의존하지 않는다.
 
-- `TZ` 환경 변수가 설정되어 있으면 해당 값을 사용한다.
-- `TZ`가 설정되지 않은 경우 `"Asia/Seoul"`을 하드코딩 기본값으로 사용한다.
-- `config.yaml`은 사용하지 않는다.
+- **정본**: cold start 시 Redis `state:home:household.timezone`을 읽어 `configuredLocation`을 구성한다.
+- **fallback**: 온보딩 전(household 미설정)·Redis miss 시 `"Asia/Seoul"` 하드코딩 기본값.
+- **변경 전파**: `omnihub:event:home:household_updated` 구독 → 타임존 재로드 후 타이머 Location 재초기화(무중단, §2·§10). 서버·배포 환경 타임존 변경과 무관.
+- `config.yaml`·`TZ` env는 사용하지 않는다.
 
 ```
-TZ=America/New_York  # 예시: 서울 외 지역 배포 시
+# 타임존은 코드/배포 설정이 아니라 사용자가 온보딩에서 설정 → household.timezone
+PUT /api/household { "timezone": "America/New_York", ... }   # 예: 서울 외 지역
 ```
 
-- `cron` 표현식: `robfig/cron` v3 표준 스펙 준수 (5필드 또는 옵션에 따라 초 단위 지원). 파싱 시 설정된 시간대(`configured_tz`)를 주입하여 동작.
-- `datetime.at` 필드: offset이 없는 값은 `configured_tz` 기준으로 로컬 타임 해석.
-- 서버 timezone 변경 시에도 Scheduler 동작에 영향 없음 (`TZ` 환경 변수로 제어)
+- `cron` 표현식: `robfig/cron` v3 표준 스펙 준수 (5필드 또는 옵션에 따라 초 단위 지원). 파싱 시 `configuredLocation`을 주입하여 동작.
+- `datetime.at` 필드: offset이 없는 값은 `configuredLocation` 기준으로 로컬 타임 해석.
+- DST 경계(존재하지 않는/중복되는 시각)·윤일·월말 발화 의미는 **§8.1 발화 경계 계약** 참조.
 
 ---
 
 ## 8. 타이머 루프 구조 (Go Ticker Implementation)
 
-동적 힙 스왑 및 복잡한 고루틴 인터럽트 처리를 완전히 생략하고 안정성을 보장하기 위해, **10초 주기로 메모리 맵 전체를 스캔하여 분 단위로 정밀 발화하는 인메모리 틱 폴링(Tick Polling)** 구조를 구현한다.
+동적 힙 스왑 및 복잡한 고루틴 인터럽트 처리를 완전히 생략하고 안정성을 보장하기 위해, **10초 주기로 메모리 맵 전체를 스캔하는 인메모리 틱 폴링(Tick Polling)** 구조를 구현한다.
+
+> **틱 지연 내성 (D23-3 S6):** 발화 판정이 occurrence-instant 창 매칭(반복=`(lastScan, now]`, datetime=`[at, at+grace]`, §8.1·S5)이므로 **틱이 목표 분 안에 착지할 필요가 없다**. 틱이 지연돼 한 회차를 건너뛰어도 다음 틱의 창이 경과 구간을 포함해 그 occurrence를 잡는다(구 `Format("15:04")` exact-minute 매칭의 "그 분에 틱 미착지 시 분 전체 누락" 취약점 제거). 한 지연 창에 다중 회차가 겹치면 반복 트리거는 fire-once(최신 1회) — 의도된 S3 late-fire 몰림 방지.
 
 ```go
 package main
@@ -140,73 +144,111 @@ import (
 )
 
 type Job struct {
-	RuleID     string `json:"rule_id"`
-	Type       string `json:"type"`      // "cron" | "datetime"
-	Expression string `json:"expression"` // cron type
-	At         string `json:"at"`         // datetime type ISO8601
+	RuleID             string `json:"rule_id"`
+	Type               string `json:"type"`                 // "cron" | "datetime" | "rrule"
+	Expression         string `json:"expression"`           // cron type
+	At                 string `json:"at"`                   // datetime type ISO8601
+	Rrule              string `json:"rrule"`                // rrule type (RFC 5545 iCal, DTSTART;TZID 포함)
+	GracePeriodMinutes int    `json:"grace_period_minutes"` // datetime 전용 — 발화 창 [at, at+grace] (S5)
 }
 
-// 10초마다 깨어나서 현재 분(Minute) 시각에 발화할 예약 규칙이 인메모리 맵에 있는지 스캔
-func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job) {
+// 발화 판정은 "occurrence 인스턴트가 발화 창에 드는가"로 통일한다(§8.1 정본).
+//   - cron/rrule (반복):  창 = (lastScan, now]  — cold start 시 lastScan=now 라 과거분 소급 없음(S3 no-catch-up)
+//   - datetime (1회성):   창 = [at, at+grace]   — 발화 분을 놓쳐도 살아있는 동안 grace 내내 재시도(S5 B)
+// firedCache 키 = occurrence 인스턴트(UTC) — 벽시계 분-문자열이 아니다(DST fall-back의 두 인스턴트를 구분, §8.1).
+// 마킹은 PUBLISH 성공(err==nil) 후에만 한다 → 실패 시 다음 틱이 같은 창에서 재시도(분/창 내 무료 재시도, S5).
+// firedCache는 best-effort 중복 억제일 뿐 멱등 경계가 아니다 — 진짜 at-most-once는 하위단이 책임진다
+//   (datetime=Agent DELETE-게이트 S4, cron/rrule control=60s Cooldown §852, notify=payload dedup, direct_control=best-effort).
+func TickerLoop(ctx context.Context, rulesMap *sync.Map, rdb *redis.Client) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
-	// 중복 발화 방지용 캐시 (동일 Minute 내에 동일 RuleID가 중복 실행되는 것을 완전 차단)
-	// key: "rule_id:YYYY-MM-DDThh:mm"
+	// 중복 발화 억제 캐시. key: "rule_id@<occurrence-instant UTC RFC3339>"
 	firedCache := make(map[string]bool)
+	lastScan := time.Now().In(configuredLocation) // cold start: 반복 트리거 과거분 소급 안 함(S3)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := time.Now().In(configuredLocation) // config.yaml에 명시된 타임존 기준 현재 시간
-			currentMinuteStr := now.Format("15:04")   // "14:30" 등 시분 매핑
+			now := time.Now().In(configuredLocation) // household.timezone 기준 현재 시간 (§7)
 
 			rulesMap.Range(func(key, value any) bool {
 				job := value.(*Job)
-				
-				// 1. datetime (단발성) 규칙 처리
-				if job.Type == "datetime" {
-					jobTime, err := time.ParseInLocation("2006-01-02T15:04:05", job.At, configuredLocation)
-					if err == nil {
-						// 분 단위 정합성 확인
-						if jobTime.Format("2006-01-02T15:04") == now.Format("2006-01-02T15:04") {
-							cacheKey := job.RuleID + ":" + now.Format("2006-01-02T15:04")
-							if !firedCache[cacheKey] {
-								firedCache[cacheKey] = true
-								triggerChan <- job
-							}
-						}
-					}
-				}
+				switch job.Type {
 
-				// 2. cron (반복성) 규칙 처리
-				if job.Type == "cron" {
-					// github.com/robfig/cron/v3 표준 파서 사용
-					schedule, err := cronParser.Parse(job.Expression)
-					if err == nil {
-						// 10초 틱 안에서 cron의 다음 발화 예정 시간이 현재 분(Minute)과 일치하는지 가볍게 계산
-						// robfig/cron의 Next(now-1min)는 현재 시점 이후의 가장 빠른 발화 시각을 반환
-						nextTime := schedule.Next(now.Add(-1 * time.Minute))
-						if nextTime.Format("2006-01-02T15:04") == now.Format("2006-01-02T15:04") {
-							cacheKey := job.RuleID + ":" + now.Format("2006-01-02T15:04")
-							if !firedCache[cacheKey] {
-								firedCache[cacheKey] = true
-								triggerChan <- job
-							}
-						}
+				// 1. datetime (1회성) — 창 [at, at+grace], grace 내내 재시도 (S5 B)
+				case "datetime":
+					at, err := time.ParseInLocation("2006-01-02T15:04:05", job.At, configuredLocation)
+					if err != nil {
+						return true
+					}
+					grace := time.Duration(job.GracePeriodMinutes) * time.Minute
+					if !now.Before(at) && !now.After(at.Add(grace)) { // at <= now <= at+grace
+						tryFire(ctx, rdb, job, at, firedCache)
+					}
+
+				// 2. cron (반복) — 창 (lastScan, now], 소급·late-fire 없음 (S3)
+				case "cron":
+					schedule, err := cronParser.Parse(job.Expression) // github.com/robfig/cron/v3
+					if err != nil {
+						return true
+					}
+					occ := schedule.Next(lastScan) // lastScan 이후 첫 발화 (exclusive)
+					if !occ.After(now) {           // occ <= now → 창에 듦. 창당 최대 1회(late-fire 방지)
+						tryFire(ctx, rdb, job, occ, firedCache)
+					}
+
+				// 3. rrule (반복, RFC 5545) — cron과 동형, 창 (lastScan, now]
+				case "rrule":
+					r, err := rrule.StrToRRule(job.Rrule) // github.com/teambition/rrule-go (DTSTART;TZID 내장)
+					if err != nil {
+						return true
+					}
+					occ := r.After(lastScan, false) // exclusive start
+					if !occ.IsZero() && !occ.After(now) {
+						tryFire(ctx, rdb, job, occ, firedCache)
 					}
 				}
 				return true
 			})
 
-			// 오래된 중복 발화 방지 캐시 수시 청소 (메모리 누수 방지, 지난 5분 이전 캐시 제거)
-			cleanExpiredCache(firedCache, now)
+			lastScan = now                     // 반복 트리거 창 전진 (PUBLISH 실패해도 전진 — 미발화분은 S3로 영구 스킵)
+			cleanExpiredCache(firedCache, now) // 청소 지평 > 최대 grace_period (조기 evict해도 S4/Cooldown 백스톱)
 		}
 	}
 }
+
+// tryFire: PUBLISH 성공(err==nil) 후에만 firedCache를 마킹한다.
+// 실패 시 마킹하지 않아 다음 틱이 같은 창에서 재시도한다(S5). triggerChan 같은 중간 디커플링 없이
+// 마킹을 발행 결과에 직접 결합해 "마킹됐으나 미발행→영구 유실" 버그를 제거한다.
+func tryFire(ctx context.Context, rdb *redis.Client, job *Job, occ time.Time, firedCache map[string]bool) {
+	cacheKey := job.RuleID + "@" + occ.UTC().Format(time.RFC3339)
+	if firedCache[cacheKey] {
+		return
+	}
+	evt := buildTriggerFiredEvent(job, occ) // TriggerFiredEvent proto 직렬화 (§5)
+	if err := rdb.Publish(ctx, "omnihub:event:automation:trigger_fired", evt).Err(); err != nil {
+		logger.Error("trigger_fired PUBLISH 실패 — 마킹 보류, 다음 틱 재시도", "rule_id", job.RuleID, "err", err)
+		return // firedCache 미마킹 → 같은 창에서 재시도
+	}
+	firedCache[cacheKey] = true
+}
 ```
+
+---
+
+## 8.1 발화 경계 계약 (DST·윤일·월말) — D23-3 S1
+
+설정 타임존(→ §7·S2)이 DST를 시행하는 지역(예 `America/New_York`)일 때의 경계 거동을 명시 계약으로 고정한다. 기본 `Asia/Seoul`은 DST 미시행이라 해당 없음. **§8 코드가 본 계약의 occurrence-instant 발화 모델을 구현한다(S5에서 정본화 — 권고가 코드로 승격됨).**
+
+- **DST spring-forward (존재하지 않는 시각)**: 봄 전환으로 사라진 벽시계 시각(예 02:00~02:59)에 예약된 트리거는 **그 회차를 건너뛴다(skip)**. roll-forward(다음 유효 시각으로 밀어 발화) 금지. cron·datetime·rrule **전 타입 통일** — 라이브러리별 기본 거동(`Next()`의 roll-forward 등)에 의존하지 않고 skip으로 강제한다. (연 1회 새벽 루틴 누락 < 03:00 몰림 발화의 예측불가, D23-3 결정.)
+- **DST fall-back (중복되는 시각)**: 가을 전환으로 두 번 오는 벽시계 시각(예 01:30)은 **발화당 at-most-once**(한 번만). 두 인스턴트는 실제 60분 차이라 벽시계-문자열 dedup으로는 보장 불가 → dedup 키는 **occurrence-instant 기준**이다(§8 `firedCache` 키 = `rule_id@<instant UTC>`라 두 인스턴트를 구분, S5 정본화). 재시작 간 지속성은 **S4** 소관(firedCache는 intra-process best-effort).
+- **윤일 2/29**: 리터럴 — 윤년에만 발화(`cron 2/29` 또는 rrule `BYMONTHDAY=29;BYMONTH=2`).
+- **월말 31**: 리터럴 — 31일 없는 달(2·4·6·9·11월)은 건너뜀. "매월 말일"이 필요하면 rrule `BYMONTHDAY=-1`을 쓴다(robfig/cron 5필드 표준 파서엔 `L` 미지원).
+
+> **채택(S5):** 발화 판정을 벽시계 분-문자열 매칭 대신 **occurrence 인스턴트가 발화 창에 드는지**로 통일한다(반복=`(lastScan, now]`, datetime=`[at, at+grace]`). 전역 타임스탬프 1개(`lastScan`)·per-rule 상태 불요로 §6.2 무상태 스왑 미덕을 유지하면서 위 계약(특히 DST 양방향)과 PUBLISH 실패 재시도(§9)를 동시에 만족한다.
 
 ---
 
@@ -215,10 +257,25 @@ func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job
 | 경로 | 타임아웃 | 초과 시 동작 |
 |---|---|---|
 | 기동 시 GetScheduledRules gRPC | 3초 | 지수 백오프 재시도. 응답 없으면 빈 규칙으로 시작 후 `rules_updated` 대기 |
+| **trigger_fired PUBLISH** (Redis 끊김) | 별도 재시도 큐 없음 | **실패 시 `firedCache` 미마킹 → 다음 10초 틱이 같은 발화 창에서 자동 재시도(S5).** 마킹을 PUBLISH 성공에 결합해 "마킹됐으나 미발행→영구 유실" 버그 제거. go-redis 자동 재접속이 transient blip 흡수. 멱등은 하위단(S4 DELETE-게이트·Cooldown·payload dedup) 책임 |
 
-**Scheduler 크래시 복구:**
-- cron 트리거: 크래시 중 발화 시각은 건너뜀. 다음 주기에 정상 발화 재개.
-- datetime 트리거: 단발성이므로 유실 시 영구 소멸 (예상된 동작 — R15). 사용자가 새 datetime 트리거를 등록해야 한다.
+**trigger_fired PUBLISH 실패 거동 (D23-3 S5 확정 — B안):**
+
+| 타입 | Redis 다운이 발화 창을 가로지를 때 | 근거 |
+|---|---|---|
+| **cron·rrule (반복)** | 창 `(lastScan, now]`은 매 틱 전진 → 분을 넘기면 그 회차 영구 스킵, 다음 회차 정상 재개 | 분 내(≈6틱) blip은 재시도로 흡수. 분 넘김 유실은 S3 no-catch-up과 동일(다운 후 late-fire 몰림 방지가 더 중요) |
+| **datetime (1회성)** | 창 `[at, at+grace]`라 **살아있는 동안 grace 내내 재시도** → Redis 복구 즉시 1회 발화 | R15(grace 내 복구)를 프로세스 생애주기와 무관하게 보장. exact-minute만 매칭하면 "Scheduler 살아있는데 grace 내 유실"=R15 위반이라 창으로 확대(S5 B). cold start grace 소급도 이 창의 특수예일 뿐 별도 코드 없음 |
+
+> 비대칭(datetime만 창 확대)은 S3/§9 catch-up 비대칭의 연장이다. cron/rrule에 창을 확대하면 다운 동안 누적된 과거 회차가 복구 시 한꺼번에 발화(S3가 거부한 late-fire 몰림)하므로 채택하지 않는다.
+
+**Scheduler 크래시 복구 — 미발화 보상 정책 (D23-3 S3 확정):**
+
+| 타입 | 다운 중 미발화 시 | 근거 |
+|---|---|---|
+| **cron·rrule (반복)** | **catch-up 없음** — 놓친 회차는 영구 스킵, 다음 회차부터 정상 재개 | ① 자가치유(다음 회차가 곧 도래) ② 늦은-발화 부작용(다운 3h 후 "오전 루틴"이 10시 발화 등) + 중복발화 회피(`firedCache`는 인메모리라 크래시 시 유실 → catch-up하면 발화 여부 불명·중복 위험; 영속 발화상태 도입은 무상태 설계 §6.2 훼손) |
+| **datetime (1회성)** | `grace_period_minutes` 내면 cold start 시 1회 소급, 초과면 영구 소멸 (R15). 사용자가 새 트리거 등록 | 다음 회차가 없어 놓치면 영구 손실 → grace 창이 유일 복구 기회. 발화 후 규칙 제거되므로 재시작 시 `GetScheduledRules` 미반환 → 중복발화 자연 차단(S4) |
+
+> 반복 vs 1회성의 비대칭은 의도된 정본이다. "모든 타입 grace 통일"은 반복 트리거 중복발화 방지를 위해 영속 발화상태가 필요해 채택하지 않는다.
 
 ---
 
@@ -227,13 +284,25 @@ func TickerLoop(ctx context.Context, rulesMap *sync.Map, triggerChan chan<- *Job
 ```
 Scheduler 기동
   1. Redis 연결 수립 (5초 Ping 타임아웃, 실패 시 즉시 종료)
-  2. Redis SUBSCRIBE omnihub:event:automation:rules_updated (유실 방지를 위해 gRPC 전에 먼저)
+  1.5 HGET omnihub:state:home:household → timezone으로 configuredLocation 구성 (miss 시 Asia/Seoul, §7)
+  2. Redis SUBSCRIBE omnihub:event:automation:rules_updated + omnihub:event:home:household_updated
+     (유실 방지를 위해 gRPC 전에 먼저. household_updated 수신 → timezone 재로드·Location 재초기화)
   3. Redis HSET omnihub:sys:services [manifest_json] + PUBLISH omnihub:event:sys:service_manifest "scheduler"
-     > ⚠️ 구현 현황: 미구현
+     > ⚠️ 구현 현황: 미구현 (D22 코드정렬)
   4. AgentService.GetScheduledRules gRPC 호출 → 타이머 힙 초기화
   5. 타이머 루프 시작
+  6. Liveness heartbeat 고루틴 시작: 5초 주기 SET omnihub:sys:health:scheduler EX 15s
+     > ⚠️ 구현 현황: 미구현 (D22 코드정렬)
 
 Agent 재시작 감지 (gRPC 연결 끊김):
   → 지수 백오프로 재연결 시도
   → 성공 시 GetScheduledRules 재호출 → 타이머 전체 재초기화
+
+정상 종료 (graceful teardown, 코어 서비스 — Redis 직접 쓰기):
+  → DEL omnihub:sys:health:scheduler + HDEL omnihub:sys:services "scheduler"
+  → PUBLISH omnihub:event:sys:service_down "scheduler"
+  → 하드 크래시 시: sys:health TTL 15s 자동 만료가 liveness 정본, Supervisor reconcile가 잔존 manifest HDEL
+    (규격 정본: redis-keys §229·§233 · extension-contract §teardown)
 ```
+
+> **Liveness (D23-3 S6 반영):** Scheduler는 코어 서비스이므로 `sys:health:scheduler`를 **직접 self-heartbeat**(5s SET·TTL 15s, 확장의 relay 경유 아님)하고 종료 시 DEL한다. 이 heartbeat는 사람 표시용 `/api/health/services`(G6)와 Supervisor manifest reconcile(extension-contract §8)의 liveness 진실원이다 — 게이팅용 아님. heartbeat 5s×3 = TTL 15s 규격은 redis-keys §229 정본을 따른다.

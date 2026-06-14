@@ -27,14 +27,17 @@
 
 ## 2. 신원 확인 공통 흐름
 
+> **신원 바인딩 = aib-auth 프로필 (D23-4 N1, `messenger_links` 폐기):** 메신저 외부 ID는 별도 SQLite가 아니라 사용자의 **aib-auth `profileData.accounts`**(provider 맵 `{telegram, discord, ...}`)에 보관한다(웹 self-assert, §2.3). Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`(Hash {user_id→{accounts, quiet_start, quiet_end}}, `redis-keys.md`)으로 미러링하고, Messenger는 이 투영만 읽어 양방향을 해석한다. Messenger는 **무상태**다(자체 SQLite 없음).
+
 ### 2.1 인바운드 — 메신저 → Agent
 
 ```
 telegramId / discordId 수신 (메신저 API webhook/long-poll)
-  → Messenger SQLite: SELECT user_id FROM messenger_links
-                       WHERE provider=? AND external_id=?
+  → Messenger: messenger_routing 투영의 로컬 역색인 (provider, external_id) → user_id
+               (기동·profile_updated 시 HGETALL로 인덱스 재구성. per-message S2S 없음)
   → 미등록: 요청 거부 ("등록되지 않은 사용자입니다.")
-  → 성공:  S2S getUserScopes(user_id)로 요청 시점 scopes 획득 (§2.5)
+  → 성공:  state:home:messenger_active[user_id] = {channel, ts} 갱신 (last-active, §6.2/N3)
+           → S2S getUserScopes(user_id)로 요청 시점 scopes 획득 (§2.5)
            → ChatRequest{message, user: User{id, scopes}, session_id} 구성
            → AgentService.Chat gRPC 호출 (agent-grpc.sock, Server Streaming, 60초 deadline)
            → 스트리밍 토큰 수신 → 메신저로 실시간 전달
@@ -45,36 +48,29 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 ```
 Redis SUBSCRIBE omnihub:event:notify:dispatch
   → NotificationEvent{target_user_id, message, severity}
-  → Messenger SQLite: SELECT external_id FROM messenger_links
-                       WHERE provider=? AND user_id=?
-  → 미조회: 경고 로그 후 skip
-  → 성공:  해당 메신저 API로 발송
+  → messenger_routing[target_user_id].accounts 조회 (forward)
+  → 미조회(연동 계정 없음): 경고 로그 후 skip
+  → 채널 선택 (N3):
+      severity=critical → 연동된 전 채널 발송 (quiet hours 관통, §6.2)
+      severity=normal   → messenger_active[user_id].channel(최근 대화처)에만
+                          (없으면 연동된 것 중 1개). quiet hours 존중 (§6.2)
 ```
 
-### 2.3 페어링 (OTT 기반)
+### 2.3 페어링 (웹 프로필 self-assert — D23-4 N1)
 
-자체 OTP 생성/관리 로직을 갖지 않는다. `auth-core` OTT 엔진을 사용한다.
-
-```python
-# S2S SDK 설정
-from auth_server_sdk_python import AuthS2sClient
-s2s_client = AuthS2sClient(base_url="http://localhost:3000")  # auth-core TCP 루프백
-```
+별도 OTT 페어링 플로우·`messenger_pairing`/`device_pairing` scope를 두지 않는다(둘 다 aib-auth v0.9.0 OTT enum 미존재였음 — auth.md §2.2). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다.
 
 ```
-① 사용자 → Gateway 웹 UI: OTT 발급 요청
-② Gateway → auth-core: POST /api/auth/ott/issue (Bearer)
-   { "scope": "messenger_pairing", "tokenType": "UUID", "ttlSeconds": 300 }
-   → OTT 반환 (5분 유효, user_id 즉시 바인딩)
-③ 사용자 → 메신저 봇: OTT 코드 전송 (예: /link [OTT])
-④ 봇 → auth-core S2S SDK: s2s_client.verifyOneTimeToken(token=ott, expectedScope="messenger_pairing")
-   → result.active == True: result.user.id (auth-core user_id) 획득 + OTT 즉시 소멸 (Single-use)
-   → 실패 / 만료: 거부
-⑤ 봇 → Messenger SQLite: INSERT INTO messenger_links
-       (provider, external_id, user_id, linked_at)
+① 사용자(웹 로그인) → Gateway: 프로필 편집 — accounts.telegram = "<telegramId>" (또는 discord)
+② Gateway → aib-auth: profileData.accounts 갱신 (S2S)
+   + 유일성 검사: 같은 (provider, external_id)를 다른 user_id가 이미 보유하면 거부 (1:1)
+③ Gateway: messenger_routing 투영 갱신 + event:home:profile_updated 발행
+④ Messenger: profile_updated 수신 → 역색인 재구성 (이후 그 ID의 인바운드 인식)
 ```
 
-페어링 후 메신저 ID(`telegramId`/`discordId`)는 **Messenger 서비스 자체 SQLite** `messenger_links` 테이블에 저장된다. auth-core 동적 프로필이나 OmniHub `gateway.db`에는 저장하지 않는다.
+- **보안**: 모르는 외부 ID는 역색인 미스 → 인바운드 거부(§5). 멤버만 자기 프로필 편집 가능하므로 외부인 차단은 충분(공개 봇 위협 차단). 텔레그램 계정 *소유 증명*까지 필요하면 봇-OTT 검증을 후속 옵션으로 둘 수 있으나 단일 세대 기본은 self-assert.
+- **저장 위치**: 메신저 ID는 **aib-auth `profileData.accounts`가 정본**(통합 신원). `gateway.db`·Messenger 자체 SQLite에 두지 않는다(`messenger_links` 폐기). 민감정보 제외 투영만 Messenger가 소비.
+- **해제·정리(N2)**: 프로필에서 계정 제거 → 투영 갱신 → 바인딩 소멸. **사용자(멤버) 삭제 시 프로필째 사라져 자동 정리**(별도 cleanup 불요).
 
 ### 2.4 세션 관리
 
@@ -94,8 +90,8 @@ Messenger는 역할을 캐시·동기화하지 않는다. owner/member 인가가
 Telegram API (HTTPS)
   ↕ Long Polling / Webhook
 Telegram Service (Python)
-  ├── 인바운드: telegram_id 추출 → messenger_links SQLite 조회 → AgentService.Chat gRPC
-  └── 아웃바운드: Redis SUBSCRIBE notification → messenger_links SQLite 조회 → Telegram API 발송
+  ├── 인바운드: telegram_id 추출 → messenger_routing 투영 역색인 → AgentService.Chat gRPC
+  └── 아웃바운드: Redis SUBSCRIBE notification → messenger_routing 투영 조회 → Telegram API 발송
 ```
 
 ### 3.2 인바운드 처리
@@ -104,22 +100,21 @@ Telegram Service (Python)
 async def handle_telegram_message(update: Update):
     telegram_id = str(update.effective_user.id)
 
-    # 신원 역조회 (Messenger SQLite)
-    user = await db.fetchrow(
-        "SELECT user_id FROM messenger_links WHERE provider='telegram' AND external_id=?",
-        telegram_id
-    )
-    if not user:
+    # 신원 역조회 (messenger_routing 투영의 로컬 역색인 — SQLite 없음, §2.1)
+    user_id = routing_index.get(("telegram", telegram_id))
+    if not user_id:
         await update.message.reply_text("등록되지 않은 사용자입니다.")
         return
 
+    await redis.hset("omnihub:state:home:messenger_active", user_id,
+                     json.dumps({"channel": "telegram", "ts": now_iso()}))  # last-active (N3)
     session_id = f"tg-{telegram_id}"
-    scopes = await s2s_client.getUserScopes(user["user_id"])  # 요청 시점 scope (§2.5)
+    scopes = await s2s_client.getUserScopes(user_id)  # 요청 시점 scope (§2.5)
 
     # AgentService.Chat Server Streaming
     async for response in agent_stub.Chat(ChatRequest(
         message=update.effective_message.text,
-        user=User(id=user["user_id"], scopes=scopes),
+        user=User(id=user_id, scopes=scopes),
         session_id=session_id
     )):
         if response.HasField("token"):
@@ -133,14 +128,16 @@ async def handle_telegram_message(update: Update):
 
 ```python
 async def handle_notification(event: NotificationEvent):
-    row = await db.fetchrow(
-        "SELECT external_id FROM messenger_links WHERE provider='telegram' AND user_id=?",
-        event.target_user_id
-    )
-    if not row:
-        logger.warning("telegramId not found for user %s", event.target_user_id)
+    routing = await get_routing(event.target_user_id)   # messenger_routing 투영
+    tg_id = (routing or {}).get("accounts", {}).get("telegram")
+    if not tg_id:
+        return  # 이 사용자는 텔레그램 미연동 — skip (다른 provider 서비스가 처리)
+    # 채널 선택 (N3): critical=전 채널 강제 / normal=last-active 채널에만
+    if event.severity != "critical" and not _is_last_active(event.target_user_id, "telegram"):
         return
-    await bot.send_message(chat_id=row["external_id"], text=event.message)
+    if event.severity != "critical" and _in_quiet_hours(routing):  # quiet hours 존중 (§6.2)
+        return
+    await bot.send_message(chat_id=tg_id, text=event.message)
 ```
 
 ### 3.4 기대 효과
@@ -159,8 +156,8 @@ async def handle_notification(event: NotificationEvent):
 Discord API (WSS/HTTPS)
   ↕ Discord Gateway WebSocket / REST
 Discord Service (Python)
-  ├── 인바운드: discord_user_id 추출 → messenger_links SQLite 조회 → AgentService.Chat gRPC
-  └── 아웃바운드: Redis SUBSCRIBE notification → messenger_links SQLite 조회 → Discord API 발송
+  ├── 인바운드: discord_user_id 추출 → messenger_routing 투영 역색인 → AgentService.Chat gRPC
+  └── 아웃바운드: Redis SUBSCRIBE notification → messenger_routing 투영 조회 → Discord API 발송
 ```
 
 ### 4.2 인바운드 처리
@@ -173,23 +170,22 @@ async def on_message(message: discord.Message):
 
     discord_id = str(message.author.id)
 
-    # 신원 역조회 (Messenger SQLite)
-    user = await db.fetchrow(
-        "SELECT user_id FROM messenger_links WHERE provider='discord' AND external_id=?",
-        discord_id
-    )
-    if not user:
+    # 신원 역조회 (messenger_routing 투영 로컬 역색인 — telegram과 동형, §2.1)
+    user_id = routing_index.get(("discord", discord_id))
+    if not user_id:
         await message.reply("등록되지 않은 사용자입니다.")
         return
 
-    session_id = f"dc-{message.channel.id}"
-    scopes = await s2s_client.getUserScopes(user["user_id"])  # 요청 시점 scope (§2.5)
+    await redis.hset("omnihub:state:home:messenger_active", user_id,
+                     json.dumps({"channel": "discord", "ts": now_iso()}))  # last-active (N3)
+    session_id = f"dc-{message.channel.id}"   # ⚠️ 길드 채널 공유 시 맥락 누수 — per-user 격리는 N7에서 확정
+    scopes = await s2s_client.getUserScopes(user_id)  # 요청 시점 scope (§2.5)
 
     # AgentService.Chat Server Streaming
     full_response = ""
     async for response in agent_stub.Chat(ChatRequest(
         message=message.content,
-        user=User(id=user["user_id"], scopes=scopes),
+        user=User(id=user_id, scopes=scopes),
         session_id=session_id
     )):
         if response.HasField("token"):
@@ -202,16 +198,18 @@ async def on_message(message: discord.Message):
 
 ```python
 async def handle_notification(event: NotificationEvent):
-    row = await db.fetchrow(
-        "SELECT external_id FROM messenger_links WHERE provider='discord' AND user_id=?",
-        event.target_user_id
-    )
-    if not row:
-        logger.warning("discordId not found for user %s", event.target_user_id)
+    routing = await get_routing(event.target_user_id)   # messenger_routing 투영
+    dc_id = (routing or {}).get("accounts", {}).get("discord")
+    if not dc_id:
+        return  # 디스코드 미연동 — skip
+    # 채널 선택 (N3): critical=전 채널 / normal=last-active에만 + quiet 존중
+    if event.severity != "critical" and not _is_last_active(event.target_user_id, "discord"):
         return
-    user = await client.fetch_user(int(row["external_id"]))
+    if event.severity != "critical" and _in_quiet_hours(routing):
+        return
+    user = await client.fetch_user(int(dc_id))
     embed = discord.Embed(description=event.message, color=0x00aeff)
-    await user.send(embed=embed)
+    await user.send(embed=embed)   # DM (per-user)
 ```
 
 ### 4.4 기대 효과
@@ -224,9 +222,9 @@ async def handle_notification(event: NotificationEvent):
 
 ## 5. 공통 보안 원칙
 
-1. **화이트리스트:** Messenger SQLite `messenger_links`에 등록된 사용자만 시스템에 접근할 수 있다. OTT 페어링을 완료하지 않으면 모든 요청이 거부된다.
-2. **`users` 테이블 없음:** 메신저 ID를 `gateway.db`나 auth-core 프로필에 저장하지 않는다. Messenger 서비스 자체 SQLite가 단일 관리 지점이다.
-3. **Tyk 헤더 없음:** 메신저 봇 인바운드에는 `X-User-*` 헤더가 없으므로 로컬 DB 조회로만 신원을 확인한다.
+1. **화이트리스트:** `profileData.accounts`에 메신저 ID가 등록된 멤버만 접근할 수 있다(`messenger_routing` 투영 역색인). 미등록 ID는 거부된다. 공개 봇이라도 외부인은 멤버 프로필에 자기 ID를 넣을 수 없어 차단된다.
+2. **신원 단일 정본 = aib-auth:** 메신저 ID는 **aib-auth `profileData.accounts`**에 보관(통합 신원). `gateway.db`·Messenger 자체 SQLite(`messenger_links`)를 두지 않는다(D23-4 N1). Messenger는 무상태이며 민감정보 제외 투영(`messenger_routing`)만 소비한다.
+3. **Tyk 헤더 없음:** 메신저 봇 인바운드에는 `X-User-*` 헤더가 없으므로 투영 역색인으로 신원을 확인한다.
 4. **세션 격리:** 각 메신저 채널/DM은 독립된 `session_id`를 가지며 대화 맥락이 혼용되지 않는다.
 
 ---

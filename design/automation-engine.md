@@ -45,7 +45,7 @@ graph TD
     GraphExec -->|Device Control| MatterCall[Matter gRPC Call]
     DirectExec -->|Invoke/Write Command| MatterCall
     DirectExec -.->|선택: 결과 통지 PUBLISH| MSG
-    NotifyExec -->|Redis Pub: notify event| MSG[Messenger: messenger_links 해석·전송]
+    NotifyExec -->|Redis Pub: notify event| MSG[Messenger: messenger_routing 투영 해석·전송]
     GraphExec -->|History Log| SQLite[(agent.db)]
     NotifyExec -->|History Log| SQLite
     DirectExec -->|History Log| SQLite
@@ -106,9 +106,9 @@ graph TD
 | 실행 | `automation_graph`(LangGraph, **LLM**) → `control_device` | 명령 시퀀스(JSON 배열) 항목별 **D5 검증 → Matter Invoke/Write gRPC 직접**(LLM 미경유, best-effort — `db-schema.md §3.1`) | 템플릿 렌더(SafeFormatter `{field}`·1,000자 가드) → **notify 이벤트 PUBLISH**(LLM 미경유) |
 | 목적 | 판단이 필요한 기기 제어 | **판단이 불필요한 결정론 제어** — 비상(features §5.4)·일상 예약. LLM 백엔드 다운에도 동작 | 거주자 알림 |
 | 타이밍 | 200ms Debounce(Matter) + **60s Cooldown(`rule_id`)** | control과 동일 — 200ms Debounce(Matter) + **60s Cooldown** | Debounce 없음 + **payload dedup(`(rule_id, dedup_value)`)** |
-| 거주자 매칭 | 해당 없음 | 선택 **결과 통지** — notify 컬럼(`severity`·`audience`·`template`) 재사용, 무LLM. 비워두면 통지 없음 | **Agent가 audience(`household \| user:{user_id}`)를 `profiles`로 user_id 집합 전개** → `NotificationEvent{target_user_id, message, severity}` 발행. **Messenger가 `messenger_links`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
+| 거주자 매칭 | 해당 없음 | 선택 **결과 통지** — notify 컬럼(`severity`·`audience`·`template`) 재사용, 무LLM. 비워두면 통지 없음 | **Agent가 audience(`household \| user:{user_id}`)를 `profiles`로 user_id 집합 전개** → `NotificationEvent{target_user_id, message, severity}` 발행. **Messenger가 `messenger_routing 투영`로 user_id→전송수단** 해석. 확장은 사람을 모르고, Agent는 전송수단을 모른다 |
 
-- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message, severity}`를 발행한다(다중 구성원=user_id별 N건. severity `normal | critical`은 Messenger 라우팅 등급 — `integration-messengers.md §6.2`). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_links`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
+- `notify` 액션은 **Agent↔Messenger 신규 gRPC를 만들지 않는다**. 정본 채널 `omnihub:event:notify:dispatch`(→ Messenger, `redis-keys.md §6`·`integration-messengers.md §2.2`)에 `NotificationEvent{target_user_id, message, severity}`를 발행한다(다중 구성원=user_id별 N건. severity `normal | critical`은 Messenger 라우팅 등급 — `integration-messengers.md §6.2`). audience→user_id 전개는 **Agent**(membership 진실 = `profiles`, Gateway 소유·Agent 캐시 `DESIGN.md` line 402), user_id→전송은 **Messenger**(`messenger_routing 투영`, Messenger 소유 `DESIGN.md` line 564) — 어느 쪽도 상대 테이블을 복제하지 않는다.
 - 확장 manifest `events[].notify.default=true`는 enable 시 **기본 notify 룰로 시드**된다(거주자가 비활성/커스터마이즈 가능). 시드는 `seed_key` 멱등(`ON CONFLICT DO NOTHING`)으로 재enable 시 기존 룰을 보존한다(`db-schema.md §3.1`).
 
 > 아래 단계 2~3은 **`control` 분기**의 상세다. `notify` 분기는 단계 1.5 표대로 렌더+PUBLISH 후 단계 4(이력)로 직행하고, `direct_control` 분기는 D5 검증 → Matter gRPC 직접 실행 → (선택) 결과 통지 후 단계 4로 직행한다(LLM·단계 2~3 미경유).
@@ -162,6 +162,15 @@ class AutomationEngine:
         if not rule or not rule.enabled:
             logger.warning(f"Rule {event.rule_id} is inactive or deleted, ignoring.")
             return
+        # 5a. datetime(1회성) 원자 소비 게이트 (S4) — at-most-once, 중복 trigger_fired 흡수
+        if event.triggered_by == "datetime":
+            consumed = await self.db.consume_datetime_rule(event.rule_id)  # DELETE ... RETURNING, 0행=이미 소비
+            if not consumed:
+                logger.warning(f"datetime rule {event.rule_id} already consumed, ignoring (dup).")
+                return
+            await self.publish_rules_updated()  # Scheduler 인메모리 맵에서 drop
+        # process_rule_execution은 실행 결과(success/partial_failure/error)와 무관하게
+        #   execution_history에 rule_name 스냅샷과 함께 1행 기록한다(S4).
         await self.process_rule_execution(rule, triggered_by=event.triggered_by)
 
     async def handle_extension_event(self, event):
@@ -184,7 +193,7 @@ class AutomationEngine:
                 return
             self.notify_dedup_cache[dkey] = now
             # 6b. 템플릿 렌더 + audience(household | user:{user_id})를 profiles로 user_id 집합 전개.
-            #     Agent는 사람(user_id)까지만 안다 — 전송수단(messenger_links)은 Messenger 소유.
+            #     Agent는 사람(user_id)까지만 안다 — 전송수단(messenger_routing 투영)은 Messenger 소유.
             message = render_template(rule.template, event.payload if event else {})  # SafeFormatter {field} 치환 + 1,000자 truncate
             user_ids = self.context.resolve_audience(rule.audience)  # profiles 캐시 기반. 미존재 user_id는 경고 후 skip
             for uid in user_ids:

@@ -153,13 +153,16 @@ CREATE TABLE automation_rules (
 ```sql
 CREATE TABLE execution_history (
   id          TEXT    PRIMARY KEY,
-  rule_id     TEXT    NOT NULL REFERENCES automation_rules(id),
-  triggered_by TEXT   NOT NULL,   -- "cron" | "attribute_changed" | "manual" 등
+  rule_id     TEXT    NOT NULL,   -- 평범한 값 (FK 아님 — 감사 로그는 규칙보다 오래 산다, D23-3 S4)
+  rule_name   TEXT    NOT NULL,   -- 실행 시점 규칙명 스냅샷 (소비·삭제된 1회성도 이력에서 가독)
+  triggered_by TEXT   NOT NULL,   -- "cron" | "datetime" | "rrule" | "attribute_changed" | "manual" | "queued_result" 등
   executed_at TEXT    NOT NULL,
   result      TEXT    NOT NULL    -- "success" | "skipped_cooldown" | "error" | "notified" | "skipped_dedup" | "partial_failure"
 );
 ```
 
+- **감사 로그 = 불변·규칙보다 장수 (D23-3 S4)**: `rule_id`는 FK가 아니다. 1회성 datetime은 발화 후 `automation_rules` 행이 **소비(DELETE)** 되고, cron/rrule도 사용자가 삭제·수정할 수 있으므로, 이력이 규칙 생명주기에 종속되면 안 된다(FK는 DELETE 차단 또는 CASCADE로 이력 소실). `rule_name` 스냅샷으로 삭제된 규칙도 가독.
+- **실행 결과 무관 기록 (D23-3 S4)**: 실제 실행이 일어난 모든 trigger_fired는 결과와 무관하게 1행 INSERT(`result ∈ success|partial_failure|error|...`). 단 **실행 자체가 없는 경우는 제외** — 중복(소비 게이트 0행)·Graceful Ignore(규칙 부재/disabled)·Cooldown 스킵은 경고 로그만(행위 없음). (Cooldown은 `skipped_cooldown`으로 기록하는 기존 규약 유지.)
 - **ICD 큐잉 보정 (D23-1 M3)**: 실행 시점에 `queued: true` 항목은 접수=성공으로 기록한다. 이후 `event:device:queued_result`(실패만 발행) 수신 시 해당 rule_id로 **보정 행**을 추가한다 — `result='error'`, `triggered_by='queued_result'`.
 
 ### 3.3 `thread_registry` — LangGraph 대화 스레드 활성 시각 추적
@@ -189,7 +192,7 @@ CREATE TABLE pending_suggestions (
 
 ### 3.5 `schema_migrations`
 
-Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다.
+Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다. **대상은 durable 테이블 `automation_rules`**(사용자 생성 규칙 보존). `checkpoints`는 휘발(R22 Auto-Truncate), DuckDB(§4)는 재생성이라 마이그레이션 대상 아님. 경계·dev/prod 위상 정본 = **R14**.
 
 ---
 
@@ -313,27 +316,14 @@ WHERE (dl.cluster_id, dl.attribute) IN (
 
 ---
 
-## 5. Messenger SQLite (`messenger.db`)
+## 5. Messenger 서비스 — SQLite 없음 (무상태, D23-4 N1)
 
-Messenger 서비스(Telegram/Discord)가 관리하는 외부 ID 매핑 저장소.
+Messenger 서비스(Telegram/Discord)는 **자체 SQLite를 두지 않는다**. 구 `messenger_links` 테이블은 **폐기**되었다.
 
-### 5.1 `messenger_links` — 메신저 외부 ID 매핑
-
-```sql
-CREATE TABLE messenger_links (
-  id          TEXT PRIMARY KEY,
-  provider    TEXT NOT NULL,   -- 'telegram' | 'discord'
-  external_id TEXT NOT NULL,   -- telegramId 또는 discordId (문자열)
-  user_id     TEXT NOT NULL,   -- auth-core user UUID
-  linked_at   TEXT NOT NULL,
-  UNIQUE(provider, external_id),
-  UNIQUE(provider, user_id)    -- 사용자당 provider별 1개 계정
-);
-```
-
-- **페어링 시 INSERT**: OTT 검증(`verifyOneTimeToken`) 성공 후 즉시 INSERT.
-- **재페어링**: 동일 `(provider, user_id)` 레코드가 있으면 REPLACE.
-- **역할 인가**: role을 캐시하지 않는다. owner/member 인가가 필요하면 요청 시점의 auth scope(`X-User-Scopes`)를 신뢰한다.
+- **신원 바인딩 정본** = aib-auth `profileData.accounts`(provider 맵). Gateway가 민감정보 제외 투영 `omnihub:state:home:messenger_routing`으로 미러링하고, Messenger는 이 투영의 로컬 역색인으로 `(provider, external_id)↔user_id` 양방향을 해석한다(`integration-messengers.md §2`·`auth.md §2.3`).
+- **유일성** `(provider, external_id)→user_id` 1:1은 프로필 self-assert 시 Gateway가 검사.
+- **재페어링·해제·멤버 삭제 정리**는 프로필 편집/삭제로 처리(투영 자동 갱신, 별도 cleanup 불요).
+- **역할 인가**: role 캐시 없음. 요청 시점 auth scope(`getUserScopes`)를 신뢰.
 
 ---
 

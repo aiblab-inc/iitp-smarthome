@@ -288,11 +288,9 @@ async def fetch_with_retry(fn, label: str):
 kma:
   api_key: "${KMA_API_KEY}"         # 환경변수 주입
   base_url: "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0"
-  address: "서울특별시 강남구 삼성동"  # 기상청 격자 탐색 기준 주소
+  address: "서울특별시 강남구 삼성동"  # 기상청 격자 탐색 기준 주소 (→ D2/§1001: household.address Redis 소비 + event:home:household_updated 구독으로 이관 예정)
   grid_csv: "data/kma_grid.csv"
-
-scheduler:
-  timezone: "Asia/Seoul"
+# (scheduler.timezone 블록 제거 — 타임존 정본은 household.timezone, config.yaml 미사용: D23-3 S2)
 ```
 
 ---

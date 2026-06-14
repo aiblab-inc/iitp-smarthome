@@ -133,6 +133,12 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 **결정:** Alembic 오버헤드 배제. `schema_migrations` 버전 제어 테이블과 기동 시 실행되는 `apply_migrations(conn)` 멱등성 스크립트로 Gateway/Agent 각자 관리.
 
+**경계 (durable→마이그레이션 / 휘발·파생→재생성, D23-2 G7 확정):**
+- **마이그레이션 보존(durable 사용자 데이터)**: Gateway SQLite 전체(households·spaces·devices·members·presence_devices) + Agent SQLite `automation_rules`(사용자 생성 규칙 — seed_key 無=유저작성). 릴리스 후 스키마 변경은 순번 마이그레이션으로만.
+- **재생성(휘발·파생)**: Agent SQLite `checkpoints`(LangGraph — R22 Auto-Truncate) · Agent DuckDB(`device_state_log` 7일 롤링 · `sensor_view` 파생 뷰) → DROP&CREATE. 마이그레이션 머신 부재는 정상.
+
+**dev/prod 위상:** "Greenfield=하위호환 미고려"는 **개발 중 구舊 설계 미지원**을 뜻할 뿐, 배포된 세대의 durable 데이터 파기를 허가하지 않는다. **릴리스前 dev·D22는 DROP&CREATE 허용**(prod 데이터 0) → 그 결과 스키마가 곧 **마이그레이션 v1 baseline**으로 동결. 이후 durable 테이블은 마이그레이션.
+
 ---
 
 ## R15 — datetime 단발성 트리거 유실 수용 여부 미결 🟡

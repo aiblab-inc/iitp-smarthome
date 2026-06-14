@@ -62,10 +62,13 @@ omnihub:{kind}:{domain}:{detail}
 |---|---|---|---|---|---|---|
 | `state:home:spaces` | Hash {space_id→name} | RAW | `spaces`(dict) | REPLACE | Gateway | — |
 | `state:home:profiles` | Hash {user_id→JSON} | JSON_PER_FIELD | `user_profiles`(dict) | REPLACE | Gateway | **aib-auth 미러** |
+| `state:home:messenger_routing` | Hash {user_id→JSON} | JSON_PER_FIELD | — | REPLACE | Gateway | **메신저 라우팅 투영**(D23-4 N1) — `profileData`에서 **민감정보 제외** 투영: `{accounts:{telegram,discord,...}, quiet_start, quiet_end}`. Messenger가 역색인(provider,external_id→user_id)·아웃바운드·quiet 집행에 소비. `profile_updated` 시 갱신 |
+| `state:home:messenger_active` | Hash {user_id→JSON} | JSON_PER_FIELD | — | REPLACE | Messenger | **last-active 채널**(D23-4 N1·N3) — `{channel, ts}`. Messenger가 인바운드 수신 시 갱신. normal 알림을 최근 대화 채널로 라우팅(critical=전 채널) |
 | `state:home:household` | Hash {field→값} | RAW | `household`(dict) | REPLACE | Gateway | address/timezone (dot→Hash 필드, D19) |
 | `state:home:presence` | Hash {user_id→JSON} | JSON_PER_FIELD | `presence`(dict) | REPLACE | Gateway | **추정 재실** `{present, last_seen}` — 모바일 앱이 홈 지오펜스(home zone) enter/exit로 판정해 보고(`present`, 기기 presence 토큰), Gateway 단일 writer(D21-7·D23-2 G2). last-known-value(**TTL 없음** — §11.2 준수, Gateway 자체 만료 backstop 기본 30분). 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 | `event:home:profile_updated` | event | — | — | — | Gateway | → Agent self-heal |
 | `event:home:presence_updated` | event | — | — | — | Gateway | 재실/외출 **전환 시에만** 발행 → Agent `presence` 캐시 갱신 + 트리거(`source:"home"`) 평가 |
+| `event:home:household_updated` | event | — | — | — | Gateway | `PUT /api/household`(주소·타임존 변경) 시 발행(D23-3 S2) → **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). 변경 시에만 |
 
 ---
 
@@ -131,8 +134,8 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 | `event:notify:dispatch` | event | Agent(notify 액션·direct_control 결과 통지·`send_notification` 도구) | Messenger | {target_user_id, message, severity} |
 
 - **severity**: `normal | critical` 폐쇄형 — Messenger 라우팅 등급(normal=재실 보류·quiet hours 존중 / critical=전 채널 강제, `integration-messengers.md §6.2`).
-- **state 없음**: dedup은 **인메모리**(`notify_dedup_cache`), `messenger_links`는 Messenger **자체 SQLite**.
-- **2단 경계**: Agent가 audience→user_id(`state:home:profiles`), Messenger가 user_id→transport(자체 SQLite). 상호 비복제.
+- **state 없음**: dedup은 **인메모리**(`notify_dedup_cache`). Messenger는 무상태 — 신원 바인딩은 `state:home:messenger_routing` 투영(Gateway 미러, D23-4 N1), 자체 SQLite 없음.
+- **2단 경계**: Agent가 audience→user_id(`state:home:profiles`), Messenger가 user_id→transport(`state:home:messenger_routing` 투영 — D23-4 N1, 자체 SQLite `messenger_links` 폐기). 채널 선택은 `state:home:messenger_active` last-active 기반(normal=최근채널/critical=전채널, N3).
 
 ---
 

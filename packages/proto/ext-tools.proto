@@ -12,12 +12,12 @@ service ExtToolsService {
 }
 
 message CallToolRequest {
-  string                 method = 1;  // 어댑터 메서드명 ("call_webhook", "mcp_brave_search" 등)
+  string                 method = 1;  // 어댑터 메서드명 ("search_local_places", "mcp_brave_search" 등)
   google.protobuf.Struct args   = 2;  // 동적 인자 (Pydantic으로 서버 측 검증)
 }
 
 message CallToolResponse {
   bool                   ok     = 1;
-  google.protobuf.Struct result = 2;  // 성공 시 결과 데이터
-  string                 error  = 3;  // 실패 시 에러 메시지
+  google.protobuf.Struct result = 2;  // 성공 시 결과 데이터. 실패 시 선택적 {"detail": ...} (필드별 사유)
+  string                 error  = 3;  // 실패 시 error_code (닫힌 taxonomy — svc-ext-tools §5.1, D23-5 E2)
 }

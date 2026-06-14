@@ -32,7 +32,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
   Tyk API Gateway (Port 8080)
         │ RS256 JWT 검증 + X-User-* 헤더 주입
         ▼
-  Gateway Service (Go App - Port 8080, PORT 미설정 시 기본값)
+  Gateway Service (Go App - Port 8081, PORT 미설정 시 기본값 — 비컨테이너 동일호스트·dev에서 Tyk 8080과 분리; 컨테이너는 namespace 격리라 8080도 무방, G8)
         │ gRPC / Redis UDS
         ├──► Agent (agent-grpc.sock)
         ├──► Matter (matter-grpc.sock)
@@ -91,7 +91,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
-| `GET` | `/api/health/services` | `omnihub:resident` (거주자) | 전 서비스(코어+등록 확장) liveness 집계 (`omnihub:sys:health:*` self-heartbeat 기반, pipelined EXISTS) |
+| `GET` | `/api/health/services` | `omnihub:resident` (거주자) | **사람 표시용** liveness 집계(기계 게이팅 아님 — Agent는 `sys:health` 직접 폴링). 열거 = 고정 코어(agent·matter·scheduler) ∪ `HKEYS sys:services`(dedup), 각 `sys:health:{name}` pipelined `EXISTS`. 반환 = per-service 이진맵 + `overall`(**필수 3종**(agent·matter·scheduler)↓=`down` / 그 외(ext-tools·확장)↓=`degraded` / 전부=`healthy`). 상세 `ipc-contracts.md §8.3` |
 
 ### 재실 (Presence — D21-7)
 
@@ -125,7 +125,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth v0.8.0의 revoke 백채널 제거에 따라 전면 삭제되었다(DESIGN.md D9 §3).
 
-> **OTT 발급은 Gateway가 담당하지 않는다.** 메신저 페어링용(`device_pairing`) 및 WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. 상세는 [auth.md §2.1](auth.md) 참조.
+> **OTT 발급은 Gateway가 담당하지 않는다.** WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. (메신저 페어링은 OTT를 쓰지 않는다 — 웹 프로필 self-assert, D23-4 N1·auth.md §2.2.) 상세는 [auth.md §2.1](auth.md) 참조.
 
 > **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
@@ -187,6 +187,10 @@ Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓
 
 Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한다.
 
+### 세대 정보 변경 시 (PUT /api/household — Go Logic)
+*   Redis 해시 `omnihub:state:home:household`에 `address`·`timezone` 등 필드를 쓰기(`HSET`)한다.
+*   이어서 `omnihub:event:home:household_updated` 채널로 발행한다(D23-3 S2) — **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). HSET+PUBLISH는 MULTI/EXEC 원자 적용(G8).
+
 ### 공간 변경 시 (Go Logic)
 *   Redis 해시 `omnihub:state:home:spaces`에 `space_id` $\rightarrow$ `space_name`을 쓰기(`HSET`)한다.
 *   이어서 Redis Pub/Sub 채널 `omnihub:event:home:profile_updated`에 변경된 홈 프로필 바이너리 스냅샷(`HomeProfileResponse`)을 퍼블리시(`PUBLISH`)하여 동기화시킨다.
@@ -195,7 +199,7 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 *   등록 정보 `{"label": label, "space_id": space_id}`를 JSON으로 마샬링하여 Redis 해시 `omnihub:state:device:reg`에 `node_id:ep` 키로 적재(`HSET`)한다.
 *   공간 변경 시와 동일하게 `omnihub:event:home:profile_updated` 채널로 전체 프로필 업데이트 이벤트를 발행한다.
 
-**상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초.
+**상태 불일치 방지:** SQLite 쓰기 성공 후 Redis 갱신 실패 시 DB 롤백 후 HTTP 500 반환한다. Redis 갱신 타임아웃: 2초. **HSET+PUBLISH는 단일 Redis 트랜잭션(MULTI/EXEC — go-redis `TxPipeline`)으로 원자 적용**한다(D23-2 G8) — 부분 적용(HSET 성공+PUBLISH 실패로 stale HSET 잔존) 제거. 둘 다 적용 or 전무이므로, 위 "Redis 실패→DB 롤백" 규칙이 DB↔Redis 완전 정합을 보장한다(self-heal이 Redis를 정본으로 읽어도 안전).
 
 ### 확장 서비스 데이터 획득 격리 (Agnostic Direct-Load)
 *   **Agent 우회 배제**: Gateway는 날씨(Weather)나 공기질(Indoor-Air) 등의 확장 서비스 데이터를 획득하기 위해 Agent 서비스에 RPC를 위임하거나 의존하는 설계를 완전히 배제합니다.
@@ -223,6 +227,8 @@ POST /api/devices/commission { pairing_code }
 
 > **구현 메모:** Gateway 가 `commissioning_result` 를 구독해 WS 로 직접 push 한다(`main.go`). 성공/실패(특히 실패 사유)가 이 경로로만 사용자에게 도달한다. 과거 설계의 `unassigned_new` 간접 경로(`HSetUnassignedDevice`/`PublishUnassignedNew`)는 Matter 의 unassigned HSET + catalog 발행과 중복이라 **제거**됐다.
 
+> **브로드캐스트 스코핑 (D23-2 G8):** 홈 전역 이벤트(`commissioning_result`·`node_removed`)는 **전 WS 클라이언트로 push**가 정본이다. OmniHub는 **단일 세대** 시스템이라 누설할 타 세대가 없고(멀티테넌시 부재), 모든 WS 연결은 동일 홈의 거주자(G5 resident scope 바인딩)다. 기기 페어링·삭제는 per-user가 아니라 **홈 공유 상태**이므로 사용자별 격리는 비해당.
+
 ## 기기 삭제 정리 (node_removed 구독 — D23-1 M5)
 
 `state:device:reg`는 Gateway 소유 키이므로, 노드 삭제 시 그 정리도 Gateway 책임이다(소유권 준수 — Matter가 타 서비스 키를 직접 지우지 않음).
@@ -243,7 +249,7 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 | 경로 | 타임아웃 | 초과 시 동작 |
 |---|---|---|
 | Gateway → Agent Chat | 60초 | 클라이언트에 스트림 중단 고지 |
-| Gateway → Redis HSET/PUBLISH | 2초 | DB 롤백 후 HTTP 500 |
+| Gateway → Redis HSET+PUBLISH (MULTI/EXEC) | 2초 | DB 롤백 후 HTTP 500 |
 | WebSocket OTT 검증 (auth-server S2S) | 2초 | 403 Forbidden 후 연결 종료 |
 
 ---

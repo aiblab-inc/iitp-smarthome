@@ -126,59 +126,22 @@ Content-Type: application/json
       { "token": "<OTT>", "expectedScope": "tmp:auth:ws:execute" }
 ```
 
-#### ② `device_pairing` — 메신저 봇 페어링
+#### ② 메신저 봇 페어링 — OTT 폐기, 프로필 self-assert (D23-4 N1 해소)
 
-> ⚠️ **미해소 갭 (D23-2 검토, D23-4 이월):** `device_pairing`은 **aib-auth v0.9.0 OTT scope enum에 존재하지 않는다**(실재: `tmp:auth:ws:execute`·`tmp:auth:file:execute`·`tmp:auth:password:execute`·`tmp:auth:account:execute`). 아래 흐름의 scope는 유효 scope로 교체 필요(후보: 계정 연결 작업으로 보고 `tmp:auth:account:execute` 재사용). **메신저 페어링 플로우 전면 정합은 D23-4(메신저 점검)에서 messenger SQLite·인바운드/아웃바운드와 함께 확정**한다.
+> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth v0.9.0 OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profileData.accounts`, 역조회는 §2.3.
 
-Telegram/Discord 연동을 위한 페어링 흐름을 처리한다.
+### 2.3 메신저 봇 신원 조회 — aib-auth 프로필 바인딩 (D23-4 N1)
 
-```
-① 사용자 → Gateway 웹 UI: OTT 발급 요청
-② Gateway → auth-server: POST /api/auth/ott/issue
-   { "scope": "device_pairing", "tokenType": "UUID", "ttlSeconds": 300 }
-   → 201: { "token": "<UUID>", "expiresAt": "..." }
-③ 사용자 → 메신저 봇: OTT 코드 전송
-④ 봇 → auth-server S2S API: POST /api/internal/ott/verify
-   { "token": "<UUID>", "expectedScope": "device_pairing" }
-   → 검증 성공: { "active": true, "user": { "id": ..., "role": "USER" } } + OTT 즉시 소멸
-   → 검증 실패: 410 Gone (이미 소모) / 403 Forbidden (scope 불일치)
-```
+메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profileData.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다.
 
-OTT 소멸 처리: `auth-server` 내부 원자적 트랜잭션으로 검증 직후 `isUsed=true` 마킹. OmniHub는 별도 OTP 생성/관리 로직을 갖지 않는다.
-
-### 2.3 메신저 봇 신원 조회 — Messenger 서비스 로컬 SQLite
-
-메신저 봇 경로는 Tyk를 거치지 않으므로, Messenger 서비스가 자체 SQLite `messenger_links` 테이블로 `externalId → user_id` 매핑을 관리한다. auth-core S2S API에는 외부 ID 역조회 API가 없다.
-
-#### 인바운드 (메신저 → Agent)
-
-```
-telegramId / discordId 수신
-  → Messenger SQLite: SELECT user_id FROM messenger_links
-                       WHERE provider=? AND external_id=?
-  → 미등록: 거부 ("등록되지 않은 사용자입니다.")
-  → 성공:   S2S getUserScopes(user_id)로 scopes 획득
-           → ChatRequest{message, user: User{id, scopes}, session_id}
-           → AgentService.Chat gRPC 호출
-```
-
-#### 아웃바운드 (알림 → 메신저)
-
-```
-Redis SUBSCRIBE omnihub:event:notify:dispatch
-  → NotificationEvent{target_user_id, message, severity}
-  → Messenger SQLite: SELECT external_id FROM messenger_links
-                       WHERE provider=? AND user_id=?
-  → 미조회: 경고 로그 후 skip
-  → 성공:   Telegram/Discord API로 발송
-```
+상세 인바운드/아웃바운드(채널 선택·quiet)는 `integration-messengers.md §2.1·§2.2`.
 
 ### 2.4 `users` 테이블 완전 제거
 
 OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
 - **인가**: Tyk 주입 헤더(`X-User-Scopes`, JSON 배열)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
-- **메신저 페어링 정보** (`telegramId`, `discordId`): Messenger 서비스 자체 SQLite `messenger_links` 테이블에서 관리. auth-core 프로필에 저장하지 않는다.
+- **메신저 페어링 정보** (`telegramId`, `discordId`): **aib-auth `profileData.accounts`가 정본**(D23-4 N1). Gateway가 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
 
 > **좁은 예외 (D23-2 G2):** 모바일 백그라운드 재실 하트비트용 **기기 presence 토큰**은 Gateway SQLite `presence_devices`(db-schema §2.4, 해시→user_id)에 보관한다. aib-auth에 장수명 기기 토큰 primitive가 없어 Gateway가 발급·검증(HA webhook식). 이는 **사용자 auth/권한 저장소가 아니라** presence 기록 전용·비보안·저위험 device 자격증명이며, 위 "권한 테이블 없음" 원칙의 명시적 한정 예외다.
 

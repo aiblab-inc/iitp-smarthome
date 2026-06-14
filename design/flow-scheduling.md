@@ -168,15 +168,16 @@ sequenceDiagram
 ```
 
 1. **시간 도달**: Scheduler 내부의 10초 틱 폴링(Tick Polling) 루프에서 현재 시각(분 단위 일치)에 실행될 예약 규칙을 메모리 맵에서 발견하면, 즉시 이벤트를 발행합니다.
-2. **이벤트 전파**: `omnihub:event:automation:trigger_fired` 토픽으로 `TriggerFiredEvent` 프로토콜 버퍼 메시지를 발행합니다.
+2. **이벤트 전파**: `omnihub:event:automation:trigger_fired` 토픽으로 `TriggerFiredEvent` 프로토콜 버퍼 메시지를 발행합니다. **발행 실패(Redis 끊김) 시 Scheduler는 중복억제 캐시를 마킹하지 않아 다음 10초 틱이 같은 발화 창에서 자동 재시도합니다(S5).** cron/rrule은 분을 넘기면 영구 스킵(S3), datetime은 `grace_period` 내내 재시도하여 Redis 복구 즉시 발화합니다(svc-scheduler §9). 재시도로 중복 발행이 생겨도 멱등은 하위단(datetime=DELETE-게이트 S4, control=Cooldown, notify=dedup)이 보장합니다.
 3. **Agent 수신**: Agent 내부의 `AutomationEngine`이 해당 이벤트를 구독하여 즉시 수신합니다.
 4. **정합성 및 상태 검증 (Graceful Ignore)**: 
    * Agent는 `agent.db` SQLite를 조회해 해당 `rule_id`를 가진 자동화 규칙이 실제로 **존재하는지**와 **활성화(`enabled=1`) 상태인지** 확인합니다.
-   * 이미 삭제된 규칙이거나 비활성화된 규칙이라면 시스템 리소스를 낭비하지 않고 소급 처리 없이 경고 로그를 남긴 후 실행을 종료합니다.
-   * 60초 이내에 동일 규칙이 실행된 적이 없는지 Cooldown 검증을 수행합니다.
+   * 이미 삭제된 규칙이거나 비활성화된 규칙이라면 시스템 리소스를 낭비하지 않고 소급 처리 없이 경고 로그를 남긴 후 실행을 종료합니다(이력 미기록 — 행위 없음).
+   * 60초 이내에 동일 규칙이 실행된 적이 없는지 Cooldown 검증을 수행합니다(스킵 시 `result='skipped_cooldown'` 기록).
+   * **datetime(1회성) 원자 소비 게이트 (S4)**: datetime은 `DELETE FROM automation_rules WHERE id=? AND <datetime> RETURNING`으로 **원자 소비**한다. **1행=최초 소비→실행 진행, 0행=이미 소비(중복 trigger_fired)→무시**(at-most-once). 이 DELETE가 영속 idempotency 토큰이라 Scheduler 재시작 re-fire·중복 전달을 흡수한다(Scheduler `firedCache`는 intra-process best-effort일 뿐). 소비 후 `rules_updated` 발행 → Scheduler 맵에서 drop. (cron/rrule은 반복이라 소비 없음 — S3 no-catch-up이 중복 차단.)
 5. **실행 (LangGraph)**: 검증을 통과하면 `automation_graph`를 구동하여 최종 기기 제어 명령을 호출합니다.
 6. **기기 제어**: Matter Service 등에 gRPC UDS 채널을 통해 실제 디바이스 제어 명령(`control_device`)을 전송합니다.
-7. **이력 기록**: 자동화 규칙 실행 결과를 `execution_history` 테이블에 영구 저장합니다.
+7. **이력 기록**: 실행이 일어난 경우 **결과와 무관하게**(success·partial_failure·error) `execution_history`에 1행 영구 저장한다(`rule_name` 스냅샷 포함 — 소비된 datetime도 가독, FK 아님이라 규칙 삭제와 독립, S4). 소비 게이트 0행·Graceful Ignore는 행위가 없으므로 기록하지 않는다.
 
 ---
 
