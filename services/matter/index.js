@@ -244,37 +244,85 @@ function isIcdNode(node) {
   );
 }
 
-// DM2.1: 기기 오프라인/온라인 전환 시 모든 endpoint의 online/sleeping 상태 갱신
-async function setNodeOnlineState(node, nodeId, online) {
-  const icd = isIcdNode(node);
-  const devices = node.getDevices();
+// ── M4: availability 3-상태 정규화·전파 (DM2.1) ──────────────────────────────
+const BRIDGED_DEVICE_BASIC_INFO_CL = 57;  // cl 0x39 — 브리지 하위 기기 reachable
+// 노드/ep별 직전 availability (인메모리) — Reconnecting debounce + 변화 감지(중복 발행 방지)
+const availabilityState = new Map();  // `${nodeId}:${ep}` → "online" | "offline" | "sleeping"
 
-  if (icd && !online) {
-    // ICD 슬리핑: online 유지, sleeping=true 표시
-    // (Phase A: 키만 정본 정렬. cl=0 의사-속성 폐기·availability 3-상태 전환은 M4/Phase B.)
-    await Promise.all(
-      devices.map(async d => {
-        await redis.hset(`omnihub:state:device:attr:${nodeId}:${d.number}`, 'sleeping', 'true');
-        await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${d.number}`);
-      })
-    );
-    await publishAttributeChange(nodeId, 0, 0, 'sleeping', 1, 'system', '');
-    log.info('ICD node sleeping', { nodeId });
-  } else {
-    // 일반 오프라인 또는 복귀 (ICD 포함)
-    await Promise.all(
-      devices.map(async d => {
-        const fields = online ? { online: 'true', sleeping: 'false' } : { online: 'false' };
-        await redis.hset(`omnihub:state:device:attr:${nodeId}:${d.number}`, fields);
-        await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${d.number}`);
-      })
-    );
-    if (online) {
-      await publishAttributeChange(nodeId, 0, 0, 'sleeping', 0, 'system', '');
+function epIsBridgedChild(device) {
+  return device.getAllClusterClients().some(cc => (cc.id ?? 0) === BRIDGED_DEVICE_BASIC_INFO_CL);
+}
+
+// NodeStates → 직접 노드 availability. Reconnecting=null(직전 유지). (DM2.1 정규화 규칙)
+function directAvailability(nodeState, isIcd) {
+  if (nodeState === NodeStates.Connected)    return 'online';
+  if (nodeState === NodeStates.Reconnecting) return null;   // debounce — 직전값 유지
+  // Disconnected | WaitingForDeviceDiscovery
+  return isIcd ? 'sleeping' : 'offline';
+}
+
+// 단일 ep availability 적용: 변화 시에만 HSET(availability)+HDEL(구 online/sleeping)+PUBLISH.
+async function applyAvailability(nodeId, ep, avail) {
+  if (avail == null) return;  // debounce
+  const key = `${nodeId}:${ep}`;
+  if (availabilityState.get(key) === avail) return;  // 무변화 → 미발행
+  availabilityState.set(key, avail);
+
+  const stateKey = `omnihub:state:device:attr:${nodeId}:${ep}`;
+  await redis.hset(stateKey, 'availability', avail);
+  await redis.hdel(stateKey, 'online', 'sleeping');  // 구 2-불리언 폐기(M4 통합)
+  await redis.sadd('omnihub:state:device:attr:index', key);
+
+  const buf = AvailabilityChangedEvent.encode(AvailabilityChangedEvent.create({
+    ts: new Date().toISOString(), node_id: nodeId, ep, state: avail,
+  })).finish();
+  await redis.publish('omnihub:event:device:availability', buf);
+  log.info('availability changed', { nodeId, ep, state: avail });
+}
+
+// 노드 stateChanged 처리 — 직접 ep는 NodeStates 파생, 브리지 하위 ep는 캐스케이드.
+// 브리지 하위의 정상시 per-child reachable은 reachableChanged 구독에서 갱신(아래).
+async function setNodeAvailability(node, nodeId, nodeState) {
+  const isIcd = isIcdNode(node);
+  const direct = directAvailability(nodeState, isIcd);
+  if (direct == null) return;  // Reconnecting debounce — 전 ep 직전값 유지
+
+  const becameOnline = direct === 'online';
+  for (const d of node.getDevices()) {
+    if (epIsBridgedChild(d)) {
+      // 브리지 캐스케이드: 브리지 非Connected → 하위 offline. Connected 시 per-child는
+      // reachableChanged가 정밀 갱신(Q3: sim 브리지 부재 — 코드만, 직접노드만 검증).
+      if (nodeState !== NodeStates.Connected) await applyAvailability(nodeId, d.number, 'offline');
+      else await applyAvailability(nodeId, d.number, await bridgedChildReachable(node, d) ? 'online' : 'offline');
+    } else {
+      await applyAvailability(nodeId, d.number, direct);  // 브리지 하위는 sleeping 없음
     }
-    await publishAttributeChange(nodeId, 0, 0, 'online', online ? 1 : 0, 'system', '');
-    log.info(online ? 'Node came online' : 'Node went offline', { nodeId });
   }
+
+  // online 전환 시 M3 pending 재전달 훅 (B2에서 구현).
+  if (becameOnline) await onNodeOnline(node, nodeId).catch(e => log.warn('onNodeOnline failed', { nodeId, err: e.message }));
+}
+
+// 브리지 하위 ep의 cl57 reachable 읽기 (브리지 Connected 전제). 읽기 실패 시 online 가정.
+async function bridgedChildReachable(node, device) {
+  try {
+    const cc = device.getClusterClientById(ClusterId(BRIDGED_DEVICE_BASIC_INFO_CL));
+    const r = await cc?.getReachableAttribute?.();
+    return r !== false;
+  } catch { return true; }
+}
+
+// online 전환 훅 — M3 pending 재전달(B2). B1에서는 no-op.
+async function onNodeOnline(_node, _nodeId) { /* M3 pending 재전달은 Phase B2 */ }
+
+// 노드 대표 availability — M4 캐시(availabilityState) 재사용(Q4). 직접 노드는 전 ep 동일.
+// GetNodes/GetNodeState 가 능동 평가 없이 이 캐시값을 반환(능동 read 는 M6 GetNodeState 전용).
+function nodeAvailability(nodeId, node) {
+  for (const d of node.getDevices()) {
+    const a = availabilityState.get(`${nodeId}:${d.number}`);
+    if (a) return a;
+  }
+  return node.isConnected ? 'online' : 'offline';  // 캐시 미형성 시 폴백
 }
 
 // ── Dynamic Introspection (DM7) ───────────────────────────────────────────────
@@ -311,20 +359,20 @@ function setupNodeSubscription(node, matterNodeId) {
   const nodeId = toOmniNodeId(matterNodeId);
 
   node.events.attributeChanged.on(({ path: { endpointId, clusterId, attributeName }, value }) => {
+    // 브리지 하위 reachable(cl57) 변화 → 센서 속성이 아니라 availability 재산출(M4, Q3 코드만)
+    if (clusterId === BRIDGED_DEVICE_BASIC_INFO_CL && attributeName === 'reachable') {
+      applyAvailability(nodeId, endpointId, value ? 'online' : 'offline')
+        .catch(err => log.error('reachable availability failed', { nodeId, err: err.message }));
+      return;
+    }
     publishAttributeChange(nodeId, endpointId, clusterId, attributeName, value)
       .catch(err => log.error('publishAttributeChange failed', { nodeId, err: err.message }));
   });
 
-  node.events.stateChanged.on(async info => {
-    try {
-      if (info === NodeStates.Disconnected || info === NodeStates.WaitingForDeviceDiscovery) {
-        await setNodeOnlineState(node, nodeId, false);
-      } else if (info === NodeStates.Connected) {
-        await setNodeOnlineState(node, nodeId, true);
-      }
-    } catch (err) {
-      log.error('stateChanged handler error', { nodeId, err: err.message });
-    }
+  // M4: NodeStates → availability 3-상태(Reconnecting debounce·ICD sleeping·브리지 캐스케이드)
+  node.events.stateChanged.on(info => {
+    setNodeAvailability(node, nodeId, info)
+      .catch(err => log.error('stateChanged handler error', { nodeId, err: err.message }));
   });
 }
 
@@ -368,7 +416,7 @@ const matterServiceHandlers = {
           const node   = await controller.getNode(matterNodeId);
           return {
             node_id: nodeId,
-            availability: node.isConnected ? 'online' : 'offline',  // Phase A 2-상태 placeholder (M4 3-상태)
+            availability: nodeAvailability(nodeId, node),  // M4 캐시 3-상태 재사용(Q4)
             endpoints: node.getDevices().map(d => ({
               ep: d.number, device_type: d.deviceType ?? 0,
               clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
@@ -391,7 +439,7 @@ const matterServiceHandlers = {
       const node = await controller.getNode(toMatterNodeId(node_id));
       callback(null, {
         node_id,
-        availability: node.isConnected ? 'online' : 'offline',  // Phase A 2-상태 placeholder (M6 능동 read·3-상태)
+        availability: nodeAvailability(node_id, node),  // M4 캐시 3-상태(M6에서 능동 read 추가)
         endpoints: node.getDevices().map(d => ({
           ep: d.number, device_type: d.deviceType ?? 0,
           clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
