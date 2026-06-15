@@ -1089,6 +1089,119 @@ def _build_invoke_params(action: str, value: Any) -> "Struct":
     return p
 
 
+# ── 자동화 규칙 등록 공통 (create_*_rule 3종, db-schema §3.1 정본) ───────────────
+_TRIGGER_TYPES = {"cron", "datetime", "rrule", "event", "absence"}
+_TIME_TRIGGER_TYPES = {"cron", "datetime", "rrule"}          # Scheduler 소관(게이팅 대상)
+_COMPARISONS = {"EQUAL", "GREATER_OR_EQUAL", "LESS_OR_EQUAL", "RANGE"}
+_AUDIENCES_PREFIX = "user:"
+
+
+def _sync_redis_publish(channel: str, message: str) -> None:
+    """동기 도구 컨텍스트에서 제어망 Redis publish(UDS 우선, 컨테이너 TCP=REDIS_ADDR 폴백)."""
+    import redis as _redis
+    if os.path.exists(REDIS_SOCKET):
+        rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET)
+    else:
+        addr = os.getenv("REDIS_ADDR", "127.0.0.1:6379")
+        host, _, port = addr.partition(":")
+        rdb = _redis.Redis(host=host or "127.0.0.1", port=int(port or 6379))
+    try:
+        rdb.publish(channel, message)
+    finally:
+        rdb.close()
+
+
+def _validate_trigger_events(core, triggers: Any) -> Optional[str]:
+    """trigger_events DSL 등록시점 검증(db-schema §3.1). 오류 메시지(str) 또는 None(통과)."""
+    if not isinstance(triggers, list) or not triggers:
+        return "trigger_events 는 최소 1개 항목의 배열이어야 합니다."
+    for t in triggers:
+        if not isinstance(t, dict):
+            return "각 trigger 는 객체여야 합니다."
+        ttype = t.get("type")
+        if ttype not in _TRIGGER_TYPES:
+            return f"알 수 없는 trigger type '{ttype}'. 지원: {', '.join(sorted(_TRIGGER_TYPES))}"
+        if ttype == "cron" and not t.get("expression"):
+            return "cron trigger 는 'expression' 이 필요합니다."
+        if ttype == "datetime" and not t.get("at"):
+            return "datetime trigger 는 'at'(ISO8601) 이 필요합니다."
+        if ttype == "rrule" and not t.get("rrule"):
+            return "rrule trigger 는 'rrule' 이 필요합니다."
+        if ttype == "absence" and not t.get("window_minutes"):
+            return "absence trigger 는 'window_minutes' 가 필요합니다."
+        if ttype in ("event", "absence"):
+            source = t.get("source", "device")
+            if not (source in ("device", "home") or source.startswith("ext:")):
+                return f"event source '{source}' 는 'device'|'home'|'ext:{{name}}' 만 허용됩니다."
+            entity_id = t.get("entity_id")
+            # device 대상 실재 검증(HomeContext)
+            if source == "device" and entity_id:
+                node_id, _, ep = str(entity_id).partition(":")
+                if not ep or core.home.devices.get((node_id, int(ep) if ep.isdigit() else ep)) is None:
+                    return f"event entity_id '{entity_id}' 에 해당하는 기기가 없습니다."
+        if ttype == "event":
+            attribute = t.get("attribute", "")
+            # evt: 접두(Matter Event)는 발생 자체가 참 — comparison 생략 허용(M2)
+            if not str(attribute).startswith("evt:"):
+                comp = t.get("comparison")
+                if comp not in _COMPARISONS:
+                    return f"event comparison '{comp}' 는 {', '.join(sorted(_COMPARISONS))} 중 하나여야 합니다."
+    return None
+
+
+def _validate_direct_commands(core, commands: Any) -> Optional[str]:
+    """direct_control commands[] 등록시점 D5 검증(미존재 기기·미지원 cl·op). 오류(str) 또는 None."""
+    if not isinstance(commands, list) or not commands:
+        return "commands 는 최소 1개 항목의 배열이어야 합니다."
+    for c in commands:
+        if not isinstance(c, dict):
+            return "각 command 는 객체여야 합니다."
+        op = c.get("op")
+        if op not in ("invoke", "write"):
+            return f"command op '{op}' 는 'invoke'|'write' 만 허용됩니다."
+        node_id, ep, cl = c.get("node_id"), c.get("ep"), c.get("cl")
+        dev = core.home.devices.get((node_id, ep))
+        if dev is None:
+            return f"command 대상 기기 {node_id}:{ep} 가 등록되어 있지 않습니다."
+        if cl not in dev.get("clusters", {}):
+            return f"기기 '{dev.get('label') or node_id}' 는 클러스터 {cl} 를 지원하지 않습니다."
+        if op == "invoke" and not c.get("command"):
+            return "invoke command 는 'command' 이름이 필요합니다."
+        if op == "write" and not c.get("attribute"):
+            return "write command 는 'attribute' 이름이 필요합니다."
+    return None
+
+
+def _insert_automation_rule(action_type: str, name: str, trigger_events: list, *,
+                            action: Optional[str] = None, severity: Optional[str] = None,
+                            audience: Optional[str] = None, dedup_field: Optional[str] = None,
+                            dedup_window: Optional[int] = None, template: Optional[str] = None) -> str:
+    """automation_rules INSERT(source='user') + rules_updated PUBLISH. rule_id 반환."""
+    rule_id = f"rule-{uuid.uuid4().hex[:8]}"
+    now_str = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(SQLITE_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT INTO automation_rules (id, name, trigger_events, action_type, action, severity, "
+            "audience, dedup_field, dedup_window, template, enabled, source, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'user', ?, ?);",
+            (rule_id, name, json.dumps(trigger_events, ensure_ascii=False), action_type, action,
+             severity, audience, dedup_field, dedup_window, template, now_str, now_str))
+        conn.commit()
+    finally:
+        conn.close()
+    _sync_redis_publish("omnihub:event:automation:rules_updated", "rules_updated")
+    return rule_id
+
+
+def _scheduler_gate_note(core, triggers: list) -> str:
+    """시간형 트리거 포함 + scheduler 사망 시 경고 문구(ipc-contracts §8.3). 없으면 빈 문자열."""
+    if any(t.get("type") in _TIME_TRIGGER_TYPES for t in triggers) and not core.is_dep_alive("scheduler"):
+        return (" ⚠️ 다만 현재 스케줄러가 중단되어 설정 시각에 동작하지 않을 수 있습니다"
+                "(복구 시 자동 활성화). 사용자에게 함께 안내하세요.")
+    return ""
+
+
 def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str:
     """analyze_log spec 기반으로 extension_log를 쿼리하고 포매팅된 결과를 반환한다."""
     event_type = analyze_log.get("event_type", "")
@@ -1238,7 +1351,8 @@ class AgentCore:
 
     def _get_tools(self) -> list:
         # matter 다운 시 control_device 제외(즉시-의존). create_*_rule 은 deferred 라 유지(프롬프트로 경고).
-        base = [self.query_sensor_history, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
+        base = [self.query_sensor_history, self.create_control_rule, self.create_notify_rule,
+                self.create_direct_rule, self.dismiss_suggestion]
         if self.is_dep_alive("matter"):
             base.insert(0, self.control_device)
         # X3·X4 — health-alive JOIN: ext-tools·확장 도구는 sys:health 존재(생존) 시에만 노출.
@@ -1358,11 +1472,11 @@ class AgentCore:
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요. 여러 기기를 같은 동작으로 제어할 때는 targets 배열에 모두 담아 1콜로 처리하세요(예: "거실 불 다 꺼줘").
 센서 이력·통계(평균·최대·전력량·재실시간 등)가 필요하면 `query_sensor_history` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요. 실외 날씨 등 연동 서비스 정보는 위 HomeContext 에 이미 포함되어 있으니 도구 호출 없이 참고하세요.
-반복 자동화 일정 등록 요청 시:
-- 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
-- 종료일/횟수 한정 또는 '~동안', '~까지', '이번 주만' 등 기간 조건 → `create_calendar_rule` (RRULE)
-- 단 한 번만 실행 → `create_calendar_rule` (COUNT=1)
-캘린더 일정의 dtstart는 현지 시각(타임존: {os.getenv('TZ', 'Asia/Seoul')})으로 입력하세요.
+자동화 규칙 등록 요청 시 액션 종류에 맞는 도구를 선택하세요:
+- 조건 판단·환경 대응이 필요한 제어(예: '추우면 보일러 켜기') → `create_control_rule` (action_text 자연어)
+- 알림 발송(예: '현관문 열리면 알려줘') → `create_notify_rule` (template·severity·audience)
+- 정해진 명령을 결정론적으로 즉시 실행(예: '취침 씬') → `create_direct_rule` (commands 시퀀스)
+세 도구 모두 trigger_events DSL 배열을 받습니다 — 시간형은 cron/datetime/rrule(무기한 반복=cron, 기간/횟수 한정=rrule, 1회=datetime 또는 rrule COUNT=1), 이벤트형은 event/absence. 시각은 현지 시각(타임존: {os.getenv('TZ', 'Asia/Seoul')})으로 입력하세요.
 {user_line}
 현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
@@ -1547,137 +1661,102 @@ class AgentCore:
             parts.append(f"실패({len(fails)}): {', '.join(fails)}.")
         return " ".join(parts) if parts else "에러: 처리할 대상이 없습니다."
 
-    @tool
-    def create_cron_rule(name: str, expression: str, action_description: str) -> str:
-        """무기한 반복 자동화 규칙을 cron 표현식으로 생성합니다.
-        종료 조건 없이 계속 반복되는 일정에만 사용하세요.
-        인수:
-        - name: 규칙 이름 (예: '매일 아침 거실 조명 켜기')
-        - expression: cron 표현식 (예: '0 9 * * *'=매일 오전 9시, '0 9 * * 1'=매주 월 오전 9시, '0 9 25 12 *'=매년 크리스마스 오전 9시)
-        - action_description: 실행할 동작 자연어 설명 (예: '거실 node-001 ep=1 OnOff 클러스터 on 명령을 실행하세요')
-        """
-        import uuid
-        import redis as _redis
+    # ── 규칙 등록 도구 — create_*_rule 3종 (svc-agent.md §293) ────────────────
+    # 공통 trigger_events DSL(LLM 이 직접 구성, db-schema §3.1, 배열=OR):
+    #   {"type":"cron","expression":"0 18 * * 1-5"}
+    #   {"type":"datetime","at":"2026-06-01T08:00:00","grace_period_minutes":15}
+    #   {"type":"rrule","rrule":"DTSTART;TZID=Asia/Seoul:20261224T090000\nRRULE:FREQ=DAILY;COUNT=3"}
+    #   {"type":"event","source":"device","entity_id":"node-0001:1","attribute":"onOff","comparison":"EQUAL","value":true}
+    #   {"type":"event","source":"home","entity_id":"household","attribute":"present","comparison":"EQUAL","value":false}
+    #   {"type":"absence","source":"device","entity_id":"node-0009:1","window_minutes":120}
+    # comparison ∈ EQUAL|GREATER_OR_EQUAL|LESS_OR_EQUAL|RANGE. source ∈ device|home|ext:{name}.
 
+    @tool
+    def create_control_rule(name: str, trigger_events: list, action_text: str) -> str:
+        """제어형 자동화 규칙을 등록합니다 — 트리거 발생 시 LLM 이 자연어 지시를 해석해 기기를 제어.
+        조건 판단·환경 대응이 필요한 동작(예: '추우면 보일러 켜기')에 적합합니다.
+        인수:
+        - name: 규칙 이름 (예: '평일 아침 거실 조명')
+        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조. cron/datetime/rrule=시간형, event/absence=이벤트형)
+        - action_text: 실행할 동작의 자연어 설명 (예: '거실 조명을 켜고 밝기를 50%로 맞춰줘')
+        """
         core = _get_global_agent_core()
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
-
-        trigger_events = json.dumps([{"type": "cron", "expression": expression}], ensure_ascii=False)
-        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
-        now_str = datetime.now(timezone.utc).isoformat()
-
+        err = _validate_trigger_events(core, trigger_events)
+        if err:
+            return f"에러: 트리거 검증 실패 — {err}"
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 1, 'llm', ?, ?);",
-                (rule_id, name, trigger_events, action_description, now_str, now_str)
-            )
-            conn.commit()
-            conn.close()
+            rule_id = _insert_automation_rule("control", name, trigger_events, action=action_text)
         except Exception as e:
-            log.error("create_cron_rule: SQLite insert failed", err=str(e))
+            log.error("create_control_rule failed", err=str(e))
             return f"에러: 규칙 저장에 실패했습니다: {e}"
-
-        try:
-            rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
-            rdb.publish("omnihub:event:automation:rules_updated", "rules_updated")
-            rdb.close()
-        except Exception as e:
-            log.warn("create_cron_rule: Redis publish failed", err=str(e))
-
-        log.info("create_cron_rule: rule created", rule_id=rule_id, name=name, expression=expression)
-        return f"'{name}' 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 트리거: {expression})"
+        log.info("create_control_rule created", rule_id=rule_id, name=name)
+        return f"'{name}' 제어 규칙이 등록되었습니다. (ID: {rule_id}){_scheduler_gate_note(core, trigger_events)}"
 
     @tool
-    def create_calendar_rule(
-        name: str,
-        freq: str,
-        dtstart: str,
-        action_description: str,
-        until: Optional[str] = None,
-        count: Optional[int] = None,
-        byday: Optional[str] = None,
-        bymonth: Optional[int] = None,
-        bymonthday: Optional[int] = None,
-    ) -> str:
-        """날짜 범위 한정, 횟수 제한, 또는 복합 조건 반복 자동화 규칙을 생성합니다.
-        '~동안', '~까지', '~번만', '이번 주 금요일만' 처럼 종료 조건이나 복합 날짜 조건이 있을 때 사용하세요.
+    def create_notify_rule(name: str, trigger_events: list, template: str,
+                           severity: str = "normal", audience: str = "household",
+                           dedup_field: Optional[str] = None, dedup_window: Optional[int] = None) -> str:
+        """알림형 자동화 규칙을 등록합니다 — 트리거 발생 시 템플릿 메시지를 발송(무LLM).
         인수:
-        - name: 규칙 이름 (예: '크리스마스 연휴 조명 장식')
-        - freq: 반복 주기 — 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
-        - dtstart: 시작 일시 ISO8601 (예: '2026-12-24T09:00:00')
-        - action_description: 실행할 동작 자연어 설명
-        - until: (선택) 종료 일시 ISO8601 (예: '2026-12-26T23:59:59')
-        - count: (선택) 총 실행 횟수 (예: 5)
-        - byday: (선택) 요일 목록 (예: 'MO,WE,FR')
-        - bymonth: (선택) 월 1~12 (예: 12)
-        - bymonthday: (선택) 날짜 1~31 (예: 25)
+        - name: 규칙 이름 (예: '현관문 열림 알림')
+        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조)
+        - template: 알림 메시지 템플릿 — 트리거 payload 필드를 {field} 로 치환 가능
+        - severity: 'normal'(presence 라우팅·방해금지 존중) | 'critical'(전 채널 강제). 기본 normal
+        - audience: 'household'(전 구성원) | 'user:{user_id}'. 기본 household
+        - dedup_field: (선택) 중복 억제 기준 payload 필드명. 생략 시 룰 단위
+        - dedup_window: (선택) 중복 억제 시간(초). 생략 시 기본 60
         """
-        import uuid
-        import redis as _redis
-
         core = _get_global_agent_core()
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
-
+        if severity not in ("normal", "critical"):
+            return "에러: severity 는 'normal' 또는 'critical' 이어야 합니다."
+        if not (audience == "household" or audience.startswith(_AUDIENCES_PREFIX)):
+            return "에러: audience 는 'household' 또는 'user:{user_id}' 형식이어야 합니다."
+        err = _validate_trigger_events(core, trigger_events)
+        if err:
+            return f"에러: 트리거 검증 실패 — {err}"
         try:
-            dtstart_dt = datetime.fromisoformat(dtstart)
-            dtstart_ical = dtstart_dt.strftime("%Y%m%dT%H%M%S")
-        except ValueError:
-            return f"에러: dtstart 날짜 형식이 올바르지 않습니다: {dtstart}"
-
-        rrule_parts = [f"FREQ={freq.upper()}"]
-        if until:
-            try:
-                until_dt = datetime.fromisoformat(until)
-                rrule_parts.append(f"UNTIL={until_dt.strftime('%Y%m%dT%H%M%SZ')}")
-            except ValueError:
-                return f"에러: until 날짜 형식이 올바르지 않습니다: {until}"
-        if count is not None:
-            rrule_parts.append(f"COUNT={count}")
-        if byday:
-            rrule_parts.append(f"BYDAY={byday.upper()}")
-        if bymonth is not None:
-            rrule_parts.append(f"BYMONTH={bymonth}")
-        if bymonthday is not None:
-            rrule_parts.append(f"BYMONTHDAY={bymonthday}")
-
-        tz_id = os.getenv("TZ", "Asia/Seoul")
-        rrule_str = ";".join(rrule_parts)
-        full_ical = f"DTSTART;TZID={tz_id}:{dtstart_ical}\nRRULE:{rrule_str}"
-
-        trigger_events = json.dumps([{
-            "type": "rrule",
-            "rrule": full_ical,
-        }], ensure_ascii=False)
-
-        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
-        now_str = datetime.now(timezone.utc).isoformat()
-
-        try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 1, 'llm', ?, ?);",
-                (rule_id, name, trigger_events, action_description, now_str, now_str)
-            )
-            conn.commit()
-            conn.close()
+            rule_id = _insert_automation_rule("notify", name, trigger_events, severity=severity,
+                                              audience=audience, dedup_field=dedup_field,
+                                              dedup_window=dedup_window, template=template)
         except Exception as e:
-            log.error("create_calendar_rule: SQLite insert failed", err=str(e))
+            log.error("create_notify_rule failed", err=str(e))
             return f"에러: 규칙 저장에 실패했습니다: {e}"
+        log.info("create_notify_rule created", rule_id=rule_id, name=name, severity=severity)
+        return f"'{name}' 알림 규칙이 등록되었습니다. (ID: {rule_id}){_scheduler_gate_note(core, trigger_events)}"
 
+    @tool
+    def create_direct_rule(name: str, trigger_events: list, commands: list) -> str:
+        """직접 제어형 자동화 규칙을 등록합니다 — 트리거 발생 시 명령 시퀀스를 무LLM 즉시 실행.
+        결정론적·저지연 동작(예: '버튼 누르면 정해진 씬 실행')에 적합합니다.
+        인수:
+        - name: 규칙 이름 (예: '취침 씬')
+        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조)
+        - commands: 명령 시퀀스 배열 — 항목 형식:
+            {"op":"invoke","node_id":"node-1","ep":1,"cl":6,"command":"off"}
+            {"op":"write","node_id":"node-1","ep":1,"cl":8,"attribute":"currentLevel","value":30}
+          (등록 시점에 기기 실재·클러스터 지원을 전수 검증합니다.)
+        """
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        err = _validate_trigger_events(core, trigger_events)
+        if err:
+            return f"에러: 트리거 검증 실패 — {err}"
+        cerr = _validate_direct_commands(core, commands)
+        if cerr:
+            return f"에러: 명령 검증 실패 — {cerr}"
         try:
-            rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
-            rdb.publish("omnihub:event:automation:rules_updated", "rules_updated")
-            rdb.close()
+            rule_id = _insert_automation_rule("direct_control", name, trigger_events,
+                                              action=json.dumps(commands, ensure_ascii=False))
         except Exception as e:
-            log.warn("create_calendar_rule: Redis publish failed", err=str(e))
-
-        log.info("create_calendar_rule: rule created", rule_id=rule_id, name=name, rrule=full_ical)
-        return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: {full_ical.replace(chr(10), ' ')})"
+            log.error("create_direct_rule failed", err=str(e))
+            return f"에러: 규칙 저장에 실패했습니다: {e}"
+        log.info("create_direct_rule created", rule_id=rule_id, name=name, commands=len(commands))
+        return f"'{name}' 직접제어 규칙이 등록되었습니다. (ID: {rule_id}, 명령 {len(commands)}개){_scheduler_gate_note(core, trigger_events)}"
 
     @tool
     def query_sensor_history(
