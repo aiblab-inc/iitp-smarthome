@@ -549,6 +549,9 @@ func main() {
 	startWSActiveRefresh(ctx)
 	startNotifyToastConsumers(ctx)
 
+	// 8.5 X2: Redis reconnect 재미러(콜드스타트 + 재시작) — gateway.db 소유키 재HSET→PUBLISH
+	server.startReMirror()
+
 	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
 

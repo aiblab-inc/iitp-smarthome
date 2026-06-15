@@ -17,6 +17,24 @@ const (
 	householdRedisWriteTimeout = 2 * time.Second
 )
 
+// GetHouseholdSnapshot reads all household kv rows from gateway.db (X2 재미러 출처).
+func GetHouseholdSnapshot(ctx context.Context, s *GatewayServer) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT k, v FROM household")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 // handleHousehold updates 세대 설정 (PUT /api/household, resident).
 // SQLite durable 기록 후 state:home:household HSET + household_updated PUBLISH를
 // 단일 Redis 트랜잭션(TxPipeline = MULTI/EXEC)으로 원자 적용한다(G8). Redis 실패 시 DB 롤백.

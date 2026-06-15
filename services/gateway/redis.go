@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -13,6 +14,29 @@ import (
 
 	pbGateway "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway"
 )
+
+// reconnect 콜백 — Redis client가 (재)연결될 때마다 호출(X2, redis-keys §11.6).
+// Redis 재시작→연결 끊김+재연결→OnConnect 발화→그 서비스가 자기 sync 역할 재실행.
+var (
+	reconnectCB func()
+	reconnectMu sync.Mutex
+)
+
+// SetReconnectCallback registers the re-mirror callback invoked on each Redis (re)connect.
+func SetReconnectCallback(cb func()) {
+	reconnectMu.Lock()
+	reconnectCB = cb
+	reconnectMu.Unlock()
+}
+
+func fireReconnect() {
+	reconnectMu.Lock()
+	cb := reconnectCB
+	reconnectMu.Unlock()
+	if cb != nil {
+		go cb() // OnConnect 동기 실행 중 Redis I/O 금지 → 별도 goroutine
+	}
+}
 
 // Redis keys — 정본: design/redis-keys.md (단일 출처)
 const (
@@ -38,6 +62,10 @@ func InitRedis() (*RedisService, error) {
 		rdb = redis.NewClient(&redis.Options{
 			Network: "unix",
 			Addr:    GlobalConfig.RedisSocket,
+			OnConnect: func(_ context.Context, _ *redis.Conn) error {
+				fireReconnect()
+				return nil
+			},
 		})
 	} else {
 		addr := os.Getenv("REDIS_ADDR")
@@ -47,6 +75,10 @@ func InitRedis() (*RedisService, error) {
 		log.Warn("Control Network Redis UDS socket not found, falling back to TCP", "socket", GlobalConfig.RedisSocket, "addr", addr)
 		rdb = redis.NewClient(&redis.Options{
 			Addr: addr,
+			OnConnect: func(_ context.Context, _ *redis.Conn) error {
+				fireReconnect()
+				return nil
+			},
 		})
 	}
 
