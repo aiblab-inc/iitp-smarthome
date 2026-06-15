@@ -598,6 +598,17 @@ async def run_automation_rule(rule: dict, trigger: dict):
         return "failed", f"에러: {str(e)}"
 
 
+async def run_absence_scan_loop(engine: AutomationEngine):
+    """absence 룰 5분 주기 스캔(automation-engine §4). 룰은 런타임에 변동하므로 태스크는 상시
+    가동하고 매 틱 absence 룰을 재조회한다(absence 0건이면 scan 내부에서 즉시 반환)."""
+    while True:
+        try:
+            await engine.scan_absence_rules()
+        except Exception as e:
+            log.error("absence scan loop error", err=str(e))
+        await asyncio.sleep(300)
+
+
 async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, agent_core: AgentCore):
     """제어망 Redis의 비동기 이벤트를 무한 구독(SUBSCRIBE)하고 실시간 동기화/자동화 및 Fast-Path Hot-Compile 처리"""
     # M2 — matter_event event_number 기준 bounded dedup(재구독 시 중복 수신 방지).
@@ -1215,6 +1226,9 @@ async def serve():
     # 6.2. Start daily 03:30 local time automation suggestion analysis task
     analysis_graph = AnalysisGraph()
     asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
+
+    # 6.2.5. absence 5분 주기 스캔 루프(automation-engine §4 — DuckDB lookback)
+    asyncio.create_task(run_absence_scan_loop(engine))
 
     # 6.3. Self-heartbeat (omnihub:sys:health:agent) — 멀티 리더 liveness 모델
     async def heartbeat_loop():

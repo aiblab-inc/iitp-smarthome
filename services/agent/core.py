@@ -164,6 +164,7 @@ class HomeContext:
         self.unassigned_devices: List[Dict[str, Any]] = []
         self.user_profiles: Dict[str, Dict[str, Any]] = {}
         self.presence: Dict[str, bool] = {}  # user_id -> present (home source 평가 + household 집계)
+        self.household_tz = LOCAL_TZ  # absence active_window 경계 산정용(state:home:household.timezone, S2 정합)
         self.extensions: Dict[str, Any] = {}
 
         # gRPC stubs
@@ -351,6 +352,16 @@ class HomeContext:
             log.info("Loaded presence cache from Redis", users=len(self.presence))
         except Exception as e:
             log.error("Failed to fetch presence from Redis Shared Cache", err=str(e))
+
+        # 4.7. Household timezone self-heal (state:home:household.timezone, S2 정합 — absence active_window용)
+        try:
+            tz_raw = await self.redis.hget("omnihub:state:home:household", "timezone")
+            if tz_raw:
+                tz_str = tz_raw.decode("utf-8") if isinstance(tz_raw, bytes) else tz_raw
+                self.household_tz = zoneinfo.ZoneInfo(tz_str)
+                log.info("Loaded household timezone", tz=tz_str)
+        except Exception as e:
+            log.warn("Failed to load household timezone — fallback to LOCAL_TZ", err=str(e))
 
         # 5. Recover extension service manifests (omnihub:services Self-Healing)
         try:
@@ -565,6 +576,8 @@ class HomeContext:
 # automation_rules 전체 컬럼 (3-클래스 + notify 컬럼, db-schema §3.1 정본)
 _RULE_COLS = "id, name, trigger_events, action_type, action, severity, audience, dedup_field, dedup_window, template"
 
+_ABSENCE_UNFIRED = object()  # absence 에피소드 미발화 센티넬(에피소드 키가 None일 수 있어 dict 기본값과 구분)
+
 
 def _row_to_rule(r) -> dict:
     return {
@@ -588,6 +601,7 @@ class AutomationEngine:
         self._cooldown_map: Dict[str, float] = {}  # rule_id -> last_fired_ts (control·direct_control)
         self._notify_dedup_map: Dict[Tuple[str, Any], float] = {}  # (rule_id, dedup_value) -> last_ts (notify)
         self._debounce_map: Dict[Tuple[str, int, int, str], float] = {}  # (node_id, ep, cl, attr) -> last_event_ts
+        self._absence_fired: Dict[str, Any] = {}  # rule_id -> 발화한 에피소드 키(마지막 이벤트 ts) — cooldown/dedup과 별개
 
     def check_debounce(self, node_id: str, ep: int, cl: int, attribute: str) -> bool:
         """200ms Debounce: 동일 기기/속성에 대해 200ms 내 폭주 방지 (R20). Matter 센서 전용."""
@@ -717,6 +731,79 @@ class AutomationEngine:
             log.warning("unknown comparison operator", comparison=comparison)
             return False
         return self._check_condition(str(current_val), op, target_val)
+
+    # ── absence 평가 (5분 주기 스캔 루프 — automation-engine §4·db-schema §3.1) ──
+    def _duckdb_last_event_ts(self, source: str, entity_id: Optional[str], attribute: Optional[str]):
+        """absence lookback — device_state_log 마지막 이벤트 ts(UTC tz-aware) 조회. 없으면 None.
+        entity_id 생략=source 전체. 재시작 견고(DuckDB 영속 조회)."""
+        where, params = [], []
+        if attribute:
+            where.append("attribute = ?"); params.append(attribute)
+        if entity_id and source == "device":
+            node_id, _, ep = str(entity_id).partition(":")
+            if node_id:
+                where.append("node_id = ?"); params.append(node_id)
+            if ep:
+                where.append("endpoint_id = ?"); params.append(int(ep))
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        try:
+            conn = duckdb.connect(DUCKDB_PATH)
+            row = conn.execute(f"SELECT max(ts) FROM device_state_log{clause};", params).fetchone()
+            conn.close()
+            return row[0] if row and row[0] else None
+        except Exception as e:
+            log.error("absence lookback query failed", err=str(e))
+            return None
+
+    def _active_window_start_utc(self, now_local: datetime, active_window: str):
+        """active_window "HH:MM-HH:MM" 의 '오늘 시작'(household tz)을 UTC tz-aware 로 반환."""
+        try:
+            start_s = active_window.split("-")[0].strip()
+            hh, mm = (int(x) for x in start_s.split(":"))
+            local_start = now_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            return local_start.astimezone(timezone.utc)
+        except Exception as e:
+            log.warning("invalid active_window", active_window=active_window, err=str(e))
+            return None
+
+    async def scan_absence_rules(self):
+        """absence 룰 DuckDB lookback 평가(룰 변동 대응 위해 매 틱 재조회).
+        경과 = now − max(마지막 이벤트 ts, 당일 active_window 시작) ≥ window_minutes → 발화.
+        에피소드 억제: (rule_id, 마지막 이벤트 ts)당 1회(새 이벤트 도착 시 리셋, cooldown/dedup과 별개)."""
+        now_utc = datetime.now(timezone.utc)
+        now_local = now_utc.astimezone(self.home.household_tz)
+        for rule in self._load_active_rules():
+            for trig in rule["trigger_events"]:
+                if trig.get("type") != "absence":
+                    continue
+                window_min = trig.get("window_minutes")
+                if not window_min:
+                    continue
+                source = trig.get("source", "device")
+                entity_id = trig.get("entity_id")
+                attribute = trig.get("attribute")
+                last_ts = self._duckdb_last_event_ts(source, entity_id, attribute)
+                baseline = last_ts
+                active_window = trig.get("active_window")
+                if active_window:
+                    win_start = self._active_window_start_utc(now_local, active_window)
+                    if win_start and (baseline is None or win_start > baseline):
+                        baseline = win_start
+                if baseline is None:
+                    continue  # 이벤트 이력 없음 + active_window 없음 → 판정 보류
+                elapsed_min = (now_utc - baseline).total_seconds() / 60.0
+                if elapsed_min < window_min:
+                    continue
+                episode = last_ts  # 에피소드 키 — 새 이벤트 도착 시 변동 → 재무장
+                if self._absence_fired.get(rule["id"], _ABSENCE_UNFIRED) == episode:
+                    continue  # 이미 발화한 에피소드
+                self._absence_fired[rule["id"]] = episode
+                log.info("absence rule fired", rule_id=rule["id"], entity_id=entity_id,
+                         elapsed_min=round(elapsed_min, 1), window_min=window_min)
+                evt = {"source": source, "entity_id": entity_id, "attribute": attribute,
+                       "elapsed_min": round(elapsed_min, 1)}
+                await self.process_rule_execution(rule, "absence", event=evt)
+                break  # 한 룰 회당 1회
 
     # ── 통합 디스패처: action_type 3-클래스 분기 (automation-engine §5) ────────
     async def process_rule_execution(self, rule: dict, triggered_by: str,
