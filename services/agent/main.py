@@ -789,7 +789,15 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         if not rule:
                             log.warning("trigger_fired for inactive/missing rule, ignoring", rule_id=event.rule_id)
                             continue
-                        asyncio.create_task(engine.process_rule_execution(rule, event.triggered_by))
+                        # X5 — Scheduler 발화 root trace 계승(notify 분기에서 사용)
+                        inherited_trace = None
+                        if event.HasField("trace"):
+                            inherited_trace = {
+                                "request_id": event.trace.request_id,
+                                "correlation_id": event.trace.correlation_id,
+                            }
+                        asyncio.create_task(
+                            engine.process_rule_execution(rule, event.triggered_by, trace=inherited_trace))
                     except Exception as e:
                         log.error("Failed to parse TriggerFiredEvent Protobuf", err=str(e))
 

@@ -138,9 +138,10 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 
 | 키 | kind | 생산자 | 소비자 | 페이로드 |
 |---|---|---|---|---|
-| `stream:notify:dispatch` | STREAM | Agent(**critical** notify) | Messenger(provider별 consumer group) | {target_user_id, message, severity} |
-| `event:notify:dispatch` | event | Agent(**normal** notify) | Messenger | {target_user_id, message, severity} |
+| `stream:notify:dispatch` | STREAM | Agent(**critical** notify) | Messenger(provider별 consumer group) | {target_user_id, message, severity, request_id, correlation_id} |
+| `event:notify:dispatch` | event | Agent(**normal** notify) | Messenger | {target_user_id, message, severity, request_id, correlation_id} |
 
+- **trace 필드(X5, D23-6 §8.5)**: 두 채널은 trace-bearing(`ipc-contracts §8.5` — `notify:dispatch`·`trigger_fired` 2개에만 부착). **flat 필드 `request_id`·`correlation_id`로 운반**(Stream 필드맵은 중첩 불가 → 양 transport 통일). 소비자(Messenger)는 `correlation_id` 계승. (NotificationEvent proto의 `TraceContext trace` 중첩 필드는 명목 — 와이어는 JSON/Stream 필드맵이 정본.)
 - **severity가 transport를 라우팅(D23-4 N5)**: severity는 Messenger 채널 선택 등급일 뿐 아니라 **전송 substrate를 가른다** — **critical → Stream**(durable, 아래), **normal → pub/sub event**(ephemeral, best-effort, N4 손실 수용·§6.2 now-or-never). 폐쇄형 `normal | critical`. (채널 선택 등급 의미는 `integration-messengers.md §6.2` 유지.)
 - **critical 전달 내구성(N5)** — `stream:notify:dispatch`:
   - **at-least-once + consumer group fan-out**: Agent가 단일 Stream에 `XADD` 1회(provider를 모름 — 2단 경계 보존). 각 provider 서비스가 **자기 consumer group**(`telegram`·`discord`·향후 `web`)을 자가 등록 → 모든 group이 모든 엔트리 수신(pub/sub fan-out 대체). list-per-provider는 Agent가 transport를 알아야 해 2단 경계 위반이라 불가 → Stream이 유일 정합.

@@ -428,6 +428,22 @@ class HomeContext:
             return ""
         return "\n".join(["아래는 연동 서비스에서 제공하는 참고 정보입니다.", ""] + section_lines)
 
+    def resolve_audience(self, audience: Optional[str]) -> List[str]:
+        """notify audience(`household` | `user:{id}`)를 profiles 캐시 기반 user_id 집합으로 전개.
+        Agent는 사람(user_id)까지만 안다 — 전송수단은 Messenger 소유(integration-messengers §2.7)."""
+        if not audience:
+            return []
+        if audience == "household":
+            return list(self.user_profiles.keys())
+        if audience.startswith("user:"):
+            uid = audience[len("user:"):]
+            if uid in self.user_profiles:
+                return [uid]
+            log.warning("notify audience user_id not in profiles cache — skip", user_id=uid)
+            return []
+        log.warning("notify audience format unrecognized — skip", audience=audience)
+        return []
+
     def get_prompt_context(self) -> str:
         """LLM 시스템 프롬프트에 주입하기 위해 HomeContext 구조를 예쁘게 직렬화"""
         lines = []
@@ -607,10 +623,12 @@ class AutomationEngine:
                     break  # 한 룰은 회당 1회만 디스패치
 
     # ── 통합 디스패처: action_type 3-클래스 분기 (automation-engine §5) ────────
-    async def process_rule_execution(self, rule: dict, triggered_by: str, event: Optional[dict] = None):
+    async def process_rule_execution(self, rule: dict, triggered_by: str,
+                                     event: Optional[dict] = None, trace: Optional[dict] = None):
         """단계 1.5 — action_type 에 따라 실행·타이밍이 갈린다.
         게이트 check-and-set 은 await 없이 동기 수행한다(asyncio 단일스레드 원자성 — 동일 룰
-        동시 발화의 이중 통과 방지). 타임스탬프 set 이후에만 await(전송/실행)로 진입한다."""
+        동시 발화의 이중 통과 방지). 타임스탬프 set 이후에만 await(전송/실행)로 진입한다.
+        `event`=트리거 페이로드(dedup/render용), `trace`=상류 계승 TraceContext(X5, notify 전용)."""
         now = time.time()
         rule_id = rule["id"]
         action_type = rule.get("action_type", "control")
@@ -625,11 +643,7 @@ class AutomationEngine:
                 self._log_execution_history(rule, triggered_by, "skipped_dedup")
                 return
             self._notify_dedup_map[dkey] = now  # set-before-await
-            # TODO(D22-6 Phase 2): SafeFormatter 렌더 → audience 전개(profiles) →
-            #   severity transport(critical=xadd Stream / normal=publish, N5) + X5 trace 계승
-            log.info("notify rule matched — transport deferred to Phase 2",
-                     rule_id=rule_id, severity=rule.get("severity"))
-            self._log_execution_history(rule, triggered_by, "notify_pending_p2")
+            await self._dispatch_notify(rule, triggered_by, event or {}, trace)
             return
 
         # direct_control — 60s Cooldown, 무LLM 결정론 실행
@@ -656,6 +670,55 @@ class AutomationEngine:
             log.error("control automation execution raised", rule_id=rule_id, err=str(e))
             result_status, detail = "error", str(e)
         self._log_execution_history(rule, triggered_by, f"[{result_status}] {detail}")
+
+    @staticmethod
+    def _resolve_trace(inherited: Optional[dict]) -> dict:
+        """X5 — 상류 trace 계승(correlation_id 유지 + child request_id) 또는 자기루트 생성.
+        device 기원 notify 는 상류 trace 가 없어 자기루트(correlation_id=request_id, §608)."""
+        if inherited and inherited.get("correlation_id"):
+            return {"request_id": uuid.uuid4().hex, "correlation_id": inherited["correlation_id"]}
+        root = uuid.uuid4().hex
+        return {"request_id": root, "correlation_id": root}
+
+    async def _dispatch_notify(self, rule: dict, triggered_by: str, payload: dict, inherited_trace: Optional[dict]):
+        """notify 액션 — 템플릿 렌더 → audience 전개 → severity transport (N5·X5).
+        와이어 계약(redis-keys §6): {target_user_id, message, severity, request_id, correlation_id}.
+        critical → durable Stream(xadd, consumer-group ack) / normal → ephemeral pub/sub(publish JSON)."""
+        template = rule.get("template") or ""
+        message = _safe_formatter.format(template, **payload) if template else ""
+        if len(message) > 1000:
+            message = message[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+
+        user_ids = self.home.resolve_audience(rule.get("audience"))
+        if not user_ids:
+            log.warning("notify rule resolved no audience", rule_id=rule["id"], audience=rule.get("audience"))
+            self._log_execution_history(rule, triggered_by, "notified_no_audience")
+            return
+
+        severity = rule.get("severity") or "normal"
+        trace = self._resolve_trace(inherited_trace)
+        redis = self.home.redis
+        sent = 0
+        for uid in user_ids:
+            evt = {
+                "target_user_id": uid,
+                "message": message,
+                "severity": severity,
+                "request_id": trace["request_id"],
+                "correlation_id": trace["correlation_id"],
+            }
+            try:
+                if severity == "critical":
+                    # 인라인 trim(maxlen approximate) — Stream 소유자=Agent
+                    await redis.xadd("omnihub:stream:notify:dispatch", evt, maxlen=1000, approximate=True)
+                else:
+                    await redis.publish("omnihub:event:notify:dispatch", json.dumps(evt, ensure_ascii=False))
+                sent += 1
+            except Exception as e:
+                log.error("notify dispatch failed", rule_id=rule["id"], user_id=uid, severity=severity, err=str(e))
+        log.info("notify dispatched", rule_id=rule["id"], severity=severity, sent=sent, total=len(user_ids),
+                 correlation_id=trace["correlation_id"])
+        self._log_execution_history(rule, triggered_by, f"notified[{sent}/{len(user_ids)}]")
 
     def _check_condition(self, current_val_str: str, operator: str, target_val: Any) -> bool:
         try:
