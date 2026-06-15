@@ -1053,6 +1053,30 @@ _TOOL_REQUIRED_SCOPE: Dict[str, str] = {
     "grant_guest_access":     _SCOPE_CRITICAL,
 }
 
+# ── control_device action→cl 정본 (apply_optimistic_state 와 동일 출처, D5) ─────
+# LLM 은 cl 을 모름 — action(Matter 명령)만 전달, 라우터가 cl 해소 + 기기 cl 실재 검증.
+_ACTION_CL: Dict[str, int] = {
+    "on": 6, "off": 6, "toggle": 6,                         # OnOff
+    "moveToLevel": 8,                                       # LevelControl
+    "moveToColorTemperature": 768,                          # ColorControl
+    "lock": 257, "unlock": 257,                             # DoorLock
+    "open": 129, "close": 129,                              # Valve
+    "upOrOpen": 259, "downOrClose": 259, "stop": 259,       # WindowCovering
+}
+
+
+def _build_invoke_params(action: str, value: Any) -> "Struct":
+    """action+value → Matter 명령 인자 Struct. 무인자 명령(on/off/lock 등)은 빈 Struct.
+    param 이름은 matter.js 클러스터 명령 시그니처 정본(level·colorTemperatureMireds)."""
+    p = Struct()
+    if value is None:
+        return p
+    if action == "moveToLevel":
+        p.update({"level": int(value)})
+    elif action == "moveToColorTemperature":
+        p.update({"colorTemperatureMireds": int(value)})
+    return p
+
 
 def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str:
     """analyze_log spec 기반으로 extension_log를 쿼리하고 포매팅된 결과를 반환한다."""
@@ -1321,7 +1345,7 @@ class AgentCore:
         # 시스템 프롬프트 구성에 실시간 HomeContext를 정밀 투사
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
-사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요.
+사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요. 여러 기기를 같은 동작으로 제어할 때는 targets 배열에 모두 담아 1콜로 처리하세요(예: "거실 불 다 꺼줘").
 센서 상태 확인이나 환경 조건 판단이 필요하면 `analyze_sensor` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요.
 반복 자동화 일정 등록 요청 시:
 - 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
@@ -1442,70 +1466,75 @@ class AgentCore:
     # Define tool functions
 
     @tool
-    def control_device(node_id: str, ep: int, cl: int, command: str, value: Optional[Any] = None) -> str:
-        """스마트홈 기기를 제어하는 유일한 제어 도구입니다.
+    def control_device(targets: list, action: str, value: Optional[Any] = None) -> str:
+        """스마트홈 기기를 제어하는 유일한 제어 도구입니다. 여러 기기를 1콜로 일괄 제어합니다(D5).
         인수:
-        - node_id: 제어 대상 기기의 노드 ID (예: 'node-0001')
-        - ep: 엔드포인트 번호 (예: 1)
-        - cl: 클러스터 ID — HomeContext의 [cl=숫자]에서 확인 (예: 6=OnOff, 8=LevelControl, 768=ColorControl, 257=DoorLock, 259=WindowCovering, 129=Valve)
-        - command: 실행할 명령 이름 (예: 'on', 'off', 'toggle', 'moveToLevel', 'moveToColorTemperature', 'lock', 'unlock', 'upOrOpen', 'downOrClose', 'stop', 'open', 'close')
-        - value: (선택사항) 추가 파라미터 (예: moveToLevel 시 0~254)
+        - targets: 제어 대상 배열 — `[{"node_id": "node-0001", "ep": 1}, ...]` (단일 기기는 길이 1).
+                   같은 action 을 모든 대상에 적용. 서로 다른 동작은 별도 호출.
+        - action: 실행할 명령 — 'on' | 'off' | 'toggle' | 'moveToLevel' | 'moveToColorTemperature'
+                  | 'lock' | 'unlock' | 'open' | 'close' | 'upOrOpen' | 'downOrClose' | 'stop'.
+                  (cl 은 지정하지 않습니다 — 라우터가 action 으로 클러스터를 해소합니다.)
+        - value: (선택) moveToLevel 시 0~254, moveToColorTemperature 시 미레드 값.
+        대상별 성공/실패를 각각 보고합니다(best-effort — 한 대상 실패가 나머지를 막지 않음).
         """
-        # 1. 런타임 HomeContext 유효성 검증
-        key = (node_id, ep)
-        # singleton이나 글로벌 context 참조를 위해 에이전트 전역에 보관된 home context 조회
-        # tool은 static 함수 혹은 context scope를 벗어나므로, core 인스턴스를 통해 유효성 접근
         core = _get_global_agent_core()
-        if not core or key not in core.home.devices:
-            return f"에러: 등록된 기기 목록에 노드 {node_id} 엔드포인트 {ep}가 존재하지 않습니다."
-        
-        dev = core.home.devices[key]
-        if not dev["online"] and not dev.get("sleeping", False):
-            return f"에러: '{dev['label']}' 기기가 현재 오프라인 상태입니다."
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        cl = _ACTION_CL.get(action)
+        if cl is None:
+            return f"에러: 알 수 없는 명령 '{action}'. 지원 명령: {', '.join(sorted(_ACTION_CL))}"
+        if not isinstance(targets, list) or not targets:
+            return "에러: targets 는 최소 1개의 {node_id, ep} 항목을 가진 배열이어야 합니다."
 
-        log.info("control_device tool validated", node_id=node_id, ep=ep, command=command, value=value)
+        mock = os.getenv("MOCK_MATTER", "false").lower() == "true"
+        stub = core.home.matter_stub
+        oks, fails = [], []
+        for tgt in targets:
+            node_id = tgt.get("node_id") if isinstance(tgt, dict) else None
+            ep = tgt.get("ep") if isinstance(tgt, dict) else None
+            tag = f"{node_id}:{ep}"
+            # ── 항목별 검증 (best-effort — 실패 항목은 reject 기록 후 다음 항목 계속) ──
+            dev = core.home.devices.get((node_id, ep))
+            if dev is None:
+                fails.append(f"{tag}(미등록 기기)"); continue
+            label = dev.get("label") or tag
+            if cl not in dev.get("clusters", {}):
+                fails.append(f"'{label}'(해당 기기는 '{action}' 명령을 지원하지 않음)"); continue
+            if not dev["online"] and not dev.get("sleeping", False):
+                fails.append(f"'{label}'(오프라인)"); continue
 
-        # 2. Invoke Matter UDS gRPC command
-        if os.getenv("MOCK_MATTER", "false").lower() == "true":
-            log.info("Bypassing actual Matter gRPC call (MOCK_MATTER=true). Performing optimistic state update.")
+            if mock:
+                try:
+                    apply_optimistic_state(dev, cl, action, value)
+                except Exception as mock_ex:
+                    log.warn("optimistic state update failed", node_id=node_id, err=str(mock_ex))
+                oks.append(f"'{label}'(Mock)"); continue
+            if not stub:
+                fails.append(f"'{label}'(Matter 제어 채널 비가용)"); continue
             try:
-                apply_optimistic_state(dev, cl, command, value)
-            except Exception as mock_ex:
-                log.warn("Failed to apply optimistic state update in mock mode", err=str(mock_ex))
-            return f"성공적으로 '{dev['label']}' 기기에 '{command}' 명령을 수행했습니다. (Bypass Mock)"
+                req = matter_pb2.InvokeCommandRequest(
+                    node_id=node_id, ep=ep, cl=cl, command=action,
+                    params=_build_invoke_params(action, value),
+                    transaction_id=uuid.uuid4().hex,
+                )
+                resp = stub.InvokeCommand(req, timeout=5.0)
+                if resp.ok and resp.queued:
+                    oks.append(f"'{label}'(슬리핑 — 깨어날 때 실행)")
+                elif resp.ok:
+                    oks.append(f"'{label}'")
+                else:
+                    fails.append(f"'{label}'(제어 실패: {resp.error})")
+            except Exception as e:
+                log.error("Matter RPC error in control_device", node_id=node_id, err=str(e))
+                fails.append(f"'{label}'(통신 오류: {e})")
 
-        if not core.home.matter_stub:
-            return "에러: Matter Service 제어 채널이 작동하지 않습니다."
-
-        try:
-            params = Struct()
-            if value is not None:
-                if command == "moveToLevel":
-                    params.update({"currentLevel": int(value)})
-                elif command == "moveToColorTemperature":
-                    params.update({"colorTemperatureMireds": int(value)})
-                elif command == "currentPositionLiftPercentage":
-                    params.update({"currentPositionLiftPercentage": int(value)})
-
-            import uuid
-            req = matter_pb2.InvokeCommandRequest(
-                node_id=node_id,
-                ep=ep,
-                cl=cl,
-                command=command,
-                params=params,
-                transaction_id=str(uuid.uuid4())
-            )
-            response = core.home.matter_stub.InvokeCommand(req, timeout=5.0)
-            if response.ok and response.queued:
-                return f"'{dev['label']}' 기기가 슬리핑 중입니다. '{command}' 명령이 전송됐으며 기기가 깨어날 때 실행됩니다."
-            elif response.ok:
-                return f"성공적으로 '{dev['label']}' 기기에 '{command}' 명령을 수행했습니다."
-            else:
-                return f"제어 실패: {response.error}"
-        except Exception as e:
-            log.error("Matter Service RPC error in control_device tool", err=str(e))
-            return f"에러: Matter 제어 서버 통신 중 오류가 발생했습니다: {e}"
+        log.info("control_device executed", action=action, ok=len(oks), fail=len(fails))
+        parts = []
+        if oks:
+            parts.append(f"성공({len(oks)}): {', '.join(oks)} 에 '{action}' 명령을 수행했습니다.")
+        if fails:
+            parts.append(f"실패({len(fails)}): {', '.join(fails)}.")
+        return " ".join(parts) if parts else "에러: 처리할 대상이 없습니다."
 
     @tool
     def create_cron_rule(name: str, expression: str, action_description: str) -> str:
