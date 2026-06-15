@@ -22,8 +22,10 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
@@ -348,6 +350,7 @@ func main() {
 	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
+	http.HandleFunc("/api/devices/control", loggingMiddleware(cors(server.handleControl)))
 	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
@@ -740,6 +743,17 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
+	// M7 게스트 출입: /api/devices/{node}/guest-access[/{user_index}] 위임
+	dparts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+	if len(dparts) >= 5 && dparts[4] == "guest-access" {
+		userIdx := ""
+		if len(dparts) >= 6 {
+			userIdx = dparts[5]
+		}
+		s.handleGuestAccess(w, r, dparts[3], userIdx)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodGet:
 		// resident clearance (omnihub:resident)
@@ -912,6 +926,142 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 		"status":  "commissioning_started",
 		"details": "Commissioning initiated. Results will propagate asynchronously via Redis Pub/Sub events.",
 	})
+}
+
+// matterErrToHTTP maps a Matter gRPC call failure to a refined HTTP status (X3, ipc §8.4).
+// 호출 실패가 곧 게이트(헬스 선검사 없음·TOCTOU 회피): dead=UNAVAILABLE 즉시 / hung=DEADLINE → 503.
+func matterErrToHTTP(err error) int {
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.Unavailable, codes.DeadlineExceeded:
+			return http.StatusServiceUnavailable
+		}
+	}
+	return http.StatusBadGateway
+}
+
+// handleControl routes a manual single-device control command directly to Matter
+// (Agent 미경유, caller="user" — flow-device-event §2 / D21-11). Matter↓ 시 정제 503(X3).
+func (s *GatewayServer) handleControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		return
+	}
+	var body struct {
+		NodeID        string                 `json:"node_id"`
+		EP            int32                  `json:"ep"`
+		CL            int32                  `json:"cl"`
+		Command       string                 `json:"command"`
+		Value         map[string]interface{} `json:"value"`
+		TransactionID string                 `json:"transaction_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" || body.Command == "" {
+		http.Error(w, "Bad Request: node_id and command are required", http.StatusBadRequest)
+		return
+	}
+	if s.matterClient == nil {
+		http.Error(w, "Matter Service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	params, _ := structpb.NewStruct(body.Value)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(
+		"caller", "user",
+		"x-request-id", r.Header.Get("X-Request-Id"),
+		"x-correlation-id", r.Header.Get("X-Correlation-Id"),
+	))
+
+	resp, err := s.matterClient.InvokeCommand(ctx, &pbMatter.InvokeCommandRequest{
+		NodeId: body.NodeID, Ep: body.EP, Cl: body.CL, Command: body.Command,
+		Params: params, TransactionId: body.TransactionID,
+	})
+	if err != nil {
+		log.Error("Control InvokeCommand failed", "node_id", body.NodeID, "err", err)
+		http.Error(w, fmt.Sprintf("Matter control failed: %v", err), matterErrToHTTP(err))
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": resp.Ok, "error": resp.Error, "queued": resp.Queued})
+}
+
+// handleGuestAccess proxies DoorLock guest time-limited access to Matter (M7, 인가 G1 critical).
+//
+//	POST   /api/devices/{node}/guest-access             → GrantGuestAccess (PIN 응답으로만 반환)
+//	DELETE /api/devices/{node}/guest-access/{user_index} → RevokeGuestAccess
+func (s *GatewayServer) handleGuestAccess(w http.ResponseWriter, r *http.Request, nodeID, userIndexStr string) {
+	if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
+		return
+	}
+	if nodeID == "" {
+		http.Error(w, "Bad Request: node_id required", http.StatusBadRequest)
+		return
+	}
+	if s.matterClient == nil {
+		http.Error(w, "Matter Service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	switch r.Method {
+	case http.MethodPost:
+		var body struct {
+			EP        int32  `json:"ep"`
+			GuestName string `json:"guest_name"`
+			StartTs   int64  `json:"start_ts"`
+			EndTs     int64  `json:"end_ts"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.GuestName == "" || body.StartTs == 0 || body.EndTs == 0 {
+			http.Error(w, "Bad Request: guest_name, start_ts, end_ts are required", http.StatusBadRequest)
+			return
+		}
+		if body.EP == 0 {
+			body.EP = 1
+		}
+		resp, err := s.matterClient.GrantGuestAccess(ctx, &pbMatter.GrantGuestAccessRequest{
+			NodeId: nodeID, Ep: body.EP, GuestName: body.GuestName, StartTs: body.StartTs, EndTs: body.EndTs,
+		})
+		if err != nil {
+			log.Error("GrantGuestAccess failed", "node_id", nodeID, "err", err)
+			http.Error(w, fmt.Sprintf("GrantGuestAccess failed: %v", err), matterErrToHTTP(err))
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{
+			"ok": resp.Ok, "error": resp.Error, "pin": resp.Pin,
+			"user_index": resp.UserIndex, "credential_index": resp.CredentialIndex, "year_day_index": resp.YearDayIndex,
+		})
+
+	case http.MethodDelete:
+		if userIndexStr == "" {
+			http.Error(w, "Bad Request: user_index required", http.StatusBadRequest)
+			return
+		}
+		var userIndex int32
+		if _, err := fmt.Sscanf(userIndexStr, "%d", &userIndex); err != nil {
+			http.Error(w, "Bad Request: user_index must be numeric", http.StatusBadRequest)
+			return
+		}
+		var ep int32 = 1
+		if epq := r.URL.Query().Get("ep"); epq != "" {
+			_, _ = fmt.Sscanf(epq, "%d", &ep)
+		}
+		resp, err := s.matterClient.RevokeGuestAccess(ctx, &pbMatter.RevokeGuestAccessRequest{
+			NodeId: nodeID, Ep: ep, UserIndex: userIndex,
+		})
+		if err != nil {
+			log.Error("RevokeGuestAccess failed", "node_id", nodeID, "err", err)
+			http.Error(w, fmt.Sprintf("RevokeGuestAccess failed: %v", err), matterErrToHTTP(err))
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"ok": resp.Ok, "error": resp.Error})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // handleHealthServices aggregates self-heartbeat liveness for human display
@@ -1128,6 +1278,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			}
 			ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			md := metadata.Pairs(
+				"caller", "user", // 수동 제어 — caller=user (D21-11, REST control과 동일)
 				"x-request-id", requestID,
 				"x-correlation-id", correlationID,
 			)
