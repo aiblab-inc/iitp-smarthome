@@ -1352,7 +1352,8 @@ class AgentCore:
     def _get_tools(self) -> list:
         # matter 다운 시 control_device 제외(즉시-의존). create_*_rule 은 deferred 라 유지(프롬프트로 경고).
         base = [self.query_sensor_history, self.create_control_rule, self.create_notify_rule,
-                self.create_direct_rule, self.dismiss_suggestion]
+                self.create_direct_rule, self.list_automation_rules, self.update_automation_rule,
+                self.toggle_automation_rule, self.delete_automation_rule, self.dismiss_suggestion]
         if self.is_dep_alive("matter"):
             base.insert(0, self.control_device)
         # X3·X4 — health-alive JOIN: ext-tools·확장 도구는 sys:health 존재(생존) 시에만 노출.
@@ -1757,6 +1758,133 @@ class AgentCore:
             return f"에러: 규칙 저장에 실패했습니다: {e}"
         log.info("create_direct_rule created", rule_id=rule_id, name=name, commands=len(commands))
         return f"'{name}' 직접제어 규칙이 등록되었습니다. (ID: {rule_id}, 명령 {len(commands)}개){_scheduler_gate_note(core, trigger_events)}"
+
+    # ── 규칙 관리 도구 — list/update/toggle/delete (svc-agent.md §309) ─────────
+    @tool
+    def list_automation_rules() -> str:
+        """등록된 모든 자동화 규칙 목록(활성·비활성 포함)을 반환합니다. 규칙을 수정·삭제·토글하려면
+        먼저 이 도구로 rule_id 를 확인하세요. (사용자는 rule_id 를 모르므로 이름·내용으로 매칭)"""
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            rows = conn.execute(
+                "SELECT id, name, action_type, trigger_events, enabled FROM automation_rules "
+                "ORDER BY created_at DESC;").fetchall()
+            conn.close()
+        except Exception as e:
+            log.error("list_automation_rules failed", err=str(e))
+            return f"에러: 규칙 목록 조회 실패: {e}"
+        out = []
+        for r in rows:
+            try:
+                trigs = json.loads(r[3]) if r[3] else []
+                trig_summary = ", ".join(t.get("type", "?") for t in trigs)
+            except Exception:
+                trig_summary = "?"
+            out.append({"rule_id": r[0], "name": r[1], "action_type": r[2],
+                        "triggers": trig_summary, "enabled": bool(r[4])})
+        return json.dumps({"count": len(out), "rules": out}, ensure_ascii=False)
+
+    @tool
+    def update_automation_rule(rule_id: str, name: Optional[str] = None,
+                               trigger_events: Optional[list] = None, action_text: Optional[str] = None,
+                               template: Optional[str] = None, severity: Optional[str] = None,
+                               audience: Optional[str] = None, dedup_field: Optional[str] = None,
+                               dedup_window: Optional[int] = None) -> str:
+        """기존 자동화 규칙을 부분 수정합니다(제공한 필드만 변경). rule_id 는 list_automation_rules
+        로 먼저 확인하세요. seed_key·source·action_type 은 변경할 수 없습니다(액션 종류를 바꾸려면
+        삭제 후 재생성). 시드 룰 커스터마이즈는 반드시 이 도구로(삭제 금지 — 재등록 시 중복 시드 방지).
+        인수: rule_id(필수) · name · trigger_events(DSL 배열) · action_text(control) ·
+              template/severity/audience/dedup_field/dedup_window(notify)
+        """
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        sets, params = [], []
+        if name is not None:
+            sets.append("name = ?"); params.append(name)
+        if trigger_events is not None:
+            err = _validate_trigger_events(core, trigger_events)
+            if err:
+                return f"에러: 트리거 검증 실패 — {err}"
+            sets.append("trigger_events = ?"); params.append(json.dumps(trigger_events, ensure_ascii=False))
+        if action_text is not None:
+            sets.append("action = ?"); params.append(action_text)
+        if template is not None:
+            sets.append("template = ?"); params.append(template)
+        if severity is not None:
+            if severity not in ("normal", "critical"):
+                return "에러: severity 는 'normal' 또는 'critical' 이어야 합니다."
+            sets.append("severity = ?"); params.append(severity)
+        if audience is not None:
+            if not (audience == "household" or audience.startswith(_AUDIENCES_PREFIX)):
+                return "에러: audience 는 'household' 또는 'user:{user_id}' 형식이어야 합니다."
+            sets.append("audience = ?"); params.append(audience)
+        if dedup_field is not None:
+            sets.append("dedup_field = ?"); params.append(dedup_field)
+        if dedup_window is not None:
+            sets.append("dedup_window = ?"); params.append(dedup_window)
+        if not sets:
+            return "에러: 수정할 필드를 1개 이상 지정하세요."
+        sets.append("updated_at = ?"); params.append(datetime.now(timezone.utc).isoformat())
+        params.append(rule_id)
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
+            conn.commit()
+            changed = cur.rowcount
+            conn.close()
+        except Exception as e:
+            log.error("update_automation_rule failed", rule_id=rule_id, err=str(e))
+            return f"에러: 규칙 수정 실패: {e}"
+        if changed == 0:
+            return f"에러: rule_id '{rule_id}' 규칙을 찾을 수 없습니다."
+        _sync_redis_publish("omnihub:event:automation:rules_updated", "rules_updated")
+        log.info("update_automation_rule", rule_id=rule_id, fields=len(sets) - 1)
+        return f"규칙 '{rule_id}' 을(를) 수정했습니다."
+
+    @tool
+    def toggle_automation_rule(rule_id: str, enabled: bool) -> str:
+        """자동화 규칙을 활성화/비활성화합니다. rule_id 는 list_automation_rules 로 먼저 확인하세요.
+        인수: rule_id · enabled(true=활성, false=비활성)
+        """
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.execute(
+                "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
+                (1 if enabled else 0, datetime.now(timezone.utc).isoformat(), rule_id))
+            conn.commit()
+            changed = cur.rowcount
+            conn.close()
+        except Exception as e:
+            log.error("toggle_automation_rule failed", rule_id=rule_id, err=str(e))
+            return f"에러: 규칙 토글 실패: {e}"
+        if changed == 0:
+            return f"에러: rule_id '{rule_id}' 규칙을 찾을 수 없습니다."
+        _sync_redis_publish("omnihub:event:automation:rules_updated", "rules_updated")
+        log.info("toggle_automation_rule", rule_id=rule_id, enabled=enabled)
+        return f"규칙 '{rule_id}' 을(를) {'활성화' if enabled else '비활성화'}했습니다."
+
+    @tool
+    def delete_automation_rule(rule_id: str) -> str:
+        """자동화 규칙을 삭제합니다. rule_id 는 list_automation_rules 로 먼저 확인하세요.
+        삭제는 사용자가 명시적으로 요청한 경우에만, 대상이 모호하면 먼저 되묻고 비활성화(toggle)를
+        대안으로 제안하세요. (시드 룰은 재enable 시 자동 복구되지만, 커스터마이즈 보존은 update 권장)
+        인수: rule_id
+        """
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.execute("DELETE FROM automation_rules WHERE id = ?;", (rule_id,))
+            conn.commit()
+            changed = cur.rowcount
+            conn.close()
+        except Exception as e:
+            log.error("delete_automation_rule failed", rule_id=rule_id, err=str(e))
+            return f"에러: 규칙 삭제 실패: {e}"
+        if changed == 0:
+            return f"에러: rule_id '{rule_id}' 규칙을 찾을 수 없습니다."
+        _sync_redis_publish("omnihub:event:automation:rules_updated", "rules_updated")
+        log.info("delete_automation_rule", rule_id=rule_id)
+        return f"규칙 '{rule_id}' 을(를) 삭제했습니다."
 
     @tool
     def query_sensor_history(
