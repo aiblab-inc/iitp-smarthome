@@ -73,22 +73,72 @@ type WSRequest struct {
 	Value     map[string]interface{} `json:"value"`
 }
 
-// wsHub tracks all active WebSocket connections for broadcasting device state events.
+// wsHub tracks all active WebSocket connections — broadcast set + per-user index
+// (per-user는 N6 ws_active refcount + 알림 토스트 타깃 push에 사용).
 var (
 	wsClients   = make(map[*SafeWebSocket]struct{})
+	wsUserConns = make(map[string]map[*SafeWebSocket]struct{}) // user_id → conns
 	wsClientsMu sync.Mutex
 )
 
+// registerWSClient adds a connection. ws.userID must be set. 첫 연결(0→1)에서 ws_active SET + 전환 발행.
 func registerWSClient(ws *SafeWebSocket) {
 	wsClientsMu.Lock()
 	wsClients[ws] = struct{}{}
+	first := false
+	if ws.userID != "" {
+		conns := wsUserConns[ws.userID]
+		if conns == nil {
+			conns = make(map[*SafeWebSocket]struct{})
+			wsUserConns[ws.userID] = conns
+		}
+		first = len(conns) == 0
+		conns[ws] = struct{}{}
+	}
 	wsClientsMu.Unlock()
+	if first {
+		setWSActive(ws.userID, true) // 0→1 전환
+	}
 }
 
+// unregisterWSClient removes a connection. 마지막 종료(1→0)에서 ws_active DEL + 전환 발행.
 func unregisterWSClient(ws *SafeWebSocket) {
 	wsClientsMu.Lock()
 	delete(wsClients, ws)
+	last := false
+	if ws.userID != "" {
+		if conns := wsUserConns[ws.userID]; conns != nil {
+			delete(conns, ws)
+			if len(conns) == 0 {
+				delete(wsUserConns, ws.userID)
+				last = true
+			}
+		}
+	}
 	wsClientsMu.Unlock()
+	if last {
+		setWSActive(ws.userID, false) // 1→0 전환
+	}
+}
+
+// pushToUser writes a message to all of a user's active connections (toast 타깃 전달).
+func pushToUser(userID string, data []byte) {
+	wsClientsMu.Lock()
+	defer wsClientsMu.Unlock()
+	for ws := range wsUserConns[userID] {
+		_ = ws.WriteMessage(websocket.TextMessage, data)
+	}
+}
+
+// activeUserIDs returns the set of users with ≥1 active connection (ws_active TTL refresh).
+func activeUserIDs() []string {
+	wsClientsMu.Lock()
+	defer wsClientsMu.Unlock()
+	ids := make([]string, 0, len(wsUserConns))
+	for uid := range wsUserConns {
+		ids = append(ids, uid)
+	}
+	return ids
 }
 
 func broadcastToAll(data []byte) {
@@ -494,6 +544,10 @@ func main() {
 
 	// 8.3 Presence backstop sweep (G2) — stale present=true → 외출 전환(exit 이벤트 유실 대비)
 	server.startPresenceBackstop(ctx)
+
+	// 8.4 N6: ws_active TTL refresh + 웹 알림 토스트 소비(normal pub/sub · critical Stream tail)
+	startWSActiveRefresh(ctx)
+	startNotifyToastConsumers(ctx)
 
 	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
@@ -1135,8 +1189,9 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 // SafeWebSocket wraps a websocket.Conn with a sync.Mutex to guarantee thread-safe writes.
 // This prevents concurrent write panic crashes when multiple goroutines write to the same WebSocket.
 type SafeWebSocket struct {
-	ws *websocket.Conn
-	mu sync.Mutex
+	ws     *websocket.Conn
+	mu     sync.Mutex
+	userID string // 인증된 세션 user_id (ws_active refcount·toast 타깃)
 }
 
 func NewSafeWebSocket(ws *websocket.Conn) *SafeWebSocket {
@@ -1214,6 +1269,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	ws := NewSafeWebSocket(wsConn)
+	ws.userID = userID
 	registerWSClient(ws)
 	defer func() {
 		unregisterWSClient(ws)

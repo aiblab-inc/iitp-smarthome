@@ -209,6 +209,36 @@ func TestAuthSpace_ResidentDeniedOnCritical(t *testing.T) {
 	}
 }
 
+// TestProjectMessengerRouting verifies the N1 non-sensitive messenger_routing projection.
+func TestProjectMessengerRouting(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		wantKey string // expected substring (or "" = empty projection)
+	}{
+		{"accounts+quiet", `{"accounts":{"telegram":"tg-1","discord":"dc-1"},"quiet_start":"22:00","quiet_end":"07:00","secret":"x"}`, `"accounts"`},
+		{"no messenger info", `{"display_name":"홍길동"}`, ""},
+		{"null", `null`, ""},
+		{"empty", ``, ""},
+	}
+	for _, c := range cases {
+		got := projectMessengerRouting([]byte(c.in))
+		if c.wantKey == "" {
+			if got != "" {
+				t.Errorf("%s: expected empty projection, got %q", c.name, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, c.wantKey) {
+			t.Errorf("%s: expected projection to contain %q, got %q", c.name, c.wantKey, got)
+		}
+		// 민감정보(secret)는 투영되지 않아야 한다
+		if strings.Contains(got, "secret") {
+			t.Errorf("%s: projection leaked sensitive field: %q", c.name, got)
+		}
+	}
+}
+
 // TestTraceIdRelayPropagation verifies that the Go S2S SDK propagates distributed trace
 // headers (X-Request-Id, X-Correlation-Id) and the OAuth2 Bearer token to auth-server on
 // the v0.8.0 backchannel paths (/auth/token, /internal/users/{id}/profile).

@@ -70,6 +70,50 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	} else {
 		log.Info("Successfully mirrored user profileData to Redis cache", "userID", userID)
 	}
+
+	// N1: messenger_routing 투영(민감정보 제외) — Messenger 무상태 소비(역색인·아웃바운드·quiet)
+	if routing := projectMessengerRouting(parsed.ProfileData); routing != "" {
+		if err := GlobalRedis.client.HSet(ctx, "omnihub:state:home:messenger_routing", userID, routing).Err(); err != nil {
+			log.Warn("Failed to mirror messenger_routing projection", "userID", userID, "err", err)
+		}
+	}
+}
+
+// projectMessengerRouting extracts the non-sensitive messenger routing projection from
+// aib-auth profileData (redis-keys §2 N1): {accounts:{telegram,discord,...}, quiet_start, quiet_end}.
+// 민감정보는 투영하지 않는다. 추출 대상 부재 시 빈 문자열(투영 생략).
+func projectMessengerRouting(profileData json.RawMessage) string {
+	if len(profileData) == 0 || string(profileData) == "null" {
+		return ""
+	}
+	var pd struct {
+		Accounts   json.RawMessage `json:"accounts"`
+		QuietStart any             `json:"quiet_start"`
+		QuietEnd   any             `json:"quiet_end"`
+	}
+	if err := json.Unmarshal(profileData, &pd); err != nil {
+		return ""
+	}
+	if len(pd.Accounts) == 0 && pd.QuietStart == nil && pd.QuietEnd == nil {
+		return "" // 메신저 연동·quiet 정보 없음 — 투영 생략
+	}
+	proj := map[string]any{}
+	if len(pd.Accounts) > 0 {
+		var acc any
+		_ = json.Unmarshal(pd.Accounts, &acc)
+		proj["accounts"] = acc
+	}
+	if pd.QuietStart != nil {
+		proj["quiet_start"] = pd.QuietStart
+	}
+	if pd.QuietEnd != nil {
+		proj["quiet_end"] = pd.QuietEnd
+	}
+	b, err := json.Marshal(proj)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (auth.md §2.1 G5/N8 단일콜).
