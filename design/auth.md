@@ -81,17 +81,22 @@ Content-Type: application/json
 브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다. JWT를 Query Parameter에 실으면 로그·히스토리에 노출되고, OTT를 쿼리에 실어도 OTT가 URL에 남는다. 따라서 **연결은 keyless로 열고, 인증은 연결 후 in-band 메시지로 OTT를 전달**한다(URL에 비밀 0). 핸드셰이크와 주기 재인증이 동일 메커니즘으로 통일된다(D23-2 G4·G5).
 
 ```
-① [Browser] → auth-server (직접)
+① [Browser / Wallpad] → auth-server (직접)
    POST /api/auth/ott/issue
-   Authorization: Bearer <JWT>        ← 일반 REST 헤더 경로 (안전)
-   { "scope": "tmp:auth:ws:execute", "tokenType": "UUID", "ttlSeconds": 60 }
+   Authorization: Bearer <JWT 또는 S2S 기기 JWT>
+   { 
+     "scope": "tmp:auth:ws:execute", 
+     "tokenType": "UUID", 
+     "ttlSeconds": 60,
+     "autoGrant": true                 ← 월패드 기기(Client Credentials)인 경우 추가 주입 (대표거주자 스코프 획득)
+   }
    → 201: { "ticket": "<OTT UUID>" }
    ※ OTT 발급은 auth-server가 직접 처리. Gateway는 ③의 검증(verify)만 담당.
 
-② [Browser] → Tyk Gateway
+② [Browser / Wallpad] → Tyk Gateway
    wss://gateway/ws                    ← keyless 연결 (URL에 토큰 없음)
 
-③ [Browser] → Gateway (연결 직후 첫 in-band 메시지)
+③ [Browser / Wallpad] → Gateway (연결 직후 첫 in-band 메시지)
    { "type":"auth", "token":"<OTT>" }
    ※ 인증 데드라인(예: 5초) 내 유효 auth 메시지가 없으면 Gateway가 연결 종료.
      미인증 동시연결 상한으로 자원 소모 방어.
@@ -99,15 +104,15 @@ Content-Type: application/json
 ④ [Gateway] → auth-server S2S
    s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
    → active: true, user { id, name }, userScopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
-   → 세션에 { id, name, scopes = userScopes } 바인딩  (verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
+   → 세션에 { id, name, scopes = userScopes } 바인딩 (verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
    → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
-⑤ 주기 재인증 (in-band, ~15분 창): 앱이 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
+⑤ 주기 재인증 (in-band, ~15분 창): 앱/월패드가 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
    → Gateway 재verify → name·userScopes·신선도 갱신 (연결 유지, 끊김 없음)
-   → 세션 무효(로그아웃/만료) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
+   → 세션 무효(로그아웃/만료/기기 비활성화) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
 ```
 
-> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 2026-06-15):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩.
+> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 2026-06-15):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. 월패드 기기 로그인 시에는 `autoGrant`가 켜져 있어 대표 거주자의 `omnihub:resident`가 `userScopes`에 주입되어 검증(Verify)됩니다.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
