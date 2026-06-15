@@ -779,6 +779,30 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     except Exception as e:
                         log.error("Failed to handle presence_updated", err=str(e))
 
+                # 4.8. Queued Command Failed (M3) — ICD 큐잉 명령 실패 이력보정 (성공은 미발행)
+                elif channel == "omnihub:event:device:queued_result":
+                    event = events_pb2.QueuedCommandFailedEvent()
+                    try:
+                        event.ParseFromString(payload)
+                        caller = event.caller or ""
+                        log.warning("queued command failed", node_id=event.node_id, ep=event.ep,
+                                    command=event.command, reason=event.reason, caller=caller,
+                                    tx=event.transaction_id)
+                        # 이력보정: caller=rule:{id} 만 귀속 룰이 있어 execution_history 보정 가능.
+                        # caller=user 는 귀속 룰 없음 → log-only(NOT NULL rule_id/rule_name 위조 금지).
+                        # 사용자 통지는 Phase 4(direct_control 결과통지)에서.
+                        if caller.startswith("rule:"):
+                            rule_id = caller.split(":", 1)[1]
+                            rule = engine._load_rule_by_id(rule_id)
+                            if rule:
+                                engine._log_execution_history(
+                                    rule, "queued_result", f"queued_failed:{event.reason}:{event.command}")
+                            else:
+                                log.warning("queued_result for unknown/disabled rule — log only",
+                                            rule_id=rule_id)
+                    except Exception as e:
+                        log.error("Failed to parse QueuedCommandFailedEvent Protobuf", err=str(e))
+
                 # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:sys:service_manifest":
                     service_name = payload.decode("utf-8")
