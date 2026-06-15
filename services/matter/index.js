@@ -312,8 +312,107 @@ async function bridgedChildReachable(node, device) {
   } catch { return true; }
 }
 
-// online 전환 훅 — M3 pending 재전달(B2). B1에서는 no-op.
-async function onNodeOnline(_node, _nodeId) { /* M3 pending 재전달은 Phase B2 */ }
+// ── M3: FIFO 제어 추적 큐 + ICD pending 큐 (flow-device-event §3.1 · DM5.1) ──────
+// FIFO 추적: 동시 제어 명령을 attributeReport와 순서 결합 → triggered_by(caller).
+// 키잉: WriteAttribute=(n,ep,cl,attr) 정확 / InvokeCommand=(n,ep,cl) cluster-level
+// (명령은 결과 attribute를 명령 시점에 모름). pop은 정확→cluster 순.
+// 한계(best-effort, TTL 20s): 물리/주기 report가 창 내 도착 시 stale caller를 pop해 오태깅 가능.
+const FIFO_TTL_MS = 20_000;
+const controlTracking = new Map();  // fifoKey → [{tx, caller, ts}]
+const fifoKey = (n, ep, cl, attr) => `${n}:${ep}:${cl}:${attr ?? ''}`;
+
+function pushControlTracking(n, ep, cl, attr, tx, caller) {
+  if (!caller && !tx) return;  // 추적 정보 없으면 미적재(device-origin으로 남김)
+  const key = fifoKey(n, ep, cl, attr);
+  const arr = controlTracking.get(key) ?? [];
+  arr.push({ tx: tx || '', caller: caller || 'user', ts: Date.now() });
+  controlTracking.set(key, arr);
+}
+function popControlTracking(n, ep, cl, attr) {
+  const now = Date.now();
+  for (const key of [fifoKey(n, ep, cl, attr), fifoKey(n, ep, cl, undefined)]) {  // 정확 → cluster
+    const arr = controlTracking.get(key);
+    if (!arr) continue;
+    while (arr.length && now - arr[0].ts > FIFO_TTL_MS) arr.shift();  // 만료 청소
+    if (arr.length) { const it = arr.shift(); if (!arr.length) controlTracking.delete(key); return it; }
+  }
+  return null;
+}
+
+// ICD pending 큐: 노드별·인메모리·TTL 5분. wake 시 순차 전달 + FIFO 재주입. (재시작 소실 수용)
+const PENDING_TTL_MS = 5 * 60_000;
+const PENDING_SWEEP_MS = 30_000;
+const pendingQueue = new Map();  // nodeId → [item{kind,ep,cl,command|attribute,cmdArg|rawValue,transaction_id,caller,expires_at}]
+
+function enqueuePending(nodeId, item) {
+  const arr = pendingQueue.get(nodeId) ?? [];
+  arr.push({ ...item, expires_at: Date.now() + PENDING_TTL_MS });
+  pendingQueue.set(nodeId, arr);
+}
+
+// 실패만 발행 (성공은 attributeReport 자연 전파 — DM5.1).
+async function publishQueuedFailed(nodeId, item, reason) {
+  const buf = QueuedCommandFailedEvent.encode(QueuedCommandFailedEvent.create({
+    ts: new Date().toISOString(), node_id: nodeId, ep: item.ep, cl: item.cl,
+    command: item.command ?? item.attribute ?? '', transaction_id: item.transaction_id || '',
+    caller: item.caller || '', reason,
+  })).finish();
+  await redis.publish('omnihub:event:device:queued_result', buf);
+  log.info('queued_result published', { nodeId, reason, ep: item.ep, cl: item.cl });
+}
+
+// 만료 sweep — EXPIRED 발행 후 제거.
+function startPendingSweep() {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [nodeId, arr] of pendingQueue) {
+      const live = [];
+      for (const it of arr) {
+        if (now > it.expires_at) publishQueuedFailed(nodeId, it, 'EXPIRED').catch(e => log.warn('EXPIRED publish failed', { err: e.message }));
+        else live.push(it);
+      }
+      if (live.length) pendingQueue.set(nodeId, live); else pendingQueue.delete(nodeId);
+    }
+  }, PENDING_SWEEP_MS);
+}
+
+// pending 항목 실제 전달 (wake 시).
+async function deliverPendingItem(node, item) {
+  const device = node.getDeviceById(EndpointNumber(item.ep));
+  if (!device) throw new Error(`Endpoint ${item.ep} not found`);
+  const cc = device.getClusterClientById(ClusterId(item.cl));
+  if (!cc) throw new Error(`Cluster ${item.cl} not found`);
+  if (item.kind === 'write') {
+    const setter = cc[`set${toPascalCase(item.attribute)}Attribute`];
+    if (typeof setter !== 'function') throw new Error(`Attribute ${item.attribute} not writable`);
+    await Promise.race([setter.call(cc, item.rawValue), timeout(COMMAND_TIMEOUT_MS, item.attribute)]);
+  } else {
+    const fn = cc[item.command];
+    if (typeof fn !== 'function') throw new Error(`Command ${item.command} not found`);
+    await Promise.race([fn.call(cc, item.cmdArg), timeout(COMMAND_TIMEOUT_MS, item.command)]);
+  }
+}
+
+// online 전환 훅 — M3 pending 재전달. 성공=무발행 / 만료=EXPIRED / 전달오류=DELIVERY_FAILED.
+async function onNodeOnline(node, nodeId) {
+  const arr = pendingQueue.get(nodeId);
+  if (!arr?.length) return;
+  pendingQueue.delete(nodeId);
+  log.info('node online — delivering pending', { nodeId, count: arr.length });
+  for (const item of arr) {
+    if (Date.now() > item.expires_at) { await publishQueuedFailed(nodeId, item, 'EXPIRED'); continue; }
+    // FIFO 재주입(caller 추적) → 이후 attributeReport가 triggered_by와 결합(ICD도 user/rule 추적 성립)
+    pushControlTracking(nodeId, item.ep, item.cl, item.kind === 'write' ? item.attribute : undefined, item.transaction_id, item.caller);
+    try { await deliverPendingItem(node, item); }            // 성공 → 무발행
+    catch (err) { log.warn('pending delivery failed', { nodeId, err: err.message }); await publishQueuedFailed(nodeId, item, 'DELIVERY_FAILED'); }
+  }
+}
+
+// gRPC metadata 에서 caller 추출 ("user" | "rule:{id}"). 미전달 시 '' (device-origin 유지).
+function callerOf(call) {
+  const m = call.metadata?.get('caller');
+  return m?.length ? m[0] : '';
+}
 
 // 노드 대표 availability — M4 캐시(availabilityState) 재사용(Q4). 직접 노드는 전 ep 동일.
 // GetNodes/GetNodeState 가 능동 평가 없이 이 캐시값을 반환(능동 read 는 M6 GetNodeState 전용).
@@ -365,7 +464,9 @@ function setupNodeSubscription(node, matterNodeId) {
         .catch(err => log.error('reachable availability failed', { nodeId, err: err.message }));
       return;
     }
-    publishAttributeChange(nodeId, endpointId, clusterId, attributeName, value)
+    // M3 FIFO: 제어 추적 큐 pop → caller(triggered_by)·transaction_id 결합(없으면 device-origin)
+    const tracked = popControlTracking(nodeId, endpointId, clusterId, attributeName);
+    publishAttributeChange(nodeId, endpointId, clusterId, attributeName, value, tracked?.caller ?? 'device', tracked?.tx ?? '')
       .catch(err => log.error('publishAttributeChange failed', { nodeId, err: err.message }));
   });
 
@@ -472,18 +573,20 @@ const matterServiceHandlers = {
       // 무인자(void) 커맨드(on/off/toggle/lock 등)에 빈 객체 {} 를 넘기면 matter.js 가
       // ValidationDatatypeMismatchError("Expected void, got object") 로 거부한다.
       // params 가 비어 있으면 인자 없이 호출한다.
+      const caller = callerOf(call);
       const cmdArgs = structToObj(params);
       const cmdArg = Object.keys(cmdArgs).length > 0 ? cmdArgs : undefined;
 
-      // ICD 슬리핑 장치: fire-and-forget — 즉시 응답, 명령은 check-in 시 전달
+      // ICD 슬리핑 장치: pending 큐 적재 — 즉시 queued 응답, wake 시 전달(M3 DM5.1)
       if (isIcdNode(node) && !node.isConnected) {
-        commandFn.call(cc, cmdArg)
-          .catch(err => reqLog.error('ICD queued command failed', { node_id, command, err: err.message }));
-        reqLog.info('ICD command queued (fire-and-forget)', { node_id, command });
+        enqueuePending(node_id, { kind: 'invoke', ep, cl, command, cmdArg, transaction_id, caller });
+        reqLog.info('ICD command queued (pending)', { node_id, command });
         return callback(null, { ok: true, queued: true });
       }
 
       // 일반 상시연결 장치: 동기 처리 (15초 타임아웃)
+      // FIFO 추적 큐에 caller/tx 적재(cluster-level — 명령은 결과 attr 미지) → attributeReport 결합
+      pushControlTracking(node_id, ep, cl, undefined, transaction_id, caller);
       if (!node.isConnected) node.connect();
       if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
       await Promise.race([commandFn.call(cc, cmdArg), timeout(COMMAND_TIMEOUT_MS, command)]);
@@ -514,15 +617,18 @@ const matterServiceHandlers = {
         return callback(null, { ok: false, error: `Attribute '${attribute}' not writable on cluster ${cl}` });
       }
 
-      // ICD 슬리핑 장치: fire-and-forget — 즉시 응답, 속성 쓰기는 check-in 시 전달
+      const caller = callerOf(call);
+
+      // ICD 슬리핑 장치: pending 큐 적재 — 즉시 응답, wake 시 전달(M3 DM5.1)
       if (isIcdNode(node) && !node.isConnected) {
-        setter.call(cc, rawValue)
-          .catch(err => reqLog.error('ICD queued WriteAttribute failed', { node_id, attribute, err: err.message }));
-        reqLog.info('ICD WriteAttribute queued (fire-and-forget)', { node_id, attribute });
+        enqueuePending(node_id, { kind: 'write', ep, cl, attribute, rawValue, transaction_id, caller });
+        reqLog.info('ICD WriteAttribute queued (pending)', { node_id, attribute });
         return callback(null, { ok: true });
       }
 
       // 일반 상시연결 장치: 동기 처리 (15초 타임아웃)
+      // FIFO 추적 큐에 caller/tx 적재(정확 attr 키) → attributeReport 결합
+      pushControlTracking(node_id, ep, cl, attribute, transaction_id, caller);
       if (!node.isConnected) node.connect();
       if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
       await Promise.race([setter.call(cc, rawValue), timeout(COMMAND_TIMEOUT_MS, attribute)]);
@@ -672,8 +778,11 @@ function startServer() {
         // availability·matter_event·queued_result 는 M2~M4(Phase B/C)에서 발행 시 추가.
         events: [
           'omnihub:event:device:attribute_changed',
+          'omnihub:event:device:availability',     // M4(B1)
+          'omnihub:event:device:queued_result',    // M3(B2) — ICD 실패만
           'omnihub:event:device:catalog',
           'omnihub:event:device:node_removed',
+          // 'omnihub:event:device:matter_event' 는 M2(Phase C) 발행 시 추가
         ],
         context_contributions: {},
       });
@@ -682,6 +791,7 @@ function startServer() {
         .then(() => log.info('Manifest registered', { store: 'omnihub:sys:services', field: 'matter' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
       startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
+      startPendingSweep();    // M3 pending 큐 TTL 만료 sweep(EXPIRED 발행)
     },
   );
 
