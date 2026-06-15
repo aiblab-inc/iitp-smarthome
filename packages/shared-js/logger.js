@@ -11,8 +11,26 @@
  * 메시지 interpolation 값으로 취급되어 구조화 필드가 통째로 드롭된다.)
  */
 const pino = require('pino');
+const { AsyncLocalStorage } = require('node:async_hooks');
 
 const LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
+
+/**
+ * X5 ambient trace 컨텍스트 (ipc-contracts §8.5).
+ * gRPC ingress 가 runWithTrace 로 컨텍스트를 확립하면, 그 비동기 체인 안의 모든 로그가
+ * pino mixin 을 통해 trace.{request_id,correlation_id} 를 수동 스레딩 0으로 방출한다.
+ */
+const traceStore = new AsyncLocalStorage();
+
+/**
+ * trace IDs 를 현재 비동기 컨텍스트에 확립하고 fn 을 실행한다(반환값 전달).
+ * @param {string} requestId
+ * @param {string} correlationId
+ * @param {() => any} fn
+ */
+function runWithTrace(requestId, correlationId, fn) {
+  return traceStore.run({ request_id: requestId, correlation_id: correlationId }, fn);
+}
 
 /**
  * pino 로거를 message-first 인터페이스로 래핑한다.
@@ -40,6 +58,11 @@ function createLogger(service) {
       timestamp: () => `,"ts":"${new Date().toISOString()}"`,
       base: { service },
       messageKey: 'msg',
+      // ambient mixin: runWithTrace 스코프 안이면 매 로그에 trace 자동 주입(밖이면 없음).
+      mixin() {
+        const s = traceStore.getStore();
+        return s ? { trace: s } : {};
+      },
       formatters: {
         level: (label) => ({ level: label.toUpperCase() }),
       },
@@ -60,4 +83,4 @@ function withTrace(logger, requestId, correlationId) {
   });
 }
 
-module.exports = { createLogger, withTrace };
+module.exports = { createLogger, withTrace, runWithTrace };

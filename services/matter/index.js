@@ -5,7 +5,7 @@ import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 import Redis from 'ioredis';
 import protobuf from 'protobufjs';
-import { createLogger, withTrace } from 'omnihub-shared-js';
+import { createLogger, withTrace, runWithTrace } from 'omnihub-shared-js';
 import { Environment, RuntimeService } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
 import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
@@ -187,11 +187,29 @@ function toPascalCase(s) {
   return s[0].toUpperCase() + s.slice(1);
 }
 
-function traceLog(call) {
+function traceIdsOf(call) {
   const get = key => { const m = call.metadata?.get(key); return m?.length ? m[0] : ''; };
   const reqId  = get('x-request-id');
   const corrId = get('x-correlation-id') || reqId;
+  return { reqId, corrId };
+}
+
+function traceLog(call) {
+  const { reqId, corrId } = traceIdsOf(call);
   return withTrace(log, reqId, corrId);
+}
+
+// X5 — gRPC 핸들러 일괄 ambient 래핑: call.metadata 의 trace 를 ALS 컨텍스트로 확립한 뒤
+// 원 핸들러를 실행 → 핸들러 내부 모든 log 호출이 trace 자동 방출(reqLog 병존·호환).
+function wrapHandlersWithTrace(handlers) {
+  const wrapped = {};
+  for (const [name, fn] of Object.entries(handlers)) {
+    wrapped[name] = (call, callback) => {
+      const { reqId, corrId } = traceIdsOf(call);
+      return runWithTrace(reqId, corrId, () => fn(call, callback));
+    };
+  }
+  return wrapped;
 }
 
 // RemoveNode 이후 in-flight attributeReport/state 전이가 정리된 키를 재생성하는 레이스 차단(M5).
@@ -966,7 +984,9 @@ function startServer() {
   const matterProto = grpc.loadPackageDefinition(packageDefinition).omnihub.matter;
 
   const server = new grpc.Server();
-  server.addService(matterProto.MatterService.service, matterServiceHandlers);
+  // X5 — 등록 시점 일괄 ALS 래핑: 각 핸들러를 runWithTrace 컨텍스트에서 실행해, 핸들러
+  // 호출 체인의 모든 로그가 trace 를 자동 방출하게 한다(수동 reqLog 스레딩 불요).
+  server.addService(matterProto.MatterService.service, wrapHandlersWithTrace(matterServiceHandlers));
 
   // UDS 모드에서만 잔존 소켓 정리 (TCP는 해당 없음)
   if (GRPC_ENDPOINT.uds && fs.existsSync(GRPC_ENDPOINT.path)) {
