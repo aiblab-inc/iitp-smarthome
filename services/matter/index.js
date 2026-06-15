@@ -193,8 +193,12 @@ function traceLog(call) {
   return withTrace(log, reqId, corrId);
 }
 
+// RemoveNode 이후 in-flight attributeReport/state 전이가 정리된 키를 재생성하는 레이스 차단(M5).
+const removedNodes = new Set();
+
 // DM4: HSET 먼저, PUBLISH 이후 (Agent가 이벤트 수신 후 HGETALL 시 최신 보장)
 async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'device', transactionId = '') {
+  if (removedNodes.has(nodeId)) return;  // 삭제된 노드의 늦은 report 무시(writer-owns)
   const stateKey = `omnihub:state:device:attr:${nodeId}:${ep}`;
   await redis.hset(stateKey, `cl:${cl}:${attribute}`, String(value));
   await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${ep}`);
@@ -264,6 +268,7 @@ function directAvailability(nodeState, isIcd) {
 // 단일 ep availability 적용: 변화 시에만 HSET(availability)+HDEL(구 online/sleeping)+PUBLISH.
 async function applyAvailability(nodeId, ep, avail) {
   if (avail == null) return;  // debounce
+  if (removedNodes.has(nodeId)) return;  // 삭제된 노드의 늦은 전이 무시(M5)
   const key = `${nodeId}:${ep}`;
   if (availabilityState.get(key) === avail) return;  // 무변화 → 미발행
   availabilityState.set(key, avail);
@@ -424,6 +429,30 @@ function nodeAvailability(nodeId, node) {
   return node.isConnected ? 'online' : 'offline';  // 캐시 미형성 시 폴백
 }
 
+// M6: 노드(또는 특정 ep) 전 클러스터 스칼라 attribute 능동 read(requestFromRemote) →
+// state:device:attr 캐시 갱신(자가치유). PUBLISH 없음(caller가 응답으로 동기화).
+// 비스칼라(list/struct)·미가독 attribute는 skip. (대규모 노드 bulk-read 최적화는 후속.)
+async function activeReadNode(node, nodeId, epFilter) {
+  for (const device of node.getDevices()) {
+    if (epFilter && device.number !== epFilter) continue;
+    const stateKey = `omnihub:state:device:attr:${nodeId}:${device.number}`;
+    for (const cc of device.getAllClusterClients()) {
+      const cl = cc.id ?? 0;
+      const attrs = cc.attributes ?? {};
+      for (const attrName of Object.keys(attrs)) {
+        const ac = attrs[attrName];
+        if (typeof ac?.get !== 'function') continue;
+        try {
+          const v = await ac.get(true);  // requestFromRemote=true → 강제 원격 read
+          if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') {
+            await redis.hset(stateKey, `cl:${cl}:${attrName}`, String(v));
+          }
+        } catch { /* 미가독 attribute skip */ }
+      }
+    }
+  }
+}
+
 // ── Dynamic Introspection (DM7) ───────────────────────────────────────────────
 async function buildCatalog(node, nodeId) {
   const basicInfo = node.getRootClusterClient(BasicInformationCluster);
@@ -534,14 +563,22 @@ const matterServiceHandlers = {
 
   GetNodeState: async (call, callback) => {
     const reqLog = traceLog(call);
-    const { node_id } = call.request;
-    reqLog.info('gRPC GetNodeState called', { node_id });
+    const { node_id, ep } = call.request;
+    reqLog.info('gRPC GetNodeState called', { node_id, ep });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
+      const avail = nodeAvailability(node_id, node);
+      const epFilter = (typeof ep === 'number' && ep > 0) ? ep : null;  // 0/미지정=노드 전체
+      // M6: 능동 read + 캐시 갱신(자가치유). sleeping ICD는 도달 불가 → force-read 안 함(캐시 last-known).
+      if (avail !== 'sleeping') {
+        await activeReadNode(node, node_id, epFilter)
+          .catch(e => reqLog.warn('active read partial', { node_id, err: e.message }));
+      }
+      const devices = epFilter ? node.getDevices().filter(d => d.number === epFilter) : node.getDevices();
       callback(null, {
         node_id,
-        availability: nodeAvailability(node_id, node),  // M4 캐시 3-상태(M6에서 능동 read 추가)
-        endpoints: node.getDevices().map(d => ({
+        availability: avail,  // M4 캐시 3-상태(능동 read는 위에서 캐시 HSET 갱신)
+        endpoints: devices.map(d => ({
           ep: d.number, device_type: d.deviceType ?? 0,
           clusters: d.getAllClusterClients().map(cc => ({ cl: cc.id ?? 0, ...extractClusterMeta(cc.id ?? 0) })),
         })),
@@ -696,13 +733,29 @@ const matterServiceHandlers = {
     try {
       const matterNodeId = toMatterNodeId(node_id);
       const node = await controller.getNode(matterNodeId);
-      // controller.removeNode: 기기 통신 시도 후 성공/실패 무관하게 로컬 데이터 항상 삭제
+      removedNodes.add(node_id);  // 이후 in-flight report/전이 차단(레이스 방지)
+      // ① matter.js decommission + pending 큐 폐기 (DM5.2)
       // node.isConnected === false 이면 tryDecommissioning=false 로 로컬만 제거
       await controller.removeNode(matterNodeId, node.isConnected);
+      pendingQueue.delete(node_id);
       if (!node.isConnected) {
         reqLog.warn('Node was offline; local data removed without device decommission', { node_id });
       }
 
+      // ② 자기 소유 키 원자 정리(writer-owns, MULTI/EXEC) — index 기준이라 offline 노드도 정리.
+      //    cluster_meta 는 cl 전역(타 노드 공유)이라 노드 삭제로 지우지 않음.
+      const members = await redis.smembers('omnihub:state:device:attr:index');
+      const mine = members.filter(m => m.startsWith(`${node_id}:`));
+      const tx = redis.multi();
+      for (const m of mine) {
+        tx.del(`omnihub:state:device:attr:${m}`);
+        tx.srem('omnihub:state:device:attr:index', m);
+        availabilityState.delete(m);
+      }
+      tx.hdel('omnihub:state:device:unassigned', node_id);
+      await tx.exec();
+
+      // ③ node_removed 발행 → 구독자(Gateway reg·Agent HomeContext)가 자기 키 정리
       const buf = NodeRemovedEvent.encode(NodeRemovedEvent.create({ node_id })).finish();
       await redis.publish('omnihub:event:device:node_removed', buf);
 
