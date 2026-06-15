@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 import Redis from 'ioredis';
@@ -7,7 +8,7 @@ import protobuf from 'protobufjs';
 import { createLogger, withTrace } from 'omnihub-shared-js';
 import { Environment, RuntimeService } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
-import { BasicInformationCluster, GeneralCommissioning } from '@matter/main/clusters';
+import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
 import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matter/main/types';
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
@@ -453,6 +454,50 @@ function callerOf(call) {
   return m?.length ? m[0] : '';
 }
 
+// ── M7: 게스트 시간한정 임시 출입 (DoorLock 257, DM5.3) ──────────────────────────
+const DOORLOCK_CL = 257;
+const GUEST_REGISTRY = 'omnihub:state:device:guest_credential';
+const GUEST_SWEEP_MS = 60_000;
+
+function genPin(len) {  // crypto 난수 ASCII 숫자열
+  let s = '';
+  while (s.length < len) s += crypto.randomInt(0, 10).toString();
+  return s.slice(0, len);
+}
+
+// 빈 userIndex 선정: 1..total 스캔, userStatus==Available(또는 미점유). 없으면 throw.
+async function findFreeUserSlot(cc, total) {
+  for (let i = 1; i <= total; i++) {
+    try {
+      const u = await cc.getUser({ userIndex: i });
+      if (u?.userStatus == null || u.userStatus === DoorLock.UserStatus.Available) return i;
+    } catch { return i; }  // 조회 실패 슬롯은 비어있다고 가정
+  }
+  throw new Error('no free user slot');
+}
+
+// 만료 게스트 회수 sweep(60s): end_ts 경과 → ClearUser + 레지스트리 HDEL. best-effort
+// (보안은 YearDaySchedule가 enforce). 레지스트리가 Redis라 matter 재시작에도 회수 책임 유지.
+function startGuestSweep() {
+  setInterval(async () => {
+    try {
+      const all = await redis.hgetall(GUEST_REGISTRY);
+      const now = Math.floor(Date.now() / 1000);
+      for (const [key, json] of Object.entries(all)) {
+        let g; try { g = JSON.parse(json); } catch { continue; }
+        if (!g.end_ts || now <= g.end_ts) continue;
+        try {
+          const node = await controller.getNode(toMatterNodeId(g.node_id));
+          const cc = node.getDeviceById(EndpointNumber(g.ep))?.getClusterClientById(ClusterId(DOORLOCK_CL));
+          if (cc) await cc.clearUser({ userIndex: g.user_index });
+        } catch (e) { log.warn('guest sweep clearUser failed', { key, err: e.message }); }
+        await redis.hdel(GUEST_REGISTRY, key);
+        log.info('guest credential swept (expired)', { key });
+      }
+    } catch (e) { log.warn('guest sweep failed', { err: e.message }); }
+  }, GUEST_SWEEP_MS);
+}
+
 // 노드 대표 availability — M4 캐시(availabilityState) 재사용(Q4). 직접 노드는 전 ep 동일.
 // GetNodes/GetNodeState 가 능동 평가 없이 이 캐시값을 반환(능동 read 는 M6 GetNodeState 전용).
 function nodeAvailability(nodeId, node) {
@@ -827,6 +872,85 @@ const matterServiceHandlers = {
       callback(null, { ok: false, error: err.message });
     }
   },
+
+  // M7: 게스트 시간한정 출입 부여 — 슬롯할당+PIN생성+SetUser/SetCredential/SetYearDaySchedule (DM5.3)
+  GrantGuestAccess: async (call, callback) => {
+    const reqLog = traceLog(call);
+    const { node_id, ep, guest_name, start_ts, end_ts } = call.request;
+    reqLog.info('gRPC GrantGuestAccess', { node_id, ep, guest_name });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      const device = node.getDeviceById(EndpointNumber(ep));
+      if (!device) return callback(null, { ok: false, error: `Endpoint ${ep} not found on ${node_id}` });
+      const cc = device.getClusterClientById(ClusterId(DOORLOCK_CL));
+      if (!cc) return callback(null, { ok: false, error: `DoorLock(257) not on endpoint ${ep}` });
+
+      // ① 슬롯 할당
+      const total = await cc.getNumberOfTotalUsersSupportedAttribute();
+      if (!total) return callback(null, { ok: false, error: 'lock supports no user slots (numberOfTotalUsersSupported=0)' });
+      const userIndex = await findFreeUserSlot(cc, total);
+      const credentialIndex = userIndex;
+      const yearDayIndex = 1;
+
+      // ② PIN 생성(락 Min/MaxPINCodeLength 범위, 가능하면 6자리)
+      const minLen = (await cc.getMinPinCodeLengthAttribute().catch(() => 4)) || 4;
+      const maxLen = (await cc.getMaxPinCodeLengthAttribute().catch(() => minLen)) || minLen;
+      const pinLen = Math.min(Math.max(minLen, 6), maxLen);
+      const pin = genPin(pinLen);
+
+      // ③ SetUser(Add, YearDayScheduleUser)
+      await cc.setUser({
+        operationType: DoorLock.DataOperationType.Add, userIndex,
+        userName: guest_name || `guest-${userIndex}`, userUniqueId: null,
+        userStatus: DoorLock.UserStatus.OccupiedEnabled,
+        userType: DoorLock.UserType.YearDayScheduleUser,
+        credentialRule: DoorLock.CredentialRule.Single,
+      });
+      // ④ SetCredential(Add, Pin)
+      const credResp = await cc.setCredential({
+        operationType: DoorLock.DataOperationType.Add,
+        credential: { credentialType: DoorLock.CredentialType.Pin, credentialIndex },
+        credentialData: Buffer.from(pin, 'ascii'),
+        userIndex, userStatus: null, userType: null,
+      });
+      if (credResp?.status != null && credResp.status !== DoorLock.DlStatus?.Success && credResp.status !== 0) {
+        await cc.clearUser({ userIndex }).catch(() => {});  // 롤백
+        return callback(null, { ok: false, error: `setCredential status=${credResp.status}` });
+      }
+      // ⑤ SetYearDaySchedule(시간 윈도우 — 락이 윈도우 밖 PIN 거부)
+      await cc.setYearDaySchedule({
+        yearDayIndex, userIndex,
+        localStartTime: Number(start_ts), localEndTime: Number(end_ts),
+      });
+
+      // ⑥ 레지스트리 기록(PIN 평문 제외) + PIN 응답 반환
+      await redis.hset(GUEST_REGISTRY, `${node_id}:${ep}:${userIndex}`,
+        JSON.stringify({ node_id, ep, user_index: userIndex, guest_name, end_ts: Number(end_ts) }));
+      reqLog.info('GrantGuestAccess ok', { node_id, ep, userIndex });
+      callback(null, { ok: true, pin, user_index: userIndex, credential_index: credentialIndex, year_day_index: yearDayIndex });
+    } catch (err) {
+      reqLog.error('GrantGuestAccess failed', { node_id, err: err.message });
+      callback(null, { ok: false, error: err.message });
+    }
+  },
+
+  // M7: 게스트 출입 회수 — ClearUser(사용자+자격증명+스케줄 일괄) + 레지스트리 제거 (DM5.3)
+  RevokeGuestAccess: async (call, callback) => {
+    const reqLog = traceLog(call);
+    const { node_id, ep, user_index } = call.request;
+    reqLog.info('gRPC RevokeGuestAccess', { node_id, ep, user_index });
+    try {
+      const node = await controller.getNode(toMatterNodeId(node_id));
+      const cc = node.getDeviceById(EndpointNumber(ep))?.getClusterClientById(ClusterId(DOORLOCK_CL));
+      if (!cc) return callback(null, { ok: false, error: `DoorLock(257) not on endpoint ${ep}` });
+      await cc.clearUser({ userIndex: user_index });
+      await redis.hdel(GUEST_REGISTRY, `${node_id}:${ep}:${user_index}`);
+      callback(null, { ok: true });
+    } catch (err) {
+      reqLog.error('RevokeGuestAccess failed', { node_id, err: err.message });
+      callback(null, { ok: false, error: err.message });
+    }
+  },
 };
 
 // ── gRPC Server ───────────────────────────────────────────────────────────────
@@ -888,6 +1012,7 @@ function startServer() {
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
       startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
       startPendingSweep();    // M3 pending 큐 TTL 만료 sweep(EXPIRED 발행)
+      startGuestSweep();      // M7 게스트 자격증명 만료 sweep(60s)
     },
   );
 
