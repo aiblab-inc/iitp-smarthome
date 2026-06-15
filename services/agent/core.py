@@ -383,14 +383,20 @@ class HomeContext:
         # 1. 인메모리 상태 동기 갱신 (no await)
         clusters[cl][attribute] = value
 
-        # 2. DuckDB 비동기 영속화 (triggered_by 전달)
-        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value, triggered_by))
+        # 2. DuckDB 비동기 영속화 (triggered_by → source 도출)
+        source = "rule" if triggered_by.startswith("rule") else "user"
+        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value, source))
 
-    async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str, triggered_by: str = "user"):
+    def log_matter_event(self, node_id: str, ep: int, cl: int, event_name: str, payload: dict):
+        """M2 — Matter 프로토콜 Event 를 device_state_log 에 적재.
+        attribute=`evt:{event_name}`, value=payload JSON, source='device'(db-schema §241).
+        sensor_view 는 (cluster_id, attribute) 필터라 evt 행이 자동 제외(정규화 오염 없음)."""
+        value = json.dumps(payload, ensure_ascii=False) if payload else "{}"
+        asyncio.create_task(
+            self._log_state_to_duckdb(node_id, ep, cl, f"evt:{event_name}", value, source="device"))
+
+    async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str, source: str = "user"):
         try:
-            # triggered_by 정보가 rule로 시작하면 source='rule', 그 외엔 'user'
-            source = "rule" if triggered_by.startswith("rule") else "user"
-            
             # DuckDB는 동시성 이슈를 최소화하기 위해 짧은 커넥션으로 수행
             conn = duckdb.connect(DUCKDB_PATH)
             conn.execute(

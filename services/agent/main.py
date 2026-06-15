@@ -11,6 +11,7 @@ import grpc
 from datetime import datetime, timedelta, timezone
 import redis.asyncio as aioredis
 from google.protobuf.struct_pb2 import Struct
+from google.protobuf.json_format import MessageToDict
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/shared-py")))
 
@@ -599,6 +600,20 @@ async def run_automation_rule(rule: dict, trigger: dict):
 
 async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, agent_core: AgentCore):
     """제어망 Redis의 비동기 이벤트를 무한 구독(SUBSCRIBE)하고 실시간 동기화/자동화 및 Fast-Path Hot-Compile 처리"""
+    # M2 — matter_event event_number 기준 bounded dedup(재구독 시 중복 수신 방지).
+    # 재연결을 가로질러 유지되도록 while 루프 밖에 둔다.
+    _seen_evt: set = set()
+    _seen_evt_order: list = []
+
+    def _mark_seen_event(key, cap: int = 4000) -> bool:
+        if key in _seen_evt:
+            return False
+        _seen_evt.add(key)
+        _seen_evt_order.append(key)
+        if len(_seen_evt_order) > cap:
+            _seen_evt.discard(_seen_evt_order.pop(0))
+        return True
+
     while True:
         try:
             if os.path.exists(REDIS_SOCKET):
@@ -710,6 +725,28 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 del home.devices[key]
                     except Exception as e:
                         log.error("Failed to parse NodeRemovedEvent", err=str(e))
+
+                # 4.5. Matter Protocol Event (M2) — evt: 트리거 평가 + DuckDB 적재 (debounce 미경유, 일회성)
+                elif channel == "omnihub:event:device:matter_event":
+                    event = events_pb2.MatterEventMsg()
+                    try:
+                        event.ParseFromString(payload)
+                        dkey = (event.node_id, event.ep, event.cl, event.event_number)
+                        if not _mark_seen_event(dkey):
+                            log.debug("duplicate matter_event ignored", node_id=event.node_id,
+                                      event=event.event, event_number=event.event_number)
+                            continue
+                        payload_dict = MessageToDict(event.payload) if event.HasField("payload") else {}
+                        # DuckDB 적재 (source='device')
+                        home.log_matter_event(event.node_id, event.ep, event.cl, event.event, payload_dict)
+                        # evt: 트리거 평가 — 발생 자체가 참
+                        asyncio.create_task(engine._evaluate_event(
+                            source="device", entity_id=f"{event.node_id}:{event.ep}",
+                            attribute=f"evt:{event.event}", triggered_by="matter_event",
+                            payload=payload_dict))
+                        log.info("matter_event processed", node_id=event.node_id, event=event.event)
+                    except Exception as e:
+                        log.error("Failed to parse MatterEventMsg Protobuf", err=str(e))
 
                 # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:sys:service_manifest":
