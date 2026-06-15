@@ -622,6 +622,21 @@ class AutomationEngine:
             log.error("Failed to load rule by id", rule_id=rule_id, err=str(e))
             return None
 
+    def _consume_datetime_rule(self, rule_id: str) -> bool:
+        """S4 — datetime(1회성) 룰 원자 소비(at-most-once). DELETE...RETURNING 1행 반환 시
+        이 호출이 소비권을 획득(중복 trigger_fired 흡수). rule_name 스냅샷은 호출자가 이미
+        인메모리 보유(execution_history 기록에 사용)."""
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            rows = conn.execute(
+                "DELETE FROM automation_rules WHERE id = ? RETURNING id;", (rule_id,)).fetchall()
+            conn.commit()
+            conn.close()
+            return len(rows) > 0
+        except Exception as e:
+            log.error("datetime rule consume failed", rule_id=rule_id, err=str(e))
+            return False
+
     def _log_execution_history(self, rule: dict, triggered_by: str, result: str):
         """execution_history 1행 기록 — rule_name 스냅샷 동봉(S4·db-schema §3.2).
         모든 분기(control·direct_control·notify·skip)의 이력은 이 단일 경로로 기록한다."""

@@ -888,6 +888,16 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 "request_id": event.trace.request_id,
                                 "correlation_id": event.trace.correlation_id,
                             }
+                        # S4 — datetime(1회성) 원자 소비 게이트. 중복 trigger_fired 흡수(at-most-once).
+                        if event.triggered_by == "datetime":
+                            if not engine._consume_datetime_rule(event.rule_id):
+                                log.warning("datetime rule already consumed, ignoring dup", rule_id=event.rule_id)
+                                continue
+                            # Scheduler 인메모리 맵에서 drop
+                            try:
+                                await redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
+                            except Exception as ex:
+                                log.warn("Failed to publish rules_updated after datetime consume", err=str(ex))
                         asyncio.create_task(
                             engine.process_rule_execution(rule, event.triggered_by, trace=inherited_trace))
                     except Exception as e:
