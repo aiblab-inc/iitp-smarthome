@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -723,7 +724,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 2. Fetch unassigned devices cached in 제어망 Redis (omnihub:unassigned_devices)
+		// 2. Fetch unassigned devices cached in 제어망 Redis (state:device:unassigned, Matter 소유)
 		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		unassignedMap, err := GlobalRedis.client.HGetAll(redisCtx, RedisKeyUnassignedDevice).Result()
 		cancel()
@@ -1149,57 +1150,62 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// handleSync scans all device state keys in Redis and sends the current snapshot to a single client.
-// Key format: omnihub:device:{node_id}:{ep}:state  Field format: cl:{cl}:{attribute}
+// handleSync reads the current device-state snapshot from Redis and sends it to a single client.
+// 정본: redis-keys §3 — state:device:attr:{node}:{ep} (Hash, 필드 cl:{cl}:{attr}·availability).
+// 열거는 index Set SMEMBERS → 파이프라인 HGETALL (SCAN MATCH 금지, §1.4).
 func (s *GatewayServer) handleSync(ws *SafeWebSocket) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var cursor uint64
-	for {
-		keys, nextCursor, err := GlobalRedis.client.Scan(ctx, cursor, "omnihub:device:*:state", 100).Result()
+	members, err := GlobalRedis.client.SMembers(ctx, "omnihub:state:device:attr:index").Result()
+	if err != nil {
+		log.Warn("Redis SMEMBERS failed during sync", "err", err)
+		return
+	}
+	if len(members) == 0 {
+		return
+	}
+
+	pipe := GlobalRedis.client.Pipeline()
+	cmds := make([]*redis.MapStringStringCmd, len(members))
+	for i, m := range members {
+		cmds[i] = pipe.HGetAll(ctx, "omnihub:state:device:attr:"+m)
+	}
+	_, _ = pipe.Exec(ctx)
+
+	for i, m := range members {
+		// m = "{node_id}:{ep}"
+		mp := strings.SplitN(m, ":", 2)
+		if len(mp) != 2 {
+			continue
+		}
+		nodeID := mp[0]
+		var ep int32
+		if _, err := fmt.Sscanf(mp[1], "%d", &ep); err != nil {
+			continue
+		}
+		fields, err := cmds[i].Result()
 		if err != nil {
-			log.Warn("Redis SCAN failed during sync", "err", err)
-			return
+			continue
 		}
-		for _, key := range keys {
-			// omnihub:device:{node_id}:{ep}:state
-			parts := strings.SplitN(key, ":", 5)
-			if len(parts) != 5 {
+		for field, raw := range fields {
+			// cl:{cl}:{attr}  (availability 등 비-cl 필드는 device_state 스냅샷에서 제외)
+			fparts := strings.SplitN(field, ":", 3)
+			if len(fparts) != 3 || fparts[0] != "cl" {
 				continue
 			}
-			nodeID := parts[2]
-			var ep int32
-			if _, err := fmt.Sscanf(parts[3], "%d", &ep); err != nil {
+			var cl int32
+			if _, err := fmt.Sscanf(fparts[1], "%d", &cl); err != nil {
 				continue
 			}
-			fields, err := GlobalRedis.client.HGetAll(ctx, key).Result()
-			if err != nil {
-				continue
-			}
-			for field, raw := range fields {
-				// cl:{cl}:{attribute}
-				fparts := strings.SplitN(field, ":", 3)
-				if len(fparts) != 3 || fparts[0] != "cl" {
-					continue
-				}
-				var cl int32
-				if _, err := fmt.Sscanf(fparts[1], "%d", &cl); err != nil {
-					continue
-				}
-				sendDeviceState(ws, DeviceStateMsg{
-					Type:      "device_state",
-					NodeID:    nodeID,
-					EP:        ep,
-					CL:        cl,
-					Attribute: fparts[2],
-					Value:     parseRedisValue(raw),
-				})
-			}
-		}
-		cursor = nextCursor
-		if cursor == 0 {
-			break
+			sendDeviceState(ws, DeviceStateMsg{
+				Type:      "device_state",
+				NodeID:    nodeID,
+				EP:        ep,
+				CL:        cl,
+				Attribute: fparts[2],
+				Value:     parseRedisValue(raw),
+			})
 		}
 	}
 }

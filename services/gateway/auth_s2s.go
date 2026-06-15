@@ -64,9 +64,9 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 		jsonString = "{}"
 	}
 
-	err := GlobalRedis.client.HSet(ctx, "omnihub:profiles", userID, jsonString).Err()
+	err := GlobalRedis.client.HSet(ctx, "omnihub:state:home:profiles", userID, jsonString).Err()
 	if err != nil {
-		log.Error("Failed to mirror user profileData into Redis cache omnihub:profiles", "userID", userID, "err", err)
+		log.Error("Failed to mirror user profileData into Redis cache state:home:profiles", "userID", userID, "err", err)
 	} else {
 		log.Info("Successfully mirrored user profileData to Redis cache", "userID", userID)
 	}
@@ -102,7 +102,7 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 				jsonString = string(b)
 			}
 		}
-		pipe.HSet(ctx, "omnihub:profiles", u.ID, jsonString)
+		pipe.HSet(ctx, "omnihub:state:home:profiles", u.ID, jsonString)
 		count++
 
 		// Seed SDK in-memory cache as well

@@ -14,11 +14,11 @@ import (
 	pbGateway "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/gateway"
 )
 
-// Redis keys as defined in DESIGN.md & db-schema.md
+// Redis keys — 정본: design/redis-keys.md (단일 출처)
 const (
-	RedisKeySpaces           = "omnihub:spaces"
-	RedisKeyDeviceRegs       = "omnihub:device_regs"
-	RedisKeyUnassignedDevice = "omnihub:unassigned_devices"
+	RedisKeySpaces           = "omnihub:state:home:spaces"      // §2 Hash {space_id→name}
+	RedisKeyDeviceRegs       = "omnihub:state:device:reg"       // §3 Hash {node:ep→{label,space_id}}
+	RedisKeyUnassignedDevice = "omnihub:state:device:unassigned" // §3 Hash {node→catalog} (Matter 소유)
 
 	RedisChannelProfileUpdated = "omnihub:event:gateway:profile_updated"
 )
@@ -114,7 +114,7 @@ func (r *RedisService) HDelSpace(ctx context.Context, spaceID string) error {
 	return r.client.HDel(ctx, RedisKeySpaces, spaceID).Err()
 }
 
-// DeviceRegistrationJSON represents the value format mapped in omnihub:device_regs
+// DeviceRegistrationJSON represents the value format mapped in state:device:reg
 type DeviceRegistrationJSON struct {
 	Label   string `json:"label"`
 	SpaceID string `json:"space_id"`
