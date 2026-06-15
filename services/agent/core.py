@@ -600,27 +600,64 @@ class AutomationEngine:
         except Exception as e:
             log.error("Failed to write execution history to SQLite", rule_id=rule.get("id"), err=str(e))
 
-    # ── 진입점 1: 속성 변경(반응형) ───────────────────────────────────────────
+    # ── 진입점 1: 속성 변경(반응형) — Unified DSL device-attr 어댑터 ───────────
     async def evaluate(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
-        """속성 변경 이벤트 수신 시 트리거 대조 → 매칭 룰을 통합 디스패처로 전달."""
+        """Matter 속성 변경 수신 시 200ms Debounce 후 통합 평가기로 위임.
+        entity_id=`{node_id}:{ep}`(DSL은 cl 미포함, db-schema §3.1 entity_id 포맷)."""
         if not self.check_debounce(node_id, ep, cl, attribute):
             return
+        await self._evaluate_event(
+            source="device", entity_id=f"{node_id}:{ep}", attribute=attribute,
+            triggered_by="attribute_changed", value=value,
+            payload={"node_id": node_id, "ep": ep, "cl": cl, "attribute": attribute, "value": value},
+        )
 
+    # ── 통합 이벤트 평가기 (Unified DSL — source/entity_id/comparison) ─────────
+    async def _evaluate_event(self, source: str, entity_id: str, attribute: str, triggered_by: str,
+                              value: Any = None, payload: Optional[dict] = None,
+                              inherited_trace: Optional[dict] = None):
+        """모든 이벤트 소스(device·home·ext)를 단일 진입점으로 수렴 — automation-engine §4 단계1.
+        `{type:"event", source, entity_id, attribute, comparison, value}` 트리거를 대조하고,
+        매칭 룰을 process_rule_execution 으로 디스패치(배열=OR)."""
+        payload = payload or {}
         for rule in self._load_active_rules():
-            for trigger in rule["trigger_events"]:
-                # trigger_events structure: [{"type": "attribute_changed", "node_id": "node-0002", "ep": 1, "cl": 1026, "attribute": "measuredValue", "operator": ">", "value": 2500}]
-                if trigger.get("type") != "attribute_changed":
+            for trig in rule["trigger_events"]:
+                if trig.get("type") != "event":
                     continue
-                if (trigger.get("node_id") == node_id and
-                        trigger.get("ep") == ep and
-                        trigger.get("cl") == cl and
-                        trigger.get("attribute") == attribute and
-                        self._check_condition(value, trigger.get("operator"), trigger.get("value"))):
-                    log.info("Automation rule matched", rule_id=rule["id"], rule_name=rule["name"],
+                if trig.get("source") != source or trig.get("entity_id") != entity_id:
+                    continue
+                if trig.get("attribute") != attribute:
+                    continue
+                # evt: 접두 — Matter 프로토콜 Event. 발생 자체가 참(comparison/value 생략, M2)
+                if isinstance(attribute, str) and attribute.startswith("evt:"):
+                    matched = True
+                else:
+                    matched = self._compare(value, trig.get("comparison"), trig.get("value"))
+                if matched:
+                    log.info("event rule matched", rule_id=rule["id"], rule_name=rule["name"],
+                             source=source, entity_id=entity_id, attribute=attribute,
                              action_type=rule["action_type"])
-                    evt = {"node_id": node_id, "ep": ep, "cl": cl, "attribute": attribute, "value": value}
-                    asyncio.create_task(self.process_rule_execution(rule, "attribute_changed", event=evt))
+                    evt = dict(payload)
+                    if value is not None and "value" not in evt:
+                        evt["value"] = value
+                    asyncio.create_task(
+                        self.process_rule_execution(rule, triggered_by, event=evt, trace=inherited_trace))
                     break  # 한 룰은 회당 1회만 디스패치
+
+    def _compare(self, current_val: Any, comparison: Optional[str], target_val: Any) -> bool:
+        """Unified DSL comparison enum → 값 비교. RANGE 는 [min, max] 폐구간."""
+        if comparison == "RANGE":
+            try:
+                lo, hi = target_val[0], target_val[1]
+                c = float(current_val)
+                return float(lo) <= c <= float(hi)
+            except (TypeError, ValueError, IndexError):
+                return False
+        op = {"EQUAL": "==", "GREATER_OR_EQUAL": ">=", "LESS_OR_EQUAL": "<="}.get(comparison or "")
+        if op is None:
+            log.warning("unknown comparison operator", comparison=comparison)
+            return False
+        return self._check_condition(str(current_val), op, target_val)
 
     # ── 통합 디스패처: action_type 3-클래스 분기 (automation-engine §5) ────────
     async def process_rule_execution(self, rule: dict, triggered_by: str,
