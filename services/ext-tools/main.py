@@ -237,11 +237,20 @@ async def serve():
     log.info("manifest registered", service=SERVICE_NAME, tools=[t["name"] for t in manifest["tools"]])
 
     # 3. self-heartbeat (sys:health:ext-tools, E6 — 코어 직접 5s/TTL15s)
+    #    + X2 manifest 재미러(heartbeat-sentinel): Redis 전체 유실(재시작) 시 health 는 아래 SET 이
+    #    자동 복구, manifest(sys:services)는 HEXISTS 부재 감지 시 재HSET→PUBLISH(소유자 §11.6 순서).
+    #    redis-py 의 reconnect 콜백이 실서비스에서 스푸리어스 발화해 불가하므로, 기존 heartbeat
+    #    cadence 에 편승한 sentinel 로 대체(신규 폴링 아님). X2 문서의 Python 일탈 주석 참조.
     async def heartbeat_loop():
         k = health_key(SERVICE_NAME)
         while True:
             try:
                 await redis.set(k, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
+                if not await redis.hexists(REDIS_KEY_SERVICES, SERVICE_NAME):
+                    await redis.hset(REDIS_KEY_SERVICES, SERVICE_NAME,
+                                     json.dumps(manifest, ensure_ascii=False))
+                    await redis.publish(REDIS_CHAN_MANIFEST, SERVICE_NAME)
+                    log.info("manifest re-mirrored after Redis loss (X2)", service=SERVICE_NAME)
             except Exception as e:
                 log.warn("health heartbeat write failed", service=SERVICE_NAME, err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
