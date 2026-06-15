@@ -166,6 +166,8 @@ class HomeContext:
         self.presence: Dict[str, bool] = {}  # user_id -> present (home source 평가 + household 집계)
         self.household_tz = LOCAL_TZ  # absence active_window 경계 산정용(state:home:household.timezone, S2 정합)
         self.extensions: Dict[str, Any] = {}
+        # X4 — 확장 health-alive 게이팅용 미러(liveness_refresh_loop가 갱신). 미관측=fail-open(True).
+        self.service_health: Dict[str, bool] = {}
 
         # gRPC stubs
         self.gateway_stub: Optional[gateway_pb2_grpc.GatewayServiceStub] = None
@@ -461,6 +463,10 @@ class HomeContext:
         """등록된 확장 서비스의 context_contributions를 100% 인메모리로 조립 (SafeFormatter + 1000자 가드레일)"""
         section_lines = []
         for name, ext_info in self.extensions.items():
+            # X4 — health-alive JOIN: health 키 부재(하드 크래시=service_down 불발) 확장은
+            # stale 상태 주입 금지. 미관측(아직 폴링 전)은 fail-open(True).
+            if not self.service_health.get(name, True):
+                continue
             manifest = ext_info.get("manifest", {})
             contribs = manifest.get("context_contributions")
             if not contribs or not isinstance(contribs, list):
@@ -1026,7 +1032,26 @@ class ChatState(TypedDict):
     tool_call_count: int  # action 라운드 수 기준; 5라운드 초과 시 강제 종료 (R12)
     current_user_id: str
     current_user_name: str
-    current_user_role: str
+    current_user_scopes: List[str]  # N8 — auth scope[](role 폐기). 도구 인가 판단(모델 A).
+
+
+# ── 도구 인가 (모델 A — 단일 거주자 계층 + critical, D9 §2·G1) ──────────────────
+_SCOPE_RESIDENT = "omnihub:resident"
+_SCOPE_CRITICAL = "omnihub:critical"
+# chat 도구 → 필요 scope. 미등재 도구(query_sensor_history·list_automation_rules·
+# dismiss_suggestion·ext 도구)는 무검사(L1-open). automation_graph(무인)는 등록시점 인가(§305)라 스킵.
+_TOOL_REQUIRED_SCOPE: Dict[str, str] = {
+    "control_device":         _SCOPE_RESIDENT,
+    "create_control_rule":    _SCOPE_RESIDENT,
+    "create_notify_rule":     _SCOPE_RESIDENT,
+    "create_direct_rule":     _SCOPE_RESIDENT,
+    "update_automation_rule": _SCOPE_RESIDENT,
+    "toggle_automation_rule": _SCOPE_RESIDENT,
+    "delete_automation_rule": _SCOPE_RESIDENT,
+    "send_notification":      _SCOPE_RESIDENT,
+    "assign_device":          _SCOPE_RESIDENT,
+    "grant_guest_access":     _SCOPE_CRITICAL,
+}
 
 
 def _query_analyze_log(conn, service: str, analyze_log: dict, hours: int) -> str:
@@ -1181,8 +1206,11 @@ class AgentCore:
         base = [self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
         if self.is_dep_alive("matter"):
             base.insert(0, self.control_device)
-        for tools in self._ext_tools.values():
-            base.extend(tools)
+        # X3·X4 — health-alive JOIN: ext-tools·확장 도구는 sys:health 존재(생존) 시에만 노출.
+        # 하드 크래시(service_down 불발)는 health TTL 만료가 유일 신호 → 자동 격리.
+        for svc_name, tools in self._ext_tools.items():
+            if self.is_dep_alive(svc_name):
+                base.extend(tools)
         return base
 
     def _load_ext_tools(self, service_name: str, manifest: dict) -> bool:
@@ -1283,11 +1311,12 @@ class AgentCore:
 
         current_user_id = state.get("current_user_id", "")
         current_user_name = state.get("current_user_name", "")
-        current_user_role = state.get("current_user_role", "")
+        current_user_scopes = state.get("current_user_scopes", []) or []
 
         user_line = ""
         if current_user_id:
-            user_line = f"\n현재 대화 중인 사용자: {current_user_name} (ID: {current_user_id}, 역할: {current_user_role})\n"
+            scope_label = "critical" if _SCOPE_CRITICAL in current_user_scopes else "resident"
+            user_line = f"\n현재 대화 중인 사용자: {current_user_name} (ID: {current_user_id}, 권한: {scope_label})\n"
 
         # 시스템 프롬프트 구성에 실시간 HomeContext를 정밀 투사
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
@@ -1353,6 +1382,10 @@ class AgentCore:
         tool_call_count = state.get("tool_call_count", 0)
 
         _tool_lookup = {t.name: t for t in self._get_tools()}
+        # N8/모델 A 도구 인가 — chat 컨텍스트(current_user 존재)에서만 검사.
+        # automation_graph(무인)는 user 없음 → 등록시점 인가(§305)라 스킵.
+        current_user_id = state.get("current_user_id", "")
+        user_scopes = state.get("current_user_scopes", []) or []
         tool_messages = []
         tool_call_count += 1  # action 라운드 1회 진입 = 1 카운트
         for tool_call in last_message.tool_calls:
@@ -1360,6 +1393,13 @@ class AgentCore:
             tool_args = tool_call["args"]
 
             log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
+            required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
+            if required_scope and current_user_id and required_scope not in user_scopes:
+                log.warn("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)
+                res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
+                       f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
+                tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
+                continue
             t = _tool_lookup.get(tool_name)
             if t:
                 res = t.invoke(tool_args)

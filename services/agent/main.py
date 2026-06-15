@@ -216,7 +216,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.info("Chat requested",
                      session_id=session_id,
                      user_id=user.id,
-                     user_role=user.role,
+                     user_scopes=list(user.scopes),
                      message=message)
 
             # [D18 Fast-Path Bypass Parser 연동]
@@ -321,7 +321,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     "tool_call_count": 0,
                     "current_user_id": user.id,
                     "current_user_name": user.name,
-                    "current_user_role": user.role,
+                    "current_user_scopes": list(user.scopes),
                 },
                 config,
                 version="v1"
@@ -1244,9 +1244,12 @@ async def serve():
     # 6.4. 의존 서비스 liveness 갱신 → agent_core.service_health (게이팅은 이 인메모리 맵만 읽음).
     #      매 LLM 요청 Redis 조회 금지(extension-contract 인메모리 캐시 원칙) → 백그라운드 폴링.
     async def liveness_refresh_loop():
-        deps = ["matter", "scheduler"]
+        # 코어 즉시의존 + 동적 등록 확장(ext-tools·kma 등)을 매 사이클 health JOIN(X3·X4).
+        # 확장은 manifest 수신 시 home.extensions 에 등재 → 그 키를 health 폴링 대상에 합류.
+        core_deps = ["matter", "scheduler"]
         while True:
             try:
+                deps = list(dict.fromkeys(core_deps + list(home.extensions.keys())))
                 pipe = redis_client.pipeline()
                 for d in deps:
                     pipe.exists(health_key(d))
@@ -1255,6 +1258,7 @@ async def serve():
                 if new_health != agent_core.service_health:
                     log.info("Dependency liveness changed", health=new_health)
                 agent_core.service_health = new_health
+                home.service_health = new_health  # X4 — context_contributions 게이팅 미러
             except Exception as e:
                 log.warn("liveness refresh failed", err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
