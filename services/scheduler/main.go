@@ -43,6 +43,28 @@ const (
 
 var log = logger.New("scheduler")
 
+// X2 — Redis reconnect 콜백(redis-keys §11.6). go-redis OnConnect 가 (재)연결마다 발화
+// → 소유 키(manifest) 재미러. gateway 패턴과 동형(센티넬 멱등 — OnConnect 는 풀 연결마다 발화).
+var (
+	reconnectCB func()
+	reconnectMu sync.Mutex
+)
+
+func setReconnectCallback(cb func()) {
+	reconnectMu.Lock()
+	reconnectCB = cb
+	reconnectMu.Unlock()
+}
+
+func fireReconnect() {
+	reconnectMu.Lock()
+	cb := reconnectCB
+	reconnectMu.Unlock()
+	if cb != nil {
+		go cb() // OnConnect 동기 실행 중 Redis I/O 금지 → 별도 goroutine
+	}
+}
+
 // Job 은 raw 트리거 표현을 보유한다. datetime.At 은 raw 문자열로 두고 tick 시점에
 // configuredLocation 으로 파싱한다(timezone 재로드가 발화 시각에 반영되도록, S2).
 type Job struct {
@@ -81,14 +103,20 @@ func main() {
 	var rdb *redis.Client
 	if _, err := os.Stat(redisSocket); err == nil {
 		log.Info("Connecting to Redis via UDS", "socket", redisSocket)
-		rdb = redis.NewClient(&redis.Options{Addr: redisSocket, Network: "unix"})
+		rdb = redis.NewClient(&redis.Options{
+			Addr: redisSocket, Network: "unix",
+			OnConnect: func(_ context.Context, _ *redis.Conn) error { fireReconnect(); return nil },
+		})
 	} else {
 		addr := os.Getenv("REDIS_ADDR")
 		if addr == "" {
 			addr = redisTCPAddr
 		}
 		log.Warn("Redis UDS socket not found, falling back to TCP", "socket", redisSocket, "tcp", addr)
-		rdb = redis.NewClient(&redis.Options{Addr: addr})
+		rdb = redis.NewClient(&redis.Options{
+			Addr: addr,
+			OnConnect: func(_ context.Context, _ *redis.Conn) error { fireReconnect(); return nil },
+		})
 	}
 	defer rdb.Close()
 
@@ -101,6 +129,9 @@ func main() {
 
 	s := &Scheduler{redisClient: rdb}
 	s.rulesMap.Store(&sync.Map{})
+
+	// X2 — reconnect 시 manifest 재미러 등록(health 는 StartHeartbeat 가 자동 복구).
+	setReconnectCallback(func() { s.reMirrorManifest(context.Background()) })
 
 	// 1.5 timezone 정본 로드 (§7·§10 step1.5) — household.timezone, miss 시 fallback
 	s.loc.Store(s.loadLocation(ctx))
@@ -155,6 +186,23 @@ func main() {
 
 	// 6. Run the core Ticker Loop (10-second polling scan)
 	s.runTickerLoop(ctx)
+}
+
+// reMirrorManifest re-registers scheduler's manifest after Redis loss (X2, redis-keys §11.6).
+// 센티넬: 이미 존재하면 no-op(정상 재연결·풀 성장). 부재 = Redis 전체 유실 → 재HSET→PUBLISH(소유자 순서).
+// (health 는 health.StartHeartbeat 가 주기 SET 으로 자동 복구하므로 여기선 manifest 만.)
+func (s *Scheduler) reMirrorManifest(ctx context.Context) {
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if ok, err := s.redisClient.HExists(c, "omnihub:sys:services", "scheduler").Result(); err == nil && ok {
+		return
+	}
+	log.Info("Redis re-mirror (X2): manifest absent, re-registering scheduler")
+	if err := s.redisClient.HSet(c, "omnihub:sys:services", "scheduler", schedulerManifest).Err(); err != nil {
+		log.Warn("re-mirror manifest HSET failed", "err", err)
+		return
+	}
+	_ = s.redisClient.Publish(c, "omnihub:event:sys:service_manifest", "scheduler").Err()
 }
 
 // loadLocation reads household.timezone (§7 정본). miss/오류 시 fallback(Asia/Seoul→UTC).
