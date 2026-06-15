@@ -94,6 +94,18 @@ func applyMigrations(db *sql.DB) error {
 				INSERT OR IGNORE INTO spaces (id, name) VALUES ('space-kitchen', '주방');
 			`,
 		},
+		{
+			// presence 기기 토큰 매핑 (D23-2 G2, db-schema §2.4) — 평문 미보존(해시만).
+			Version: 4,
+			Query: `
+				CREATE TABLE IF NOT EXISTS presence_devices (
+					token_hash TEXT PRIMARY KEY,
+					user_id    TEXT NOT NULL,
+					device_id  TEXT NOT NULL,
+					created_at TEXT NOT NULL
+				);
+			`,
+		},
 	}
 
 	for _, m := range migrations {

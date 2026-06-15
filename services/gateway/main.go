@@ -355,6 +355,8 @@ func main() {
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
+	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
+	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -488,6 +490,9 @@ func main() {
 			}
 		}
 	}()
+
+	// 8.3 Presence backstop sweep (G2) — stale present=true → 외출 전환(exit 이벤트 유실 대비)
+	server.startPresenceBackstop(ctx)
 
 	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
