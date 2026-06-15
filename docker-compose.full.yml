@@ -154,6 +154,16 @@ services:
       omnihub-redis: { condition: service_healthy }
     networks: [control-net]
 
+  ext-tools:
+    build: { context: ., dockerfile: services/ext-tools/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_EXT_TOOLS_GRPC: "ext-tools:50054"   # 단품검증 TCP 오버라이드(기본 UDS)
+      KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"  # 운영자 제공(.env·미커밋). 부재 시 kakao 미등록
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [control-net]
+
   kma:
     build: { context: ., dockerfile: extensions/kma/Dockerfile }
     environment:

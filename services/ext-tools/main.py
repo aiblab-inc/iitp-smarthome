@@ -1,0 +1,272 @@
+"""OmniHub External Tools Service — core 백엔드(Redis 직접·gRPC over UDS).
+
+Agent(LangGraph)가 자격증명 없이 method+args 만 전달하면, 이 서비스가 어댑터로
+라우팅해 외부 API 를 격리 실행한다(svc-ext-tools.md §1). scheduler 동형의 코어
+liveness(self-heartbeat sys:health)·manifest 등록(전체 swap, E3)을 따른다.
+
+8a-1 범위: 서비스 골격 — gRPC servicer + cold start(manifest) + health heartbeat
++ graceful teardown. 어댑터 레지스트리는 8a-2, KakaoLocalAdapter 는 8a-4.
+"""
+import os
+import sys
+import json
+import signal
+import asyncio
+import contextlib
+from datetime import datetime, timezone
+
+import grpc
+import redis.asyncio as aioredis
+from google.protobuf.struct_pb2 import Struct
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/shared-py")))
+
+from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
+from omnihub_shared.logger import configure, get_logger
+
+log = get_logger("ext-tools")
+
+SERVICE_NAME = "ext-tools"
+HEALTH_TTL = 15       # 키 만료(초) — 3회 누락=사망 (ipc-contracts §8.3)
+HEALTH_INTERVAL = 5   # heartbeat 주기(초)
+
+# ── 런타임 경로 / gRPC 타깃 ────────────────────────────────────────────────
+def get_runtime_dir() -> str:
+    rd = "/var/run/omnihub"
+    if os.path.exists(rd) and os.access(rd, os.W_OK):
+        return rd
+    fb = "/tmp/omnihub"
+    os.makedirs(fb, exist_ok=True)
+    return fb
+
+RUNTIME_DIR = get_runtime_dir()
+EXT_TOOLS_SOCKET = os.path.join(RUNTIME_DIR, "ext-tools-grpc.sock")
+REDIS_SOCKET = os.path.join(RUNTIME_DIR, "redis.sock")
+
+# UDS 기본, 멀티컨테이너 단품검증 시 OMNIHUB_EXT_TOOLS_GRPC=host:port 로 TCP 오버라이드
+EXT_TOOLS_GRPC = os.getenv("OMNIHUB_EXT_TOOLS_GRPC") or f"unix:{EXT_TOOLS_SOCKET}"
+
+
+def is_uds(t: str) -> bool:
+    return t.startswith("unix:")
+
+
+def uds_path(t: str) -> str:
+    return "/" + t[len("unix:"):].lstrip("/")
+
+
+def bind_target(t: str) -> str:
+    if is_uds(t):
+        return "unix:/" + t[len("unix:"):].lstrip("/")
+    return "0.0.0.0:" + t.rsplit(":", 1)[-1]
+
+
+def sockets_grpc_advertise(t: str) -> str:
+    """manifest sockets.grpc 광고값 — UDS=절대경로 / TCP=host:port(Agent 가 dial)."""
+    return uds_path(t) if is_uds(t) else t
+
+
+def _redis_tcp() -> tuple[str, int]:
+    # 제어망 코어 컨벤션: REDIS_ADDR=host:port (agent·gateway 동형). REDIS_URL 은 보조 폴백.
+    addr = os.getenv("REDIS_ADDR")
+    if addr:
+        h, _, p = addr.partition(":")
+        return h, int(p) if p else 6379
+    url = os.getenv("REDIS_URL", "")
+    host, port = os.getenv("REDIS_HOST", "redis"), int(os.getenv("REDIS_PORT", "6379"))
+    if url.startswith("redis://"):
+        hp = url[len("redis://"):].split("/")[0]
+        if ":" in hp:
+            host, port = hp.rsplit(":", 1)[0], int(hp.rsplit(":", 1)[1])
+        else:
+            host = hp
+    return host, port
+
+
+# ── Redis 키/채널 (redis-keys.md §8 · §sys) ────────────────────────────────
+REDIS_KEY_SERVICES = "omnihub:sys:services"
+REDIS_CHAN_MANIFEST = "omnihub:event:sys:service_manifest"
+REDIS_CHAN_DOWN = "omnihub:event:sys:service_down"
+REDIS_KEY_HOUSEHOLD = "omnihub:state:home:household"          # Hash {address, timezone} (D19)
+REDIS_CHAN_HOUSEHOLD = "omnihub:event:home:household_updated"  # PUT /api/household (S2 정본)
+
+
+def health_key(svc: str) -> str:
+    return f"omnihub:sys:health:{svc}"
+
+
+# ── gRPC Servicer ──────────────────────────────────────────────────────────
+class ExtToolsServicer(ext_tools_pb2_grpc.ExtToolsServiceServicer):
+    def __init__(self, registry):
+        self.registry = registry  # method→adapter 라우터 (8a-2). 8a-1 은 비어있음.
+
+    async def CallTool(self, request, context):
+        method = request.method
+        # E1: inbound gRPC 데드라인이 단일 master 예산 — 잔여를 registry→adapter 로 전파
+        time_remaining = context.time_remaining()
+        args = dict(request.args)  # Struct → native dict (Agent make_ext_tool 직렬화와 대칭)
+        log.info("CallTool received", method=method, time_remaining=time_remaining)
+        try:
+            r = await self.registry.call(method, args, time_remaining)
+        except Exception as e:  # noqa: BLE001 — 미지 내부 오류는 호출 단위 에러로만 표면화(서비스 사망 아님, E6)
+            log.warn("CallTool internal error", method=method, err=str(e))
+            from errors import UPSTREAM_ERROR
+            r = {"ok": False, "error": UPSTREAM_ERROR, "detail": str(e)}
+
+        result_struct = Struct()
+        if r.get("ok"):
+            result_struct.update(r.get("result") or {})
+            return ext_tools_pb2.CallToolResponse(ok=True, result=result_struct)
+        # 실패: error=taxonomy 코드 + result.detail(선택, 필드별 사유)
+        if r.get("detail"):
+            result_struct.update({"detail": r["detail"]})
+        log.info("CallTool failed", method=method, error=r.get("error"))
+        return ext_tools_pb2.CallToolResponse(ok=False, error=r.get("error", "upstream_error"),
+                                              result=result_struct)
+
+
+# ── 서비스 라이프사이클 ─────────────────────────────────────────────────────
+async def _connect_redis() -> "aioredis.Redis":
+    if os.path.exists(REDIS_SOCKET):
+        log.info("Connecting to Core Control Redis via UDS", socket=REDIS_SOCKET)
+        return aioredis.Redis(unix_socket_path=REDIS_SOCKET)
+    h, p = _redis_tcp()
+    log.warn("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{h}:{p}")
+    return aioredis.Redis(host=h, port=p)
+
+
+async def _read_household_address(redis) -> str:
+    with contextlib.suppress(Exception):
+        addr = await redis.hget(REDIS_KEY_HOUSEHOLD, "address")
+        if addr:
+            return addr.decode() if isinstance(addr, bytes) else addr
+    return ""
+
+
+async def setup_adapters(registry, redis):
+    """등록 가능한 어댑터를 레지스트리에 채우고 세대 좌표 holder 를 반환한다.
+
+    KAKAO_REST_API_KEY 부재 시 KakaoLocalAdapter 미등록(라이브 이연) — manifest tools[] 비게 됨.
+    """
+    from adapters.kakao import KakaoLocalAdapter, HomeLocation, geocode_address
+
+    home = HomeLocation()
+    key = os.getenv("KAKAO_REST_API_KEY")
+    if not key:
+        log.warn("KAKAO_REST_API_KEY 부재 — KakaoLocalAdapter 미등록(라이브 이연), manifest tools 비움")
+        return home
+
+    # 세대 주소 1회 지오코딩 (§9.7) — 실패/부재 시 전국 검색 graceful degrade
+    addr = await _read_household_address(redis)
+    if addr:
+        with contextlib.suppress(Exception):
+            home.xy = await geocode_address(key, addr)
+        log.info("household geocoded", has_xy=home.xy is not None)
+    else:
+        log.info("household address 부재 — 전국 키워드 검색(graceful degrade)")
+
+    registry.register(KakaoLocalAdapter(key, home))
+    log.info("KakaoLocalAdapter registered", method="search_local_places")
+    return home
+
+
+async def _household_resub_loop(redis, home):
+    """household_updated 구독 시 세대 주소 재지오코딩(§9.7·E8). 좌표 holder.xy 갱신."""
+    from adapters.kakao import geocode_address
+    key = os.getenv("KAKAO_REST_API_KEY")
+    if not key:
+        return
+    pubsub = redis.pubsub()
+    await pubsub.subscribe(REDIS_CHAN_HOUSEHOLD)
+    log.info("subscribed household_updated for re-geocode", channel=REDIS_CHAN_HOUSEHOLD)
+    async for msg in pubsub.listen():
+        if msg.get("type") != "message":
+            continue
+        addr = await _read_household_address(redis)
+        new_xy = None
+        if addr:
+            with contextlib.suppress(Exception):
+                new_xy = await geocode_address(key, addr)
+        home.xy = new_xy
+        log.info("household re-geocoded", has_xy=home.xy is not None)
+
+
+async def serve():
+    configure()
+    redis = await _connect_redis()
+
+    # 1. gRPC 서버 bind (extension-contract §417 — 바인딩 100% 완료 후 manifest 등록)
+    from registry import AdapterRegistry
+    registry = AdapterRegistry()
+    home = await setup_adapters(registry, redis)  # KakaoLocalAdapter 등록(키 보유 시) + 세대 지오코딩
+    server = grpc.aio.server()
+    ext_tools_pb2_grpc.add_ExtToolsServiceServicer_to_server(ExtToolsServicer(registry), server)
+
+    if is_uds(EXT_TOOLS_GRPC):
+        sock = uds_path(EXT_TOOLS_GRPC)
+        if os.path.exists(sock):
+            with contextlib.suppress(OSError):
+                os.unlink(sock)
+                log.info("Obsolete gRPC socket removed", socket=sock)
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
+
+    server.add_insecure_port(bind_target(EXT_TOOLS_GRPC))
+    await server.start()
+    log.info("ext-tools gRPC started", target=bind_target(EXT_TOOLS_GRPC))
+
+    if is_uds(EXT_TOOLS_GRPC):
+        with contextlib.suppress(Exception):
+            os.chmod(uds_path(EXT_TOOLS_GRPC), 0o770)
+            log.info("gRPC socket permissions set to 0770", socket=uds_path(EXT_TOOLS_GRPC))
+
+    # 2. manifest 등록 (HSET sys:services + PUBLISH service_manifest — 원자, bind 완료 후)
+    from manifest import build_manifest
+    manifest = build_manifest(tools=registry.manifest_tools(),
+                              sockets_grpc=sockets_grpc_advertise(EXT_TOOLS_GRPC))
+    await redis.hset(REDIS_KEY_SERVICES, SERVICE_NAME, json.dumps(manifest, ensure_ascii=False))
+    await redis.publish(REDIS_CHAN_MANIFEST, SERVICE_NAME)
+    log.info("manifest registered", service=SERVICE_NAME, tools=[t["name"] for t in manifest["tools"]])
+
+    # 3. self-heartbeat (sys:health:ext-tools, E6 — 코어 직접 5s/TTL15s)
+    async def heartbeat_loop():
+        k = health_key(SERVICE_NAME)
+        while True:
+            try:
+                await redis.set(k, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
+            except Exception as e:
+                log.warn("health heartbeat write failed", service=SERVICE_NAME, err=str(e))
+            await asyncio.sleep(HEALTH_INTERVAL)
+    hb = asyncio.create_task(heartbeat_loop())
+
+    # 3b. household_updated 재지오코딩 구독 (§9.7·E8) — 세대 좌표 무중단 갱신
+    resub = asyncio.create_task(_household_resub_loop(redis, home))
+
+    # 4. graceful teardown (SIGTERM/SIGINT): DEL health + HDEL services + PUBLISH service_down
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop_event.set)
+    try:
+        await stop_event.wait()
+    finally:
+        log.info("Termination signal received — graceful teardown")
+        hb.cancel()
+        resub.cancel()
+        # 취소 완료까지 대기 — in-flight heartbeat SET 이 DEL 뒤에 서버에 도달해 health 키가
+        # 되살아나는 레이스 차단(graceful DEL 결정론 보장, §8).
+        for t in (hb, resub):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        with contextlib.suppress(Exception):
+            await redis.delete(health_key(SERVICE_NAME))
+            await redis.hdel(REDIS_KEY_SERVICES, SERVICE_NAME)
+            await redis.publish(REDIS_CHAN_DOWN, SERVICE_NAME)
+        await server.stop(0)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(serve())
+    except KeyboardInterrupt:
+        log.info("ext-tools Service stopped by User")
