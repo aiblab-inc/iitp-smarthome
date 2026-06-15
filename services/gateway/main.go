@@ -355,6 +355,7 @@ func main() {
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
+	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))

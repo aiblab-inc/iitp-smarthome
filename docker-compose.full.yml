@@ -102,6 +102,7 @@ services:
     build: { context: ., dockerfile: services/gateway/Dockerfile }
     environment:
       MOCK_AUTH: "false"                                # 실제 Tyk 주입 헤더 사용
+      PORT: "8080"                                      # 컨테이너 8080(Tyk→gateway:8080 정합); dev 기본 8081
       REDIS_ADDR: "omnihub-redis:6379"                  # ← 제어망 redis
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_AGENT_GRPC: "agent:50052"

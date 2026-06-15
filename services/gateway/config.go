@@ -26,7 +26,9 @@ var GlobalConfig *Config
 func LoadConfig() {
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		// dev 기본 8081 — 비컨테이너 동일호스트에서 Tyk 8080과 분리(G8).
+		// 컨테이너는 PORT=8080 명시(Tyk→gateway:8080 타깃 정합).
+		port = "8081"
 	}
 
 	mockAuthEnv := os.Getenv("MOCK_AUTH")

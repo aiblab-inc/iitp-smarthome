@@ -106,6 +106,17 @@ func applyMigrations(db *sql.DB) error {
 				);
 			`,
 		},
+		{
+			// 세대 설정(D19 household.address/timezone) — Gateway 소유 durable 정본.
+			// state:home:household 재미러(X2)의 출처. kv 단일 테이블.
+			Version: 5,
+			Query: `
+				CREATE TABLE IF NOT EXISTS household (
+					k TEXT PRIMARY KEY,
+					v TEXT NOT NULL
+				);
+			`,
+		},
 	}
 
 	for _, m := range migrations {
