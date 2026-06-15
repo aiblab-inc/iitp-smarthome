@@ -36,6 +36,8 @@ from core import (
     health_key,
     HEALTH_TTL,
     HEALTH_INTERVAL,
+    _validate_trigger_events,
+    _AUDIENCES_PREFIX,
 )
 
 ANALYSIS_MAX_SESSIONS = 50
@@ -471,6 +473,68 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3],
             enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7]
         )
+
+    async def UpdateAutomationRule(self, request, context):
+        # 웹 UI→Gateway 프록시 경로의 전필드 부분수정(채팅 update_automation_rule 도구와 동일 SQLite 경로).
+        # seed_key·source·action_type 불변(클래스 변경=삭제+재생성). 전달된 필드만 동적 UPDATE.
+        sets, params = [], []
+        if request.HasField("name"):
+            sets.append("name = ?"); params.append(request.name)
+        if request.HasField("trigger_events"):
+            try:
+                triggers = json.loads(request.trigger_events)
+            except Exception:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trigger_events JSON 파싱 실패")
+            err = _validate_trigger_events(self.core, triggers)
+            if err:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"트리거 검증 실패: {err}")
+            sets.append("trigger_events = ?"); params.append(request.trigger_events)
+        if request.HasField("action"):
+            sets.append("action = ?"); params.append(request.action)
+        if request.HasField("severity"):
+            if request.severity not in ("normal", "critical"):
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "severity 는 normal|critical")
+            sets.append("severity = ?"); params.append(request.severity)
+        if request.HasField("audience"):
+            if not (request.audience == "household" or request.audience.startswith(_AUDIENCES_PREFIX)):
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "audience 는 household|user:{id}")
+            sets.append("audience = ?"); params.append(request.audience)
+        if request.HasField("dedup_field"):
+            sets.append("dedup_field = ?"); params.append(request.dedup_field)
+        if request.HasField("dedup_window"):
+            sets.append("dedup_window = ?"); params.append(request.dedup_window)
+        if request.HasField("template"):
+            sets.append("template = ?"); params.append(request.template)
+        if not sets:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "수정할 필드를 1개 이상 지정하세요")
+        sets.append("updated_at = ?"); params.append(datetime.now(timezone.utc).isoformat())
+        params.append(request.rule_id)
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
+            conn.commit()
+            changed = cur.rowcount
+            row = conn.execute(
+                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at, "
+                "action_type, severity, audience, dedup_field, dedup_window, template, seed_key "
+                "FROM automation_rules WHERE id = ?;", (request.rule_id,)).fetchone()
+            conn.close()
+        except Exception as e:
+            log.error("UpdateAutomationRule failed", rule_id=request.rule_id, err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        if changed == 0 or not row:
+            await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
+        try:
+            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
+        except Exception as e:
+            log.warn("Failed to publish rules_updated", err=str(e))
+        log.info("UpdateAutomationRule done", rule_id=request.rule_id, fields=len(sets) - 1)
+        return agent_pb2.AutomationRuleMsg(
+            rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3] or "",
+            enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7],
+            action_type=row[8] or "", severity=row[9] or "", audience=row[10] or "",
+            dedup_field=row[11] or "", dedup_window=row[12] or 0, template=row[13] or "",
+            seed_key=row[14] or "")
 
     async def DeleteAutomationRule(self, request, context):
         try:
