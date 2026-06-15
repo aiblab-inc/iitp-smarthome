@@ -17,10 +17,39 @@ type TraceContext struct {
 	CorrelationID string // x-correlation-id (browser SDK session, pass-through)
 }
 
+// traceHandler is an ambient slog.Handler (X5, ipc-contracts §8.5): on every log call
+// carrying a context, it extracts the trace IDs stored by ContextWithTrace and emits them
+// under the "trace" group — so InfoContext/ErrorContext auto-emit trace with zero manual
+// threading. Plain Info/Error (no ctx) stay trace-less (background/startup logs).
+type traceHandler struct {
+	inner slog.Handler
+}
+
+func (h *traceHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.inner.Enabled(ctx, l)
+}
+
+func (h *traceHandler) Handle(ctx context.Context, r slog.Record) error {
+	if tc, ok := ctx.Value(traceKey).(TraceContext); ok {
+		r.AddAttrs(slog.Group("trace",
+			slog.String("request_id", tc.RequestID),
+			slog.String("correlation_id", tc.CorrelationID)))
+	}
+	return h.inner.Handle(ctx, r)
+}
+
+func (h *traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &traceHandler{inner: h.inner.WithAttrs(attrs)}
+}
+
+func (h *traceHandler) WithGroup(name string) slog.Handler {
+	return &traceHandler{inner: h.inner.WithGroup(name)}
+}
+
 // New returns a JSON logger with the service name pre-bound.
 // Field names follow the OmniHub log spec: ts, level, service, trace.*, msg.
 func New(service string) *slog.Logger {
-	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+	base := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if len(groups) == 0 && a.Key == slog.TimeKey {
 				a.Key = "ts"
@@ -29,7 +58,7 @@ func New(service string) *slog.Logger {
 			return a
 		},
 	})
-	return slog.New(h).With("service", service)
+	return slog.New(&traceHandler{inner: base}).With("service", service)
 }
 
 // WithTrace returns a child logger with trace IDs bound under the "trace" group.

@@ -376,14 +376,17 @@ func main() {
 				userID = "anonymous"
 			}
 
-			ctx := context.WithValue(r.Context(), "x-request-id", reqID)
+			// X5 — ambient trace 컨텍스트(traceKey) 확립: 이후 InfoContext(ctx,…)가 자동으로
+			// trace.{request_id,correlation_id} 방출(L1 "context 키 미채움" 해소). 문자열 키는
+			// 다운스트림 gRPC metadata 전파용으로 병존 유지.
+			ctx := logger.ContextWithTrace(r.Context(), reqID, corrID)
+			ctx = context.WithValue(ctx, "x-request-id", reqID)
 			ctx = context.WithValue(ctx, "x-correlation-id", corrID)
 
 			rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			h(rw, r.WithContext(ctx))
 			duration := time.Since(start)
-			reqLog := logger.WithTrace(log, reqID, corrID)
-			reqLog.Info("REST API Request Processed",
+			log.InfoContext(ctx, "REST API Request Processed",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.statusCode,
