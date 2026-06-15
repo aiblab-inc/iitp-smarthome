@@ -635,10 +635,10 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
             # matter·scheduler 등 omnihub:services 에 manifest 를 등록하는 서비스의 이벤트는
             # events[] 로 동적 구독한다(self_heal→ext_channels, service:manifest 핸들러).
             core_channels = [
-                "omnihub:event:gateway:profile_updated",
-                "omnihub:event:service:manifest",
-                "omnihub:event:service:down",
-                "omnihub:event:config:fast_path_updated",
+                "omnihub:event:home:profile_updated",
+                "omnihub:event:sys:service_manifest",
+                "omnihub:event:sys:service_down",
+                "omnihub:event:request:fast_path_updated",
             ]
             # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[] 기반 동적 추가
             ext_channels = [
@@ -667,12 +667,12 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 payload = message["data"]
 
                 # 1. Gateway Profile Updated
-                if channel == "omnihub:event:gateway:profile_updated":
+                if channel == "omnihub:event:home:profile_updated":
                     log.info("Profile update event received, running self-heal & Fast-Path recompile...")
                     asyncio.create_task(run_self_heal_and_recompile())
 
                 # 2. Matter Attribute Changed (Sensor or Control changes)
-                elif channel == "omnihub:event:matter:attribute_changed":
+                elif channel == "omnihub:event:device:attribute_changed":
                     event = events_pb2.AttributeChangedEvent()
                     try:
                         event.ParseFromString(payload)
@@ -684,6 +684,8 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             val = str(event.int32_val)
                         elif val_field == "double_val":
                             val = str(event.double_val)
+                        elif val_field == "string_val":
+                            val = event.string_val  # M8 char-string 속성
                         else:
                             val = ""
 
@@ -711,12 +713,12 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         log.error("Failed to parse AttributeChangedEvent Protobuf", err=str(e))
 
                 # 3. Matter Catalog Unassigned New Device
-                elif channel == "omnihub:event:matter:catalog":
+                elif channel == "omnihub:event:device:catalog":
                     log.info("Catalog unassigned device event received, refreshing HomeContext & Fast-Path...")
                     asyncio.create_task(run_self_heal_and_recompile())
 
                 # 4. Matter Node Removed
-                elif channel == "omnihub:event:matter:node_removed":
+                elif channel == "omnihub:event:device:node_removed":
                     event = events_pb2.NodeRemovedEvent()
                     try:
                         event.ParseFromString(payload)
@@ -729,11 +731,11 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         log.error("Failed to parse NodeRemovedEvent", err=str(e))
 
                 # 5. Service Extension Manifest Registered
-                elif channel == "omnihub:event:service:manifest":
+                elif channel == "omnihub:event:sys:service_manifest":
                     service_name = payload.decode("utf-8")
                     log.info("Service manifest registered", service=service_name)
                     try:
-                        manifest_str = await redis.hget("omnihub:services", service_name)
+                        manifest_str = await redis.hget("omnihub:sys:services", service_name)
                         if manifest_str:
                             manifest = json.loads(manifest_str)
                             if service_name not in home.extensions:
@@ -776,7 +778,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 6.2. Service Extension Down — 도구 해제 및 컨텍스트 정리
                 # NOTE: graceful shutdown 가정. 구(舊)/신(新) 인스턴스가 겹치는 동시 재기동에서는
                 #       down 이 늦게 도착해 살아있는 서비스를 일시 해제할 수 있음(다음 manifest 재발행 시 복구).
-                elif channel == "omnihub:event:service:down":
+                elif channel == "omnihub:event:sys:service_down":
                     service_name = payload.decode("utf-8")
                     log.info("Service down event received", service=service_name)
                     removed = agent_core.unregister_ext_tools(service_name)
@@ -786,7 +788,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     log.info("Extension deregistered on service down", service=service_name, tools_removed=removed)
 
                 # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
-                elif channel == "omnihub:event:config:fast_path_updated":
+                elif channel == "omnihub:event:request:fast_path_updated":
                     log.info("Fast-Path custom keyword overrides updated, hot-compiling...")
                     async def run_fast_path_config_update():
                         if hasattr(agent_core, "fast_path"):
@@ -1142,7 +1144,7 @@ async def serve():
     analysis_graph = AnalysisGraph()
     asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
 
-    # 6.3. Self-heartbeat (omnihub:health:agent) — 멀티 리더 liveness 모델
+    # 6.3. Self-heartbeat (omnihub:sys:health:agent) — 멀티 리더 liveness 모델
     async def heartbeat_loop():
         key = health_key("agent")
         while True:

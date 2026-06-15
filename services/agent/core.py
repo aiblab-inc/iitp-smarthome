@@ -81,7 +81,7 @@ HEALTH_INTERVAL = 5   # heartbeat 주기(초)
 
 
 def health_key(svc: str) -> str:
-    return f"omnihub:health:{svc}"
+    return f"omnihub:sys:health:{svc}"  # 정본: redis-keys §8 (sys:health:{name})
 LOCAL_TZ = zoneinfo.ZoneInfo(os.getenv("TZ", "Asia/Seoul"))
 
 # Matter 클러스터 ID → 표시명 (DM3 기준 21개)
@@ -227,11 +227,11 @@ class HomeContext:
 
         if not profile_loaded:
             try:
-                # Fallback: Redis Cache (omnihub:spaces & omnihub:device_regs)
-                spaces_raw = await self.redis.hgetall("omnihub:spaces")
+                # Fallback: Redis Cache (state:home:spaces & state:device:reg)
+                spaces_raw = await self.redis.hgetall("omnihub:state:home:spaces")
                 self.spaces = [{"id": k, "name": v} for k, v in spaces_raw.items()]
 
-                regs_raw = await self.redis.hgetall("omnihub:device_regs")
+                regs_raw = await self.redis.hgetall("omnihub:state:device:reg")
                 temp_devices = {}
                 for k, v in regs_raw.items():
                     # k format: "node_id:ep"
@@ -255,7 +255,7 @@ class HomeContext:
 
         # 2. Fetch Unassigned Devices
         try:
-            unassigned_raw = await self.redis.hgetall("omnihub:unassigned_devices")
+            unassigned_raw = await self.redis.hgetall("omnihub:state:device:unassigned")
             self.unassigned_devices = []
             for node_id, catalog_str in unassigned_raw.items():
                 try:
@@ -265,47 +265,43 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to fetch unassigned devices from Redis", err=str(e))
 
-        # 3. Scan & Populates Devices' Real-Time Clusters State from Redis
+        # 3. Populate devices' real-time cluster state from Redis.
+        #    정본: state:device:attr:{node}:{ep} (Hash, 필드 cl:{cl}:{attr}·availability).
+        #    열거 = index Set SMEMBERS → HGETALL (SCAN MATCH 금지, redis-keys §1.4·§3).
         try:
-            # key 패턴: omnihub:device:*:*:state
-            keys = await self.redis.keys("omnihub:device:*:*:state")
-            for key in keys:
-                # key format: omnihub:device:(node_id):(ep):state
-                key_str = key.decode("utf-8") if isinstance(key, bytes) else key
-                parts = key_str.split(":")
-                if len(parts) >= 5:
-                    node_id = parts[2]
-                    try:
-                        ep = int(parts[3])
-                    except ValueError:
-                        continue
-                    
-                    if (node_id, ep) in self.devices:
-                        state_raw = await self.redis.hgetall(key)
-                        clusters = {}
-                        for cl_attr, val in state_raw.items():
-                            cl_attr_str = cl_attr.decode("utf-8") if isinstance(cl_attr, bytes) else cl_attr
-                            val_str = val.decode("utf-8") if isinstance(val, bytes) else val
-                            if cl_attr_str == 'online':
-                                self.devices[(node_id, ep)]["online"] = val_str not in ('0', 'false', 'False')
-                            elif cl_attr_str == 'sleeping':
-                                self.devices[(node_id, ep)]["sleeping"] = val_str not in ('0', 'false', 'False')
-                            else:
-                                # cl_attr format: cl:(cluster_id):(attribute)
-                                subparts = cl_attr_str.split(":")
-                                if len(subparts) >= 3:
-                                    try:
-                                        cl_id = int(subparts[1])
-                                    except ValueError:
-                                        continue
-                                    attr = subparts[2]
-                                    if cl_id not in clusters:
-                                        clusters[cl_id] = {}
-                                    clusters[cl_id][attr] = val_str
-                        self.devices[(node_id, ep)]["clusters"] = clusters
-            log.info("Successfully populated real-time device states from Redis Cache")
+            members = await self.redis.smembers("omnihub:state:device:attr:index")
+            for m in members:
+                member = m.decode("utf-8") if isinstance(m, bytes) else m
+                # member format: "{node_id}:{ep}"
+                try:
+                    node_id, ep_str = member.rsplit(":", 1)
+                    ep = int(ep_str)
+                except ValueError:
+                    continue
+                if (node_id, ep) not in self.devices:
+                    continue
+                state_raw = await self.redis.hgetall(f"omnihub:state:device:attr:{member}")
+                clusters = {}
+                for cl_attr, val in state_raw.items():
+                    cl_attr_str = cl_attr.decode("utf-8") if isinstance(cl_attr, bytes) else cl_attr
+                    val_str = val.decode("utf-8") if isinstance(val, bytes) else val
+                    if cl_attr_str == "availability":
+                        # M4 3-상태(online | offline | sleeping) → online/sleeping 파생
+                        self.devices[(node_id, ep)]["online"] = (val_str == "online")
+                        self.devices[(node_id, ep)]["sleeping"] = (val_str == "sleeping")
+                    else:
+                        # cl_attr format: cl:(cluster_id):(attribute)
+                        subparts = cl_attr_str.split(":")
+                        if len(subparts) >= 3 and subparts[0] == "cl":
+                            try:
+                                cl_id = int(subparts[1])
+                            except ValueError:
+                                continue
+                            clusters.setdefault(cl_id, {})[subparts[2]] = val_str
+                self.devices[(node_id, ep)]["clusters"] = clusters
+            log.info("Successfully populated real-time device states from Redis (attr index)")
         except Exception as e:
-            log.error("Failed to scan real-time device states from Redis", err=str(e))
+            log.error("Failed to load real-time device states from Redis", err=str(e))
 
         # 4. Mirror to DuckDB device_registrations_cache
         try:
@@ -322,9 +318,9 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to mirror device registrations to DuckDB", err=str(e))
 
-        # 4.5. Fetch User Profiles from Redis Shared Cache (omnihub:profiles)
+        # 4.5. Fetch User Profiles from Redis Shared Cache (state:home:profiles)
         try:
-            profiles_raw = await self.redis.hgetall("omnihub:profiles")
+            profiles_raw = await self.redis.hgetall("omnihub:state:home:profiles")
             temp_profiles = {}
             for user_id, profile_json in profiles_raw.items():
                 user_id_str = user_id.decode("utf-8") if isinstance(user_id, bytes) else user_id
@@ -340,7 +336,7 @@ class HomeContext:
 
         # 5. Recover extension service manifests (omnihub:services Self-Healing)
         try:
-            services_raw = await self.redis.hgetall("omnihub:services")
+            services_raw = await self.redis.hgetall("omnihub:sys:services")
             for svc_key, manifest_bytes in services_raw.items():
                 svc_name = svc_key.decode("utf-8") if isinstance(svc_key, bytes) else svc_key
                 manifest_str = manifest_bytes.decode("utf-8") if isinstance(manifest_bytes, bytes) else manifest_bytes
@@ -717,7 +713,7 @@ class AgentCore:
         self.home = home_context
         self._checkpointer = checkpointer
         self._ext_tools: Dict[str, list] = {}
-        # 의존 서비스 liveness (백그라운드 태스크가 omnihub:health:* 로 갱신, 게이팅은 메모리만 읽음).
+        # 의존 서비스 liveness (백그라운드 태스크가 omnihub:sys:health:* 로 갱신, 게이팅은 메모리만 읽음).
         # fail-open: 미관측(키 없음) 시 True 로 간주해 가용성 우선.
         self.service_health: Dict[str, bool] = {}
 
