@@ -143,6 +143,57 @@ function startHealthHeartbeat() {
   healthTimer = setInterval(beat, HEALTH_INTERVAL_MS);
 }
 
+// ── Manifest (정규 — redis-keys §8.1) ────────────────────────────────────────────
+const MATTER_MANIFEST = JSON.stringify({
+  name: 'matter',
+  version: '1.0.0',
+  sockets: { grpc: GRPC_ENDPOINT.uds ? GRPC_ENDPOINT.path : GRPC_ENDPOINT.addr },
+  tools: [],
+  // commissioning_result 는 Gateway 가 직접 구독하므로 events[] 에 미포함(matter 는 계속 발행).
+  events: [
+    'omnihub:event:device:attribute_changed',
+    'omnihub:event:device:availability',
+    'omnihub:event:device:matter_event',
+    'omnihub:event:device:queued_result',
+    'omnihub:event:device:catalog',
+    'omnihub:event:device:node_removed',
+  ],
+  context_contributions: {},
+});
+
+async function registerManifest() {
+  await redis.hset('omnihub:sys:services', 'matter', MATTER_MANIFEST); // HSET 먼저
+  await redis.publish('omnihub:event:sys:service_manifest', 'matter');  // PUBLISH 이후(DM4)
+}
+
+// ── X2 Redis 재미러(redis-keys §11.6) ───────────────────────────────────────────
+// Redis 전체 유실(재시작) 시 인메모리 소유 상태 재구축(기기 I/O 0): manifest + 노드별
+// cluster_meta + availability(현재 NodeStates 파생). health 는 heartbeat 가 자동 복구.
+// 물리 Active Scan(기기 재탐색)은 서비스 자기 재시작에만 — 여기서는 수행하지 않는다.
+async function reMirrorOwnedState() {
+  try {
+    await registerManifest();
+    const nodeIds = controller.getCommissionedNodes();
+    for (const matterNodeId of nodeIds) {
+      const node = await controller.getNode(matterNodeId);
+      const nodeId = toOmniNodeId(matterNodeId);
+      await hsetClusterMeta(node).catch(e => log.warn('re-mirror cluster_meta failed', { nodeId, err: e.message }));
+      await setNodeAvailability(node, nodeId, node.state).catch(e => log.warn('re-mirror availability failed', { nodeId, err: e.message }));
+    }
+    log.info('Redis re-mirror complete (X2)', { nodes: nodeIds.length });
+  } catch (e) {
+    log.error('Redis re-mirror failed (X2)', { err: e.message });
+  }
+}
+
+// ioredis 'ready' 는 매 (재)연결마다 발화 → 첫 ready(초기 연결)는 스킵, 이후 재연결에만 재미러.
+let _redisReadyOnce = false;
+redis.on('ready', () => {
+  if (!_redisReadyOnce) { _redisReadyOnce = true; return; }
+  log.info('Redis reconnect detected (ready) — re-mirroring owned state (X2)');
+  reMirrorOwnedState();
+});
+
 // ── Protobuf ──────────────────────────────────────────────────────────────────
 const protoRoot = new protobuf.Root();
 protoRoot.resolvePath = (_origin, target) =>
@@ -1006,28 +1057,9 @@ function startServer() {
         try { fs.chmodSync(GRPC_ENDPOINT.path, 0o770); } catch { /* ignore */ }
       }
       log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind });
-      // 정규 매니페스트 등록: omnihub:sys:services 해시 (모든 서비스 동급 패턴, redis-keys §8.1).
-      // HSET 먼저, PUBLISH 이후 — Agent 가 service_manifest 수신 후 HGET 시 최신 보장(DM4).
-      const manifest = JSON.stringify({
-        name: 'matter',
-        version: '1.0.0',
-        sockets: { grpc: GRPC_ENDPOINT.uds ? GRPC_ENDPOINT.path : GRPC_ENDPOINT.addr },
-        tools: [],
-        // events[] = Agent 가 구독·소비할 채널. commissioning_result 는 Gateway 가
-        // 직접 구독(→WS push)하므로 여기 포함하지 않는다(matter 는 계속 발행함).
-        // availability·matter_event·queued_result 는 M2~M4(Phase B/C)에서 발행 시 추가.
-        events: [
-          'omnihub:event:device:attribute_changed',
-          'omnihub:event:device:availability',     // M4(B1)
-          'omnihub:event:device:matter_event',     // M2(Phase C) — 프로토콜 Event 패스스루
-          'omnihub:event:device:queued_result',    // M3(B2) — ICD 실패만
-          'omnihub:event:device:catalog',
-          'omnihub:event:device:node_removed',
-        ],
-        context_contributions: {},
-      });
-      redis.hset('omnihub:sys:services', 'matter', manifest)
-        .then(() => redis.publish('omnihub:event:sys:service_manifest', 'matter'))
+      // 정규 매니페스트 등록(redis-keys §8.1). 정의·순서는 registerManifest()로 일원화
+      // (X2 재미러와 단일 출처 공유).
+      registerManifest()
         .then(() => log.info('Manifest registered', { store: 'omnihub:sys:services', field: 'matter' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
       startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
