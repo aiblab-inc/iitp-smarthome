@@ -273,10 +273,10 @@ class KeyDesc:
   - **Gateway**: `state:home:spaces/household`·`state:device:reg`는 **gateway.db(로컬·확실) → 무조건 재미러**. **aib-auth 미러(`profiles`·`messenger_routing`)는 외부 의존**(복구 중 aib-auth도 down 가능) → **best-effort + aib-auth 복구 시 재시도**, 전체 재미러를 여기에 블로킹하지 않음(빈 profiles는 이미 graceful — `DESIGN §975`). 끝에 `profile_updated` PUBLISH.
   - 각 서비스 `sys:services` 재등록 + `sys:health` 재SET(§11.4·§5 relay.register와 동형).
 - **소비자(Agent) self-heal**: reconnect → `SUBSCRIBE` → `HGETALL`(spaces·reg·profiles·attr → HomeContext 재구축), 위 순서 규칙 준수.
-- **언어별 reconnect 트리거 구현 (D22-10 — 코드 실측 반영)**: "reconnect 핸들러" 추상은 런타임 클라이언트마다 실현 방식이 다르다.
+- **언어별 reconnect 트리거 구현 (D22-10 — 코드 실측 반영)**: "reconnect 핸들러" 추상은 런타임 클라이언트마다 실현 방식이 다르나, **전 언어가 reconnect 훅을 쓰며 폴링 sentinel 은 쓰지 않는다**(canon 일치).
   - **Go (gateway·scheduler, go-redis v9)**: `OnConnect` 훅(풀 연결마다 발화) + 센티넬 멱등 재미러.
   - **Node (matter, ioredis)**: `'ready'` 이벤트(매 재연결 발화) — **첫 ready(초기 연결) skip** 후 재연결에만 재미러.
-  - **Python (agent·ext-tools, redis-py asyncio)**: ⚠️ **위 "폴링 sentinel 불요" 단정이 redis-py 에서는 성립하지 않는다** — redis-py 는 pubsub·command 연결을 **투명 재구독/재연결**해 reconnect 를 코드에 노출하지 않고, `register_connect_callback` 은 실서비스에서 매 ~5s 스푸리어스 발화(D22-10 실측). 따라서 Python 은: **소유자(ext-tools)=기존 heartbeat 루프에 편승한 sentinel**(`HEXISTS sys:services` 부재 시 재HSET→PUBLISH, 신규 폴링 아님) / **소비자(agent)=소유자 재미러 PUBLISH(`profile_updated`) 구동 self_heal**(이벤트 구동, agent 는 비-TTL 소유자가 아니고 health 는 heartbeat 자동 복구). 결과 불변식(재시작 후 소유 키 재출현)은 동일.
+  - **Python (agent·ext-tools, redis-py asyncio)**: pubsub 전용 연결에 `register_connect_callback`(bound method) 등록 → (재)연결마다 발화 → 소비자 self_heal / 소유자 manifest 재미러(부재 센티넬 멱등). ⚠️ **필수 설정: pubsub 클라이언트는 `socket_timeout=None`** — redis-py **8.0 기본 `socket_timeout=5`** 가 idle pubsub blocking read 를 5s 마다 타임아웃→내부 재연결 폭주(콜백 5s 루프)시킨다(D22-10 실측: timeout=5→idle 13s 콜백 2회 / None→0회). pubsub 은 메시지를 무기한 대기하므로 read 타임아웃을 비활성해야 정상. 명령용 클라이언트는 기본값 유지(분리).
 - **정본 없는 휘발 상태 정책 (재구축 안 함, 손실 수용)**: `presence`·`messenger_active`·`ws_active`·`fast_path`는 정본이 없어 재미러 대상이 아니다 — **각자 라이브 소스에서 자가 재유입**:
   - `presence`(지오펜스): 다음 enter/exit 보고까지 빈 상태. ⚠️ **presence-조건 자동화(`source:"home"`)가 그 사이 일시 오작동**(미발화 또는 "빈집" 오판) — `추정 재실·저위험, 보안 판단 금지` 규약상 수용(behavior 명시).
   - `messenger_active`: 다음 인바운드까지 빈 → normal은 N3 fallback(연동 중 1개)으로 발송.
