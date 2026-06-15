@@ -1089,7 +1089,7 @@ class AgentCore:
 
         try:
             rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
-            rdb.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            rdb.publish("omnihub:event:automation:rules_updated", "rules_updated")
             rdb.close()
         except Exception as e:
             log.warn("create_cron_rule: Redis publish failed", err=str(e))
@@ -1178,7 +1178,7 @@ class AgentCore:
 
         try:
             rdb = _redis.Redis(unix_socket_path=REDIS_SOCKET) if os.path.exists(REDIS_SOCKET) else _redis.Redis(host="127.0.0.1", port=6379)
-            rdb.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            rdb.publish("omnihub:event:automation:rules_updated", "rules_updated")
             rdb.close()
         except Exception as e:
             log.warn("create_calendar_rule: Redis publish failed", err=str(e))

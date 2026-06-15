@@ -433,7 +433,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("CreateAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         try:
-            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
@@ -463,7 +463,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         if not row:
             await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
         try:
-            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
@@ -481,7 +481,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("DeleteAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         try:
-            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.DeleteAutomationRuleResponse(ok=True)
@@ -547,7 +547,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("ApproveSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         try:
-            await self.core.home.redis.publish("omnihub:event:agent:rules_updated", "rules_updated")
+            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warn("Failed to publish rules_updated", err=str(e))
         return agent_pb2.ApproveSuggestionResponse(ok=True, rule_id=rule_id)
@@ -795,7 +795,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     asyncio.create_task(run_fast_path_config_update())
 
                 # 7. Scheduler Trigger Fired (시간 기반 자동화 트리거 수신) (D14/D15)
-                elif channel == "omnihub:event:scheduler:trigger_fired":
+                elif channel == "omnihub:event:automation:trigger_fired":
                     event = events_pb2.TriggerFiredEvent()
                     try:
                         event.ParseFromString(payload)

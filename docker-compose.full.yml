@@ -149,7 +149,7 @@ services:
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_AGENT_GRPC: "agent:50052"
-      TZ: "Asia/Seoul"
+      # TZ env 폐기(S2) — 타임존 정본은 state:home:household.timezone
     depends_on:
       omnihub-redis: { condition: service_healthy }
     networks: [control-net]

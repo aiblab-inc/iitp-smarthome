@@ -6,9 +6,13 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	_ "time/tzdata" // 컨테이너에 tzdata 없어도 LoadLocation 동작(임베드 zoneinfo)
+
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
 	rrule "github.com/teambition/rrule-go"
@@ -26,27 +30,37 @@ import (
 const (
 	redisSocket  = "/tmp/omnihub/redis.sock"
 	redisTCPAddr = "127.0.0.1:6379"
-	timezone     = "Asia/Seoul"
+	// household 미설정·Redis miss 시 fallback 타임존 (svc-scheduler §7)
+	fallbackTimezone = "Asia/Seoul"
 	// 미설정 시 Agent gRPC 기본값 (개발환경 UDS 경로)
 	defaultAgentGRPC = "unix:/tmp/omnihub/agent-grpc.sock"
+	householdKey     = "omnihub:state:home:household"
+	triggerChannel   = "omnihub:event:automation:trigger_fired"      // 정본(redis-keys §4·svc-scheduler §5)
+	rulesUpdatedChan = "omnihub:event:automation:rules_updated"      // 정본(redis-keys §4)
 	// events-only manifest (gRPC 서버 없음 → sockets 생략, extension-contract §3.2)
-	schedulerManifest = `{"name":"scheduler","version":"1.0.0","tools":[],"events":["omnihub:event:scheduler:trigger_fired"],"context_contributions":{}}`
+	schedulerManifest = `{"name":"scheduler","version":"1.0.0","tools":[],"events":["omnihub:event:automation:trigger_fired"],"context_contributions":{}}`
 )
 
 var log = logger.New("scheduler")
 
+// Job 은 raw 트리거 표현을 보유한다. datetime.At 은 raw 문자열로 두고 tick 시점에
+// configuredLocation 으로 파싱한다(timezone 재로드가 발화 시각에 반영되도록, S2).
 type Job struct {
-	RuleID     string `json:"rule_id"`
-	Type       string `json:"type"`       // "cron" | "datetime" | "rrule"
-	Expression string `json:"expression"` // cron type
-	At         string `json:"at"`         // datetime type ISO8601
-	RRule string `json:"rrule"` // rrule type — full iCal string: "DTSTART;TZID=...:...\nRRULE:..."
+	RuleID             string
+	Type               string // "cron" | "datetime" | "rrule"
+	Expression         string // cron
+	At                 string // datetime — raw ISO(로컬, offset 없을 수 있음)
+	RRule              string // rrule — RFC 5545 iCal
+	GracePeriodMinutes int    // datetime 발화 창 [at, at+grace] (S5)
 }
 
 type Scheduler struct {
 	redisClient *redis.Client
 	agentClient pbAgent.AgentServiceClient
-	rulesMap    *sync.Map
+	// 원자 스왑: rules_updated 시 writer 가 Store, ticker 가 Load (필드 재할당 race 방지)
+	rulesMap atomic.Pointer[sync.Map]
+	// configuredLocation — household.timezone 정본(§7), household_updated 시 재로드
+	loc atomic.Pointer[time.Location]
 }
 
 type TriggerEvent struct {
@@ -54,41 +68,49 @@ type TriggerEvent struct {
 	Expression         string `json:"expression,omitempty"`
 	At                 string `json:"at,omitempty"`
 	GracePeriodMinutes int    `json:"grace_period_minutes,omitempty"`
-	Rrule string `json:"rrule,omitempty"` // rrule type — full iCal string
+	Rrule              string `json:"rrule,omitempty"`
 }
 
 func main() {
 	log.Info("Starting Go 10-Second Tick Polling Scheduler Service")
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	// 1. Connect to Redis (제어망 Redis UDS → TCP fallback)
 	var rdb *redis.Client
 	if _, err := os.Stat(redisSocket); err == nil {
 		log.Info("Connecting to Redis via UDS", "socket", redisSocket)
-		rdb = redis.NewClient(&redis.Options{
-			Addr:    redisSocket,
-			Network: "unix",
-		})
+		rdb = redis.NewClient(&redis.Options{Addr: redisSocket, Network: "unix"})
 	} else {
 		addr := os.Getenv("REDIS_ADDR")
 		if addr == "" {
 			addr = redisTCPAddr
 		}
 		log.Warn("Redis UDS socket not found, falling back to TCP", "socket", redisSocket, "tcp", addr)
-		rdb = redis.NewClient(&redis.Options{
-			Addr: addr,
-		})
+		rdb = redis.NewClient(&redis.Options{Addr: addr})
 	}
 	defer rdb.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := rdb.Ping(ctx).Err(); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := rdb.Ping(pingCtx).Err(); err != nil {
 		log.Error("CRITICAL: Failed to connect to Redis", "err", err)
 		os.Exit(1)
 	}
-	cancel()
+	pingCancel()
 
-	// 1.5. Manifest 등록 (events-only — extension-contract §3.2). HSET 먼저, PUBLISH 이후(DM4).
-	regCtx, regCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	s := &Scheduler{redisClient: rdb}
+	s.rulesMap.Store(&sync.Map{})
+
+	// 1.5 timezone 정본 로드 (§7·§10 step1.5) — household.timezone, miss 시 fallback
+	s.loc.Store(s.loadLocation(ctx))
+
+	// 2. SUBSCRIBE (유실 방지 위해 GetScheduledRules 前). rules_updated + household_updated(S2).
+	go s.subscribeRulesUpdated(ctx)
+	go s.subscribeHouseholdUpdated(ctx)
+
+	// 2.5 Manifest 등록 (events-only). HSET 먼저, PUBLISH 이후.
+	regCtx, regCancel := context.WithTimeout(ctx, 2*time.Second)
 	if err := rdb.HSet(regCtx, "omnihub:sys:services", "scheduler", schedulerManifest).Err(); err != nil {
 		log.Warn("Manifest HSET failed", "err", err)
 	} else {
@@ -97,46 +119,32 @@ func main() {
 	}
 	regCancel()
 
-	// 2. Connect to Agent Service over gRPC (UDS 기본 / TCP 옵션)
+	// 3. Connect to Agent Service over gRPC (UDS 기본 / TCP 옵션)
 	agentGRPC := os.Getenv("OMNIHUB_AGENT_GRPC")
 	if agentGRPC == "" {
 		agentGRPC = defaultAgentGRPC
 	}
 	agentTarget := transport.Resolve(agentGRPC).DialTarget()
 	log.Info("Connecting to Agent Service", "target", agentTarget)
-	conn, err := grpc.NewClient(
-		agentTarget,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	var agentClient pbAgent.AgentServiceClient
+	conn, err := grpc.NewClient(agentTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		log.Warn("Could not connect to Agent Service, starting with empty rules", "err", err)
 	} else {
 		defer conn.Close()
-		agentClient = pbAgent.NewAgentServiceClient(conn)
+		s.agentClient = pbAgent.NewAgentServiceClient(conn)
 	}
-
-	rulesMap := &sync.Map{}
-	s := &Scheduler{
-		redisClient: rdb,
-		agentClient: agentClient,
-		rulesMap:    rulesMap,
-	}
-
-	// 3. Start Redis Pub/Sub Subscription (RulesUpdatedEvent)
-	go s.subscribeRulesUpdated()
 
 	// 4. Cold start initial rules sync
-	s.syncInitialRules()
+	s.syncInitialRules(ctx)
 
 	// 5. Self-heartbeat (omnihub:sys:health:scheduler) + graceful 종료 시 DEL
-	hbStop := health.StartHeartbeat(context.Background(), rdb, "scheduler", log)
+	hbStop := health.StartHeartbeat(ctx, rdb, "scheduler", log)
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigChan
 		log.Info("Termination signal received, shutting down", "signal", sig)
-		// graceful: manifest HDEL + service_down PUBLISH (matter/kma 동일 패턴)
+		cancel()
 		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = rdb.HDel(dctx, "omnihub:sys:services", "scheduler").Err()
 		_ = rdb.Publish(dctx, "omnihub:event:sys:service_down", "scheduler").Err()
@@ -146,52 +154,87 @@ func main() {
 	}()
 
 	// 6. Run the core Ticker Loop (10-second polling scan)
-	s.runTickerLoop()
+	s.runTickerLoop(ctx)
 }
 
-func (s *Scheduler) syncInitialRules() {
+// loadLocation reads household.timezone (§7 정본). miss/오류 시 fallback(Asia/Seoul→UTC).
+func (s *Scheduler) loadLocation(ctx context.Context) *time.Location {
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tz, err := s.redisClient.HGet(c, householdKey, "timezone").Result()
+	if err != nil || tz == "" {
+		tz = fallbackTimezone
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		log.Warn("Invalid timezone, falling back", "tz", tz, "err", err)
+		if loc, err = time.LoadLocation(fallbackTimezone); err != nil {
+			loc = time.UTC
+		}
+	}
+	log.Info("Configured timezone loaded", "tz", loc.String())
+	return loc
+}
+
+func (s *Scheduler) syncInitialRules(ctx context.Context) {
 	if s.agentClient == nil {
 		log.Info("gRPC Agent Client inactive, skipping initial sync")
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-
 	log.Info("Fetching initial active rules from Agent Service")
-	resp, err := s.agentClient.GetScheduledRules(ctx, &pbAgent.GetScheduledRulesRequest{})
+	resp, err := s.agentClient.GetScheduledRules(c, &pbAgent.GetScheduledRulesRequest{})
 	if err != nil {
 		log.Warn("GetScheduledRules failed, proceeding with empty schedule", "err", err)
 		return
 	}
-
 	log.Info("Fetched rules for initial map", "count", len(resp.Rules))
 	s.rebuildRulesMap(resp.Rules)
 }
 
-func (s *Scheduler) subscribeRulesUpdated() {
-	pubsub := s.redisClient.Subscribe(context.Background(), "omnihub:event:agent:rules_updated")
+func (s *Scheduler) subscribeRulesUpdated(ctx context.Context) {
+	pubsub := s.redisClient.Subscribe(ctx, rulesUpdatedChan)
 	defer pubsub.Close()
-
 	ch := pubsub.Channel()
-	for range ch {
-		log.Info("Received rules_updated event, resyncing from Agent via gRPC")
-		s.syncInitialRules()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			log.Info("Received rules_updated event, resyncing from Agent via gRPC")
+			s.syncInitialRules(ctx)
+		}
 	}
 }
 
+// subscribeHouseholdUpdated reloads configuredLocation on timezone change (S2, §7·§10).
+func (s *Scheduler) subscribeHouseholdUpdated(ctx context.Context) {
+	pubsub := s.redisClient.Subscribe(ctx, "omnihub:event:home:household_updated")
+	defer pubsub.Close()
+	ch := pubsub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			loc := s.loadLocation(ctx)
+			s.loc.Store(loc)
+			log.Info("household_updated received → timezone reloaded", "tz", loc.String())
+		}
+	}
+}
+
+// rebuildRulesMap builds a fresh sync.Map and atomically swaps it in. datetime 은 raw At 보존(tick 파싱).
 func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
-	// 1. Create a fresh map to atomic swap
 	newMap := &sync.Map{}
-	tzName := os.Getenv("TZ")
-	if tzName == "" {
-		tzName = timezone
-	}
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		loc = time.Local
-	}
-	now := time.Now().In(loc)
+	loc := s.loc.Load()
 
 	for _, r := range rules {
 		var events []TriggerEvent
@@ -199,196 +242,163 @@ func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
 			log.Error("Failed to unmarshal trigger events JSON", "rule_id", r.RuleId, "err", err, "raw", r.TriggerEvents)
 			continue
 		}
-
 		for _, ev := range events {
-			if ev.Type == "cron" {
-				job := &Job{
-					RuleID:     r.RuleId,
-					Type:       "cron",
-					Expression: ev.Expression,
-				}
-				newMap.Store(r.RuleId+":cron:"+ev.Expression, job)
+			switch ev.Type {
+			case "cron":
+				newMap.Store(r.RuleId+":cron:"+ev.Expression, &Job{RuleID: r.RuleId, Type: "cron", Expression: ev.Expression})
 				log.Info("Registered cron trigger", "rule_id", r.RuleId, "expr", ev.Expression)
-
-			} else if ev.Type == "rrule" {
+			case "rrule":
 				if ev.Rrule == "" {
 					log.Error("rrule trigger missing rrule field", "rule_id", r.RuleId)
 					continue
 				}
-				if _, parseErr := rrule.StrToRRule(ev.Rrule); parseErr != nil {
-					log.Error("Invalid rrule string", "rule_id", r.RuleId, "rrule", ev.Rrule, "err", parseErr)
+				if _, perr := rrule.StrToRRule(ev.Rrule); perr != nil {
+					log.Error("Invalid rrule string", "rule_id", r.RuleId, "rrule", ev.Rrule, "err", perr)
 					continue
 				}
-				job := &Job{
-					RuleID: r.RuleId,
-					Type:   "rrule",
-					RRule:  ev.Rrule,
-				}
-				newMap.Store(r.RuleId+":rrule:"+ev.Rrule, job)
+				newMap.Store(r.RuleId+":rrule:"+ev.Rrule, &Job{RuleID: r.RuleId, Type: "rrule", RRule: ev.Rrule})
 				log.Info("Registered rrule trigger", "rule_id", r.RuleId, "rrule", ev.Rrule)
-
-			} else if ev.Type == "datetime" {
-				parsedTime, err := time.ParseInLocation("2006-01-02T15:04:05", ev.At, loc)
-				if err != nil {
-					parsedTime, err = time.Parse(time.RFC3339, ev.At)
-					if err != nil {
-						log.Error("Failed to parse datetime at", "rule_id", r.RuleId, "at", ev.At, "err", err)
-						continue
-					}
+			case "datetime":
+				// raw At 보존 — 파싱 검증만(잘못된 형식 skip). 발화는 tick 창 [at, at+grace]가 평가.
+				if _, perr := parseAt(ev.At, loc); perr != nil {
+					log.Error("Failed to parse datetime at", "rule_id", r.RuleId, "at", ev.At, "err", perr)
+					continue
 				}
-				parsedTime = parsedTime.In(loc)
-
-				gracePeriod := time.Duration(ev.GracePeriodMinutes) * time.Minute
-				if parsedTime.Before(now) {
-					if ev.GracePeriodMinutes > 0 && parsedTime.Add(gracePeriod).After(now) {
-						log.Info("Datetime trigger is in the past but within grace period. Firing immediately.", "rule_id", r.RuleId, "at", parsedTime)
-						// Immediate firing
-						s.fireTrigger(&Job{
-							RuleID: r.RuleId,
-							Type:   "datetime",
-							At:     parsedTime.Format(time.RFC3339),
-						})
-					} else {
-						log.Warn("Datetime trigger is in the past and exceeds grace period, skipping", "rule_id", r.RuleId, "at", parsedTime)
-					}
-				} else {
-					job := &Job{
-						RuleID: r.RuleId,
-						Type:   "datetime",
-						At:     parsedTime.Format(time.RFC3339),
-					}
-					newMap.Store(r.RuleId+":datetime:"+ev.At, job)
-					log.Info("Registered datetime trigger", "rule_id", r.RuleId, "fire_at", parsedTime.Format(time.RFC3339))
-				}
+				newMap.Store(r.RuleId+":datetime:"+ev.At, &Job{
+					RuleID: r.RuleId, Type: "datetime", At: ev.At, GracePeriodMinutes: ev.GracePeriodMinutes,
+				})
+				log.Info("Registered datetime trigger", "rule_id", r.RuleId, "at", ev.At, "grace_min", ev.GracePeriodMinutes)
 			}
 		}
 	}
-
-	// 2. Atomic Swap the pointer
-	s.rulesMap = newMap
+	s.rulesMap.Store(newMap)
 	log.Info("Rules map successfully rebuilt")
 }
 
-func (s *Scheduler) runTickerLoop() {
+// parseAt parses a datetime "at" string in loc (offset 없으면 로컬 해석, 있으면 RFC3339).
+func parseAt(at string, loc *time.Location) (time.Time, error) {
+	t, err := time.ParseInLocation("2006-01-02T15:04:05", at, loc)
+	if err == nil {
+		return t, nil
+	}
+	t, err = time.Parse(time.RFC3339, at)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.In(loc), nil
+}
+
+// runTickerLoop implements the occurrence-instant window firing model (svc-scheduler §8).
+//   - cron/rrule: 창 (lastScan, now]  (cold start lastScan=now → 과거분 소급 없음, S3)
+//   - datetime:   창 [at, at+grace]   (grace 내내 재시도, S5 B)
+//   - firedCache 키 = rule@<occurrence-instant UTC> (DST fall-back 두 인스턴트 구분)
+//   - 마킹은 PUBLISH 성공 후에만 (mark-after-success, 실패 시 다음 틱 재시도)
+func (s *Scheduler) runTickerLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
-	tzName := os.Getenv("TZ")
-	if tzName == "" {
-		tzName = timezone
-	}
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		loc = time.Local
-	}
-
 	cronParser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	firedCache := make(map[string]bool)
+	lastScan := time.Now().In(s.loc.Load())
 
 	log.Info("Ticker loop initialized, starting 10-second scans")
-	for range ticker.C {
-		now := time.Now().In(loc)
-		currentMinuteStr := now.Format("2006-01-02T15:04")
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			loc := s.loc.Load()
+			now := time.Now().In(loc)
+			lastScan = lastScan.In(loc) // 재로드된 loc로 동일 인스턴트 재표현(robfig/cron loc 의존)
 
-		s.rulesMap.Range(func(key, value any) bool {
-			job := value.(*Job)
-
-			// 1. Handle datetime (one-shot) trigger
-			if job.Type == "datetime" {
-				jobTime, err := time.ParseInLocation(time.RFC3339, job.At, loc)
-				if err == nil {
-					if jobTime.Format("2006-01-02T15:04") == currentMinuteStr {
-						cacheKey := job.RuleID + ":" + currentMinuteStr
-						if !firedCache[cacheKey] {
-							firedCache[cacheKey] = true
-							s.fireTrigger(job)
-							// Delete datetime rule from map after firing
-							s.rulesMap.Delete(key)
-						}
+			s.rulesMap.Load().Range(func(key, value any) bool {
+				job := value.(*Job)
+				switch job.Type {
+				case "datetime":
+					at, err := parseAt(job.At, loc)
+					if err != nil {
+						return true
+					}
+					grace := time.Duration(job.GracePeriodMinutes) * time.Minute
+					if !now.Before(at) && !now.After(at.Add(grace)) { // at <= now <= at+grace
+						s.tryFire(ctx, job, at, firedCache)
+					}
+				case "cron":
+					sched, err := cronParser.Parse(job.Expression)
+					if err != nil {
+						return true
+					}
+					occ := sched.Next(lastScan) // (lastScan, now] — exclusive start
+					if !occ.After(now) {        // fire-once: 창당 최대 1회
+						s.tryFire(ctx, job, occ, firedCache)
+					}
+				case "rrule":
+					r, err := rrule.StrToRRule(job.RRule)
+					if err != nil {
+						return true
+					}
+					occ := r.After(lastScan, false)
+					if !occ.IsZero() && !occ.After(now) {
+						s.tryFire(ctx, job, occ, firedCache)
 					}
 				}
-			}
+				return true
+			})
 
-			// 2. Handle rrule trigger
-			if job.Type == "rrule" {
-				r, err := rrule.StrToRRule(job.RRule)
-				if err == nil {
-					nextTime := r.After(now.Add(-1*time.Minute), false)
-					if !nextTime.IsZero() && nextTime.In(loc).Format("2006-01-02T15:04") == currentMinuteStr {
-						cacheKey := job.RuleID + ":" + currentMinuteStr
-						if !firedCache[cacheKey] {
-							firedCache[cacheKey] = true
-							s.fireTrigger(job)
-						}
-					}
-				}
-			}
-
-			// 3. Handle recurring cron trigger
-			if job.Type == "cron" {
-				sched, err := cronParser.Parse(job.Expression)
-				if err == nil {
-					// Check if next scheduled fire time matches the current minute
-					// Next(now - 1min) yields the next firing time from just before the current minute
-					nextTime := sched.Next(now.Add(-1 * time.Minute)).In(loc)
-					if nextTime.Format("2006-01-02T15:04") == currentMinuteStr {
-						cacheKey := job.RuleID + ":" + currentMinuteStr
-						if !firedCache[cacheKey] {
-							firedCache[cacheKey] = true
-							s.fireTrigger(job)
-						}
-					}
-				}
-			}
-			return true
-		})
-
-		// Clean old fired cache entries to avoid memory leak (keep last 5 minutes)
-		s.cleanExpiredCache(firedCache, now, loc)
-	}
-}
-
-func (s *Scheduler) cleanExpiredCache(cache map[string]bool, now time.Time, loc *time.Location) {
-	threshold := now.Add(-5 * time.Minute)
-	for key := range cache {
-		// key format is "rule_id:YYYY-MM-DDThh:mm"
-		// Find colon separating rule_id from timestamp
-		var timestampPart string
-		for i := len(key) - 1; i >= 0; i-- {
-			if key[i] == ':' {
-				timestampPart = key[i+1:]
-				break
-			}
-		}
-		if timestampPart != "" {
-			t, err := time.ParseInLocation("2006-01-02T15:04", timestampPart, loc)
-			if err == nil && t.Before(threshold) {
-				delete(cache, key)
-			}
+			lastScan = now // 반복 트리거 창 전진(PUBLISH 실패해도 전진 — 미발화분 S3 스킵)
+			s.cleanExpiredCache(firedCache, now)
 		}
 	}
 }
 
-func (s *Scheduler) fireTrigger(job *Job) {
-	log.Info("Trigger fired", "rule_id", job.RuleID, "type", job.Type)
+// tryFire publishes TriggerFiredEvent and marks firedCache only on PUBLISH success (S5).
+func (s *Scheduler) tryFire(ctx context.Context, job *Job, occ time.Time, firedCache map[string]bool) {
+	cacheKey := job.RuleID + "@" + occ.UTC().Format(time.RFC3339)
+	if firedCache[cacheKey] {
+		return
+	}
 
-	firedEvent := &pbEvents.TriggerFiredEvent{
+	// X5: 발화마다 root trace 생성(상류 Tyk 요청 없음 → correlation_id = request_id 자기 루트).
+	// Agent가 계승해 자동화 실행·notify까지 인과 체인 유지 (svc-scheduler §5, ipc §8.5).
+	rootTrace := uuid.NewString()
+	evt := &pbEvents.TriggerFiredEvent{
 		RuleId:      job.RuleID,
 		TriggeredBy: job.Type,
 		Expression:  job.Expression,
 		At:          job.At,
 		FiredAt:     time.Now().Format(time.RFC3339),
+		Trace:       &pbEvents.TraceContext{RequestId: rootTrace, CorrelationId: rootTrace},
 	}
-
-	eventBytes, err := proto.Marshal(firedEvent)
+	b, err := proto.Marshal(evt)
 	if err != nil {
 		log.Error("Failed to marshal TriggerFiredEvent", "err", err)
 		return
 	}
+	if err := s.redisClient.Publish(ctx, triggerChannel, b).Err(); err != nil {
+		log.Error("trigger_fired PUBLISH failed — marking deferred, retry next tick", "rule_id", job.RuleID, "err", err)
+		return // firedCache 미마킹 → 같은 창에서 재시도
+	}
+	firedCache[cacheKey] = true
+	log.Info("Trigger fired", "rule_id", job.RuleID, "type", job.Type, "occurrence", occ.Format(time.RFC3339), "trace", rootTrace, "channel", triggerChannel)
+}
 
-	if err := s.redisClient.Publish(context.Background(), "omnihub:event:scheduler:trigger_fired", eventBytes).Err(); err != nil {
-		log.Error("Failed to publish trigger_fired event", "err", err)
-	} else {
-		log.Info("Successfully published trigger_fired event", "rule_id", job.RuleID)
+// cleanExpiredCache evicts firedCache entries older than the horizon (키 = rule@<instant UTC>).
+// 조기 evict해도 하위단(S4 DELETE-게이트·Cooldown)이 멱등 백스톱.
+func (s *Scheduler) cleanExpiredCache(cache map[string]bool, now time.Time) {
+	threshold := now.Add(-1 * time.Hour)
+	for key := range cache {
+		idx := -1
+		for i := len(key) - 1; i >= 0; i-- {
+			if key[i] == '@' {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, key[idx+1:]); err == nil && t.Before(threshold) {
+			delete(cache, key)
+		}
 	}
 }
