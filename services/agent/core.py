@@ -1065,6 +1065,17 @@ _ACTION_CL: Dict[str, int] = {
 }
 
 
+# ── query_sensor_history 폐쇄형 어휘 (db-schema §4.4 sensor_view 정본) ──────────
+_SENSOR_METRICS = {"temperature", "humidity", "occupancy", "power_w", "co2", "pm25",
+                   "pm10", "illuminance", "on_off", "lock", "contact"}
+_SENSOR_BINARY = {"occupancy", "on_off", "lock", "contact"}  # 0/1 메트릭(duration_on 대상)
+_SENSOR_AGGS = {"raw", "avg", "min", "max", "sum", "last", "kwh", "duration_on"}
+_SENSOR_BUCKETS = {"none", "hour", "day"}
+_SENSOR_UNIT = {"temperature": "°C", "humidity": "%RH", "power_w": "W", "co2": "ppm",
+                "pm25": "µg/m³", "pm10": "µg/m³", "illuminance": "raw(log)",
+                "occupancy": "0/1", "on_off": "0/1", "lock": "0/1", "contact": "0/1"}
+
+
 def _build_invoke_params(action: str, value: Any) -> "Struct":
     """action+value → Matter 명령 인자 Struct. 무인자 명령(on/off/lock 등)은 빈 Struct.
     param 이름은 matter.js 클러스터 명령 시그니처 정본(level·colorTemperatureMireds)."""
@@ -1227,7 +1238,7 @@ class AgentCore:
 
     def _get_tools(self) -> list:
         # matter 다운 시 control_device 제외(즉시-의존). create_*_rule 은 deferred 라 유지(프롬프트로 경고).
-        base = [self.analyze_sensor, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
+        base = [self.query_sensor_history, self.create_cron_rule, self.create_calendar_rule, self.dismiss_suggestion]
         if self.is_dep_alive("matter"):
             base.insert(0, self.control_device)
         # X3·X4 — health-alive JOIN: ext-tools·확장 도구는 sys:health 존재(생존) 시에만 노출.
@@ -1346,7 +1357,7 @@ class AgentCore:
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 기기를 제어하고 싶어한다면 `control_device` 도구를 사용하여 즉각 제어하세요. 여러 기기를 같은 동작으로 제어할 때는 targets 배열에 모두 담아 1콜로 처리하세요(예: "거실 불 다 꺼줘").
-센서 상태 확인이나 환경 조건 판단이 필요하면 `analyze_sensor` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요.
+센서 이력·통계(평균·최대·전력량·재실시간 등)가 필요하면 `query_sensor_history` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요. 실외 날씨 등 연동 서비스 정보는 위 HomeContext 에 이미 포함되어 있으니 도구 호출 없이 참고하세요.
 반복 자동화 일정 등록 요청 시:
 - 종료 조건 없이 무기한 반복(매일, 매주, 매년 등) → `create_cron_rule` (cron 표현식)
 - 종료일/횟수 한정 또는 '~동안', '~까지', '이번 주만' 등 기간 조건 → `create_calendar_rule` (RRULE)
@@ -1669,93 +1680,112 @@ class AgentCore:
         return f"'{name}' 캘린더 자동화 규칙이 등록되었습니다. (ID: {rule_id}, 규칙: {full_ical.replace(chr(10), ' ')})"
 
     @tool
-    def analyze_sensor(space_id: str, metric: str, hours: int = 3) -> str:
-        """세대 내 특정 방(공간)의 센서 상태를 분석합니다.
-        최근 측정값의 평균·추세·이상 여부를 실외 날씨와 함께 종합하여 반환합니다.
-        기기 제어 여부를 판단하기 전 현재 환경 상태를 파악할 때 사용하세요.
+    def query_sensor_history(
+        metric: str,
+        space_id: Optional[str] = None,
+        node_id: Optional[str] = None,
+        ep: Optional[int] = None,
+        hours: int = 24,
+        agg: str = "avg",
+        bucket: str = "none",
+        limit: int = 50,
+    ) -> str:
+        """센서 이력·통계를 조회·집계하는 단일 도구입니다(DuckDB 사전 집계 후 요약만 반환).
         인수:
-        - space_id: 공간 ID (예: 'space-living')
-        - metric: 측정 지표 ('temperature', 'humidity', 'co2', 'pm25', 'pm10',
-                  'illuminance', 'occupancy', 'air_quality', 'power')
-        - hours: 분석 시간 범위 (기본 3시간)
+        - metric: 'temperature'|'humidity'|'occupancy'|'power_w'|'co2'|'pm25'|'pm10'
+                  |'illuminance'|'on_off'|'lock'|'contact' (폐쇄형)
+        - space_id: 공간 단위 대상(예: 'space-living'). node_id/ep 와 병용 가능.
+        - node_id, ep: 기기 단위 대상(미지정=조건에 맞는 전체)
+        - hours: 조회 시간범위(기본 24)
+        - agg: 'raw'|'avg'|'min'|'max'|'sum'|'last'|'kwh'|'duration_on' (기본 avg)
+               kwh=power_w 시간가중 적분(kWh) · duration_on=0/1 메트릭 ON 지속(시간)
+        - bucket: 'none'|'hour'|'day' — 시간 버킷 분할(기본 none)
+        - limit: raw 전용 가드(기본 50, 초과 시 최신 50행+잘림 안내)
+        단위는 실사용 단위로 정규화(°C·%RH·W·ppm·µg/m³·0/1)됩니다. illuminance 만 Matter 로그스케일 원시값.
         """
-        log.info("analyze_sensor invoked", space_id=space_id, metric=metric, hours=hours)
+        # 1. 폐쇄형 검증 + 메트릭-집계 호환 검증
+        if metric not in _SENSOR_METRICS:
+            return f"에러: 알 수 없는 metric '{metric}'. 지원: {', '.join(sorted(_SENSOR_METRICS))}"
+        if agg not in _SENSOR_AGGS:
+            return f"에러: 알 수 없는 agg '{agg}'. 지원: {', '.join(sorted(_SENSOR_AGGS))}"
+        if bucket not in _SENSOR_BUCKETS:
+            return f"에러: 알 수 없는 bucket '{bucket}'. 지원: none|hour|day"
+        if agg == "kwh" and metric != "power_w":
+            return "에러: agg='kwh'는 metric='power_w'에만 사용할 수 있습니다."
+        if agg == "duration_on" and metric not in _SENSOR_BINARY:
+            return f"에러: agg='duration_on'은 0/1 메트릭({', '.join(sorted(_SENSOR_BINARY))})에만 사용할 수 있습니다."
+
+        # 2. WHERE 절 조립
+        where = ["metric = ?", "ts >= now() - ? * INTERVAL '1 hour'"]
+        params: list = [metric, hours]
+        if space_id:
+            where.append("space_id = ?"); params.append(space_id)
+        if node_id:
+            where.append("node_id = ?"); params.append(node_id)
+        if ep is not None:
+            where.append("endpoint_id = ?"); params.append(ep)
+        where_sql = " AND ".join(where)
+        unit = _SENSOR_UNIT.get(metric, "")
+
+        def _wrap(data: list, extra: Optional[dict] = None) -> str:
+            payload = {"metric": metric, "unit": unit, "agg": agg, "data": data}
+            if extra:
+                payload.update(extra)
+            return json.dumps(payload, ensure_ascii=False, default=str)
+
+        log.info("query_sensor_history", metric=metric, agg=agg, bucket=bucket, hours=hours,
+                 space_id=space_id, node_id=node_id, ep=ep)
         conn = None
         try:
             conn = duckdb.connect(DUCKDB_PATH)
 
-            # 1. 실내 센서 집계 + 추세 (max_by/min_by로 최신·최초값 차이)
-            indoor_row = conn.execute("""
-                SELECT
-                    avg(value)                          AS avg_val,
-                    max(value)                          AS max_val,
-                    min(value)                          AS min_val,
-                    max_by(value, ts) - min_by(value, ts) AS trend_delta,
-                    count(*)                            AS cnt
-                FROM sensor_view
-                WHERE space_id = ?
-                  AND metric   = ?
-                  AND ts >= now() - ? * INTERVAL '1 hour'
-            """, (space_id, metric, hours)).fetchone()
+            # 3a. raw — 최신순 행 반환(limit 가드)
+            if agg == "raw":
+                rows = conn.execute(
+                    f"SELECT ts, node_id, endpoint_id, value FROM sensor_view "
+                    f"WHERE {where_sql} ORDER BY ts DESC LIMIT ?", params + [limit + 1]).fetchall()
+                truncated = len(rows) > limit
+                rows = rows[:limit]
+                data = [{"ts": str(r[0]), "node_id": r[1], "ep": r[2], "value": r[3]} for r in rows]
+                return _wrap(data, {"truncated": truncated} if truncated else None)
 
-            if not indoor_row or indoor_row[4] == 0:
-                return f"최근 {hours}시간 동안 {space_id}의 {metric} 센서 데이터가 없습니다."
+            # 3b. kwh / duration_on — 기기별 구간 적분(LAG 윈도우, 좌-리만)
+            if agg in ("kwh", "duration_on"):
+                if agg == "kwh":
+                    contrib = "pv * date_diff('second', pts, ts) / 3600000.0"   # W·s → kWh
+                else:
+                    contrib = "CASE WHEN pv = 1.0 THEN date_diff('second', pts, ts) ELSE 0 END / 3600.0"  # s → h
+                inner = (f"SELECT ts, "
+                         f"LAG(value) OVER (PARTITION BY node_id, endpoint_id ORDER BY ts) AS pv, "
+                         f"LAG(ts)    OVER (PARTITION BY node_id, endpoint_id ORDER BY ts) AS pts "
+                         f"FROM sensor_view WHERE {where_sql}")
+                if bucket == "none":
+                    row = conn.execute(
+                        f"SELECT SUM({contrib}) FROM ({inner}) WHERE pts IS NOT NULL", params).fetchone()
+                    return _wrap([{"value": round(row[0] or 0.0, 4)}])
+                be = "INTERVAL '1 hour'" if bucket == "hour" else "INTERVAL '1 day'"
+                rows = conn.execute(
+                    f"SELECT time_bucket({be}, pts) AS b, SUM({contrib}) FROM ({inner}) "
+                    f"WHERE pts IS NOT NULL GROUP BY b ORDER BY b", params).fetchall()
+                return _wrap([{"bucket_ts": str(r[0]), "value": round(r[1] or 0.0, 4)} for r in rows])
 
-            avg_val, max_val, min_val, trend_delta, _ = indoor_row
-
-            _unit_map = {
-                "temperature": "°C",  "humidity": "%",   "illuminance": "lux",
-                "occupancy":   "",    "co2":      "ppm", "pm25":        "µg/m³",
-                "pm10":        "µg/m³", "air_quality": "", "power":     "W",
-            }
-            _div_map     = {"temperature": 100.0, "humidity": 100.0}
-            _stable_thr  = {"temperature": 0.5, "humidity": 1.0, "co2": 20.0,
-                            "pm25": 5.0, "pm10": 5.0, "illuminance": 50.0, "power": 10.0}
-            unit     = _unit_map.get(metric, "")
-            div      = _div_map.get(metric, 1.0)
-            stable   = _stable_thr.get(metric, 0.5)
-
-            avg_d   = avg_val / div
-            max_d   = max_val / div
-            min_d   = min_val / div
-            trend_d = (trend_delta or 0) / div
-
-            if abs(trend_d) < stable:
-                trend_str = "안정"
-            elif trend_d > 0:
-                trend_str = f"+{trend_d:.1f}{unit} 상승"
-            else:
-                trend_str = f"{trend_d:.1f}{unit} 하강"
-
-            indoor_summary = (
-                f"실내 {metric}: 평균 {avg_d:.1f}{unit} "
-                f"(최고 {max_d:.1f} / 최저 {min_d:.1f}), 추세: {trend_str}"
-            )
-
-            # 2. 실외/확장 서비스 이력 (analyze_log spec 기반)
-            ext_sections = []
-            _core = _get_global_agent_core()
-            if _core:
-                for svc_name, ext_info in _core.home.extensions.items():
-                    for contrib in ext_info.get("manifest", {}).get("context_contributions", []):
-                        analyze_log = contrib.get("analyze_log")
-                        if not analyze_log:
-                            continue
-                        section_text = _query_analyze_log(conn, svc_name, analyze_log, hours)
-                        if section_text:
-                            title = contrib.get("section_title", svc_name)
-                            ext_sections.append(f"[{title}]\n{section_text}")
-
-            outdoor_summary = "\n\n".join(ext_sections) if ext_sections else "실외 날씨 데이터 없음"
-
-            return (
-                f"=== {space_id} {metric} 분석 (최근 {hours}시간) ===\n"
-                f"{indoor_summary}\n{outdoor_summary}"
-            )
+            # 3c. avg/min/max/sum/last
+            valexpr = {"avg": "avg(value)", "min": "min(value)", "max": "max(value)",
+                       "sum": "sum(value)", "last": "max_by(value, ts)"}[agg]
+            if bucket == "none":
+                row = conn.execute(f"SELECT {valexpr} FROM sensor_view WHERE {where_sql}", params).fetchone()
+                if row is None or row[0] is None:
+                    return _wrap([])
+                return _wrap([{"value": round(row[0], 3)}])
+            be = "INTERVAL '1 hour'" if bucket == "hour" else "INTERVAL '1 day'"
+            rows = conn.execute(
+                f"SELECT time_bucket({be}, ts) AS b, {valexpr} FROM sensor_view "
+                f"WHERE {where_sql} GROUP BY b ORDER BY b", params).fetchall()
+            return _wrap([{"bucket_ts": str(r[0]), "value": round(r[1], 3)} for r in rows if r[1] is not None])
 
         except Exception as e:
-            log.error("Failed to analyze sensor", space_id=space_id, metric=metric, err=str(e))
-            return f"에러: 센서 분석 중 오류가 발생했습니다: {str(e)}"
+            log.error("query_sensor_history failed", metric=metric, agg=agg, err=str(e))
+            return f"에러: 센서 이력 조회 중 오류가 발생했습니다: {str(e)}"
         finally:
             if conn:
                 conn.close()
