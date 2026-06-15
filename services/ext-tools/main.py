@@ -135,13 +135,48 @@ class ExtToolsServicer(ext_tools_pb2_grpc.ExtToolsServiceServicer):
 
 
 # ── 서비스 라이프사이클 ─────────────────────────────────────────────────────
-async def _connect_redis() -> "aioredis.Redis":
+async def _connect_redis(socket_timeout: "float | None" = ...) -> "aioredis.Redis":
+    # socket_timeout 미지정=redis-py 기본(명령용). pubsub 전용은 socket_timeout=None 필수
+    # (redis-py 8.0 기본 5s 가 idle pubsub read 를 타임아웃→재연결 폭주시킴, X2).
+    kw = {} if socket_timeout is ... else {"socket_timeout": socket_timeout}
     if os.path.exists(REDIS_SOCKET):
         log.info("Connecting to Core Control Redis via UDS", socket=REDIS_SOCKET)
-        return aioredis.Redis(unix_socket_path=REDIS_SOCKET)
+        return aioredis.Redis(unix_socket_path=REDIS_SOCKET, **kw)
     h, p = _redis_tcp()
     log.warn("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{h}:{p}")
-    return aioredis.Redis(host=h, port=p)
+    return aioredis.Redis(host=h, port=p, **kw)
+
+
+async def _register_manifest(redis, manifest: dict) -> None:
+    """manifest HSET(sys:services) → PUBLISH service_manifest (소유자 §11.6 순서). cold start·재미러 공유."""
+    await redis.hset(REDIS_KEY_SERVICES, SERVICE_NAME, json.dumps(manifest, ensure_ascii=False))
+    await redis.publish(REDIS_CHAN_MANIFEST, SERVICE_NAME)
+
+
+class _ManifestHealer:
+    """X2 — Redis 재연결 시 manifest 재미러(redis-keys §11.6). connect_callback(bound method,
+    weakref)으로 (재)연결마다 발화 → 부재 센티넬 멱등 재HSET→PUBLISH. health 는 heartbeat 자동 복구."""
+
+    def __init__(self, redis, manifest: dict):
+        self._redis = redis
+        self._manifest = manifest
+        self._pending = False
+
+    async def on_reconnect(self, _connection):
+        if self._pending:
+            return
+        self._pending = True
+
+        async def _do():
+            try:
+                if not await self._redis.hexists(REDIS_KEY_SERVICES, SERVICE_NAME):
+                    await _register_manifest(self._redis, self._manifest)
+                    log.info("manifest re-mirrored after Redis reconnect (X2)", service=SERVICE_NAME)
+            except Exception as e:
+                log.warn("manifest re-mirror failed", err=str(e))
+            finally:
+                self._pending = False
+        asyncio.create_task(_do())
 
 
 async def _read_household_address(redis) -> str:
@@ -179,25 +214,36 @@ async def setup_adapters(registry, redis):
     return home
 
 
-async def _household_resub_loop(redis, home):
-    """household_updated 구독 시 세대 주소 재지오코딩(§9.7·E8). 좌표 holder.xy 갱신."""
+async def _control_pubsub_loop(redis, home, manifest):
+    """전용 pubsub 연결(socket_timeout=None)로 household_updated 구독 — (a) X2 재연결 manifest
+    재미러 콜백 등록(kakao 무관 상시), (b) kakao 보유 시 세대 주소 재지오코딩(§9.7·E8).
+    명령용 `redis`(소유자 HSET·health)와 분리 — pubsub 만 socket_timeout=None 필요."""
     from adapters.kakao import geocode_address
     key = os.getenv("KAKAO_REST_API_KEY")
-    if not key:
-        return
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(REDIS_CHAN_HOUSEHOLD)
-    log.info("subscribed household_updated for re-geocode", channel=REDIS_CHAN_HOUSEHOLD)
-    async for msg in pubsub.listen():
-        if msg.get("type") != "message":
-            continue
-        addr = await _read_household_address(redis)
-        new_xy = None
-        if addr:
-            with contextlib.suppress(Exception):
-                new_xy = await geocode_address(key, addr)
-        home.xy = new_xy
-        log.info("household re-geocoded", has_xy=home.xy is not None)
+    ps_redis = await _connect_redis(socket_timeout=None)  # pubsub 전용 — idle 5s 타임아웃 루프 회피
+    healer = _ManifestHealer(redis, manifest)  # 강참조 유지(weakref 콜백 GC 방지)
+    while True:
+        try:
+            pubsub = ps_redis.pubsub()
+            await pubsub.subscribe(REDIS_CHAN_HOUSEHOLD)
+            if pubsub.connection is not None:
+                pubsub.connection.register_connect_callback(healer.on_reconnect)
+            log.info("control pubsub subscribed (household_updated + X2 reconnect)", channel=REDIS_CHAN_HOUSEHOLD)
+            async for msg in pubsub.listen():
+                if msg.get("type") != "message":
+                    continue
+                if not key:
+                    continue  # re-geocode 는 kakao 보유 시만(콜백은 위에서 상시 등록됨)
+                addr = await _read_household_address(redis)
+                new_xy = None
+                if addr:
+                    with contextlib.suppress(Exception):
+                        new_xy = await geocode_address(key, addr)
+                home.xy = new_xy
+                log.info("household re-geocoded", has_xy=home.xy is not None)
+        except Exception as e:
+            log.warn("control pubsub loop error, retrying", err=str(e))
+            await asyncio.sleep(5.0)
 
 
 async def serve():
@@ -232,32 +278,23 @@ async def serve():
     from manifest import build_manifest
     manifest = build_manifest(tools=registry.manifest_tools(),
                               sockets_grpc=sockets_grpc_advertise(EXT_TOOLS_GRPC))
-    await redis.hset(REDIS_KEY_SERVICES, SERVICE_NAME, json.dumps(manifest, ensure_ascii=False))
-    await redis.publish(REDIS_CHAN_MANIFEST, SERVICE_NAME)
+    await _register_manifest(redis, manifest)
     log.info("manifest registered", service=SERVICE_NAME, tools=[t["name"] for t in manifest["tools"]])
 
-    # 3. self-heartbeat (sys:health:ext-tools, E6 — 코어 직접 5s/TTL15s)
-    #    + X2 manifest 재미러(heartbeat-sentinel): Redis 전체 유실(재시작) 시 health 는 아래 SET 이
-    #    자동 복구, manifest(sys:services)는 HEXISTS 부재 감지 시 재HSET→PUBLISH(소유자 §11.6 순서).
-    #    redis-py 의 reconnect 콜백이 실서비스에서 스푸리어스 발화해 불가하므로, 기존 heartbeat
-    #    cadence 에 편승한 sentinel 로 대체(신규 폴링 아님). X2 문서의 Python 일탈 주석 참조.
+    # 3. self-heartbeat (sys:health:ext-tools, E6 — 코어 직접 5s/TTL15s). Redis 재시작 시
+    #    health 는 이 SET 이 자동 복구, manifest 는 _control_pubsub_loop 의 X2 재연결 콜백이 재미러.
     async def heartbeat_loop():
         k = health_key(SERVICE_NAME)
         while True:
             try:
                 await redis.set(k, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
-                if not await redis.hexists(REDIS_KEY_SERVICES, SERVICE_NAME):
-                    await redis.hset(REDIS_KEY_SERVICES, SERVICE_NAME,
-                                     json.dumps(manifest, ensure_ascii=False))
-                    await redis.publish(REDIS_CHAN_MANIFEST, SERVICE_NAME)
-                    log.info("manifest re-mirrored after Redis loss (X2)", service=SERVICE_NAME)
             except Exception as e:
                 log.warn("health heartbeat write failed", service=SERVICE_NAME, err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
     hb = asyncio.create_task(heartbeat_loop())
 
-    # 3b. household_updated 재지오코딩 구독 (§9.7·E8) — 세대 좌표 무중단 갱신
-    resub = asyncio.create_task(_household_resub_loop(redis, home))
+    # 3b. 제어 pubsub(household_updated 재지오코딩 §9.7·E8 + X2 재연결 manifest 재미러)
+    resub = asyncio.create_task(_control_pubsub_loop(redis, home, manifest))
 
     # 4. graceful teardown (SIGTERM/SIGINT): DEL health + HDEL services + PUBLISH service_down
     stop_event = asyncio.Event()
