@@ -742,15 +742,33 @@ class AutomationEngine:
             await self._dispatch_notify(rule, triggered_by, event or {}, trace)
             return
 
-        # direct_control — 60s Cooldown, 무LLM 결정론 실행
+        # direct_control — 60s Cooldown, 무LLM 결정론 실행(D5 검증 → Matter gRPC 직접)
         if action_type == "direct_control":
             if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
                 self._log_execution_history(rule, triggered_by, "skipped_cooldown")
                 return
             self._cooldown_map[rule_id] = now  # set-before-await
-            # TODO(D22-6 Phase 4): D5 검증 → Matter Invoke/Write 시퀀스 → partial_failure → (선택) 결과통지
-            log.info("direct_control rule matched — sequence deferred to Phase 4", rule_id=rule_id)
-            self._log_execution_history(rule, triggered_by, "direct_pending_p4")
+            caller = f"rule:{rule_id}"
+            try:
+                items = json.loads(rule.get("action") or "[]")
+            except Exception as e:
+                log.error("direct_control action JSON parse failed", rule_id=rule_id, err=str(e))
+                items = []
+            outcomes = [await self.run_direct_item(item, caller) for item in items]
+            if not outcomes:
+                result = "error"
+            elif all(outcomes):
+                result = "success"
+            elif not any(outcomes):
+                result = "error"
+            else:
+                result = "partial_failure"
+            detail = result
+            if rule.get("template"):  # 선택 결과통지(무LLM, 실패 포함) — notify 컬럼 재사용
+                payload = {"result": result, "ok": sum(1 for o in outcomes if o), "total": len(outcomes)}
+                sent, total = await self._send_notification(rule, payload, trace)
+                detail = f"{result} notice[{sent}/{total}]"
+            self._log_execution_history(rule, triggered_by, detail)
             return
 
         # control — 60s Cooldown + LangGraph automation_graph (LLM)
@@ -776,8 +794,9 @@ class AutomationEngine:
         root = uuid.uuid4().hex
         return {"request_id": root, "correlation_id": root}
 
-    async def _dispatch_notify(self, rule: dict, triggered_by: str, payload: dict, inherited_trace: Optional[dict]):
-        """notify 액션 — 템플릿 렌더 → audience 전개 → severity transport (N5·X5).
+    async def _send_notification(self, rule: dict, payload: dict, inherited_trace: Optional[dict]):
+        """렌더 → audience 전개 → severity transport. (sent, total) 반환 — 이력 기록 없음.
+        notify 분기와 direct_control 결과통지가 공유(이력 이중기록 방지).
         와이어 계약(redis-keys §6): {target_user_id, message, severity, request_id, correlation_id}.
         critical → durable Stream(xadd, consumer-group ack) / normal → ephemeral pub/sub(publish JSON)."""
         template = rule.get("template") or ""
@@ -787,9 +806,7 @@ class AutomationEngine:
 
         user_ids = self.home.resolve_audience(rule.get("audience"))
         if not user_ids:
-            log.warning("notify rule resolved no audience", rule_id=rule["id"], audience=rule.get("audience"))
-            self._log_execution_history(rule, triggered_by, "notified_no_audience")
-            return
+            return (0, 0)
 
         severity = rule.get("severity") or "normal"
         trace = self._resolve_trace(inherited_trace)
@@ -814,7 +831,72 @@ class AutomationEngine:
                 log.error("notify dispatch failed", rule_id=rule["id"], user_id=uid, severity=severity, err=str(e))
         log.info("notify dispatched", rule_id=rule["id"], severity=severity, sent=sent, total=len(user_ids),
                  correlation_id=trace["correlation_id"])
-        self._log_execution_history(rule, triggered_by, f"notified[{sent}/{len(user_ids)}]")
+        return (sent, len(user_ids))
+
+    async def _dispatch_notify(self, rule: dict, triggered_by: str, payload: dict, inherited_trace: Optional[dict]):
+        """notify 액션 — _send_notification + 이력 1행."""
+        sent, total = await self._send_notification(rule, payload, inherited_trace)
+        if total == 0:
+            log.warning("notify rule resolved no audience", rule_id=rule["id"], audience=rule.get("audience"))
+            self._log_execution_history(rule, triggered_by, "notified_no_audience")
+            return
+        self._log_execution_history(rule, triggered_by, f"notified[{sent}/{total}]")
+
+    async def run_direct_item(self, item: dict, caller: str) -> bool:
+        """direct_control 단일 명령 — D5 검증(기기 실재 + 오프라인 차단; min/max/enum 등록시점
+        검증은 D22-5) → Matter Invoke/Write gRPC(caller metadata). queued=accepted(True).
+        항목 실패는 False(나머지 계속 — best-effort). 재시도는 gRPC ServiceConfig(D8)만."""
+        node_id, ep, cl, op = item.get("node_id"), item.get("ep"), item.get("cl"), item.get("op")
+        dev = self.home.devices.get((node_id, ep))
+        if dev is None:
+            log.warning("direct_control target not registered", node_id=node_id, ep=ep)
+            return False
+        if not dev.get("online") and not dev.get("sleeping", False):
+            log.warning("direct_control target offline — blocked", node_id=node_id, ep=ep)
+            return False
+        if os.getenv("MOCK_MATTER", "false").lower() == "true":
+            log.info("direct_control MOCK_MATTER bypass", node_id=node_id, op=op)
+            return True
+        stub = self.home.matter_stub
+        if not stub:
+            log.error("matter_stub unavailable for direct_control")
+            return False
+        md = (("caller", caller),)
+        tx = uuid.uuid4().hex
+        try:
+            if op == "invoke":
+                params = Struct()
+                if item.get("params"):
+                    params.update(item["params"])
+                req = matter_pb2.InvokeCommandRequest(
+                    node_id=node_id, ep=ep, cl=cl, command=item.get("command", ""),
+                    params=params, transaction_id=tx)
+                resp = await asyncio.to_thread(stub.InvokeCommand, req, timeout=5.0, metadata=md)
+                return bool(resp.ok or resp.queued)  # queued=수락(M3가 사후 실패 보정)
+            elif op == "write":
+                req = matter_pb2.WriteAttributeRequest(
+                    node_id=node_id, ep=ep, cl=cl, attribute=item.get("attribute", ""), transaction_id=tx)
+                self._set_write_value(req, item.get("value"))
+                resp = await asyncio.to_thread(stub.WriteAttribute, req, timeout=5.0, metadata=md)
+                return bool(resp.ok)
+            else:
+                log.warning("unknown direct_control op", op=op, node_id=node_id)
+                return False
+        except Exception as e:
+            log.error("direct_control item failed", node_id=node_id, op=op, err=str(e))
+            return False
+
+    @staticmethod
+    def _set_write_value(req, value):
+        """WriteAttributeRequest oneof 를 값 타입으로 설정(AttributeChangedEvent 파서의 역)."""
+        if isinstance(value, bool):
+            req.bool_val = value
+        elif isinstance(value, int):
+            req.int32_val = value
+        elif isinstance(value, float):
+            req.double_val = value
+        else:
+            req.string_val = str(value)
 
     def _check_condition(self, current_val_str: str, operator: str, target_val: Any) -> bool:
         try:
