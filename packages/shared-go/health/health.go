@@ -1,8 +1,9 @@
 // Package health implements the self-heartbeat + multi-reader liveness model.
 //
-//   - 쓰기: 각 서비스가 omnihub:health:{svc} 를 주기적으로 SET (EX TTL).
+//   - 쓰기: 각 서비스가 omnihub:sys:health:{svc} 를 주기적으로 SET (EX TTL).
 //   - 읽기: 누구든 EXISTS 로 생존 확인. TTL 만료 = 사망(하드 크래시 포함).
 //   - graceful 종료: stop() 이 키를 DEL 하여 즉시 사망 신호(TTL 백스톱).
+//   - 정본: design/redis-keys.md §8 (sys:health:{name}).
 package health
 
 import (
@@ -20,9 +21,9 @@ const (
 )
 
 // Key returns the Redis health key for a service.
-func Key(svc string) string { return "omnihub:health:" + svc }
+func Key(svc string) string { return "omnihub:sys:health:" + svc }
 
-// StartHeartbeat 은 omnihub:health:{svc} 를 Interval 마다 SET 하는 goroutine 을 띄운다.
+// StartHeartbeat 은 omnihub:sys:health:{svc} 를 Interval 마다 SET 하는 goroutine 을 띄운다.
 // 반환된 stop() 은 heartbeat 를 멈추고 키를 DEL 한다(graceful 즉시 신호).
 // 일시적 Redis 오류는 로그만 남기고 계속한다(서비스 크래시 금지).
 func StartHeartbeat(ctx context.Context, rdb *redis.Client, svc string, log *slog.Logger) (stop func()) {

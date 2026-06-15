@@ -507,7 +507,7 @@ func main() {
 
 	sig := <-sigChan
 	log.Info("Termination signal received, shutting down gracefully", "signal", sig)
-	hbStop()  // DEL omnihub:health:gateway (즉시 사망 신호)
+	hbStop()  // DEL sys:health:gateway (즉시 사망 신호)
 	cancel() // Cancels UDS gRPC Server and stops goroutines
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -921,8 +921,13 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// handleHealthServices aggregates the self-heartbeat liveness of all known
-// services (core + registered extensions) from the omnihub:health:* registry.
+// handleHealthServices aggregates self-heartbeat liveness for human display
+// (거주자 상태판 — 기계 게이팅 아님; Agent는 sys:health 직접 폴링).
+// 정본: ipc-contracts §8.3 / redis-keys §8.
+//   - 열거 = 고정 코어(agent·matter·scheduler) ∪ HKEYS sys:services (dedup, SCAN 회피).
+//   - gateway·agent는 sys:services 미등록(엣지·허브) → gateway는 응답 가능=self up.
+//   - 각 sys:health:{name} pipelined EXISTS.
+//   - overall 롤업: 필수 3종(agent·matter·scheduler)↓=down / 그 외(ext-tools·확장)↓=degraded / 전부=healthy.
 func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -935,10 +940,10 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 
-	// 코어 + 등록된 확장(omnihub:services HKEYS) — KEYS 스캔 회피
-	svcs := []string{"gateway", "agent", "matter", "scheduler"}
-	seen := map[string]bool{"gateway": true, "agent": true, "matter": true, "scheduler": true}
-	if extKeys, err := GlobalRedis.client.HKeys(ctx, "omnihub:services").Result(); err == nil {
+	// 고정 코어(필수 3종) ∪ 등록 확장(sys:services HKEYS) — gateway는 self up으로 별도 보강
+	svcs := []string{"agent", "matter", "scheduler"}
+	seen := map[string]bool{"agent": true, "matter": true, "scheduler": true, "gateway": true}
+	if extKeys, err := GlobalRedis.client.HKeys(ctx, "omnihub:sys:services").Result(); err == nil {
 		for _, k := range extKeys {
 			if !seen[k] {
 				svcs = append(svcs, k)
@@ -948,8 +953,33 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 	}
 
 	statuses := health.Statuses(ctx, GlobalRedis.client, svcs)
+	statuses["gateway"] = true // self: 응답 가능 = 생존
+
+	// overall 롤업 (§8.3)
+	required := map[string]bool{"agent": true, "matter": true, "scheduler": true}
+	overall := "healthy"
+	down, degraded := false, false
+	for name, alive := range statuses {
+		if alive {
+			continue
+		}
+		if required[name] {
+			down = true
+		} else {
+			degraded = true
+		}
+	}
+	if down {
+		overall = "down"
+	} else if degraded {
+		overall = "degraded"
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(statuses)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"services": statuses,
+		"overall":  overall,
+	})
 }
 
 // -----------------------------------------------------------------------------

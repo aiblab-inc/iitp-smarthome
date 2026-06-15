@@ -89,11 +89,11 @@ func main() {
 
 	// 1.5. Manifest 등록 (events-only — extension-contract §3.2). HSET 먼저, PUBLISH 이후(DM4).
 	regCtx, regCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	if err := rdb.HSet(regCtx, "omnihub:services", "scheduler", schedulerManifest).Err(); err != nil {
+	if err := rdb.HSet(regCtx, "omnihub:sys:services", "scheduler", schedulerManifest).Err(); err != nil {
 		log.Warn("Manifest HSET failed", "err", err)
 	} else {
-		_ = rdb.Publish(regCtx, "omnihub:event:service:manifest", "scheduler").Err()
-		log.Info("Manifest registered", "store", "omnihub:services", "field", "scheduler")
+		_ = rdb.Publish(regCtx, "omnihub:event:sys:service_manifest", "scheduler").Err()
+		log.Info("Manifest registered", "store", "omnihub:sys:services", "field", "scheduler")
 	}
 	regCancel()
 
@@ -129,19 +129,19 @@ func main() {
 	// 4. Cold start initial rules sync
 	s.syncInitialRules()
 
-	// 5. Self-heartbeat (omnihub:health:scheduler) + graceful 종료 시 DEL
+	// 5. Self-heartbeat (omnihub:sys:health:scheduler) + graceful 종료 시 DEL
 	hbStop := health.StartHeartbeat(context.Background(), rdb, "scheduler", log)
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigChan
 		log.Info("Termination signal received, shutting down", "signal", sig)
-		// graceful: manifest HDEL + service:down PUBLISH (matter/kma 동일 패턴)
+		// graceful: manifest HDEL + service_down PUBLISH (matter/kma 동일 패턴)
 		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = rdb.HDel(dctx, "omnihub:services", "scheduler").Err()
-		_ = rdb.Publish(dctx, "omnihub:event:service:down", "scheduler").Err()
+		_ = rdb.HDel(dctx, "omnihub:sys:services", "scheduler").Err()
+		_ = rdb.Publish(dctx, "omnihub:event:sys:service_down", "scheduler").Err()
 		dcancel()
-		hbStop() // DEL omnihub:health:scheduler
+		hbStop() // DEL omnihub:sys:health:scheduler
 		os.Exit(0)
 	}()
 
