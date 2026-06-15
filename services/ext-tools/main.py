@@ -22,7 +22,7 @@ from google.protobuf.struct_pb2 import Struct
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/shared-py")))
 
 from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
-from omnihub_shared.logger import configure, get_logger
+from omnihub_shared.logger import configure, get_logger, bind_trace, clear_trace
 
 log = get_logger("ext-tools")
 
@@ -101,28 +101,37 @@ class ExtToolsServicer(ext_tools_pb2_grpc.ExtToolsServiceServicer):
         self.registry = registry  # method→adapter 라우터 (8a-2). 8a-1 은 비어있음.
 
     async def CallTool(self, request, context):
-        method = request.method
-        # E1: inbound gRPC 데드라인이 단일 master 예산 — 잔여를 registry→adapter 로 전파
-        time_remaining = context.time_remaining()
-        args = dict(request.args)  # Struct → native dict (Agent make_ext_tool 직렬화와 대칭)
-        log.info("CallTool received", method=method, time_remaining=time_remaining)
+        # X5 — ingress trace 바인딩: Agent CallTool gRPC metadata 의 trace 를 ambient
+        # 컨텍스트(contextvars)로 확립 → 이후 모든 로그가 trace 자동 방출(§8.5).
+        md = dict(context.invocation_metadata())
+        request_id = md.get("x-request-id", "")
+        correlation_id = md.get("x-correlation-id") or request_id
+        bind_trace(request_id, correlation_id)
         try:
-            r = await self.registry.call(method, args, time_remaining)
-        except Exception as e:  # noqa: BLE001 — 미지 내부 오류는 호출 단위 에러로만 표면화(서비스 사망 아님, E6)
-            log.warn("CallTool internal error", method=method, err=str(e))
-            from errors import UPSTREAM_ERROR
-            r = {"ok": False, "error": UPSTREAM_ERROR, "detail": str(e)}
+            method = request.method
+            # E1: inbound gRPC 데드라인이 단일 master 예산 — 잔여를 registry→adapter 로 전파
+            time_remaining = context.time_remaining()
+            args = dict(request.args)  # Struct → native dict (Agent make_ext_tool 직렬화와 대칭)
+            log.info("CallTool received", method=method, time_remaining=time_remaining)
+            try:
+                r = await self.registry.call(method, args, time_remaining)
+            except Exception as e:  # noqa: BLE001 — 미지 내부 오류는 호출 단위 에러로만 표면화(서비스 사망 아님, E6)
+                log.warn("CallTool internal error", method=method, err=str(e))
+                from errors import UPSTREAM_ERROR
+                r = {"ok": False, "error": UPSTREAM_ERROR, "detail": str(e)}
 
-        result_struct = Struct()
-        if r.get("ok"):
-            result_struct.update(r.get("result") or {})
-            return ext_tools_pb2.CallToolResponse(ok=True, result=result_struct)
-        # 실패: error=taxonomy 코드 + result.detail(선택, 필드별 사유)
-        if r.get("detail"):
-            result_struct.update({"detail": r["detail"]})
-        log.info("CallTool failed", method=method, error=r.get("error"))
-        return ext_tools_pb2.CallToolResponse(ok=False, error=r.get("error", "upstream_error"),
-                                              result=result_struct)
+            result_struct = Struct()
+            if r.get("ok"):
+                result_struct.update(r.get("result") or {})
+                return ext_tools_pb2.CallToolResponse(ok=True, result=result_struct)
+            # 실패: error=taxonomy 코드 + result.detail(선택, 필드별 사유)
+            if r.get("detail"):
+                result_struct.update({"detail": r["detail"]})
+            log.info("CallTool failed", method=method, error=r.get("error"))
+            return ext_tools_pb2.CallToolResponse(ok=False, error=r.get("error", "upstream_error"),
+                                                  result=result_struct)
+        finally:
+            clear_trace()  # 스레드/태스크 재사용 시 이전 trace 오염 방지
 
 
 # ── 서비스 라이프사이클 ─────────────────────────────────────────────────────
