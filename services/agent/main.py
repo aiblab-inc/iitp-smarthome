@@ -689,15 +689,46 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
             _seen_evt.discard(_seen_evt_order.pop(0))
         return True
 
+    # 자가 치유 + Fast-Path 재컴파일(루프 밖 — 재연결 콜백과 공유)
+    async def run_self_heal_and_recompile():
+        await home.self_heal()
+        if hasattr(agent_core, "fast_path"):
+            agent_core.fast_path.hot_compile()
+
+    # X2 — Redis 재연결 시 소비자 self-heal(SUBSCRIBE→HGETALL §11.6). redis-py 의
+    # connect_callback 이 (재)연결마다 발화(gateway OnConnect 동형) → self_heal 태스크 스케줄
+    # (콜백 블로킹 방지·storm coalesce). bound method 필요(weakref) → 인스턴스로 강참조 유지.
+    class _ReconnectHealer:
+        def __init__(self):
+            self._pending = False
+
+        async def on_reconnect(self, _connection):
+            if self._pending:
+                return
+            self._pending = True
+
+            async def _do():
+                try:
+                    log.info("Redis reconnect detected (X2) — self-healing HomeContext")
+                    await run_self_heal_and_recompile()
+                finally:
+                    self._pending = False
+            asyncio.create_task(_do())
+
+    healer = _ReconnectHealer()
+
     while True:
         try:
+            # X2 — socket_timeout=None 필수: redis-py 8.0 기본 socket_timeout=5 는 idle pubsub
+            # blocking read 를 5s 마다 타임아웃시켜 내부 재연결 폭주(connect_callback 5s 루프)를
+            # 유발(실측). pubsub 은 메시지를 무기한 대기해야 하므로 read 타임아웃 비활성.
             if os.path.exists(REDIS_SOCKET):
                 log.info("Connecting to Control Redis Pub/Sub via UDS", socket=REDIS_SOCKET)
-                redis = aioredis.Redis(unix_socket_path=REDIS_SOCKET)
+                redis = aioredis.Redis(unix_socket_path=REDIS_SOCKET, socket_timeout=None)
             else:
                 _h, _p = _redis_tcp()
                 log.warn("Redis UDS not found, falling back to TCP Pub/Sub", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
-                redis = aioredis.Redis(host=_h, port=_p)
+                redis = aioredis.Redis(host=_h, port=_p, socket_timeout=None)
 
             pubsub = redis.pubsub()
 
@@ -725,11 +756,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
 
             log.info("Successfully subscribed to all Core control/sensor events")
 
-            # 자가 치유 후 Fast-Path 정규식 런타임 무중단 재컴파일 수행하는 헬퍼
-            async def run_self_heal_and_recompile():
-                await home.self_heal()
-                if hasattr(agent_core, "fast_path"):
-                    agent_core.fast_path.hot_compile()
+            # X2 — pubsub 전용 연결에 재연결 콜백 등록(구독 후 = 초기연결엔 미발화, 재연결에만).
+            if pubsub.connection is not None:
+                pubsub.connection.register_connect_callback(healer.on_reconnect)
 
             async for message in pubsub.listen():
                 if message["type"] != "message":
