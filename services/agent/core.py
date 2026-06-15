@@ -1350,12 +1350,15 @@ class AgentCore:
         return ("\n\n[서비스 가용성 경고]\n" + "\n".join(notes)) if notes else ""
 
     def _get_tools(self) -> list:
-        # matter 다운 시 control_device 제외(즉시-의존). create_*_rule 은 deferred 라 유지(프롬프트로 경고).
+        # matter 다운 시 즉시-의존 도구(control_device·grant_guest_access) 제외. create_*_rule 은
+        # deferred 라 유지(프롬프트로 경고). send_notification·assign_device 는 코어 의존(redis·gateway).
         base = [self.query_sensor_history, self.create_control_rule, self.create_notify_rule,
                 self.create_direct_rule, self.list_automation_rules, self.update_automation_rule,
-                self.toggle_automation_rule, self.delete_automation_rule, self.dismiss_suggestion]
+                self.toggle_automation_rule, self.delete_automation_rule,
+                self.send_notification, self.assign_device, self.dismiss_suggestion]
         if self.is_dep_alive("matter"):
             base.insert(0, self.control_device)
+            base.append(self.grant_guest_access)
         # X3·X4 — health-alive JOIN: ext-tools·확장 도구는 sys:health 존재(생존) 시에만 노출.
         # 하드 크래시(service_down 불발)는 health TTL 만료가 유일 신호 → 자동 격리.
         for svc_name, tools in self._ext_tools.items():
@@ -1885,6 +1888,107 @@ class AgentCore:
         _sync_redis_publish("omnihub:event:automation:rules_updated", "rules_updated")
         log.info("delete_automation_rule", rule_id=rule_id)
         return f"규칙 '{rule_id}' 을(를) 삭제했습니다."
+
+    # ── 즉석 알림 도구 — send_notification (svc-agent.md §324) ─────────────────
+    @tool
+    def send_notification(target: str, message: str) -> str:
+        """즉석 거주자 전언·알림을 룰 없이 1콜로 발송합니다("아빠한테 저녁 먹으래 전해줘").
+        인수:
+        - target: 'household'(전 구성원) | 'user:{user_id}'. 이름은 가족 프로필에서 user_id 로 해석.
+        - message: 전달할 메시지(그대로 발송 — 템플릿 치환 없음)
+        severity 는 normal 고정(critical 강제 발송은 비상 시스템 전용). 발화당 1건.
+        """
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        if not (target == "household" or target.startswith(_AUDIENCES_PREFIX)):
+            return "에러: target 은 'household' 또는 'user:{user_id}' 형식이어야 합니다."
+        user_ids = core.home.resolve_audience(target)
+        if not user_ids:
+            return f"에러: '{target}' 에 해당하는 사용자를 찾을 수 없습니다."
+        # message 는 리터럴 — SafeFormatter 미통과(사용자 텍스트의 {…} 누출/오류 방지). 1000자 캡.
+        if len(message) > 1000:
+            message = message[:1000] + "\n... [글자 수 초과 Truncated]"
+        rid = f"req-{uuid.uuid4().hex[:12]}"   # 세션 없음 → root trace(correlation=request, X5)
+        sent = 0
+        for uid in user_ids:
+            evt = {"target_user_id": uid, "message": message, "severity": "normal",
+                   "request_id": rid, "correlation_id": rid}
+            try:
+                _sync_redis_publish("omnihub:event:notify:dispatch", json.dumps(evt, ensure_ascii=False))
+                sent += 1
+            except Exception as e:
+                log.error("send_notification publish failed", user_id=uid, err=str(e))
+        log.info("send_notification dispatched", target=target, sent=sent, total=len(user_ids))
+        if sent == 0:
+            return "에러: 메시지 발송에 실패했습니다."
+        return f"{sent}명에게 메시지를 전달했습니다."
+
+    # ── 기기 할당 도구 — assign_device (svc-agent.md §333) ─────────────────────
+    @tool
+    def assign_device(node_id: str, ep: int, label: str, space_id: str) -> str:
+        """미할당 기기를 방·이름으로 할당합니다("새 기기 안방등으로 등록해줘").
+        인수:
+        - node_id: 할당할 기기 노드 ID (HomeContext '할당 대기' 목록에서 확인)
+        - ep: 엔드포인트 번호
+        - label: 부여할 기기 이름 (예: '안방등')
+        - space_id: 배치할 공간 ID (HomeContext 공간 목록에서 확인)
+        """
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        if node_id not in {u.get("node_id") for u in core.home.unassigned_devices}:
+            return f"에러: '{node_id}' 는 할당 대기 기기 목록에 없습니다."
+        if space_id not in {sp["id"] for sp in core.home.spaces}:
+            return f"에러: 공간 '{space_id}' 가 존재하지 않습니다."
+        stub = core.home.gateway_stub
+        if not stub:
+            return "에러: Gateway 서비스 채널이 작동하지 않습니다."
+        try:
+            resp = stub.AssignDevice(gateway_pb2.AssignDeviceRequest(
+                node_id=node_id, ep=ep, label=label, space_id=space_id), timeout=5.0)
+        except Exception as e:
+            log.error("assign_device RPC failed", node_id=node_id, err=str(e))
+            return f"에러: 기기 할당 통신 오류: {e}"
+        if resp.ok:
+            log.info("assign_device done", node_id=node_id, label=label, space_id=space_id)
+            return f"'{label}' 기기를 등록했습니다. (잠시 후 집안 현황에 반영됩니다)"
+        return f"기기 할당 실패: {resp.error}"
+
+    # ── 게스트 출입 도구 — grant_guest_access (svc-agent.md §341, D23-1 M7) ─────
+    @tool
+    def grant_guest_access(node_id: str, ep: int, guest_name: str, start_ts: int, end_ts: int) -> str:
+        """도어락에 방문 기간 한정 임시 PIN 을 발급합니다("손님 방문해 — 오늘 저녁부터 내일까지").
+        인수:
+        - node_id, ep: 대상 도어락 기기
+        - guest_name: 방문자 이름
+        - start_ts, end_ts: 유효 기간(Epoch seconds). 자연어 일시를 epoch 로 변환해 전달.
+        ※ 물리 출입 부여는 고위험 — 'omnihub:critical' 권한이 필요합니다.
+        """
+        core = _get_global_agent_core()
+        if not core:
+            return "에러: 에이전트 코어에 접근할 수 없습니다."
+        dev = core.home.devices.get((node_id, ep))
+        if dev is None:
+            return f"에러: 기기 {node_id}:{ep} 가 등록되어 있지 않습니다."
+        if 257 not in dev.get("clusters", {}):
+            return f"에러: '{dev.get('label') or node_id}' 는 도어락이 아닙니다(PIN 발급 불가)."
+        if not dev["online"] and not dev.get("sleeping", False):
+            return f"에러: '{dev.get('label') or node_id}' 도어락이 오프라인 상태입니다."
+        stub = core.home.matter_stub
+        if not stub:
+            return "에러: Matter 서비스 채널이 작동하지 않습니다."
+        try:
+            resp = stub.GrantGuestAccess(matter_pb2.GrantGuestAccessRequest(
+                node_id=node_id, ep=ep, guest_name=guest_name,
+                start_ts=int(start_ts), end_ts=int(end_ts)), timeout=10.0)
+        except Exception as e:
+            log.error("grant_guest_access RPC failed", node_id=node_id, err=str(e))
+            return f"에러: 게스트 PIN 발급 통신 오류: {e}"
+        if resp.ok:
+            log.info("grant_guest_access granted", node_id=node_id, guest=guest_name)
+            return f"'{guest_name}' 방문자용 임시 PIN 이 발급되었습니다: {resp.pin} (유효 기간 내에만 동작합니다)"
+        return f"게스트 출입 부여 실패: {resp.error}"
 
     @tool
     def query_sensor_history(
