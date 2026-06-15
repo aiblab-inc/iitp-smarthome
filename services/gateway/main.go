@@ -344,6 +344,7 @@ func main() {
 
 	http.HandleFunc("/ws", loggingMiddleware(server.handleWebSocket))
 	http.HandleFunc("/api/spaces", loggingMiddleware(cors(server.handleSpaces)))
+	http.HandleFunc("/api/spaces/", loggingMiddleware(cors(server.handleSpaces))) // PUT/DELETE /api/spaces/{id}
 	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
@@ -551,7 +552,7 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 			Name:   "Mock 아빠",
 			Email:  "system_admin@omnihub.local",
 			Groups: []string{"omnihub-residents"},
-			Scopes: []string{"omnihub:owner", "omnihub:admin:critical"},
+			Scopes: []string{"omnihub:resident", "omnihub:critical"},
 		}, nil
 	}
 
@@ -574,9 +575,9 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	return nil, fmt.Errorf("unauthorized: missing Tyk-injected identity headers")
 }
 
-// authorize implements the D9 3-layer Scope authorization model.
-// L1: user must hold omnihub:owner scope (OMNIHUB_RESIDENT role autoGrant).
-// L2/L3: user must hold the requiredScope in their JWT scopes claim.
+// authorize gates a request on a single required scope (auth.md §2.5 — X-User-Scopes 단일근거).
+// 모델 A 2계층 (D23-2 G1): 일반 작업=omnihub:resident / 물리·파괴적 소수=omnihub:critical.
+// omnihub-residents 그룹은 게이팅에 쓰지 않는다(파싱만). requiredScope 보유 여부만 판단한다.
 func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, requiredScope string) (*UserSession, bool) {
 	session, err := s.authenticate(r)
 	if err != nil {
@@ -585,14 +586,6 @@ func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, requir
 		return nil, false
 	}
 
-	// L1: omnihub:owner scope 보유 확인 (OMNIHUB_RESIDENT 역할의 autoGrant scope)
-	if !containsString(session.Scopes, "omnihub:owner") {
-		log.Warn("Authorization denied: not an omnihub resident", "user", session.ID)
-		http.Error(w, "403 Forbidden: not a registered resident", http.StatusForbidden)
-		return nil, false
-	}
-
-	// L2/L3: scope 확인
 	if !containsString(session.Scopes, requiredScope) {
 		log.Warn("Authorization denied: insufficient scope", "user", session.ID, "required", requiredScope)
 		http.Error(w, "403 Forbidden: insufficient scope", http.StatusForbidden)
@@ -628,8 +621,8 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		// member+ clearance
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		// resident clearance (omnihub:resident)
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 
@@ -660,8 +653,8 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 
 	case http.MethodPost:
-		// SYSTEM_ADMIN only clearance
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		// resident clearance (omnihub:resident)
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 
@@ -685,8 +678,8 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusCreated, map[string]string{"status": "space created", "id": body.ID})
 
 	case http.MethodPut:
-		// SYSTEM_ADMIN only clearance
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		// resident clearance (omnihub:resident)
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 
@@ -716,8 +709,8 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "space updated"})
 
 	case http.MethodDelete:
-		// L3: 공간 삭제는 복구 불가 — omnihub:admin:critical scope (elevation 필요)
-		if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
+		// critical: 공간 삭제는 복구 불가 — omnihub:critical scope (elevation 필요)
+		if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
 			return
 		}
 
@@ -749,8 +742,8 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		// member+ clearance
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		// resident clearance (omnihub:resident)
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 
@@ -805,9 +798,9 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 
 	case http.MethodPut:
-		// SYSTEM_ADMIN only clearance - Allocate space and name (Assign)
+		// resident clearance (omnihub:resident) - Allocate space and name (Assign)
 		// Expected path format: /api/devices/{node_id}/{ep}
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 
@@ -843,9 +836,9 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
 
 	case http.MethodDelete:
-		// L3: 기기 삭제는 복구 불가 — omnihub:admin:critical scope (elevation 필요)
+		// critical: 기기 삭제는 복구 불가 — omnihub:critical scope (elevation 필요)
 		// Expected path format: /api/devices/{node_id}
-		if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
 			return
 		}
 
@@ -878,8 +871,8 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// L3: 기기 커미셔닝은 홈 네트워크 진입점 — omnihub:admin:critical scope (elevation 필요)
-	if _, ok := s.authorize(w, r, "omnihub:admin:critical"); !ok {
+	// critical: 기기 커미셔닝은 홈 네트워크 진입점 — omnihub:critical scope (elevation 필요)
+	if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
 		return
 	}
 
@@ -933,7 +926,7 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
 	}
 
@@ -1027,7 +1020,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	if GlobalConfig.MockAuth {
 		userID = "user-mock-001"
 		userName = "Mock 아빠"
-		userScopes = []string{"omnihub:owner", "omnihub:admin:critical"}
+		userScopes = []string{"omnihub:resident", "omnihub:critical"}
 	} else {
 		// Secure WebSocket Handshake: S2S OTT ticket verification (auth.md §2.1 G5/N8 단일콜)
 		token := r.URL.Query().Get("token")
@@ -1313,7 +1306,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 
 	switch r.Method {
 	case http.MethodGet:
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1326,7 +1319,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusOK, resp.Rules)
 
 	case http.MethodPost:
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		var body struct {
@@ -1350,7 +1343,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusCreated, rule)
 
 	case http.MethodPatch:
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		if ruleID == "" {
@@ -1376,7 +1369,7 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusOK, rule)
 
 	case http.MethodDelete:
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		if ruleID == "" {
@@ -1415,7 +1408,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 
 	switch {
 	case r.Method == http.MethodGet && suggestionID == "":
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1428,7 +1421,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 		jsonResponse(w, http.StatusOK, resp.Suggestions)
 
 	case r.Method == http.MethodPost && suggestionID != "" && action == "approve":
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1441,7 +1434,7 @@ func (s *GatewayServer) handleAutomationSuggestions(w http.ResponseWriter, r *ht
 		jsonResponse(w, http.StatusOK, map[string]any{"ok": resp.Ok, "rule_id": resp.RuleId})
 
 	case r.Method == http.MethodPost && suggestionID != "" && action == "reject":
-		if _, ok := s.authorize(w, r, "omnihub:owner"); !ok {
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

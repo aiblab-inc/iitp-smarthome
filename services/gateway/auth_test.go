@@ -48,8 +48,8 @@ func TestAuthSpace_Unauthorized(t *testing.T) {
 	}
 }
 
-// TestAuthSpace_NonResidentForbidden verifies that a user who is authenticated
-// but not in omnihub-residents group (L1) is blocked with 403.
+// TestAuthSpace_NonResidentForbidden verifies that an authenticated user lacking
+// the omnihub:resident scope is blocked with 403 (모델 A — scope 단일근거, 그룹 게이팅 없음).
 func TestAuthSpace_NonResidentForbidden(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
 	if err != nil {
@@ -70,12 +70,11 @@ func TestAuthSpace_NonResidentForbidden(t *testing.T) {
 
 	server := &GatewayServer{db: db}
 
-	// Valid user but not in omnihub-residents group → L1 fails
+	// Valid identity but no omnihub:resident scope → authorize fails (insufficient scope)
 	req := httptest.NewRequest(http.MethodPost, "/api/spaces", strings.NewReader(`{"id":"space-01","name":"거실"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "user-uuid-outsider-01")
-	req.Header.Set("X-User-Role", "USER")
-	// X-User-Groups intentionally omitted
+	// X-User-Scopes intentionally omitted
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -88,8 +87,8 @@ func TestAuthSpace_NonResidentForbidden(t *testing.T) {
 	}
 }
 
-// TestAuthSpace_ResidentPassesAuthorization verifies that a resident
-// (omnihub-residents group + omnihub:owner scope) passes L1+L2 and reaches the DB layer.
+// TestAuthSpace_ResidentPassesAuthorization verifies that a user holding the
+// omnihub:resident scope passes authorization and reaches the DB layer.
 // Redis is offline → expects 500 (proves auth passed, not 401/403).
 func TestAuthSpace_ResidentPassesAuthorization(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
@@ -118,7 +117,7 @@ func TestAuthSpace_ResidentPassesAuthorization(t *testing.T) {
 	req.Header.Set("X-User-Id", "user-uuid-resident-01")
 	req.Header.Set("X-User-Role", "USER")
 	req.Header.Set("X-User-Groups", `["omnihub-residents"]`)
-	req.Header.Set("X-User-Scopes", `["omnihub:owner"]`)
+	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -159,7 +158,7 @@ func TestAuthSpace_ResidentAllowsRead(t *testing.T) {
 	req.Header.Set("X-User-Id", "user-uuid-resident-01")
 	req.Header.Set("X-User-Role", "USER")
 	req.Header.Set("X-User-Groups", `["omnihub-residents"]`)
-	req.Header.Set("X-User-Scopes", `["omnihub:owner"]`)
+	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -169,6 +168,44 @@ func TestAuthSpace_ResidentAllowsRead(t *testing.T) {
 
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200 OK for resident GET read request, got %d", res.StatusCode)
+	}
+}
+
+// TestAuthSpace_ResidentDeniedOnCritical verifies model A 2계층: a user with only
+// omnihub:resident is denied (403) on a critical route (DELETE space requires omnihub:critical).
+func TestAuthSpace_ResidentDeniedOnCritical(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	GlobalConfig = &Config{
+		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
+		MockAuth: false,
+	}
+
+	db, err := InitDatabase()
+	if err != nil {
+		t.Fatalf("failed to init database: %v", err)
+	}
+	defer db.Close()
+
+	server := &GatewayServer{db: db}
+
+	// resident scope만 보유 — critical 라우트(공간 삭제)는 거부되어야 함
+	req := httptest.NewRequest(http.MethodDelete, "/api/spaces/space-01", nil)
+	req.Header.Set("X-User-Id", "user-uuid-resident-01")
+	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+
+	rec := httptest.NewRecorder()
+	server.handleSpaces(rec, req)
+
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("expected status 403 Forbidden for resident on critical route, got %d", res.StatusCode)
 	}
 }
 
