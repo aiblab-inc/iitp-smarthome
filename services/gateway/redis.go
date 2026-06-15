@@ -20,7 +20,7 @@ const (
 	RedisKeyDeviceRegs       = "omnihub:state:device:reg"       // §3 Hash {node:ep→{label,space_id}}
 	RedisKeyUnassignedDevice = "omnihub:state:device:unassigned" // §3 Hash {node→catalog} (Matter 소유)
 
-	RedisChannelProfileUpdated = "omnihub:event:gateway:profile_updated"
+	RedisChannelProfileUpdated = "omnihub:event:home:profile_updated" // redis-keys §2 → Agent self-heal
 )
 
 type RedisService struct {

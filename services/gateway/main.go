@@ -360,9 +360,9 @@ func main() {
 		http.ServeFile(w, r, "./debug.html")
 	}))
 
-	// 8. Subscribe to Matter attribute_changed events and broadcast to all WS clients
+	// 8. Subscribe to device attribute_changed events and broadcast to all WS clients
 	go func() {
-		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:matter:attribute_changed")
+		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:device:attribute_changed")
 		defer sub.Close()
 		ch := sub.Channel()
 		for {
@@ -390,6 +390,8 @@ func main() {
 					value = v.Int32Val
 				case *pbEvents.AttributeChangedEvent_DoubleVal:
 					value = v.DoubleVal
+				case *pbEvents.AttributeChangedEvent_StringVal:
+					value = v.StringVal
 				}
 				broadcastDeviceState(DeviceStateMsg{
 					Type:      "device_state",
@@ -407,7 +409,7 @@ func main() {
 	// 8.1 Subscribe to Matter commissioning_result and push outcome to WS clients.
 	// 신규 기기 페어링 성공/실패를 사용자에게 전달(특히 실패는 이 경로가 유일).
 	go func() {
-		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:matter:commissioning_result")
+		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:device:commissioning_result")
 		defer sub.Close()
 		ch := sub.Channel()
 		for {
@@ -435,7 +437,55 @@ func main() {
 		}
 	}()
 
-	// 9. Self-heartbeat (omnihub:health:gateway) — 멀티 리더 liveness 모델
+	// 8.2 Subscribe to Matter node_removed and clean up Gateway-owned state:device:reg.
+	// state:device:reg 는 Gateway 소유 키이므로 노드 삭제 정리도 Gateway 책임(svc-gateway §252,
+	// redis-keys §11.3 — Matter 는 자기 소유 키만 정리하고 node_removed 발행).
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, "omnihub:event:device:node_removed")
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				var evt pbEvents.NodeRemovedEvent
+				if err := proto.Unmarshal([]byte(msg.Payload), &evt); err != nil {
+					log.Warn("Failed to decode NodeRemovedEvent, skipping reg cleanup", "err", err)
+					continue
+				}
+				cctx, ccancel := context.WithTimeout(ctx, 2*time.Second)
+				// reg 의 {node_id}:* 전 필드(해당 노드의 모든 ep 할당) HDEL
+				fields, herr := GlobalRedis.client.HKeys(cctx, RedisKeyDeviceRegs).Result()
+				if herr != nil {
+					log.Warn("HKEYS state:device:reg failed during node_removed cleanup", "node_id", evt.NodeId, "err", herr)
+					ccancel()
+					continue
+				}
+				prefix := evt.NodeId + ":"
+				var toDel []string
+				for _, f := range fields {
+					if strings.HasPrefix(f, prefix) {
+						toDel = append(toDel, f)
+					}
+				}
+				if len(toDel) > 0 {
+					if err := GlobalRedis.client.HDel(cctx, RedisKeyDeviceRegs, toDel...).Err(); err != nil {
+						log.Warn("HDEL state:device:reg failed during node_removed cleanup", "node_id", evt.NodeId, "err", err)
+					} else {
+						log.Info("Cleaned up reg fields for removed node", "node_id", evt.NodeId, "ep_count", len(toDel))
+					}
+				}
+				ccancel()
+				server.devicesCache.invalidate()
+			}
+		}
+	}()
+
+	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
 
 	// Graceful OS signal handling
