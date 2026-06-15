@@ -632,6 +632,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
             # events[] 로 동적 구독한다(self_heal→ext_channels, service:manifest 핸들러).
             core_channels = [
                 "omnihub:event:home:profile_updated",
+                "omnihub:event:home:presence_updated",
                 "omnihub:event:sys:service_manifest",
                 "omnihub:event:sys:service_down",
                 "omnihub:event:request:fast_path_updated",
@@ -747,6 +748,36 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         log.info("matter_event processed", node_id=event.node_id, event=event.event)
                     except Exception as e:
                         log.error("Failed to parse MatterEventMsg Protobuf", err=str(e))
+
+                # 4.6. Device Availability Changed (M4) — HomeContext 격리(룰 평가 없음)
+                elif channel == "omnihub:event:device:availability":
+                    event = events_pb2.AvailabilityChangedEvent()
+                    try:
+                        event.ParseFromString(payload)
+                        n = home.update_availability(event.node_id, event.ep, event.state)
+                        log.info("availability updated", node_id=event.node_id, ep=event.ep,
+                                 state=event.state, endpoints=n)
+                    except Exception as e:
+                        log.error("Failed to parse AvailabilityChangedEvent Protobuf", err=str(e))
+
+                # 4.7. Home Presence Changed (G2) — presence 캐시 갱신 + source:home 트리거 평가
+                elif channel == "omnihub:event:home:presence_updated":
+                    try:
+                        rec = json.loads(payload.decode("utf-8") if isinstance(payload, bytes) else payload)
+                        uid = rec.get("user_id")
+                        present = bool(rec.get("present", False))
+                        # 갱신-먼저-집계: household = any(present) (마지막 1인 외출 트랜지션 정합)
+                        household = home.set_presence(uid, present)
+                        log.info("presence updated", user_id=uid, present=present, household=household)
+                        # source:home 평가 — 개인(user_id) + household 집계 양쪽
+                        asyncio.create_task(engine._evaluate_event(
+                            source="home", entity_id=uid, attribute="present",
+                            triggered_by="presence_updated", value=present))
+                        asyncio.create_task(engine._evaluate_event(
+                            source="home", entity_id="household", attribute="present",
+                            triggered_by="presence_updated", value=household))
+                    except Exception as e:
+                        log.error("Failed to handle presence_updated", err=str(e))
 
                 # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:sys:service_manifest":

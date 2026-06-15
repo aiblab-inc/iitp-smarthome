@@ -163,6 +163,7 @@ class HomeContext:
         self.devices: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.unassigned_devices: List[Dict[str, Any]] = []
         self.user_profiles: Dict[str, Dict[str, Any]] = {}
+        self.presence: Dict[str, bool] = {}  # user_id -> present (home source 평가 + household 집계)
         self.extensions: Dict[str, Any] = {}
 
         # gRPC stubs
@@ -335,6 +336,22 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to fetch user profiles from Redis Shared Cache", err=str(e))
 
+        # 4.6. Presence 캐시 self-heal (state:home:presence, X2 소비자 측 — home source 평가용)
+        try:
+            presence_raw = await self.redis.hgetall("omnihub:state:home:presence")
+            temp_presence = {}
+            for uid, rec in presence_raw.items():
+                uid_str = uid.decode("utf-8") if isinstance(uid, bytes) else uid
+                rec_str = rec.decode("utf-8") if isinstance(rec, bytes) else rec
+                try:
+                    temp_presence[uid_str] = bool(json.loads(rec_str).get("present", False))
+                except Exception:
+                    pass
+            self.presence = temp_presence
+            log.info("Loaded presence cache from Redis", users=len(self.presence))
+        except Exception as e:
+            log.error("Failed to fetch presence from Redis Shared Cache", err=str(e))
+
         # 5. Recover extension service manifests (omnihub:services Self-Healing)
         try:
             services_raw = await self.redis.hgetall("omnihub:sys:services")
@@ -407,6 +424,27 @@ class HomeContext:
             conn.close()
         except Exception as e:
             log.error("Failed to write state log to DuckDB", node_id=node_id, ep=ep, cl=cl, err=str(e))
+
+    def update_availability(self, node_id: str, ep: int, state: str) -> int:
+        """M4 — availability 3-상태를 HomeContext 격리 반영(self_heal 파싱과 동형).
+        online=즉시 도달 / sleeping=ICD 휴면(큐 허용) / offline=차단. 룰 평가는 하지 않는다.
+        (node,ep) 추적 시 그 엔드포인트만, 아니면 노드 전 엔드포인트(물리 도달성)."""
+        online = (state == "online")
+        sleeping = (state == "sleeping")
+        if (node_id, ep) in self.devices:
+            targets = [(node_id, ep)]
+        else:
+            targets = [k for k in self.devices if k[0] == node_id]
+        for k in targets:
+            self.devices[k]["online"] = online
+            self.devices[k]["sleeping"] = sleeping
+        return len(targets)
+
+    def set_presence(self, user_id: str, present: bool) -> bool:
+        """presence 캐시 갱신 후 household 집계(any=재실) 반환.
+        갱신-먼저-집계: 마지막 1인 외출 트랜지션이 stale 상태로 평가되지 않도록(advisor)."""
+        self.presence[user_id] = bool(present)
+        return any(self.presence.values())
 
     def build_dynamic_extension_context(self) -> str:
         """등록된 확장 서비스의 context_contributions를 100% 인메모리로 조립 (SafeFormatter + 1000자 가드레일)"""
