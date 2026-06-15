@@ -475,10 +475,9 @@ func main() {
 type UserSession struct {
 	ID     string
 	Name   string
-	Role   string
 	Email  string
-	Groups []string // aib-auth JWT "groups" claim
-	Scopes []string // aib-auth JWT "scopes" claim
+	Groups []string // aib-auth JWT "groups" claim (파싱만 — 인가 미사용)
+	Scopes []string // aib-auth JWT "scopes" claim — 인가 단일근거 (auth.md §2.5)
 }
 
 // parseJSONStringArray decodes a Tyk-injected JSON array header value (e.g. `["omnihub-residents"]`).
@@ -499,7 +498,6 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 		return &UserSession{
 			ID:     "user-mock-001",
 			Name:   "Mock 아빠",
-			Role:   "SYSTEM_ADMIN",
 			Email:  "system_admin@omnihub.local",
 			Groups: []string{"omnihub-residents"},
 			Scopes: []string{"omnihub:owner", "omnihub:admin:critical"},
@@ -507,16 +505,15 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	}
 
 	userID := r.Header.Get("X-User-Id")
-	userRole := r.Header.Get("X-User-Role")
 	userEmail := r.Header.Get("X-User-Email")
 	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
 
-	// Tyk-injected identity headers (mandatory path — non-MockAuth requests must pass through Tyk)
-	if userID != "" && userRole != "" {
+	// Tyk-injected identity headers (mandatory path — non-MockAuth requests must pass through Tyk).
+	// 인가는 X-User-Scopes 단일근거이므로 role 헤더는 신원 판정에 쓰지 않는다.
+	if userID != "" {
 		return &UserSession{
 			ID:     userID,
 			Name:   userName,
-			Role:   userRole,
 			Email:  userEmail,
 			Groups: parseJSONStringArray(r.Header.Get("X-User-Groups")),
 			Scopes: parseJSONStringArray(r.Header.Get("X-User-Scopes")),
@@ -944,24 +941,23 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 
 	var userID string
 	var userName string
-	var userRole string
+	var userScopes []string
 
 	if GlobalConfig.MockAuth {
 		userID = "user-mock-001"
 		userName = "Mock 아빠"
-		userRole = "SYSTEM_ADMIN"
+		userScopes = []string{"omnihub:owner", "omnihub:admin:critical"}
 	} else {
-		// Secure WebSocket Handshake: S2S OTT ticket verification (D9 WebSocket OTT verify)
+		// Secure WebSocket Handshake: S2S OTT ticket verification (auth.md §2.1 G5/N8 단일콜)
 		token := r.URL.Query().Get("token")
 		if token != "" {
 			var ottErr error
-			userID, userRole, ottErr = s.s2sClient.VerifyOneTimeToken(r.Context(), token)
+			userID, userName, userScopes, ottErr = s.s2sClient.VerifyOneTimeToken(r.Context(), token)
 			if ottErr != nil {
 				log.Warn("WebSocket OTT verification failed", "err", ottErr)
 				http.Error(w, "Forbidden: Invalid or expired OTT ticket", http.StatusForbidden)
 				return
 			}
-			userName = "User (" + userID + ")"
 
 			// Proactively trigger profile caching for this user
 			go func() {
@@ -973,7 +969,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			// Fallback: extract credentials from Tyk-injected headers if no token is supplied
 			userID = r.Header.Get("X-User-Id")
 			userName = r.Header.Get("X-User-Name")
-			userRole = r.Header.Get("X-User-Role")
+			userScopes = parseJSONStringArray(r.Header.Get("X-User-Scopes"))
 			if userID == "" {
 				http.Error(w, "Unauthorized: no token or identity headers provided", http.StatusUnauthorized)
 				return
@@ -1007,9 +1003,9 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	connLog.Info("WebSocket client connected", "addr", ws.RemoteAddr().String(), "user_id", userID)
 
 	user := &pbTypes.User{
-		Id:   userID,
-		Name: userName,
-		Role: userRole,
+		Id:     userID,
+		Name:   userName,
+		Scopes: userScopes,
 	}
 
 	// Dynamic cancellation helper to terminate previous active LLM stream on next incoming chat message (concurrency guard)

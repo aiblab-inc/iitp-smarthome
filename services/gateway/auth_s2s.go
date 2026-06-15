@@ -72,20 +72,18 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	}
 }
 
-// VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (D9 WebSocket OTT verify)
-func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (string, string, error) {
-	res, err := c.sdkClient.VerifyOneTimeToken(ctx, ticket, "websocket_handshake")
+// VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (auth.md §2.1 G5/N8 단일콜).
+// verify가 name + userScopes(active)를 직접 반환하므로 별도 getUserScopes 호출이 불요하다.
+// roles[]는 인가에 쓰지 않는다(scope 기반).
+func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (id, name string, scopes []string, err error) {
+	res, err := c.sdkClient.VerifyOneTimeToken(ctx, ticket, "tmp:auth:ws:execute")
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if !res.Active || res.User == nil {
-		return "", "", fmt.Errorf("OTT token is inactive or expired")
+		return "", "", nil, fmt.Errorf("OTT token is inactive or expired")
 	}
-	role := ""
-	if len(res.Roles) > 0 {
-		role = res.Roles[0]
-	}
-	return res.User.ID, role, nil
+	return res.User.ID, res.User.Name, res.UserScopes, nil
 }
 
 // BootstrapProfiles scans auth-server users list and populates Redis profiles cache at boot time

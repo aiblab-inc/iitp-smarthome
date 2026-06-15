@@ -20,8 +20,7 @@ const (
 	RedisKeyDeviceRegs       = "omnihub:device_regs"
 	RedisKeyUnassignedDevice = "omnihub:unassigned_devices"
 
-	RedisChannelProfileUpdated  = "omnihub:event:gateway:profile_updated"
-	RedisChannelUserRoleUpdated = "omnihub:event:gateway:user_role_updated"
+	RedisChannelProfileUpdated = "omnihub:event:gateway:profile_updated"
 )
 
 type RedisService struct {
@@ -174,22 +173,4 @@ func (r *RedisService) PublishProfileUpdated(ctx context.Context, profile *pbGat
 	return r.client.Publish(ctx, RedisChannelProfileUpdated, data).Err()
 }
 
-// PublishUserRoleUpdated broadcasts role changes to downstream services (e.g. Messenger)
-func (r *RedisService) PublishUserRoleUpdated(ctx context.Context, userID, role string) error {
-	if r == nil || r.client == nil {
-		return fmt.Errorf("control network Redis client is not initialized or offline")
-	}
-	payload := map[string]string{
-		"user_id": userID,
-		"role":    role,
-	}
-
-	bytes, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("failed to marshal role update payload: %w", err)
-	}
-
-	log.Info("PUBLISH user_role_updated event", "channel", RedisChannelUserRoleUpdated, "payload", string(bytes))
-	return r.client.Publish(ctx, RedisChannelUserRoleUpdated, bytes).Err()
-}
 

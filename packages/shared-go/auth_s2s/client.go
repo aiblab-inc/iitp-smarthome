@@ -34,18 +34,20 @@ type UserScopesResponse struct {
 
 // OttVerifyResponse is the response from the OTT verification endpoint.
 type OttVerifyResponse struct {
-	Active   bool     `json:"active"`
-	User     *OttUser `json:"user"`
-	Roles    []string `json:"roles"`
-	Groups   []string `json:"groups"`
-	Scope    string   `json:"scope"`
-	Metadata any      `json:"metadata"`
+	Active     bool     `json:"active"`
+	User       *OttUser `json:"user"`
+	Roles      []string `json:"roles"`
+	Groups     []string `json:"groups"`
+	UserScopes []string `json:"userScopes"` // active(autoGrant) scope — 인가 단일근거 (auth.md §2.1)
+	Scope      string   `json:"scope"`      // OTT 자체 용도 scope (예: "tmp:auth:ws:execute")
+	Metadata   any      `json:"metadata"`
 }
 
 // OttUser is the user field within OttVerifyResponse.
 type OttUser struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
+	Name  string `json:"name"`
 }
 
 // SearchParams holds the optional filters for SearchUsers. Zero-value fields are omitted.
