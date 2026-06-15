@@ -568,18 +568,17 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
 
 async def run_automation_rule(rule: dict, trigger: dict):
-    """지정된 자동화 룰의 액션을 stateless하게 LangGraph LLM을 통해 기동 (temperature=0.0) (R06)"""
+    """control 분기 실행기 — 룰 액션을 stateless LangGraph LLM으로 기동(temperature=0.0, R06).
+    이력 기록은 호출자(AutomationEngine.process_rule_execution)가 단일 경로로 수행하므로,
+    여기서는 (result_status, detail) 만 반환한다."""
     log.info("Stateless execution of automation action", rule_id=rule["id"], action=rule["action"])
-    
+
     # 1. global core singleton 획득
     from core import _get_global_agent_core
     core = _get_global_agent_core()
     if not core:
         log.error("Global AgentCore is not initialized, cannot run automation")
-        return
-
-    triggered_at = datetime.now(timezone.utc)
-    result_status = "success"
+        return "error", "AgentCore not initialized"
 
     try:
         from langchain_core.messages import HumanMessage
@@ -587,33 +586,15 @@ async def run_automation_rule(rule: dict, trigger: dict):
         response = await core.automation_graph.ainvoke(
             {"messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")], "tool_call_count": 0},
         )
-        
+
         # AI 응답 파싱
         ai_reply = response["messages"][-1].content
         log.info("Automation rule execution completed", rule_id=rule["id"], reply=ai_reply)
+        return "success", ai_reply
 
     except Exception as e:
         log.error("Critical error running automation action", rule_id=rule["id"], err=str(e))
-        ai_reply = f"에러: {str(e)}"
-        result_status = "failed"
-
-    # SQLite execution_history에 결과 기록
-    try:
-        conn = sqlite3.connect(SQLITE_DB_PATH)
-        conn.execute(
-            "INSERT INTO execution_history (id, rule_id, triggered_by, executed_at, result) VALUES (?, ?, ?, ?, ?);",
-            (
-                f"exec-{rule['id']}-{int(time.time())}",
-                rule["id"],
-                trigger.get("type", "sensor"),
-                triggered_at.isoformat(),
-                f"[{result_status}] {ai_reply}"
-            )
-        )
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        log.error("Failed to write execution history to SQLite", err=str(e))
+        return "failed", f"에러: {str(e)}"
 
 
 async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, agent_core: AgentCore):
@@ -802,32 +783,13 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     try:
                         event.ParseFromString(payload)
                         log.info("Time trigger fired by Scheduler", rule_id=event.rule_id, triggered_by=event.triggered_by)
-                        
-                        # SQLite에서 룰 찾아서 기동
-                        try:
-                            conn = sqlite3.connect(SQLITE_DB_PATH)
-                            cursor = conn.cursor()
-                            cursor.execute("SELECT id, name, trigger_events, action FROM automation_rules WHERE id = ? AND enabled = 1;", (event.rule_id,))
-                            row = cursor.fetchone()
-                            conn.close()
-
-                            if row:
-                                rule = {
-                                    "id": row[0],
-                                    "name": row[1],
-                                    "trigger_events": json.loads(row[2]),
-                                    "action": row[3]
-                                }
-                                # Cooldown check: 60s 고정 Cooldown
-                                if engine._is_cooldown(rule["id"]):
-                                    log.info("Time-based rule skipped due to 60s cooldown", rule_id=rule["id"])
-                                    continue
-                                
-                                engine._update_cooldown(rule["id"])
-                                trigger_dict = {"type": event.triggered_by}
-                                asyncio.create_task(run_automation_rule(rule, trigger_dict))
-                        except Exception as ex:
-                            log.error("Failed to execute rule on scheduler trigger_fired", rule_id=event.rule_id, err=str(ex))
+                        # 통합 디스패처로 위임 — 룰 로드 + action_type 분기 + 타이밍 게이트는 엔진이 일원화.
+                        # (S4 datetime DELETE-게이트 원자 소비는 D22-6 Phase 4에서 추가)
+                        rule = engine._load_rule_by_id(event.rule_id)
+                        if not rule:
+                            log.warning("trigger_fired for inactive/missing rule, ignoring", rule_id=event.rule_id)
+                            continue
+                        asyncio.create_task(engine.process_rule_execution(rule, event.triggered_by))
                     except Exception as e:
                         log.error("Failed to parse TriggerFiredEvent Protobuf", err=str(e))
 

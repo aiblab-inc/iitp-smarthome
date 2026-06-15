@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import uuid
 import asyncio
 import sqlite3
 import zoneinfo
@@ -501,65 +502,160 @@ class HomeContext:
         return "\n".join(lines)
 
 
+# automation_rules 전체 컬럼 (3-클래스 + notify 컬럼, db-schema §3.1 정본)
+_RULE_COLS = "id, name, trigger_events, action_type, action, severity, audience, dedup_field, dedup_window, template"
+
+
+def _row_to_rule(r) -> dict:
+    return {
+        "id": r[0],
+        "name": r[1],
+        "trigger_events": json.loads(r[2]) if r[2] else [],
+        "action_type": r[3] or "control",
+        "action": r[4],
+        "severity": r[5],
+        "audience": r[6],
+        "dedup_field": r[7],
+        "dedup_window": r[8],
+        "template": r[9],
+    }
+
+
 class AutomationEngine:
     def __init__(self, home_context: HomeContext, run_automation_callback):
         self.home = home_context
-        self.run_automation = run_automation_callback
-        self._cooldown_map: Dict[str, float] = {}  # rule_id -> last_fired_ts
-        self._debounce_map: Dict[Tuple[str, int, int, str], float] = {} # (node_id, ep, cl, attr) -> last_event_ts
+        self.run_automation = run_automation_callback  # control 분기 LLM 실행기 → (status, detail) 반환
+        self._cooldown_map: Dict[str, float] = {}  # rule_id -> last_fired_ts (control·direct_control)
+        self._notify_dedup_map: Dict[Tuple[str, Any], float] = {}  # (rule_id, dedup_value) -> last_ts (notify)
+        self._debounce_map: Dict[Tuple[str, int, int, str], float] = {}  # (node_id, ep, cl, attr) -> last_event_ts
 
     def check_debounce(self, node_id: str, ep: int, cl: int, attribute: str) -> bool:
-        """200ms Debounce: 동일 기기/속성에 대해 200ms 내 폭주 방지 (R20)"""
+        """200ms Debounce: 동일 기기/속성에 대해 200ms 내 폭주 방지 (R20). Matter 센서 전용."""
         key = (node_id, ep, cl, attribute)
         now = time.time()
         last = self._debounce_map.get(key, 0.0)
         self._debounce_map[key] = now
         return (now - last) >= 0.2
 
+    # ── 규칙 로더 ────────────────────────────────────────────────────────────
+    def _load_active_rules(self) -> List[dict]:
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.cursor()
+            cur.execute(f"SELECT {_RULE_COLS} FROM automation_rules WHERE enabled = 1;")
+            rows = cur.fetchall()
+            conn.close()
+            return [_row_to_rule(r) for r in rows]
+        except Exception as e:
+            log.error("Failed to load automation rules from SQLite", err=str(e))
+            return []
+
+    def _load_rule_by_id(self, rule_id: str) -> Optional[dict]:
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            cur = conn.cursor()
+            cur.execute(f"SELECT {_RULE_COLS} FROM automation_rules WHERE id = ? AND enabled = 1;", (rule_id,))
+            row = cur.fetchone()
+            conn.close()
+            return _row_to_rule(row) if row else None
+        except Exception as e:
+            log.error("Failed to load rule by id", rule_id=rule_id, err=str(e))
+            return None
+
+    def _log_execution_history(self, rule: dict, triggered_by: str, result: str):
+        """execution_history 1행 기록 — rule_name 스냅샷 동봉(S4·db-schema §3.2).
+        모든 분기(control·direct_control·notify·skip)의 이력은 이 단일 경로로 기록한다."""
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "INSERT INTO execution_history (id, rule_id, rule_name, triggered_by, executed_at, result) "
+                "VALUES (?, ?, ?, ?, ?, ?);",
+                (
+                    f"exec-{rule['id']}-{uuid.uuid4().hex[:8]}",
+                    rule["id"],
+                    rule.get("name") or "",
+                    triggered_by,
+                    datetime.now(timezone.utc).isoformat(),
+                    result,
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("Failed to write execution history to SQLite", rule_id=rule.get("id"), err=str(e))
+
+    # ── 진입점 1: 속성 변경(반응형) ───────────────────────────────────────────
     async def evaluate(self, node_id: str, ep: int, cl: int, attribute: str, value: str):
-        """속성 변경 이벤트 발생 시 트리거 평가"""
+        """속성 변경 이벤트 수신 시 트리거 대조 → 매칭 룰을 통합 디스패처로 전달."""
         if not self.check_debounce(node_id, ep, cl, attribute):
             return
 
-        # SQLite에서 활성화된 자동화 규칙 조회
-        rules = []
-        try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
-            rows = cursor.fetchall()
-            for r in rows:
-                rules.append({
-                    "id": r[0],
-                    "name": r[1],
-                    "trigger_events": json.loads(r[2]),
-                    "action": r[3]
-                })
-            conn.close()
-        except Exception as e:
-            log.error("Failed to load automation rules from SQLite", err=str(e))
-            return
-
-        for rule in rules:
+        for rule in self._load_active_rules():
             for trigger in rule["trigger_events"]:
                 # trigger_events structure: [{"type": "attribute_changed", "node_id": "node-0002", "ep": 1, "cl": 1026, "attribute": "measuredValue", "operator": ">", "value": 2500}]
-                if trigger.get("type") == "attribute_changed":
-                    if (trigger.get("node_id") == node_id and 
-                        trigger.get("ep") == ep and 
-                        trigger.get("cl") == cl and 
-                        trigger.get("attribute") == attribute):
-                        
-                        # 비교 연산 수행
-                        if self._check_condition(value, trigger.get("operator"), trigger.get("value")):
-                            # Cooldown check: 60s 고정 Cooldown (R06)
-                            if self._is_cooldown(rule["id"]):
-                                log.info("Automation rule matched but skipped due to 60s cooldown", rule_id=rule["id"])
-                                continue
-                            
-                            self._update_cooldown(rule["id"])
-                            log.info("Triggering automation rule!", rule_id=rule["id"], rule_name=rule["name"])
-                            # 백그라운드 태스크로 자동화 수행
-                            asyncio.create_task(self.run_automation(rule, trigger))
+                if trigger.get("type") != "attribute_changed":
+                    continue
+                if (trigger.get("node_id") == node_id and
+                        trigger.get("ep") == ep and
+                        trigger.get("cl") == cl and
+                        trigger.get("attribute") == attribute and
+                        self._check_condition(value, trigger.get("operator"), trigger.get("value"))):
+                    log.info("Automation rule matched", rule_id=rule["id"], rule_name=rule["name"],
+                             action_type=rule["action_type"])
+                    evt = {"node_id": node_id, "ep": ep, "cl": cl, "attribute": attribute, "value": value}
+                    asyncio.create_task(self.process_rule_execution(rule, "attribute_changed", event=evt))
+                    break  # 한 룰은 회당 1회만 디스패치
+
+    # ── 통합 디스패처: action_type 3-클래스 분기 (automation-engine §5) ────────
+    async def process_rule_execution(self, rule: dict, triggered_by: str, event: Optional[dict] = None):
+        """단계 1.5 — action_type 에 따라 실행·타이밍이 갈린다.
+        게이트 check-and-set 은 await 없이 동기 수행한다(asyncio 단일스레드 원자성 — 동일 룰
+        동시 발화의 이중 통과 방지). 타임스탬프 set 이후에만 await(전송/실행)로 진입한다."""
+        now = time.time()
+        rule_id = rule["id"]
+        action_type = rule.get("action_type", "control")
+
+        # notify — payload dedup (rule_id cooldown 미상속; 서로 다른 사건은 각각 전달)
+        if action_type == "notify":
+            dedup_field = rule.get("dedup_field")
+            dedup_val = event.get(dedup_field) if (event and dedup_field) else None
+            dkey = (rule_id, dedup_val)
+            window = rule.get("dedup_window") or 60
+            if now - self._notify_dedup_map.get(dkey, 0.0) < window:
+                self._log_execution_history(rule, triggered_by, "skipped_dedup")
+                return
+            self._notify_dedup_map[dkey] = now  # set-before-await
+            # TODO(D22-6 Phase 2): SafeFormatter 렌더 → audience 전개(profiles) →
+            #   severity transport(critical=xadd Stream / normal=publish, N5) + X5 trace 계승
+            log.info("notify rule matched — transport deferred to Phase 2",
+                     rule_id=rule_id, severity=rule.get("severity"))
+            self._log_execution_history(rule, triggered_by, "notify_pending_p2")
+            return
+
+        # direct_control — 60s Cooldown, 무LLM 결정론 실행
+        if action_type == "direct_control":
+            if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
+                self._log_execution_history(rule, triggered_by, "skipped_cooldown")
+                return
+            self._cooldown_map[rule_id] = now  # set-before-await
+            # TODO(D22-6 Phase 4): D5 검증 → Matter Invoke/Write 시퀀스 → partial_failure → (선택) 결과통지
+            log.info("direct_control rule matched — sequence deferred to Phase 4", rule_id=rule_id)
+            self._log_execution_history(rule, triggered_by, "direct_pending_p4")
+            return
+
+        # control — 60s Cooldown + LangGraph automation_graph (LLM)
+        if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
+            log.info("control rule skipped due to 60s cooldown", rule_id=rule_id)
+            self._log_execution_history(rule, triggered_by, "skipped_cooldown")
+            return
+        self._cooldown_map[rule_id] = now  # set-before-await
+        trigger = {"type": triggered_by}
+        try:
+            result_status, detail = await self.run_automation(rule, trigger)
+        except Exception as e:
+            log.error("control automation execution raised", rule_id=rule_id, err=str(e))
+            result_status, detail = "error", str(e)
+        self._log_execution_history(rule, triggered_by, f"[{result_status}] {detail}")
 
     def _check_condition(self, current_val_str: str, operator: str, target_val: Any) -> bool:
         try:
@@ -593,13 +689,6 @@ class AutomationEngine:
         except Exception:
             return False
         return False
-
-    def _is_cooldown(self, rule_id: str) -> bool:
-        last = self._cooldown_map.get(rule_id, 0.0)
-        return (time.time() - last) < 60.0
-
-    def _update_cooldown(self, rule_id: str):
-        self._cooldown_map[rule_id] = time.time()
 
 
 # LangGraph state & logic
