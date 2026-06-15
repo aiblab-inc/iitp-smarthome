@@ -178,7 +178,8 @@ async function reMirrorOwnedState() {
       const node = await controller.getNode(matterNodeId);
       const nodeId = toOmniNodeId(matterNodeId);
       await hsetClusterMeta(node).catch(e => log.warn('re-mirror cluster_meta failed', { nodeId, err: e.message }));
-      await setNodeAvailability(node, nodeId, node.state).catch(e => log.warn('re-mirror availability failed', { nodeId, err: e.message }));
+      // matter.js PairedNode 공개 접근자 = node.connectionState(NodeStates) — node.state 아님(undefined).
+      await setNodeAvailability(node, nodeId, node.connectionState).catch(e => log.warn('re-mirror availability failed', { nodeId, err: e.message }));
     }
     log.info('Redis re-mirror complete (X2)', { nodes: nodeIds.length });
   } catch (e) {
