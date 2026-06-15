@@ -219,6 +219,40 @@ async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggere
   await redis.publish('omnihub:event:device:attribute_changed', buf);
 }
 
+// ── M2: Matter 프로토콜 Event 전량 패스스루 (DM4·M2) ────────────────────────────
+// 일회성 이벤트(OperationCompletion·LockOperation·InitialPress 등). PUBLISH only(상태 캐시
+// 미오염). DuckDB evt: 적재는 Agent 소관(D22-6). payload 는 Struct(스키마 무관여 DM7).
+const EVENT_PRIORITY = { 0: 'debug', 1: 'info', 2: 'critical' };
+
+function jsonSafe(_k, v) { return typeof v === 'bigint' ? v.toString() : v; }
+// google.protobuf.Struct Value 는 protobufjs 번들 공통타입이라 camelCase 필드만 인식(keepCase 무관).
+function objToStruct(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj ?? {})) {
+    if (typeof v === 'boolean')      fields[k] = { boolValue: v };
+    else if (typeof v === 'number')  fields[k] = { numberValue: v };
+    else if (typeof v === 'bigint')  fields[k] = { stringValue: v.toString() };  // NodeId 등 64-bit
+    else if (typeof v === 'string')  fields[k] = { stringValue: v };
+    else if (v == null)              fields[k] = { nullValue: 0 };
+    else                             fields[k] = { stringValue: JSON.stringify(v, jsonSafe) };  // 복합(bigint 포함)
+  }
+  return { fields };
+}
+
+async function publishMatterEvent(nodeId, ep, cl, eventName, ev) {
+  if (removedNodes.has(nodeId)) return;
+  const msg = MatterEventMsg.create({
+    ts: new Date().toISOString(),  // 수신 시각(epochTimestamp 단위 모호 회피, dedup 은 event_number)
+    node_id: nodeId, ep, cl, event: eventName,
+    priority: EVENT_PRIORITY[ev.priority] ?? String(ev.priority ?? ''),
+    event_number: typeof ev.eventNumber === 'bigint' ? ev.eventNumber.toString() : (ev.eventNumber ?? 0),
+    payload: objToStruct(ev.data),
+  });
+  const buf = MatterEventMsg.encode(msg).finish();
+  await redis.publish('omnihub:event:device:matter_event', buf);
+  log.info('matter_event published', { nodeId, ep, cl, event: eventName });
+}
+
 async function publishCommissioningResult(success, nodeId, reason) {
   const buf = CommissioningResultEvent.encode(
     CommissioningResultEvent.create({ success, node_id: nodeId, reason }),
@@ -503,6 +537,15 @@ function setupNodeSubscription(node, matterNodeId) {
   node.events.stateChanged.on(info => {
     setNodeAvailability(node, nodeId, info)
       .catch(err => log.error('stateChanged handler error', { nodeId, err: err.message }));
+  });
+
+  // M2: Matter 프로토콜 Event 전량 패스스루 → event:device:matter_event (PUBLISH only)
+  node.events.eventTriggered.on(data => {
+    const { endpointId, clusterId, eventName } = data.path ?? {};
+    for (const ev of data.events ?? []) {
+      publishMatterEvent(nodeId, endpointId, clusterId, eventName, ev)
+        .catch(err => log.error('publishMatterEvent failed', { nodeId, err: err.message }));
+    }
   });
 }
 
@@ -832,10 +875,10 @@ function startServer() {
         events: [
           'omnihub:event:device:attribute_changed',
           'omnihub:event:device:availability',     // M4(B1)
+          'omnihub:event:device:matter_event',     // M2(Phase C) — 프로토콜 Event 패스스루
           'omnihub:event:device:queued_result',    // M3(B2) — ICD 실패만
           'omnihub:event:device:catalog',
           'omnihub:event:device:node_removed',
-          // 'omnihub:event:device:matter_event' 는 M2(Phase C) 발행 시 추가
         ],
         context_contributions: {},
       });
