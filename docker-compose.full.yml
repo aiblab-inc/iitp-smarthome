@@ -29,13 +29,13 @@ services:
     networks: [auth-net]
 
   auth-server:
-    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.7.0
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.10.0
     environment:
       DATABASE_URL: "file:/app/data/dev.db"
       PORT: "3000"
       BASE_PATH: "/api"
-      AUTH_EDITION: "enterprise"
-      ENTERPRISE_PORTAL_URL: "http://www.aiblab.co.kr"
+      SIGNUP_MODE: "approval"                           # v0.10.0 — AUTH_EDITION(enterprise) 개명(approval)
+      PORTAL_URL: "http://www.aiblab.co.kr"             # v0.10.0 — ENTERPRISE_PORTAL_URL 개명
       JWT_ACCESS_EXPIRY: "15m"
       JWT_REFRESH_EXPIRY: "7d"
       JWT_ISSUER: "urn:aiblab:auth"
