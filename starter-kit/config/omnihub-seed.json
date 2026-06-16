@@ -1,7 +1,7 @@
 {
   "scopes": [
-    { "name": "omnihub:owner", "description": "OmniHub 거주자 기본 권한 — 기기 조회/제어, 자동화 관리" },
-    { "name": "omnihub:admin:critical", "description": "OmniHub 위험 작업 권한 — 킬스위치, 잠금, 공장초기화 (Elevation 필요)" }
+    { "name": "omnihub:resident", "description": "OmniHub 거주자 기본 권한 — 기기 조회/제어, 자동화 관리 (모델 A, active/autoGrant)" },
+    { "name": "omnihub:critical", "description": "OmniHub 위험 작업 권한 — 게스트 PIN, DELETE 기기/공간, 커미셔닝 (모델 A, elevatable — Elevation 필요)" }
   ],
   "roles": [
     {
@@ -9,8 +9,8 @@
       "description": "OmniHub 거주자 역할",
       "assignOnActivation": true,
       "scopes": [
-        { "name": "omnihub:owner", "autoGrant": true },
-        { "name": "omnihub:admin:critical", "autoGrant": false }
+        { "name": "omnihub:resident", "autoGrant": true },
+        { "name": "omnihub:critical", "autoGrant": false }
       ]
     }
   ],
