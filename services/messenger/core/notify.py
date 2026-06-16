@@ -10,11 +10,13 @@ request_id, correlation_id}. proto TraceContext 는 명목 — flat 필드를 �
 import json
 import asyncio
 
+from redis.exceptions import ResponseError
+
 from omnihub_shared.logger import get_logger
 
 from . import config
 from .routing import get_routing, get_last_active_channel, in_quiet_hours
-from .select import should_deliver_normal, should_deliver_critical, has_account
+from .select import should_deliver_normal, has_account
 from .retry import send_with_retry, Outcome
 from .trace import bind_trace, clear_trace
 
@@ -22,6 +24,15 @@ log = get_logger("messenger")
 
 HOLD_SECONDS = 300          # N6 — WS-active 시 normal 최대 5분 보류
 EXPIRY_SWEEP_INTERVAL = 30  # 보류 만료 sweep 주기(초)
+
+# N5 critical Stream consumer 파라미터
+POISON_CAP = 5              # 전달 횟수 K — 초과 시 dead-letter(무한 XAUTOCLAIM 차단, §2.7)
+AUTOCLAIM_MIN_IDLE_MS = 60_000  # 미-ack 엔트리 재청구 최소 유휴(ms) — 가동 중 재전달 타이머
+XREAD_BLOCK_MS = 5_000     # XREADGROUP block(ms) — idle 시 주기적 XAUTOCLAIM 복귀
+
+
+def _to_str(v) -> str:
+    return v.decode() if isinstance(v, bytes) else str(v)
 
 
 def parse_event(raw) -> "dict | None":
@@ -157,3 +168,102 @@ class OutboundDelivery:
         while True:
             await asyncio.sleep(EXPIRY_SWEEP_INTERVAL)
             await self._sweep_once()
+
+    # ── ② critical (durable Stream, at-least-once — N5 §2.7) ────────────────
+    async def deliver_critical(self, entry_id, fields, delivery_count: int,
+                               poison_cap: int = POISON_CAP) -> bool:
+        """critical 엔트리 1건 처리. quiet/last-active/보류 우회(전 채널 강제 방송).
+        반환 True=XACK / False=미-ack(PEL 잔류 → XAUTOCLAIM 재전달).
+
+        ack 정책(§2.7): 발송 성공·permanent(stale 로그)·수신자부재 → ack /
+        poison-cap K 초과 → dead-letter(RecordDeadLetter) 후 **성공 시에만** ack(durable-write-gated,
+        Agent 다운 시 미-ack로 PEL 잔류) / transient 소진 → 미-ack."""
+        sid = _to_str(entry_id)
+        evt = parse_event(fields)
+        if evt is None:
+            log.warn("critical poison: unparseable entry dropped(ack)", stream_id=sid)
+            return True  # 라우팅 불가 poison — 무한 재청구 차단 위해 ack drop
+        user_id = evt["target_user_id"]
+        routing = await get_routing(self.redis, user_id)
+        if not has_account(self.provider, routing):
+            return True  # 이 provider 미연동 — 수신자 부재 silent ack(다른 provider 가 처리)
+        ext = self._account(routing)
+        if delivery_count > poison_cap:
+            ok = await self.chat_client.record_dead_letter(
+                target_user_id=user_id, message=evt["message"], severity="critical",
+                stream_id=sid, delivery_count=delivery_count, reason="poison_cap",
+                correlation_id=evt.get("correlation_id", ""),
+            )
+            return ok  # durable-write-gated ack
+        outcome = await self._send(user_id, ext, evt)  # 전 채널 강제 — quiet/hold 미적용
+        if outcome in (Outcome.SENT, Outcome.PERMANENT):
+            return True  # 성공 / permanent(stale-binding 로그됨) → ack
+        return False  # transient 소진 → 미-ack → XAUTOCLAIM 재전달
+
+    async def _delivery_count(self, stream_redis, entry_id) -> int:
+        """XPENDING 으로 엔트리 누적 전달 횟수 조회(poison-cap 판정). 실패 시 1."""
+        try:
+            pend = await stream_redis.xpending_range(
+                config.STREAM_NOTIFY_CRITICAL, self.provider,
+                min=entry_id, max=entry_id, count=1,
+            )
+            if pend:
+                return int(pend[0]["times_delivered"])
+        except Exception:
+            pass
+        return 1
+
+    async def _process_critical(self, stream_redis, entry_id, fields, delivery_count: int) -> None:
+        if await self.deliver_critical(entry_id, fields, delivery_count):
+            try:
+                await stream_redis.xack(config.STREAM_NOTIFY_CRITICAL, self.provider, entry_id)
+            except Exception as e:
+                log.warn("XACK failed", stream_id=_to_str(entry_id), err=str(e))
+
+    async def ensure_group(self, stream_redis) -> None:
+        """XGROUP CREATE <provider> ... $ MKSTREAM 멱등(BUSYGROUP 무시, §2.7 bootstrap)."""
+        try:
+            await stream_redis.xgroup_create(
+                config.STREAM_NOTIFY_CRITICAL, self.provider, id="$", mkstream=True
+            )
+            log.info("critical consumer group created", group=self.provider)
+        except ResponseError as e:
+            if "BUSYGROUP" not in str(e):
+                raise
+
+    async def run_critical_consumer(self, stream_redis, consumer_name: str) -> None:
+        """provider consumer-group 소비 루프(§2.7). 재시작 시 PEL 재청구(XAUTOCLAIM min-idle 0)
+        → 신규(>) → deliver → ack 판정. 가동 중 주기적 XAUTOCLAIM 으로 미-ack 재전달."""
+        await self.ensure_group(stream_redis)
+        first_pass = True
+        while True:
+            try:
+                # 1. 재청구(restart 복구 + in-flight 재전달). 첫 패스는 min-idle 0(자기 PEL 즉시 복구).
+                min_idle = 0 if first_pass else AUTOCLAIM_MIN_IDLE_MS
+                cursor = "0-0"
+                while True:
+                    res = await stream_redis.xautoclaim(
+                        config.STREAM_NOTIFY_CRITICAL, self.provider, consumer_name,
+                        min_idle_time=min_idle, start_id=cursor, count=10,
+                    )
+                    next_cursor, claimed = res[0], res[1]
+                    for entry_id, fields in claimed:
+                        dc = await self._delivery_count(stream_redis, entry_id)
+                        await self._process_critical(stream_redis, entry_id, fields, dc)
+                    cursor = next_cursor
+                    if not claimed or _to_str(cursor) in ("0-0", "0"):
+                        break
+                first_pass = False
+                # 2. 신규 엔트리
+                resp = await stream_redis.xreadgroup(
+                    self.provider, consumer_name,
+                    {config.STREAM_NOTIFY_CRITICAL: ">"}, count=10, block=XREAD_BLOCK_MS,
+                )
+                for _stream, entries in (resp or []):
+                    for entry_id, fields in entries:
+                        await self._process_critical(stream_redis, entry_id, fields, 1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warn("critical consumer loop error, retrying", err=str(e))
+                await asyncio.sleep(2.0)
