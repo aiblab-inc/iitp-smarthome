@@ -23,6 +23,12 @@
       "clientSecret": "${GATEWAY_S2S_CLIENT_SECRET}",
       "clientType": "SERVICE",
       "tenantId": "default"
+    },
+    {
+      "clientId": "${MESSENGER_S2S_CLIENT_ID}",
+      "clientSecret": "${MESSENGER_S2S_CLIENT_SECRET}",
+      "clientType": "SERVICE",
+      "tenantId": "default"
     }
   ]
 }

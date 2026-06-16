@@ -59,6 +59,8 @@ services:
       SEED_FILE: "/app/config/omnihub-seed.json"
       GATEWAY_S2S_CLIENT_ID: "gateway-s2s"
       GATEWAY_S2S_CLIENT_SECRET: "dev-gateway-secret-change-in-prod"
+      MESSENGER_S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-messenger-s2s}"
+      MESSENGER_S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-dev-messenger-secret-change-in-prod}"
     volumes:
       - ./starter-kit/keys:/app/keys
       - dev-auth-db:/app/data
@@ -182,8 +184,8 @@ services:
       REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_AGENT_GRPC: "agent:50052"               # TCP(컨테이너 간)
       AUTH_SERVER_URL: "http://auth-server:3000"        # S2S getUserScopes(N8)
-      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-}"
-      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-}"
+      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-messenger-s2s}"
+      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-dev-messenger-secret-change-in-prod}"
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"     # 운영자 제공, 부재 시 구조 부팅만
     depends_on:
       omnihub-redis: { condition: service_healthy }
@@ -196,8 +198,8 @@ services:
       REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_AGENT_GRPC: "agent:50052"
       AUTH_SERVER_URL: "http://auth-server:3000"
-      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-}"
-      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-}"
+      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-messenger-s2s}"
+      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-dev-messenger-secret-change-in-prod}"
       DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"       # 운영자 제공 + Message Content Intent(N7)
     depends_on:
       omnihub-redis: { condition: service_healthy }
