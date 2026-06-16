@@ -59,6 +59,10 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
       severity=critical → 연동된 전 채널 발송 (quiet hours 관통, §6.2). 보류 우회 즉시 발송.
       severity=normal   → messenger_active[user_id].channel(최근 대화처)에만
                           (없으면 연동된 것 중 1개). quiet hours 존중 (§6.2)
+                          ※ "없으면 1개" 결정론(D22-8b): 두 provider 서비스가 독립이라 공유 상태에서
+                            중복·누락 없이 같은 선택을 하려면 **고정 우선순위 tiebreak = telegram > discord**
+                            (last-active 부재/무효 시 사용자 연동분 중 최상위 1개만 발송). 향후 web
+                            consumer group 추가 시 이 우선순위 표에 편입.
   → WS-active 보류 (N6, normal만, §6.2):
       ws_active:{user_id} EXISTS → 5분 보류(held-list). ws_active_changed=inactive 시 flush /
         만료 시 ws_active 재확인(active=drop·inactive=발송)

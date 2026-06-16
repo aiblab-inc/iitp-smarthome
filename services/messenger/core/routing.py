@@ -5,6 +5,7 @@ Messenger 는 자체 SQLite 가 없다. Gateway 가 aib-auth `profileData.accoun
 구성한다. 기동·`profile_updated` 시 HGETALL 로 재구성(per-message S2S 역조회 없음).
 """
 import json
+import zoneinfo
 from datetime import datetime, timezone
 
 from omnihub_shared.logger import get_logger
@@ -12,6 +13,8 @@ from omnihub_shared.logger import get_logger
 from . import config
 
 log = get_logger("messenger")
+
+KEY_HOUSEHOLD = "omnihub:state:home:household"  # {address, timezone} (S2 정본)
 
 
 def _as_str(v) -> str:
@@ -112,9 +115,22 @@ def _hhmm_to_min(v) -> "int | None":
     return None
 
 
+async def household_tz(redis) -> "zoneinfo.ZoneInfo | None":
+    """세대 타임존 정본(state:home:household.timezone, S2). quiet hours 는 세대 로컬 벽시계라
+    컨테이너 로컬(UTC)이 아닌 이 tz 로 '현재 시각'을 계산해야 한다. 부재/무효 시 None."""
+    try:
+        tz = await redis.hget(KEY_HOUSEHOLD, "timezone")
+        if tz:
+            tz = tz.decode() if isinstance(tz, bytes) else tz
+            return zoneinfo.ZoneInfo(tz)
+    except Exception as e:
+        log.warn("household_tz lookup failed", err=str(e))
+    return None
+
+
 def in_quiet_hours(routing: "dict | None", now: "datetime | None" = None) -> bool:
     """routing.quiet_start~quiet_end(HH:MM, 자정 wraparound 지원) 안이면 True.
-    값 부재·파싱 실패 시 False(억제 안 함)."""
+    `now`(세대 tz aware)는 호출측이 household_tz 로 계산해 주입한다. 값 부재·파싱 실패 시 False(억제 안 함)."""
     if not routing:
         return False
     start = _hhmm_to_min(routing.get("quiet_start"))

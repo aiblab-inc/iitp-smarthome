@@ -15,8 +15,10 @@ from redis.exceptions import ResponseError
 
 from omnihub_shared.logger import get_logger
 
+from datetime import datetime
+
 from . import config
-from .routing import get_routing, get_last_active_channel, in_quiet_hours
+from .routing import get_routing, get_last_active_channel, in_quiet_hours, household_tz
 from .select import should_deliver_normal, has_account
 from .retry import send_with_retry, Outcome
 from .trace import bind_trace, clear_trace
@@ -86,6 +88,16 @@ class OutboundDelivery:
         s = str(val).strip()
         return s or None
 
+    async def _quiet_suppressed(self, routing) -> bool:
+        """quiet hours 억제 판정 — 세대 tz(household.timezone 정본)로 현재 시각 계산(§6.2).
+        tz 미상 시 억제 안 함(실 알림 창 오抑制 회피, normal best-effort)."""
+        if not routing or not (routing.get("quiet_start") and routing.get("quiet_end")):
+            return False
+        tz = await household_tz(self.redis)
+        if tz is None:
+            return False  # tz 정본 부재 → quiet 정확 판정 불가 → 발송(오抑制 회피)
+        return in_quiet_hours(routing, datetime.now(tz))
+
     async def _ws_active(self, user_id: str) -> bool:
         try:
             return bool(await self.redis.exists(config.ws_active_key(user_id)))
@@ -112,7 +124,7 @@ class OutboundDelivery:
         last_active = await get_last_active_channel(self.redis, user_id)
         if not should_deliver_normal(self.provider, routing, last_active):
             return  # last-active 채널 아님 / fallback tiebreak 비선택
-        if in_quiet_hours(routing):
+        if await self._quiet_suppressed(routing):
             log.info("normal suppressed (quiet hours)", provider=self.provider, user_id=user_id)
             return
         if await self._ws_active(user_id):

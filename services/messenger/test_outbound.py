@@ -6,7 +6,7 @@ import asyncio
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/shared-py")))
 
-from core import select, config  # noqa: E402
+from core import select, config, routing as routing_mod  # noqa: E402
 from core.notify import OutboundDelivery, parse_event  # noqa: E402
 
 PASS = 0
@@ -45,6 +45,9 @@ class FakeRedis:
             self.keys.add(k)
         else:
             self.keys.discard(k)
+
+    def set_household_tz(self, tz):
+        self.hashes.setdefault(routing_mod.KEY_HOUSEHOLD, {})["timezone"] = tz
 
     async def hget(self, key, field):
         return self.hashes.get(key, {}).get(field)
@@ -108,12 +111,21 @@ async def test_normal_delivery():
     await d2.deliver_normal(evt("u1"))
     check("last-active discord → telegram skip", sent2 == [])
 
-    # quiet hours suppress (overnight, force time via routing — use always-quiet 00:00-23:59)
+    # quiet hours suppress (세대 tz 설정 시, 거의-상시 창 00:00-23:59)
+    redis.set_household_tz("Asia/Seoul")
     redis.set_routing("u2", {"telegram": "tg2"}, quiet_start="00:00", quiet_end="23:59")
     redis.set_active("u2", "telegram")
     d3, sent3 = make_delivery("telegram", redis)
     await d3.deliver_normal(evt("u2"))
-    check("quiet hours → suppressed", sent3 == [])
+    check("quiet hours (household tz) → suppressed", sent3 == [])
+
+    # quiet 필드 있으나 household tz 부재 → 오抑制 회피(발송)
+    redis2 = FakeRedis()
+    redis2.set_routing("u2b", {"telegram": "tg2b"}, quiet_start="00:00", quiet_end="23:59")
+    redis2.set_active("u2b", "telegram")
+    d3b, sent3b = make_delivery("telegram", redis2)
+    await d3b.deliver_normal(evt("u2b"))
+    check("quiet but no household tz → delivered (no false-suppress)", sent3b == [("tg2b", "알림", "normal")])
 
     # not linked → skip
     redis.set_routing("u3", {"discord": "dc3"})
