@@ -173,6 +173,36 @@ services:
       omnihub-redis: { condition: service_healthy }
     networks: [control-net]
 
+  # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
+  # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
+  messenger-telegram:
+    build: { context: ., dockerfile: services/messenger/Dockerfile }
+    command: ["python", "telegram_bot/main.py"]
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"               # TCP(컨테이너 간)
+      AUTH_SERVER_URL: "http://auth-server:3000"        # S2S getUserScopes(N8)
+      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-}"
+      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"     # 운영자 제공, 부재 시 구조 부팅만
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [auth-net, control-net]
+
+  messenger-discord:
+    build: { context: ., dockerfile: services/messenger/Dockerfile }
+    command: ["python", "discord_bot/main.py"]
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      AUTH_SERVER_URL: "http://auth-server:3000"
+      S2S_CLIENT_ID: "${MESSENGER_S2S_CLIENT_ID:-}"
+      S2S_CLIENT_SECRET: "${MESSENGER_S2S_CLIENT_SECRET:-}"
+      DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"       # 운영자 제공 + Message Content Intent(N7)
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [auth-net, control-net]
+
   matter-sim:
     build: { context: tools/matter-sim, dockerfile: Dockerfile }
     environment:

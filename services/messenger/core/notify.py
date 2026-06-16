@@ -9,6 +9,7 @@ request_id, correlation_id}. proto TraceContext 는 명목 — flat 필드를 �
 """
 import json
 import asyncio
+import contextlib
 
 from redis.exceptions import ResponseError
 
@@ -265,5 +266,9 @@ class OutboundDelivery:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log.warn("critical consumer loop error, retrying", err=str(e))
+                # Redis 재시작(비영속, X2) 시 스트림·그룹 소멸 → NOGROUP. 그룹 재생성으로 self-heal.
+                log.warn("critical consumer loop error, re-ensuring group + retry", err=str(e))
+                with contextlib.suppress(Exception):
+                    await self.ensure_group(stream_redis)
+                first_pass = True  # 재연결 후 자기 PEL 재청구(min-idle 0) 재실행
                 await asyncio.sleep(2.0)
