@@ -208,7 +208,7 @@ CREATE TABLE notification_dead_letter (
 );
 ```
 
-- **쓰기 주체:** Messenger 서비스(무상태)가 dead-letter를 기록한다. **정본 위치 = `agent.db`**(X1). 쓰기 경로(메신저 직접 SQLite write vs Agent gRPC/이벤트 경유 — MSA 단일 writer 소유 모델과의 정합)는 **D22-8 결정**(미동결).
+- **쓰기 주체:** Messenger 서비스(무상태)가 dead-letter를 발생시키고, **정본 위치 = `agent.db`**(X1). **쓰기 경로 = Agent gRPC `RecordDeadLetter` RPC**(D22-8b 확정, 2026-06-16): Messenger가 RPC 호출 → **Agent가 자기 SQLite에 단일 writer로 INSERT**(MSA 단일-writer 소유 모델 보존, Messenger 무상태 유지). 메신저 직접 SQLite write(단일-writer 위반·무상태 위반)·Redis 이벤트 경유(pub/sub lossy — 이미 XACK한 뒤 유실 시 dead-letter 영구 손실; durable Redis stream은 X1 금지) 모두 기각. **핵심 ack 규율: Messenger는 `RecordDeadLetter` 성공 응답 후에만 `XACK`** → Agent 다운 시 미-ack로 엔트리가 PEL에 잔류해 `XAUTOCLAIM`이 재청구(durable-write-gated ack, 손실 0).
 - **durable 베이스라인:** Agent durable 테이블이므로 마이그레이션 v1 baseline(§3.6)에 포함된다.
 
 ### 3.6 `schema_migrations`

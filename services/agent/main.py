@@ -631,6 +631,41 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         return agent_pb2.RejectSuggestionResponse(ok=True)
 
+    async def RecordDeadLetter(self, request, context):
+        # 전달불가 critical 알림 dead-letter 단일-writer 기록 (Messenger → Agent, db-schema §3.5 X1·N5).
+        # Messenger는 이 응답 ok=true 수신 후에만 XACK → 여기서 실패(abort)하면 미-ack로 PEL 잔류·재청구.
+        dl_id = f"dl-{uuid.uuid4().hex[:12]}"
+        try:
+            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn.execute(
+                "INSERT INTO notification_dead_letter "
+                "(id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                (
+                    dl_id,
+                    request.stream_id or None,
+                    request.target_user_id,
+                    request.message,
+                    request.severity or "critical",
+                    int(request.delivery_count),
+                    request.reason,
+                    request.correlation_id or None,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.error("RecordDeadLetter failed", err=str(e), target_user_id=request.target_user_id)
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+            return
+        log.warn(
+            "notification dead-lettered",
+            id=dl_id, target_user_id=request.target_user_id,
+            reason=request.reason, delivery_count=int(request.delivery_count),
+        )
+        return agent_pb2.RecordDeadLetterResponse(ok=True, id=dl_id)
+
 
 async def run_automation_rule(rule: dict, trigger: dict):
     """control 분기 실행기 — 룰 액션을 stateless LangGraph LLM으로 기동(temperature=0.0, R06).

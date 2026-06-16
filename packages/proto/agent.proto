@@ -23,6 +23,11 @@ service AgentService {
   rpc GetPendingSuggestions(GetPendingSuggestionsRequest) returns (GetPendingSuggestionsResponse);
   rpc ApproveSuggestion(ApproveSuggestionRequest) returns (ApproveSuggestionResponse);
   rpc RejectSuggestion(RejectSuggestionRequest) returns (RejectSuggestionResponse);
+
+  // 전달불가 critical 알림 dead-letter 기록 (Messenger → Agent, D22-8b·db-schema §3.5 X1·N5)
+  // Messenger(무상태)가 poison-cap K 초과·영구 실패 critical을 Agent 단일-writer SQLite에 durable 기록.
+  // Messenger는 응답 ok=true 수신 후에만 XACK(durable-write-gated ack — Agent 다운 시 PEL 잔류·재청구).
+  rpc RecordDeadLetter(RecordDeadLetterRequest) returns (RecordDeadLetterResponse);
 }
 
 message ChatRequest {
@@ -144,4 +149,19 @@ message RejectSuggestionRequest {
 }
 message RejectSuggestionResponse {
   bool ok = 1;
+}
+
+// Dead-letter 기록 (Messenger → Agent, db-schema §3.5 notification_dead_letter)
+message RecordDeadLetterRequest {
+  string target_user_id = 1;
+  string message        = 2;
+  string severity       = 3;  // 사실상 'critical' 고정
+  string stream_id      = 4;  // Redis Stream(stream:notify:dispatch) 엔트리 ID
+  int32  delivery_count = 5;  // poison-cap K 초과 시점 누적 전달 시도
+  string reason         = 6;  // 'poison_cap' | 'permanent_error' | 'no_recipient'
+  string correlation_id = 7;  // trace 계승 (X5)
+}
+message RecordDeadLetterResponse {
+  bool   ok = 1;
+  string id = 2;  // 기록된 dead-letter row uuid
 }
