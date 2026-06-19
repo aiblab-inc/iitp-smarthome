@@ -20,7 +20,7 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 
 > **kma는 확장(OmniHub 부트스트랩 시 설치)이다 — Redis 직접 접근 없음, 모든 쓰기는 `relay` 경유**(D20, `extension-lifecycle.md §5`). 아래 채널은 relay가 토큰 신원에서 도출한다.
 
-> **순서 규약**: 각 루프는 `publish_state`(상태 기록) → `emit_event`(갱신 신호) **순서로 호출**한다. write-before-publish 불변식 = 이 호출 순서(Agent가 이벤트 수신 후 키를 GET하므로 키가 먼저 있어야 함). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다(`extension-lifecycle.md §5`).
+> **순서 규약**: 각 루프는 `publish_state`(상태 기록) → `emit_event`(갱신 신호) **순서로 호출**한다. write-before-publish 불변식 = 이 호출 순서(Agent가 이벤트 수신 후 키를 HGETALL하므로 키가 먼저 있어야 함). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다(`extension-lifecycle.md §5`).
 
 | 방향 | 방식 | 내용 |
 |---|---|---|
@@ -160,9 +160,9 @@ async def initialize_cache(provider, relay):
 
 ## 6. 상태 갱신 및 이벤트 발행 (relay 경유)
 
-확장은 Redis에 직접 쓰지 않는다. 각 루프는 `relay.publish_state(slot, state)`(상태 키 기록) **→** `relay.emit_event(type, {})`(갱신 신호 PUBLISH)를 **이 순서로** 호출한다. write-before-publish 불변식 = 호출 순서(Agent가 이벤트 수신 후 키를 GET). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다. 이 이벤트는 무파싱 상태 갱신 신호다(top-level `events[]`에 `payload_schema` 없음, `extension-contract.md §3`).
+확장은 Redis에 직접 쓰지 않는다. 각 루프는 `relay.publish_state(slot, state)`(상태 키 기록) **→** `relay.emit_event(type, {})`(갱신 신호 PUBLISH)를 **이 순서로** 호출한다. write-before-publish 불변식 = 호출 순서(Agent가 이벤트 수신 후 키를 HGETALL). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다. 이 이벤트는 무파싱 상태 갱신 신호다(top-level `events[]`에 `payload_schema` 없음, `extension-contract.md §3`).
 
-소비 측은 무변경: Agent는 이벤트 수신 시 payload를 파싱하지 않고 manifest의 `redis_cache_key`(relay가 `slot`에서 도출)로 `GET`하여 `cached_state`를 갱신한다 (`services/agent/main.py`).
+소비 측은 무변경: Agent는 이벤트 수신 시 payload를 파싱하지 않고 manifest의 `redis_cache_key`(Supervisor가 기록 시 `slot`에서 도출·기입, `state:ext:kma:{slot}` Hash)로 `HGETALL`하여 `cached_state`를 갱신한다 (`services/agent/main.py`).
 
 ### 6.1 상태 키 구성 (relay 도출)
 
@@ -248,7 +248,7 @@ async def publish_forecast(relay, forecast: WeatherForecast):
 ```
 
 **참고:** Agent extension 이벤트 핸들러는 payload를 파싱하지 않는다. 수신한 채널이 어느
-contribution의 `events`에 속하는지 확인하여 해당 `redis_cache_key`만 GET해 `cached_states`를 갱신한다.
+contribution의 `events`에 속하는지 확인하여 해당 `redis_cache_key`(Hash)만 HGETALL해 `cached_states`를 갱신한다.
 
 ---
 
@@ -299,7 +299,7 @@ kma:
 
 ## 9. Service Manifest 등록
 
-Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다. top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
+Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 선언**하면 **Supervisor가 기록 시 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다**(상태 Hash는 relay가 `publish_state`로 기록). top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 그 `redis_cache_key`로 상태를 `HGETALL` 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
 
 ```jsonc
 // Supervisor가 배포 시 sys:services에 기록하는 capability manifest
@@ -314,7 +314,7 @@ Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 �
   "context_contributions": [
     {
       "section_title": "현재 야외 기상 실황",
-      "slot": "current",             // relay가 redis_cache_key=omnihub:state:ext:kma:current 도출
+      "slot": "current",             // Supervisor가 redis_cache_key=omnihub:state:ext:kma:current 도출·기입
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
       "events": ["omnihub:event:ext:kma:current_updated"]
     },

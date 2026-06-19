@@ -14,7 +14,7 @@
   - **확장** = 교체 가능한 도메인 capability 어댑터: `kma`(기상, 교체 가능), 입차·엘리베이터·헬스케어.
 - **두 기능(선택적)**:
   - **① 정보 제공** — 두 갈래:
-    - **상태(context)** — `context_contributions[]` → `relay.publish_state` → 영속 캐시 → LLM 프롬프트·대시보드(Agent 무파싱, `redis_cache_key` GET)
+    - **상태(context)** — `context_contributions[]` → `relay.publish_state` → 영속 캐시(`state:ext:{name}:{slot}` Hash) → LLM 프롬프트·대시보드(Agent 무파싱, `redis_cache_key` HGETALL)
     - **이벤트(event)** — `events[]` → `relay.emit_event` → `omnihub:event:ext:{name}:{type}` PUBLISH(휘발). 입/출차처럼 LLM이 기억할 필요 없는 discrete 사건. manifest `events[].payload_schema`로 **자동화 트리거 소스(`ext:{name}`)** 가 되거나 **`notify`로 거주자 알림**을 낸다(파싱 경로, `extension-contract.md §3`·`automation-engine.md §4`)
   - **② 명령 수행** — `tools[]` + gRPC `CallTool` → Agent가 호출
 - **자율 동작**(폴링·스케줄)은 확장 내부 구현 이슈(정의 범위 외).
@@ -149,7 +149,7 @@ Supervisor 강제 수준:
 - 인바운드: **외부(인터넷·LAN) 0.** ext-net 내부에서 Agent(CallTool) 및 피어 확장이 도달 가능.
 
 **gRPC 주소 & 부트스트랩 (주소 소유권 = Supervisor)**:
-- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, 배포 시 정적 manifest(tools·context·events)에 **`sockets.grpc="{name}:{port}"`를 더해 `sys:services`의 `{name}` 필드에 통째로 HSET**한다(Supervisor 단독 writer — §5). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial 로직 무변경**(D7).
+- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, 배포 시 정적 manifest(tools·context·events)에 **`sockets.grpc="{name}:{port}"`를 더해 `sys:services`의 `{name}` 필드에 통째로 HSET**한다(Supervisor 단독 writer — §5). 동시에 **각 `context_contributions[].slot`에서 `redis_cache_key="omnihub:state:ext:{name}:{slot}"`를 도출해 기입**한다(코어 서비스가 자기 키를 직접 명명하는 것과 동형으로 채워, Agent가 `redis_cache_key`를 자료형 무관하게 직독). 상태 Hash 자체의 쓰기는 relay(`publish_state`)가 담당하며, prefix `{name}`는 relay가 토큰 신원에서 강제(Supervisor가 같은 `{name}`을 할당·토큰 발급하므로 양측 키가 일치). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial·소비 로직 무변경**(D7).
 - **부트스트랩(컨테이너 생성 시 env 주입)**: ① 신원 토큰(claim=canonical `service_name`, relay 인증용) ② relay gRPC 엔드포인트 ③ 자기 listen 포트(소켓 바인딩용) ④ 운영 비밀(§7.1).
 - **순서(안전)**: Supervisor가 컨테이너 생성 시 레코드(manifest+주소)를 기록한 뒤 확장을 기동한다. Agent는 `service:manifest` PUBLISH에 트리거 → 그때 레코드 완비. 확장 readiness는 health(heartbeat)로 표시(미생존이면 dial 안 함).
 - **teardown 소유권**: stop/remove(및 reconcile 크래시 감지) 시 **Supervisor가 `sys:services`의 `{name}` 필드를 HDEL + `sys:health:{name}` DEL + `service:down` 발행** — 모든 확장 공통(Supervisor 단독 소유). 크래시(graceful 불발) 시 **health TTL이 backstop**. 상세 `extension-contract.md §5.2`.
@@ -211,7 +211,7 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
 | 항목 | 내용 |
 |---|---|
 | 카탈로그 등록·서명 | 통합사업자가 카탈로그 항목을 등록/검증하는 상세 절차 |
-| relay 프로토콜 API 스펙 | `publish_state(slot,state)/emit_event/heartbeat` 메시지·전송(gRPC over 내부TCP) 규격. **신원 토큰 형식·서명/검증·`service_name` claim**, `publish_state` 다중 슬롯 키 도출(`omnihub:state:ext:{name}:{slot}`, slot charset 검증; context `slot` 선언→relay가 `redis_cache_key` 도출), `heartbeat`→`omnihub:sys:health:{name}` 대행(§8.3), env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 규격 |
+| relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(§8.5). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
 | Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |

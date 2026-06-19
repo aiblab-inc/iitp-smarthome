@@ -183,16 +183,16 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 고정 키 목록이 아니라 **패턴**. 각 확장이 manifest로 자기 키를 선언, relay가 격리.
 
 ```
-omnihub:{kind}:ext:{name}:{detail}     kind ∈ {state, event, cache}
+omnihub:{kind}:ext:{name}:{detail}     kind ∈ {state, event}
 ```
 
 | 항목 | 규약 |
 |---|---|
-| 키 정의 | manifest `context_contributions`(redis_cache_key/slot/dtype/codec/index) 자가선언(B) |
+| 키 정의 | manifest `context_contributions`가 `slot`만 선언(B). 키·자료형은 relay 고정 규약 — `state:ext:{name}:{slot}` **Hash(JSON_PER_FIELD)**, whole-snapshot REPLACE=`MULTI{DEL; HSET}`(`extension-contract.md §3.1`). 확장은 dtype/codec/index를 선언하지 않는다 |
 | 쓰기 | **relay 강제**, prefix = 인증 `service_name` 도출 |
-| 발견 | Agent가 manifest로 `KeyDesc` 파생 → `HomeContext.extensions.{name}` |
-| 제외 kind | `lock`(relay 직렬화), `audit`(시스템 소유 — 비신뢰 확장이 자기 감사 못 씀) |
-| fan-out | 패밀리면 index Set 동반(manifest 선언), 코어 device:attr와 동일 패턴 |
+| 발견 | Agent가 manifest `slot`으로 `KeyDesc(dtype=Hash, codec=JSON_PER_FIELD)` 파생 → `HomeContext.extensions.{name}` |
+| 제외 kind | `lock`(relay 직렬화), `audit`(시스템 소유 — 비신뢰 확장이 자기 감사 못 씀), `cache`(relay에 cache 쓰기 RPC 없음 — 재생성 가능 파생은 확장 인프로세스 캐시로 보유·다음 폴링 재도출) |
+| fan-out | 단일 슬롯=단일 Hash(열거 불요). 패밀리 슬롯이 생기면 별도 설계로 index Set 도입 — 현재 확장(kma)은 비해당 |
 
 **예시 (kma)**:
 ```
@@ -200,7 +200,6 @@ state:ext:kma:current        Hash    (slot=current)
 state:ext:kma:forecast       Hash    (slot=forecast)
 event:ext:kma:current_updated
 event:ext:kma:forecast_updated
-cache:ext:kma:raw            (조건부)
 ```
 
 ---

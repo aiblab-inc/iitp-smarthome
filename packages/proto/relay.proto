@@ -1,0 +1,62 @@
+syntax = "proto3";
+package omnihub.relay;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/relay;relay";
+
+// RelayService — 확장 서비스 데이터 평면 (extension-lifecycle.md §5, ipc-contracts.md §8.3)
+//
+// 확장 컨테이너는 Redis UDS를 받지 않는다(D20). 비특권 코어 `relay`의 좁은 비동기 쓰기 API로만
+// state/event/heartbeat 를 중계한다. 명령 경로(Agent→확장 CallTool, ext-tools.proto)는 relay를
+// 경유하지 않는다(핫패스 지연 회피, extension-lifecycle §5).
+//
+// [신원·키 도출]  모든 호출은 Supervisor 발급 신원 토큰을 gRPC **metadata** 키 `x-ext-token` 에
+//   첨부한다(메시지 바디 아님). relay가 토큰 서명을 검증하고 claim 의 canonical `service_name` 으로
+//   Redis 키 prefix(`omnihub:{kind}:ext:{name}:*`)를 도출한다. 확장이 페이로드에 이름을 적어도
+//   무시되며(이름 권위=Supervisor), 범위 밖 키는 이름조차 댈 수 없다(구조적 격리, redis-keys §1.7).
+//   relay 부트스트랩은 검증키(Supervisor 공개키/공유 시크릿) 하나만 공유 → per-확장 핸드셰이크 없음.
+//
+// [에러 모델]  ext-tools.proto 의 in-band `{ok,error}` 와 달리 **gRPC 표준 status code** 를 쓰고
+//   성공 시 google.protobuf.Empty 를 반환한다. CallTool 은 *도메인 결과*(성공/실패가 결과의 일부)를
+//   감싸지만, relay 호출은 도메인 결과가 없고 오직 accept/reject(transport·중앙정책)만 있으므로
+//   status code 가 정합적이다.
+//     UNAUTHENTICATED    — 토큰 부재 · 서명 불일치 · 만료
+//     INVALID_ARGUMENT   — slot/type charset 위반 · 페이로드 검증 실패
+//     RESOURCE_EXHAUSTED — 중앙 레이트리밋 초과 (extension-lifecycle §5)
+//     INTERNAL           — Redis 쓰기 실패 등
+//
+// [중앙 정책]  relay 가 레이트리밋 · 페이로드 검증 · 발행 감사를 단일 지점에서 집행한다(§5).
+//   페이로드 크기 가드 = relay **설정 노브**(Struct 직렬화 크기 상한, 초과 시 INVALID_ARGUMENT).
+//   슬롯 스냅샷(kma forecast 등)에 맞춰 상향 가능. extension-contract §5.2 SafeFormatter 1000자는
+//   Agent 소비측 notify/프롬프트 렌더 가드로 별개 계층이다.
+service RelayService {
+  // 확장 상태 스냅샷 발행 → relay 가 omnihub:state:ext:{name}:{slot} 기록 (whole-snapshot REPLACE).
+  rpc PublishState(PublishStateRequest) returns (google.protobuf.Empty);
+
+  // 휘발성 이벤트 발행 → relay 가 PUBLISH omnihub:event:ext:{name}:{type}.
+  rpc EmitEvent(EmitEventRequest) returns (google.protobuf.Empty);
+
+  // 확장 liveness 대행 → relay 가 omnihub:sys:health:{name} SET(EX 15s) (ipc-contracts §8.3).
+  rpc Heartbeat(HeartbeatRequest) returns (google.protobuf.Empty);
+}
+
+message PublishStateRequest {
+  string                 slot  = 1;  // 상태 슬롯 식별자 [a-z0-9_]. relay 가 omnihub:state:ext:{name}:{slot} 로 도출
+  google.protobuf.Struct state = 2;  // 상태 스냅샷 전량(whole-snapshot REPLACE).
+                                      // 저장: relay 가 omnihub:state:ext:{name}:{slot} 를 **Hash** 로 기록 —
+                                      //   top-level 필드별 JSON_PER_FIELD codec(스칼라/중첩 모두 JSON 인코딩,
+                                      //   state:home:profiles 와 동형). 전체 교체는 원자적 MULTI{DEL; HSET}.
+                                      //   Agent 소비 = HGETALL (redis-keys §9·§10, extension-contract §3.1).
+}
+
+message EmitEventRequest {
+  string                 type    = 1;  // 이벤트 타입(채널 suffix) [a-z0-9_]. 채널 = omnihub:event:ext:{name}:{type}
+  google.protobuf.Struct payload = 2;  // 이벤트 페이로드. 필드 권위 = manifest events[].payload_schema.fields[].
+                                       // TraceContext 미부착 — ipc-contracts §8.5 attach-list(trigger_fired·notify:dispatch)
+                                       // 외이며 ext 이벤트는 물리/폴링 기원이라 상류 trace 없음. relay 의 per-publish root 는
+                                       // relay 자체 로그용(§8.5 ⓑ).
+}
+
+message HeartbeatRequest {}  // 신원은 gRPC metadata. 첫 호출이 liveness 시작, 이후 5s 간격 갱신(ipc-contracts §8.3).

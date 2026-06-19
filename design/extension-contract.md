@@ -111,10 +111,10 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 | `events[].notify` | 선택 | 기본 거주자 알림 선언. `default`(enable 시 기본 notify 룰 시드 여부 — 시드는 `seed_key='{name}:{event_type}'` 멱등, `db-schema.md §3.1`) · `severity`(`normal \| critical`, 생략 시 `normal` — critical=전 채널 강제·보류 관통) · `audience`(**시맨틱** 대상, 사람·전송수단 식별 아님 — 지원값 **`household \| user:{user_id}`**, 역할 타깃팅은 후속 `extension-lifecycle.md §9`) · `dedup_field`(중복 알림 억제 키, 예 `plate` — payload_schema 필드명) · `dedup_window`(초, 생략 시 60) · `template`(payload 필드 렌더 문자열 — SafeFormatter `{field}` 치환·1,000자 가드). 생략 시 기본 알림 없음. **해석 2단**: audience→user_id 집합은 **Agent**(`profiles`), user_id→전송수단은 **Messenger**(`messenger_routing` 투영, D23-4 N1) — `automation-engine.md §4`·`integration-messengers.md §2.2` |
 | `context_contributions` | 조건부 | **[동적 컨텍스트 기여 규격]** LLM 시스템 프롬프트(HomeContext)에 기여하는 명세. **배열(Array)**로 복수 섹션 지원. 기여 없으면 빈 배열 `[]` |
 | `context_contributions[].section_title` | ✅ | LLM 프롬프트에 그려질 시맨틱 구분 섹션 명칭 |
-| `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태 JSON이 캐싱되는 Redis String Key. **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **relay가 `omnihub:state:ext:{name}:{slot}`로 도출**해 이 필드를 채운다(키 권위=relay, `extension-lifecycle.md §5`). Agent의 String GET 소비는 동일 |
-| `context_contributions[].slot` | 확장 ✅ / 코어 — | **확장 전용**: relay 상태 슬롯 식별자(`[a-z0-9_]`). `relay.publish_state(slot, payload)` → `omnihub:state:ext:{name}:{slot}`. relay가 이를 `redis_cache_key`로 도출. 코어 서비스는 불요 |
+| `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태가 캐싱되는 Redis Key(자료형은 키별 디스크립터를 따름 — `redis-keys.md §10`). **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **Supervisor가 manifest 기록 시 `omnihub:state:ext:{name}:{slot}`로 도출해 이 필드를 채운다**(코어 manifest와 동형, `extension-lifecycle.md §7.3`). 키 prefix(`{name}`)는 relay가 쓰기 시 토큰 신원에서 강제하고(격리, `§5`), Supervisor가 같은 `{name}`(자기가 할당·토큰 발급)으로 동일 키를 도출하므로 양측이 일치. 확장 slot은 **Hash(JSON_PER_FIELD)** 로 **relay가 `publish_state`로 기록**(전체 교체=원자적 `MULTI{DEL; HSET}`, `redis-keys.md §9`)하므로 Agent 소비 = `HGETALL` |
+| `context_contributions[].slot` | 확장 ✅ / 코어 — | **확장 전용**: relay 상태 슬롯 식별자(`[a-z0-9_]`). `relay.publish_state(slot, state)` → relay가 `omnihub:state:ext:{name}:{slot}` **Hash**(JSON_PER_FIELD)에 whole-snapshot REPLACE(`MULTI{DEL; HSET}`)로 기록. manifest의 `redis_cache_key`는 **Supervisor가 기록 시 같은 slot에서 도출·기입**(위 행). 자료형/codec은 relay 고정 규약(manifest 비선언). 코어 서비스는 불요 |
 | `context_contributions[].format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
-| `context_contributions[].events` | ✅ | **라우팅 맵**(구독 원천 아님 — 구독은 top-level `events[]`). 수신한 이벤트 채널이 이 목록에 속하면 해당 `redis_cache_key`를 GET해 캐시 갱신. 무파싱 |
+| `context_contributions[].events` | ✅ | **라우팅 맵**(구독 원천 아님 — 구독은 top-level `events[]`). 수신한 이벤트 채널이 이 목록에 속하면 해당 `redis_cache_key`를 읽어(자료형별 — `redis-keys.md §10`; 확장 slot=HGETALL) 캐시 갱신. 무파싱 |
 | `context_contributions[].analyze_log` | 선택 | **[분석 로그 기여 규격]** Agent가 이 기여 항목의 상태 데이터를 DuckDB `extension_log` 테이블에 기록할 때 사용하는 메타데이터. 생략 시 해당 항목은 로깅되지 않는다 |
 | `context_contributions[].analyze_log.event_type` | ✅ (analyze_log 내) | DuckDB `extension_log` 테이블에 기록되는 이벤트 타입 식별자 문자열 |
 | `context_contributions[].analyze_log.fields[]` | ✅ (analyze_log 내) | 기록할 필드 목록. 각 항목은 `name`(캐시 JSON 키), `label`(한국어 표시명), `unit`(단위 문자열, 선택), `metrics`(집계 방식 목록: `"avg"`, `"trend"`, `"latest"` 중 하나 이상) 로 구성 |
@@ -123,7 +123,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 > - **구독 원천 = top-level `events[]`만**. Agent는 manifest top-level `events[]`의 채널(`omnihub:event:ext:{name}:{type}`)만 SUBSCRIBE한다(`services/agent/main.py`). **`context_contributions[].events`는 별도 구독 원천이 아니라**, 이미 수신한 이벤트를 어느 `redis_cache_key`에 매핑할지 정하는 **라우팅 맵**이다.
 > - **파싱 여부 = `payload_schema` 유무**(어느 배열에 있느냐가 아님):
 >   - top-level `events[]` 항목에 **`payload_schema` 있음** → 자동화 Matcher·notify가 **파싱**한다(트리거/알림. 예: 입/출차 — 휘발성·discrete 도메인 사건).
->   - top-level `events[]` 항목에 **`payload_schema` 없음** → **구독만·무파싱**. 보통 `context_contributions[].events` 라우팅으로 해당 `redis_cache_key`만 GET해 상태(context)를 갱신한다(예: kma `current_updated`/`forecast_updated`, `svc-kma.md §6`).
+>   - top-level `events[]` 항목에 **`payload_schema` 없음** → **구독만·무파싱**. 보통 `context_contributions[].events` 라우팅으로 해당 `redis_cache_key`만 읽어(확장 slot=HGETALL) 상태(context)를 갱신한다(예: kma `current_updated`/`forecast_updated`, `svc-kma.md §6`).
 
 #### 확장 events[] 예시 (입차 관제 — 트리거 + 기본 알림)
 
@@ -194,7 +194,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ### 4.1 KMA Service (기상청 실외 기상) — 확장(OmniHub 부트스트랩 시 설치), Supervisor 등록
 
-Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다. top-level `events[]`는 `payload_schema` 없음 → **구독만·무파싱**(상태 갱신 신호). 상세 `svc-kma.md §9`.
+Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`slot`만 선언**하면 **Supervisor가 기록 시 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다**(상태 Hash 자체는 relay가 `publish_state`로 기록). top-level `events[]`는 `payload_schema` 없음 → **구독만·무파싱**(상태 갱신 신호). 상세 `svc-kma.md §9`.
 
 ```jsonc
 {
