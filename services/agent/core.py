@@ -1099,6 +1099,17 @@ class ChatState(TypedDict):
     current_user_scopes: List[str]  # N8 — auth scope[](role 폐기). 도구 인가 판단(모델 A).
 
 
+# automation_graph 전용 상태 (svc-agent.md §220) — 무인 자동화 실행은 chat 과 별도 그래프다.
+# 룰 컨텍스트(rule_id·trigger)와 트리거 시점 HomeContext 스냅샷(home)을 타입 상태로 운반한다
+# (messages·tool_call_count 는 LangGraph 메시지/폭주차단 머신 공용). 등록시점 인가라 user scope 불요(§305).
+class AutomationState(TypedDict):
+    messages: List[Any]
+    tool_call_count: int
+    rule_id: str
+    trigger: dict
+    home: str  # HomeContext 프롬프트 스냅샷 (트리거 시점 고정 — 그래프 실행 중 재조회하지 않음)
+
+
 # ── 도구 인가 (모델 A — 단일 거주자 계층 + critical, D9 §2·G1) ──────────────────
 _SCOPE_RESIDENT = "omnihub:resident"
 _SCOPE_CRITICAL = "omnihub:critical"
@@ -1488,7 +1499,7 @@ class AgentCore:
         return builder.compile(checkpointer=checkpointer)
 
     def _build_automation_graph(self):
-        builder = StateGraph(ChatState)
+        builder = StateGraph(AutomationState)
         builder.add_node("llm", self._automation_llm_node)
         builder.add_node("action", self._action_node)
         builder.add_node("handle_limit_exceeded", self._handle_limit_exceeded_node)
@@ -1502,16 +1513,19 @@ class AgentCore:
         builder.add_edge("handle_limit_exceeded", END)
         return builder.compile()  # Stateless
 
-    def _automation_llm_node(self, state: ChatState):
+    def _automation_llm_node(self, state: AutomationState):
         messages = state["messages"]
         tool_call_count = state.get("tool_call_count", 0)
+        # 트리거 시점에 고정된 HomeContext 스냅샷을 사용한다(그래프 실행 중 재조회 금지, §220).
+        # 스냅샷 미주입(레거시 호출) 시에만 현재 컨텍스트로 폴백.
+        home_ctx = state.get("home") or self.home.get_prompt_context()
         system_instruction = f"""당신은 스마트홈 자동화 실행 에이전트입니다.
 주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
 불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
 
 현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
 현재 집안 기기 상태(HomeContext):
-{self.home.get_prompt_context()}
+{home_ctx}
 
 [제약 사항] 최대 도구 호출 횟수는 5회입니다."""
         # 의존 서비스 다운 시 안내 주입 — 자동화는 무인 실행이므로 도구 제외만 하면

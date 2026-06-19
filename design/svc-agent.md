@@ -218,10 +218,11 @@ class ChatState(TypedDict):
     tool_call_count: int   # 5 이상이면 강제 종료
 
 class AutomationState(TypedDict):
+    messages: list         # LangGraph 메시지/폭주차단 머신 (chat 과 공용)
+    tool_call_count: int
     rule_id: str
     trigger: dict
-    home: dict             # HomeContext 스냅샷
-    tool_call_count: int
+    home: str              # HomeContext 프롬프트 스냅샷(트리거 시점 고정)
 ```
 
 ### LangGraph 조건부 라우팅 및 폭주 차단 상세 설계 (Fail-Safe)

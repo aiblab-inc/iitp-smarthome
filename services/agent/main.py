@@ -687,9 +687,16 @@ async def run_automation_rule(rule: dict, trigger: dict):
 
     try:
         from langchain_core.messages import HumanMessage
-        # automation_graph: Stateless (MemorySaver 없음), temperature=0.0
+        # automation_graph: Stateless (MemorySaver 없음), temperature=0.0.
+        # AutomationState(§220): 룰 컨텍스트 + 트리거 시점 HomeContext 스냅샷을 상태로 운반.
         response = await core.automation_graph.ainvoke(
-            {"messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")], "tool_call_count": 0},
+            {
+                "messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")],
+                "tool_call_count": 0,
+                "rule_id": rule["id"],
+                "trigger": trigger,
+                "home": core.home.get_prompt_context(),
+            },
         )
 
         # AI 응답 파싱
