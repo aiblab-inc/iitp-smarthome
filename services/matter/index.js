@@ -149,7 +149,8 @@ const MATTER_MANIFEST = JSON.stringify({
   version: '1.0.0',
   sockets: { grpc: GRPC_ENDPOINT.uds ? GRPC_ENDPOINT.path : GRPC_ENDPOINT.addr },
   tools: [],
-  // commissioning_result 는 Gateway 가 직접 구독하므로 events[] 에 미포함(matter 는 계속 발행).
+  // events[] = Agent 가 동적 구독하는 채널 집합(svc-matter.md). commissioning_result 는
+  // Agent 가 구독하지 않으므로(Gateway 만 WS 푸시용 하드코딩 구독) 미포함 — matter 는 계속 발행.
   events: [
     'omnihub:event:device:attribute_changed',
     'omnihub:event:device:availability',
@@ -345,12 +346,14 @@ async function hsetClusterMeta(node) {
   }
 }
 
-// ICD Management cluster (Matter spec 0x0046 = 70) 보유 여부로 배터리 슬리핑 장치 판별
-const ICD_MANAGEMENT_CLUSTER_ID = 70;
+// ICD(배터리 슬리핑) 판별 — matter.js 네이티브 플래그 사용(svc-matter.md DM2.1·134).
+// node.deviceInformation.isIntermittentlyConnected 는 matter.js 가 root endpoint(0)의
+// serverList 에 ICDManagement(cl 0x0046=70) 포함 여부로 산출한다(NodePhysicalProperties) → root 기준 보장.
+// (구 구현은 node.getDevices() 순회로 판별했으나, getDevices()는 app endpoint 만 반환해
+//  root 클러스터를 못 봐 항상 false 였다 — 라이브러리 네이티브 플래그로 정렬해 해소.)
+// meta 미초기화(never-connected) 노드에서는 deviceInformation 이 없을 수 있어 옵셔널 체인.
 function isIcdNode(node) {
-  return node.getDevices().some(d =>
-    d.getAllClusterClients().some(cc => (cc.id ?? 0) === ICD_MANAGEMENT_CLUSTER_ID)
-  );
+  return node.deviceInformation?.isIntermittentlyConnected === true;
 }
 
 // ── M4: availability 3-상태 정규화·전파 (DM2.1) ──────────────────────────────

@@ -92,6 +92,8 @@ Gateway가 기기 등록 및 타 플랫폼 공유 요청을 처리하는 흐름�
 - **최초 등록 및 타 플랫폼(Apple/Google) 공유 기기 연동**은 모두 완전히 동일한 gRPC 단일 API 경로를 타고 대칭적으로 네이티브 작동합니다.
 - 사용자가 Apple/Google Home 앱에서 [기기 공유]를 눌러 획득한 임시 페어링 코드를 OmniHub UI에 입력하면, Gateway가 동일하게 `MatterService.Commission`을 호출하여 세컨드 어드민(Second Admin)으로 정밀 안착을 완성합니다.
 
+> **OmniHub 모바일 앱 직접 프로비저닝 (2026-06-18 확정):** 사용자가 별도 Apple/Google Home 앱을 거치지 않도록, **OmniHub 모바일 앱이 플랫폼 Matter 커미셔닝 API(iOS MatterSupport / Android Home Mobile SDK)로 신규 기기의 네트워크 설정(BLE → Wi-Fi/Thread 프로비저닝)을 직접 처리**한다. 프로비저닝 후 기기에 **commissioning window**를 열어 임시 pairing code를 얻고, **동일 `POST /api/devices/commission { pairing_code }` 경로**로 Gateway에 넘긴다 → matter.js가 **IP로 세컨드 어드민 커미셔닝**. **matter.js는 IP 전용을 유지**(§83 `MATTER_DISABLE_BLE`)하며, BLE/네트워크 프로비저닝은 앱/플랫폼이 담당하므로 §83의 "BLE 신규 Wi-Fi/Thread 기기 커미셔닝 불가" 한계가 **앱 경유로 해소**된다. 커미셔닝은 `omnihub:critical`(svc-gateway 라우트표)이라 모바일은 **Passkey elevate** 후 수행한다(frontend 토픽 4). 결과는 `commissioning_result` WS 푸시(frontend §10). 플랫폼 Matter 커미셔닝 API 구체 통합은 구현 시 확인.
+
 ```
 Gateway: POST /devices/commission { pairing_code }
   → MatterService.Commission(CommissionRequest) gRPC
@@ -172,7 +174,7 @@ availability 변화 감지
 
 - Agent는 `availability` 채널을 구독해 `HomeContext`에 즉시 반영한다.
 - **offline**(고장·통신불가) → 기기를 "(오프라인 - 조작 불가)"로 표기, `control_device` 사전 검증에서 원천 차단(gRPC 타임아웃 낭비 없이 즉시 피드백).
-- **sleeping**(ICD 절전) → **차단하지 않는다**. 정상 상태이며 제어는 DM5.1 pending 큐로 접수(`queued: true`)된다. HomeContext 라벨 "절전(명령 예약됨)".
+- **sleeping**(ICD 절전) → **차단하지 않는다**. 정상 상태이며 제어는 DM5.1 pending 큐로 접수(`queued: true`)된다. HomeContext 라벨 "절전(명령 예약됨)". ⛔ 단 **ICD 신뢰 제어는 현재 미지원**(matter.js check-in 미구현) — LIT-ICD는 wake 미감지로 큐 명령이 TTL 만료될 수 있다(DM5.1 경계 박스).
 
 ---
 
@@ -286,9 +288,13 @@ Matter Event 수신 (matter.js 콜백)
 
 ### InvokeCommandResponse `queued` 필드
 
-`InvokeCommandResponse`에는 `queued: bool` 필드가 있다. ICD(Intermittently Connected Device — 배터리 슬리핑 기기)에 명령을 내릴 때, 기기가 현재 오프라인(슬리핑) 상태이면 Matter Service는 명령을 fire-and-forget으로 즉시 응답하고 `queued: true`를 반환한다. 상시 연결 장치는 동기 처리 후 `queued: false`를 반환한다. ICD 판별 기준은 `ICD Management` 클러스터(ID `0x0046` = 70) 보유 여부다.
+`InvokeCommandResponse`에는 `queued: bool` 필드가 있다. ICD(Intermittently Connected Device — 배터리 슬리핑 기기)에 명령을 내릴 때, 기기가 현재 오프라인(슬리핑) 상태이면 Matter Service는 명령을 fire-and-forget으로 즉시 응답하고 `queued: true`를 반환한다. 상시 연결 장치는 동기 처리 후 `queued: false`를 반환한다. ICD 판별 기준은 `ICD Management` 클러스터(ID `0x0046` = 70, **root endpoint(0)**) 보유 여부다(`isIcdNode`는 matter.js 네이티브 `node.deviceInformation.isIntermittentlyConnected` 사용 — 라이브러리가 root serverList 기준으로 산출. 구 `getDevices()` 순회는 app endpoint만 봐 root 클러스터를 못 보는 버그였음). ⛔ **ICD 신뢰 제어는 현재 미지원** — 큐는 접수되나 LIT-ICD wake 미감지로 만료될 수 있다(DM5.1 경계 박스).
 
 ### DM5.1 — ICD pending 큐 (D23-1 M3)
+
+> ⛔ **ICD 신뢰 제어 — 현재 미지원 (2026-06-18 결정).** 본 큐의 **재전달 트리거(wake)는 matter.js `PairedNode.stateChanged → Connected`**(재연결)에 묶여 있다. 그러나 실제 Matter에서 자는 ICD의 wake를 알리는 신호는 **Check-In 메시지(0x50)**이며, **matter.js(현 0.17.3)는 check-in을 client·server 양측 모두 미구현**(`MATTER_COMPATIBILITY.md:16` "ICD is not yet implemented on the client and server side"; `RegisterClient` 자동호출도 없음). 따라서 컨트롤러는 실제 ICD가 깬 순간을 **인지할 수 없고**, `Connected` 전이는 blind mDNS 재시도(15s→…→1h backoff)나 살아있는 구독 리포트 수신에만 의존한다 — **SIT-ICD(idle ≤15s)는 우연히 동작할 수 있으나, LIT-ICD(배터리 도어록 등, idle 분~시간)는 큐 전달이 보장되지 않는다**(대개 TTL 5분 만료).
+>
+> **방침(전제: matter.js가 ICD를 지원하는 상태에서 운영):** OmniHub는 check-in을 **자체 포크 구현하지 않는다**. 대신 ① 본 M3 구조(isIcdNode 판별·`sleeping`·`queued:true`·pending 큐·wake 콜백)는 **그대로 유지**하여 matter.js upstream이 check-in을 구현하면 **수정 없이 신뢰 동작**하도록 하고, ② 그때까지 **ICD 신뢰 제어는 공식 미지원**으로 둔다. 현재 거동: SIT/reconnect 우연 케이스는 best-effort 동작, LIT 깊은 수면은 **graceful 실패**(`EXPIRED` → `queued_result`)로 통지(무성 손실 아님). `isIcdNode`는 matter.js 네이티브 `node.deviceInformation.isIntermittentlyConnected`(root serverList 기준) 플래그로 정렬되어 **판별 자체는 정확**하다(탐지는 맞고, 막힌 건 하류 wake 가정). 추적: matter.js ICD/check-in 구현 여부. (risks.md)
 
 `queued: true`로 접수된 명령의 보관·재전달·결과 전파 규약.
 
@@ -421,12 +427,13 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
     "omnihub:event:device:matter_event",
     "omnihub:event:device:queued_result",
     "omnihub:event:device:catalog",
-    "omnihub:event:device:node_removed",
-    "omnihub:event:device:commissioning_result"
+    "omnihub:event:device:node_removed"
   ],
   "context_contributions": {}
 }
 ```
+
+> **`events[]` 의미 (정본):** `events[]`는 **Agent가 manifest를 통해 동적 구독(SUBSCRIBE)하는 채널 집합**이다(`agent/main.py` — `ext_channels`). 서비스가 발행하는 전체 채널의 광고가 아니다. 따라서 `omnihub:event:device:commissioning_result`는 **events[]에서 제외**한다 — Agent가 구독하지 않고 Gateway만 WS 푸시용으로 하드코딩 구독하기 때문이다(matter는 commissioning_result를 계속 발행한다). 반면 `node_removed`는 Gateway뿐 아니라 Agent도 구독하므로 포함된다.
 
 ## gRPC UDS 커넥션 복구 (R24)
 
