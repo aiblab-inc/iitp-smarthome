@@ -459,6 +459,7 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:ext:kma:forecast_updated` | `WeatherForecast` | kma 확장 (relay 경유) |
 | `omnihub:event:sys:service_manifest` | 서비스명 문자열 | 코어=자기 발행 · 확장=Supervisor(배포 시) |
 | `omnihub:event:sys:service_down` | 서비스명 문자열 | 코어=자기(graceful) · 확장=Supervisor(stop/reconcile/크래시 감지) — 크래시 backstop=health TTL(§8.3) |
+| `omnihub:event:sys:extensions_changed` | 확장명 문자열 | Supervisor(확장 라이프사이클 상태 변경 발행 → Gateway 대시보드 표시/WS 푸시 — `extension-lifecycle.md §8.4`) |
 
 ### 8.2 메시지 정의
 

@@ -56,8 +56,8 @@
 
 - **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §7.3 내부 네트워크 정책·주소 모델·자원제한을 깎을 수 있어 능력을 우선한다.
 - 컨테이너 제어 특권(docker socket=root 인접)은 **감사 가능한 단일 컴포넌트(Supervisor)에 국한**. 잔여 위험(rootful 데몬=root 인접 → Supervisor 침해 시 host root)은 Supervisor가 작고·narrow API·1st-party·소켓 접근 엄격 제한으로 완화(D1=A 신뢰 모델 하 수용).
-- **narrow API**(Redis/gRPC): `enable / disable / remove / status`. Gateway가 인증(§4) 후 호출.
-- **desired↔actual reconcile**: DESIRED(Gateway 소유)와 ACTUAL(컨테이너 running)이 다르면 start/stop. health 감시.
+- **narrow API(gRPC — §8.4)**: `Provision/Enable/Disable/Remove/GetConfig`. **Gateway가 인증(§4) 후 호출**(엣지→relay), 비밀은 이 gRPC in-band(버스 밖·Redis 미경유). Supervisor가 config·비밀을 자체 저장하고 라이프사이클 상태를 `sys:extensions`에 발행.
+- **desired↔actual reconcile (Supervisor 내부)**: desired·actual 모두 Supervisor 소유 → reconcile이 내부 완결(자족, Gateway 무관). ACTUAL 진실=컨테이너 런타임(running/stopped·`config_version` 라벨). 다르면 start/stop/recreate, health 감시. 상세 §8.4.
 - **샌드박스 강제점**(§6): 이미지 카탈로그 allowlist 검증 + 자원한도 + 자격증명 env 주입 + gRPC 주소 할당·네트워크 토폴로지(§7.3, 코어 서비스 격리). (인터넷 egress는 통제하지 않음 — §6)
 
 > 특권(콜드패스, 런타임 제어)은 Supervisor에, 데이터 중계(핫패스)는 relay(§5)에 분리 — 단일 책임.
@@ -168,10 +168,11 @@ Supervisor 강제 수준:
 ```
 [통합사업자] 검증된 이미지 + 카탈로그(권한매니페스트) 제공·등록 (코드 검증만, 운영비밀 미보유)
      │
-[Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · select/provision(설정·비밀 입력)·enable/disable API · L3 인증 · consent 화면
-     │ (narrow 호출)
-[Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스 강제
-     │           · 신원 토큰 발급 · 확장 레코드(manifest+주소) HSET → sys:services {name}
+[Gateway]    웹 엣지 — select/provision/enable/disable/config API · L2/L3 인증·consent · sys:extensions 1-hop 표시 (확장 config 미소유)
+     │ (narrow gRPC relay: Provision/Enable/Disable/Remove/GetConfig — 비밀 in-band)
+[Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·config·비밀·desired·actual·라이프사이클, 자체 durable 저장소)
+     │           · 정적 검증 · 런타임 독점(하드닝 컨테이너) · 내부 reconcile · 샌드박스 강제
+     │           · 신원 토큰 발급 · 레코드(manifest+주소) HSET → sys:services {name} · 상태 발행 → sys:extensions
      │
 [확장 컨테이너] Redis 접근 없음. ┌ 동기: gRPC CallTool 서버(Agent가 내부TCP dial) — 명령
      │                          └ 비동기: relay API(publish_state/emit_event/heartbeat, +토큰) — 정보
@@ -184,25 +185,94 @@ Supervisor 강제 수준:
 ### 8.2 상태머신
 
 ```
-cataloged(검증됨) ──provision+install+enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2)
-   ▲                                                              │
-(remove, 사용자 → 카탈로그로 복귀)                  failed(start실패/unhealthy) → 사용자 표시 → 재시도/disable
+cataloged ─provision→ provisioned ─validate→ validated | validation_failed
+                                                  │
+                                     enable(최초 L3 / 이후 L2)
+                                                  ▼
+                                     enabled → running ⇄ disabled(L2)
+                                                  │
+                                     failed(실행 실패/unhealthy) → 사용자 표시 → 재시도/disable
+   ▲ remove(critical)
 ```
-**소유**: Gateway=DESIRED(declarative) · Supervisor=ACTUAL+reconcile · Redis `omnihub:sys:extensions`=카탈로그+desired+status(대시보드 1홉 직독).
+**소유**: **Supervisor=정본 단일 소유자**(카탈로그·config·비밀·desired·actual·라이프사이클, 자체 durable 저장소 `db-schema.md §8`) · desired↔actual reconcile은 Supervisor 내부(자족). Gateway=엣지+relay+리더. Redis `omnihub:sys:extensions`=**Supervisor 발행 상태**(대시보드 1홉 직독, 비밀 없음). 상세 §8.4.
 
-### 8.3 enable 흐름(최초)
+### 8.3 enable 흐름 (2단계 — provision→검증→enable, 상세 §8.4)
 
 ```
-세대주: [카탈로그에서 엘리베이터 확장 선택 → 설정·비밀 입력(provision) → 켜기]
-  → Gateway: 최초 enable → L3 승격(PIN/MFA) + consent 화면(권한 매니페스트 표시)
-  → 승인 → DESIRED=enabled + 사용자 입력 비밀(write-only) 저장 (Gateway SQLite→Redis)
-  → Supervisor: reconcile → 이미지 카탈로그 allowlist 검증 → 검증된 레지스트리에서 pull → 컨테이너 생성
-       (자원한도 + env[신원토큰·relay엔드포인트·listen포트·사용자입력 비밀] + service-name·포트 할당
-        + 레코드(정적 manifest+주소) HSET→sys:services {name} + PUBLISH service:manifest + ext-net 합류 — 코어 격리)
+세대주: [카탈로그 선택 → env_schema 기반 입력 → 설정·비밀 입력(provision)]
+  → Gateway(인증 L2, relay): Supervisor.Provision(name, config, secrets)  (비밀 in-band gRPC, Redis 미경유)
+  → Supervisor: 정적 검증 → 저장(자체 저장소) → sys:extensions 발행 validated|validation_failed
+  → 세대주: 대시보드(Gateway 1-hop)에서 validated 확인 → [enable]
+  → Gateway(최초=critical 승격+consent, relay): Supervisor.Enable(name)
+  → Supervisor: 컨테이너 생성 (이미지 pull + env[저장된 config·비밀 + 신원토큰·relay엔드포인트·listen포트] 주입
+       + config_version 라벨 + service-name·포트 할당 + sys:services HSET + service:manifest PUBLISH + ext-net — 코어 격리)
   → 확장 기동 → relay.heartbeat(+토큰) → relay가 sys:health SET(liveness)
   → Agent: service:manifest 수신 → 단일 레코드로 dial·툴 등록
   → 활성: "엘리베이터 호출"(명령, gRPC) + "도착 알림"(정보, 아웃바운드 구독→relay.emit_event→자동화)
 ```
+
+### 8.4 프로비저닝 인터페이스 (Gateway↔Supervisor)
+
+확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 config·비밀·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). Gateway는 **유일 웹 엣지**(인증·L2/L3 consent)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 config를 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
+
+**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·`env_schema`(필수/선택·표시명)·`volume`·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`가 **사용자 입력 화면을 구동**(어떤 env를 입력받을지·표시명).
+
+**흐름 (2단계 — provision→검증→enable)**:
+```
+세대주: [카탈로그 선택 → env_schema 기반 입력 화면 → 설정·비밀 입력]
+  → Gateway(인증 L2): Supervisor.Provision(name, config, secrets) gRPC relay (비밀 in-band, Redis 미경유)
+  → Supervisor: 정적 검증(image pull 가능·필수 env 충족·manifest 파싱·자원 적합)
+       → 저장(Supervisor 저장소: catalog+config+secrets, config_version++)
+       → sys:extensions 상태 발행: validated | validation_failed(+사유)
+  → 세대주: 대시보드(Gateway 1-hop GET)에서 validated 확인 → [enable]
+  → Gateway(인증 — 최초 critical 승격+consent): Supervisor.Enable(name) gRPC relay
+  → Supervisor: 컨테이너 생성(image pull + env[config·비밀 + 신원토큰·relay엔드포인트·listen포트] 주입
+       + config_version 라벨 + service-name·포트 할당 + ext-net + sys:services HSET + manifest PUBLISH)
+       → 상태 발행: enabled→running
+  → 확장 기동 → relay.heartbeat → sys:health SET
+```
+
+**소유·전송 (개정 — Supervisor 소유)**:
+- **Supervisor = 정본 소유자·단일 writer**: 카탈로그·config·비밀(자체 durable 저장소)·desired·actual·라이프사이클. `sys:services`(§5)에 더해 **`sys:extensions`도 Supervisor 단독 writer**. desired↔actual reconcile이 Supervisor **내부**라 Gateway 무관·자족(재시작·재부팅 후에도).
+- **Gateway = 엣지+relay+리더**: 웹 인증(L2/L3 consent) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
+- **비밀 off-Redis·push 불변**: Gateway→Supervisor 비밀은 **gRPC point-to-point in-band**(Redis 미경유), Supervisor가 durable 저장·env 주입에만 사용. (pull 불요 — Supervisor가 이미 소유. 이전 pull>push 결론은 "Gateway가 비밀 소유" 전제에 묶였던 것으로, Supervisor-소유로 전제가 바뀌어 **push가 정합**.)
+
+**Supervisor narrow gRPC (Gateway → Supervisor, S2S)** — proto는 구현 시 신규 `supervisor.proto`:
+
+| RPC | 동작 |
+|---|---|
+| `Provision(name, config, secrets)` | 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동** |
+| `Enable(name)` | desired=enabled → 컨테이너 생성·기동(저장된 config·비밀 env 주입) |
+| `Disable(name)` | desired=disabled → 컨테이너 stop |
+| `Remove(name)` | teardown + Supervisor 저장소 config·비밀 **영구 삭제(deprovision)** |
+| `GetConfig(name)` | **비민감 config + 비밀 set/unset 상태** 반환(재조회·수정 화면 prefill). **비밀 값 미반환**(write-only) |
+
+S2S 인증(Gateway 서비스 신원, aib-auth S2S Bearer), core-net 한정·웹 미노출.
+
+**재조회·수정 (사용자 입력 변경)**: 운영 중 확장의 카탈로그 정보·자기 입력 config를 다시 확인·수정할 수 있다. Gateway가 `GetConfig`로 비민감 config(+비밀 set/unset)를 받아 화면 prefill → 수정 → `Provision`(재검증 + `config_version`++). **비밀은 재노출 안 함**(write-only) — 화면엔 "설정됨/미설정"만, 재입력 시 회전. config(비민감)는 현재값 표시·편집.
+
+**회전 = `config_version` drift (Supervisor 내부)**: env는 생성 시 1회 주입 → 변경은 재생성으로 반영. `Provision`이 `config_version` bump → Supervisor가 ACTUAL(**실행 컨테이너 라벨**)과 불일치 감지 → 재생성. ACTUAL 진실=컨테이너 런타임 라벨(running/stopped와 동일 원천)이라 **Supervisor 재시작에도 회전 무반영 버그 없음**. (bump 없으면 무반영 → bump 필수.)
+
+**상태머신 (분리)**:
+```
+cataloged ─provision→ provisioned ─validate→ validated | validation_failed
+                                                  │
+                                     enable(최초 L3 / 이후 L2)
+                                                  ▼
+                                     enabled → running ⇄ disabled
+                                                  │
+                                     failed(실행 실패/unhealthy) → 표시 → 재시도/disable
+   ▲ remove(critical)
+```
+- **검증 ≠ 실행 보장**: 정적 `validated`는 입력 완전성·이미지·자원 사전 점검일 뿐, 실제 실행 실패는 `failed`로 별도. 전 상태 Supervisor 소유, Redis `sys:extensions`=Supervisor 발행(Gateway 1-hop 표시).
+
+**reconcile·복구**: reconcile은 gRPC 명령(동기) 외에 **Supervisor 기동 시 `supervisor.db`의 desired ↔ 컨테이너 런타임 actual(`config_version` 라벨 포함)을 대조**해 start/stop/recreate한다(자족 — Gateway·Redis 불요, `supervisor.db`가 durable 정본이라 Redis 비영속 X1과 무관). Redis 전체 유실(X2, `redis-keys.md §11.6`) 시 Supervisor가 owner로서 `sys:extensions`를 `supervisor.db`에서 재미러(+`sys:services`(ext) 재등록).
+
+**인가 — 최초 enable critical 조건부**: enable은 `consented=0`(최초)이면 `omnihub:critical` 요구(`auth.md §2.5` — critical=elevatable, "확장 최초 enable consent(D20)" 용례), consent 화면=`/auth/token/elevate`(PIN/MFA), 성공 시 `consented=1` → 이후 resident. provision·config 수정·disable=resident, remove=critical.
+
+**거부**: 암호화 비밀 in Redis(off-Redis 불변 — Supervisor 키 배포 + Redis 비영속 잔존, 이득 없음).
+
+**구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway·Supervisor는 `SEED_FILE` 등록 S2S 클라이언트/서버(DESIGN.md §945) ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능.
 
 ---
 

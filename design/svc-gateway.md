@@ -93,6 +93,19 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 |---|---|---|---|
 | `GET` | `/api/health/services` | `omnihub:resident` (거주자) | **사람 표시용** liveness 집계(기계 게이팅 아님 — Agent는 `sys:health` 직접 폴링). 열거 = 고정 코어(agent·matter·scheduler) ∪ `HKEYS sys:services`(dedup), 각 `sys:health:{name}` pipelined `EXISTS`. 반환 = per-service 이진맵 + `overall`(**필수 3종**(agent·matter·scheduler)↓=`down` / 그 외(ext-tools·확장)↓=`degraded` / 전부=`healthy`). 상세 `ipc-contracts.md §8.3` |
 
+### 확장 서비스 프로비저닝 (Extensions — D20·`extension-lifecycle.md §8.4`)
+
+**Gateway = 웹 엣지·relay**(확장 config 미소유). 정본 소유자는 **Supervisor**(카탈로그·config·비밀·라이프사이클, 자체 저장소). Gateway는 인증(L2/L3) 후 **Supervisor narrow gRPC**(`Provision/Enable/Disable/Remove/GetConfig`)로 relay하며, **비밀은 그 gRPC in-band**(Redis 미경유). 표시는 `sys:extensions` 1-hop 직독. 비밀 값은 **UI 재노출 없음**(write-only).
+
+| 메서드 | 경로 | 요구 scope | 설명 |
+|---|---|---|---|
+| `GET` | `/api/extensions` | `omnihub:resident` (거주자) | 라이프사이클 상태 목록(`HGETALL sys:extensions` 1-hop 직독) |
+| `GET` | `/api/extensions/{name}` | `omnihub:resident` (거주자) | 상세·수정 화면 prefill → `Supervisor.GetConfig` relay(비민감 config + 비밀 set/unset, **비밀 값 미반환**) |
+| `PUT` | `/api/extensions/{name}/config` | `omnihub:resident` (거주자) | 설정·비밀 입력/회전 → `Supervisor.Provision`(재검증 + `config_version`++). 비밀 in-band gRPC·UI 재노출 없음 |
+| `POST` | `/api/extensions/{name}/enable` | `omnihub:resident` (거주자) | `Supervisor.Enable`. **최초 enable은 `omnihub:critical` 승격 + consent 화면**(권한 매니페스트, §4·§8.3) |
+| `POST` | `/api/extensions/{name}/disable` | `omnihub:resident` (거주자) | `Supervisor.Disable` (능력 축소·안전) |
+| `DELETE` | `/api/extensions/{name}` | `omnihub:critical` (critical) | `Supervisor.Remove`(teardown + Supervisor 저장소 비밀 영구 삭제·deprovision) |
+
 ### 재실 (Presence — D21-7)
 
 | 메서드 | 경로 | 요구 인가 | 설명 |

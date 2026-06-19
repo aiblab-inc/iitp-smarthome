@@ -170,9 +170,10 @@ Agent 요청(대화) 경로 설정. fast_path는 HomeContext 로더가 아니라
 |---|---|---|---|---|
 | `sys:services` | Hash {name→manifest} | **HKEYS** | 각 서비스 단일 writer(코어=직접 / 확장=Supervisor) | 자가등록, 동급, SCAN-free |
 | `sys:health:{name}` | per-service liveness | = `sys:services` HKEYS 재사용 | 각 서비스(코어=직접 / 확장=relay) | self-heartbeat, 종료 시 DEL |
-| `sys:extensions` | Hash {ext→{desired,actual,status}} | — | Gateway(DESIRED)/Supervisor(ACTUAL) | 배포 카탈로그, **확장 전용** |
+| `sys:extensions` | Hash {ext→JSON `{catalog,desired,actual,status,config_version}`} | — | **Supervisor 단독 writer** (Gateway 1-hop 리더) | 확장 라이프사이클 상태(cataloged→…→running), **확장 전용**. **비밀 필드 없음**(비밀=Supervisor 자체 저장소, gRPC in-band — extension-lifecycle §8.4) |
 | `event:sys:service_manifest` | event | — | 각 서비스 | 등록 알림 |
 | `event:sys:service_down` | event | — | 서비스/Supervisor | teardown |
+| `event:sys:extensions_changed` | event | — | Supervisor | 확장 라이프사이클 상태 변경 발행 → Gateway 대시보드 표시/WS 푸시(extension-lifecycle §8.4) |
 
 - **`sys:services`(런타임 등록) vs `sys:extensions`(배포 desired/actual)**: 전자는 self-registration(실행 중에만, 동급), 후자는 운영자 의도+상태(정지·크래시 중에도 유지, 확장 전용). reconcile 루프의 desired↔actual 양면. 합칠 수 없음.
 
@@ -270,7 +271,7 @@ class KeyDesc:
 - **소유자 재미러 — 비용 분리(Redis 유실·소유자 생존 vs 소유자 재시작)**:
   - **Matter**: Redis-reconnect(Matter 생존) → **인메모리 구독 attribute 상태에서 재HSET**(matter.js 구독이 값 보유 → 기기 I/O 없음, 저비용). 물리 **Active Scan은 Matter 자기 재시작에만**(인메모리도 소실 시). 둘 다 끝에 `catalog` PUBLISH.
   - **Gateway**: `state:home:spaces/household`·`state:device:reg`는 **gateway.db(로컬·확실) → 무조건 재미러**. **aib-auth 미러(`profiles`·`messenger_routing`)는 외부 의존**(복구 중 aib-auth도 down 가능) → **best-effort + aib-auth 복구 시 재시도**, 전체 재미러를 여기에 블로킹하지 않음(빈 profiles는 이미 graceful — `DESIGN §975`). 끝에 `profile_updated` PUBLISH.
-  - 각 서비스 `sys:services` 재등록 + `sys:health` 재SET(§11.4·§5 확장=Supervisor 재기록, 코어=자기 HSET 동형).
+  - 각 서비스 `sys:services` 재등록 + `sys:health` 재SET(§11.4·§5 확장=Supervisor 재기록, 코어=자기 HSET 동형). **Supervisor**는 추가로 `sys:extensions`(확장 라이프사이클 상태)를 `supervisor.db`에서 재미러(owner, `extension-lifecycle.md §8.4`).
 - **소비자(Agent) self-heal**: reconnect → `SUBSCRIBE` → `HGETALL`(spaces·reg·profiles·attr → HomeContext 재구축), 위 순서 규칙 준수.
 - **언어별 reconnect 트리거 구현 (D22-10 — 코드 실측 반영)**: "reconnect 핸들러" 추상은 런타임 클라이언트마다 실현 방식이 다르나, **전 언어가 reconnect 훅을 쓰며 폴링 sentinel 은 쓰지 않는다**(canon 일치).
   - **Go (gateway·scheduler, go-redis v9)**: `OnConnect` 훅(풀 연결마다 발화) + 센티넬 멱등 재미러.

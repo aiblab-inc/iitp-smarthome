@@ -15,6 +15,7 @@
 | `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (보존 정책 → [DESIGN.md D6](../DESIGN.md#d6--db-및-redis-스키마-설계-)) |
 | `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
 | `/var/lib/omnihub/matter.db` | Matter | matter.js 기기/페어링 정보 |
+| `/var/lib/omnihub/supervisor.db` | Supervisor | 확장 카탈로그·사용자 config·**비밀**·라이프사이클 정본 (D20·§7) |
 | Redis Shared Cache UDS | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성 UDS) |
 
 **중복 소유 금지:** 같은 데이터를 두 곳에서 관리하지 않는다. Redis와 DuckDB `device_registrations_cache`는 Gateway SQLite 정본의 파생 캐시이며, Agent가 직접 쓰거나 수정하지 않는다.
@@ -387,8 +388,44 @@ sqlite3 /var/lib/omnihub/gateway.db   ".backup /backup/gateway-YYYYMMDD.db"
 sqlite3 /var/lib/omnihub/agent.db     ".backup /backup/agent-YYYYMMDD.db"
 sqlite3 /var/lib/omnihub/matter.db    ".backup /backup/matter-YYYYMMDD.db"
 sqlite3 /var/lib/omnihub/messenger.db ".backup /backup/messenger-YYYYMMDD.db"
+sqlite3 /var/lib/omnihub/supervisor.db ".backup /backup/supervisor-YYYYMMDD.db"  # 확장 비밀 포함 — 백업 암호화 권장
 # DuckDB 백업
 duckdb /var/lib/omnihub/agent.duckdb  "VACUUM INTO '/backup/agent-YYYYMMDD.duckdb'"
 ```
 
 7일치 이력을 보존한다.
+
+---
+
+## 8. Supervisor SQLite (`supervisor.db`) — 확장 정본 (D20·`extension-lifecycle.md §8.4`)
+
+확장의 **단일 정본 소유자**는 Supervisor다. 카탈로그(run-spec+manifest)·사용자 입력 config·**비밀**·라이프사이클을 모두 여기에 durable 저장한다. **비밀은 Redis 미경유**(제어망 공유·비영속 X1) — Gateway가 `Provision` gRPC in-band로 전달하면 Supervisor가 여기 저장하고 컨테이너 env 주입에만 사용한다. `sys:extensions`(Redis)는 이 표의 **비밀 제외 라이프사이클 상태를 Supervisor가 발행**한 파생(Gateway 1-hop 표시).
+
+```sql
+CREATE TABLE extensions (
+  name            TEXT PRIMARY KEY,    -- canonical name (= sys:services/sys:extensions {ext} 키)
+  -- 카탈로그(통합사업자 검증·제공, 배포 시 seed — env_schema가 입력 화면 구동)
+  version         TEXT NOT NULL,
+  image_url       TEXT NOT NULL,       -- 벤더 검증 레지스트리 이미지 ref
+  env_schema      TEXT NOT NULL,       -- JSON: 입력 env 정의(키·필수/선택·표시명·secret 여부)
+  volume_spec     TEXT,                -- JSON: 볼륨 마운트
+  resource_limits TEXT,                -- JSON: CPU/mem 한도
+  manifest        TEXT NOT NULL,       -- JSON: tools/context/events 정적 manifest
+  -- 사용자 프로비저닝
+  config_json     TEXT,                -- 비민감 설정(JSON). GetConfig로 재조회 가능
+  secrets_json    TEXT,                -- 민감 비밀(JSON). **write-only**(어떤 API도 값 미반환), env 주입 전용
+  config_version  INTEGER NOT NULL DEFAULT 0,  -- 변경 시 ++ → 실행 컨테이너 라벨과 비교(회전 drift)
+  consented       INTEGER NOT NULL DEFAULT 0,  -- 최초 enable L3 consent 1비트(§4)
+  -- 라이프사이클(Supervisor 소유)
+  desired         TEXT NOT NULL DEFAULT 'disabled',   -- 'enabled' | 'disabled'
+  state           TEXT NOT NULL DEFAULT 'cataloged',  -- cataloged|provisioned|validated|validation_failed|enabled|running|failed
+  validation_msg  TEXT,                -- validation_failed 사유(사용자 표시)
+  updated_at      TEXT NOT NULL        -- ISO 8601
+);
+```
+
+- **행 생성 = 카탈로그 seed**: 통합사업자 카탈로그를 배포 시 적재(카탈로그 컬럼 채움, `state='cataloged'`·`desired='disabled'`). 설정 전에도 `GET /api/extensions`(sys:extensions 미러) 목록에 노출.
+- `Provision(name,config,secrets)`: 정적 검증 → `config_json`/`secrets_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **`secrets_json`은 어떤 API·gRPC도 값을 반환하지 않는다**(write-only, 회전식); `GetConfig`는 config + 비밀 set/unset만. at-rest 보호(파일 권한·선택적 암호화)는 구현 시.
+- `Enable(name)`: 최초(`consented=0`)는 critical 승격 후 `consented=1`. `desired='enabled'` → 컨테이너 생성(저장된 config·비밀 env 주입, `config_version` 라벨) → `state` enabled→running.
+- `Remove(name)`(critical): 행 삭제(deprovision — 비밀 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
+- **Redis `sys:extensions` 미러**: Supervisor가 `state` 전이마다 비밀 제외 스냅샷을 발행 + `event:sys:extensions_changed`(Gateway 대시보드 표시/WS).
