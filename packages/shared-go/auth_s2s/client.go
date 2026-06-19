@@ -1,470 +1,281 @@
+// Package auth_s2s is the Go manual implementation of the aib-auth server-to-server
+// (S2S) backchannel client, built to the canonical spec
+// docs/reference/s2s_manual_integration_guide.md. Go is an "official-SDK-unsupported"
+// language, so the three mandated concerns are ported to Go idioms here:
+//
+//  1. Security protocol — OAuth2 Client Credentials Bearer (X-Service-Key is retired).
+//  2. Trace ID relay — dual X-Request-Id / X-Correlation-Id sourced from the canonical
+//     logger.TraceContext (no stringly-typed context keys).
+//  3. In-memory ETag cache — 60s TTL + If-None-Match conditional GET for the hot
+//     single-profile path.
+//
+// Wire convention (v0.11.0): request/response JSON bodies are snake_case; query
+// parameters remain camelCase (e.g. ?profileKey=). See endpoints.go for the DTOs.
 package auth_s2s
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
 
-// S2sUserProfile is the user profile returned by the aib-auth S2S API.
-type S2sUserProfile struct {
-	ID          string                 `json:"id"`
-	Email       string                 `json:"email"`
-	Name        string                 `json:"name"`
-	Roles       []string               `json:"roles"`
-	Status      string                 `json:"status"`
-	Groups      []string               `json:"groups"`
-	ProfileData map[string]any `json:"profileData"`
-	UpdatedAt   string                 `json:"updatedAt"`
+var log = logger.New("auth_s2s")
+
+const (
+	// ProfileTTL is the in-memory cache lifetime for a single user profile (guide §3).
+	ProfileTTL = 60 * time.Second
+	// tokenRefreshMargin re-issues the S2S token this long before its expiry.
+	tokenRefreshMargin = 10 * time.Second
+	// httpTimeout bounds every backchannel call.
+	httpTimeout = 5 * time.Second
+)
+
+// S2sError is returned for any backchannel response with HTTP status >= 400. It
+// preserves the stable machine code (`{"error": ...}`, snake_case) so callers can
+// branch on it — e.g. the PIN error codes — without matching the human message
+// (guide §1②, §4⑪). The OAuth token endpoint's `error_description` maps to Message.
+type S2sError struct {
+	StatusCode int
+	Code       string
+	Message    string
 }
 
-// UserScopesResponse holds a user's active and elevatable scopes.
-type UserScopesResponse struct {
-	UserID     string   `json:"userId"`
-	Active     []string `json:"active"`
-	Elevatable []string `json:"elevatable"`
+func (e *S2sError) Error() string {
+	return fmt.Sprintf("aib-auth S2S %d: %s (%s)", e.StatusCode, e.Code, e.Message)
 }
 
-// OttVerifyResponse is the response from the OTT verification endpoint.
-type OttVerifyResponse struct {
-	Active     bool     `json:"active"`
-	User       *OttUser `json:"user"`
-	Roles      []string `json:"roles"`
-	Groups     []string `json:"groups"`
-	UserScopes []string `json:"userScopes"` // active(autoGrant) scope — 인가 단일근거 (auth.md §2.1)
-	Scope      string   `json:"scope"`      // OTT 자체 용도 scope (예: "tmp:auth:ws:execute")
-	Metadata   any      `json:"metadata"`
+// AsS2sError unwraps err to an *S2sError, reporting whether it matched.
+func AsS2sError(err error) (*S2sError, bool) {
+	var se *S2sError
+	if errors.As(err, &se) {
+		return se, true
+	}
+	return nil, false
 }
 
-// OttUser is the user field within OttVerifyResponse.
-type OttUser struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
-}
-
-// SearchParams holds the optional filters for SearchUsers. Zero-value fields are omitted.
-type SearchParams struct {
-	Email        string
-	Role         string
-	Group        string
-	Status       string
-	ProfileKey   string
-	ProfileValue string
-	Page         int
-	Take         int
-}
-
-// SearchResponse is the paginated user search result. Each entry is a full profile.
-type SearchResponse struct {
-	Data       []S2sUserProfile `json:"data"`
-	Total      int64            `json:"total"`
-	TotalPages int64            `json:"totalPages"`
-	Page       int              `json:"page"`
-	Take       int              `json:"take"`
-}
-
-// PeerUser is a user entry returned by the peers endpoint.
-type PeerUser struct {
-	ID     string   `json:"id"`
-	Email  string   `json:"email"`
-	Name   string   `json:"name"`
-	Roles  []string `json:"roles"`
-	Groups []string `json:"groups"`
-}
-
-// PeersResponse is the paginated peers list.
-type PeersResponse struct {
-	Data       []PeerUser `json:"data"`
-	Total      int        `json:"total"`
-	TotalPages int        `json:"totalPages"`
-	Page       int        `json:"page"`
-	Take       int        `json:"take"`
-}
-
-// GroupMember is a user entry returned by the group members endpoint.
-type GroupMember struct {
-	ID     string   `json:"id"`
-	Email  string   `json:"email"`
-	Name   string   `json:"name"`
-	Roles  []string `json:"roles"`
-	Status string   `json:"status"`
-}
-
-// GroupMembersResponse is the group members list.
-type GroupMembersResponse struct {
-	GroupID   string        `json:"groupId"`
-	GroupName string        `json:"groupName"`
-	Members   []GroupMember `json:"members"`
-	Total     int           `json:"total"`
-}
-
-// cacheEntry holds an ETag, a cached profile, and its expiry time.
-type cacheEntry struct {
-	etag      string
-	data      *S2sUserProfile
-	expiresAt time.Time
-}
-
-// AuthS2sClient is the Go implementation of the aib-auth S2S SDK.
-// It provides thread-safe OAuth2 token management (Double-Checked Locking),
-// TTL+ETag in-memory caching for user profiles, and trace ID relay via context.
+// AuthS2sClient is a thread-safe aib-auth S2S backchannel client. A single instance
+// is safe for concurrent use and should be shared process-wide.
 type AuthS2sClient struct {
 	baseURL      string
 	clientID     string
 	clientSecret string
 	httpClient   *http.Client
 
-	tokenMutex     sync.Mutex
+	tokenMu        sync.Mutex
 	cachedToken    string
 	tokenExpiresAt time.Time
 
-	cacheMutex   sync.RWMutex
+	cacheMu      sync.RWMutex
 	profileCache map[string]*cacheEntry
 }
 
-// ProfileTTL is the in-memory cache TTL for user profiles.
-const ProfileTTL = 60 * time.Second
+type cacheEntry struct {
+	etag      string
+	data      *S2sUserProfile
+	expiresAt time.Time
+}
 
-// NewClient creates a new AuthS2sClient.
+// NewClient constructs a client targeting the auth-server base URL (internal network,
+// e.g. http://auth-server:3000 — never exposed externally).
 func NewClient(baseURL, clientID, clientSecret string) *AuthS2sClient {
 	return &AuthS2sClient{
-		baseURL:      baseURL,
+		baseURL:      strings.TrimRight(baseURL, "/"),
 		clientID:     clientID,
 		clientSecret: clientSecret,
-		httpClient:   &http.Client{Timeout: 5 * time.Second},
+		httpClient:   &http.Client{Timeout: httpTimeout},
 		profileCache: make(map[string]*cacheEntry),
 	}
 }
 
-// GetValidToken returns a valid S2S Bearer token, refreshing near expiry (Double-Checked Locking).
-func (c *AuthS2sClient) GetValidToken() (string, error) {
-	const margin = 10 * time.Second
+// getToken returns a cached S2S Bearer token, refreshing near expiry under a
+// double-checked lock so concurrent callers trigger at most one token request.
+func (c *AuthS2sClient) getToken(ctx context.Context) (string, error) {
+	c.tokenMu.Lock()
+	if c.cachedToken != "" && time.Now().Add(tokenRefreshMargin).Before(c.tokenExpiresAt) {
+		tok := c.cachedToken
+		c.tokenMu.Unlock()
+		return tok, nil
+	}
+	c.tokenMu.Unlock()
 
-	if c.cachedToken != "" && time.Now().Add(margin).Before(c.tokenExpiresAt) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if c.cachedToken != "" && time.Now().Add(tokenRefreshMargin).Before(c.tokenExpiresAt) {
 		return c.cachedToken, nil
 	}
 
-	c.tokenMutex.Lock()
-	defer c.tokenMutex.Unlock()
-
-	if c.cachedToken != "" && time.Now().Add(margin).Before(c.tokenExpiresAt) {
-		return c.cachedToken, nil
-	}
-
-	body, err := json.Marshal(map[string]string{
+	body, _ := json.Marshal(map[string]string{
 		"grant_type":    "client_credentials",
 		"client_id":     c.clientID,
 		"client_secret": c.clientSecret,
 	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/auth/token", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Content-Type", "application/json")
+	relayTrace(ctx, req)
 
-	resp, err := c.httpClient.Post(c.baseURL+"/auth/token", "application/json", bytes.NewReader(body))
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("S2S token request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("S2S token server returned %d: %s", resp.StatusCode, b)
+		return "", parseError(ctx, resp)
 	}
 
-	var tokenResp struct {
+	var tr struct {
 		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
 		return "", fmt.Errorf("failed to decode S2S token response: %w", err)
 	}
-
-	c.cachedToken = tokenResp.AccessToken
-	c.tokenExpiresAt = time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
+	c.cachedToken = tr.AccessToken
+	c.tokenExpiresAt = time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	return c.cachedToken, nil
 }
 
-// setHeaders injects the Bearer token and trace IDs (from ctx) into req.
-func (c *AuthS2sClient) setHeaders(ctx context.Context, req *http.Request, token string) {
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	if reqID, _ := ctx.Value("x-request-id").(string); reqID != "" {
-		req.Header.Set("X-Request-Id", reqID)
-		corrID, _ := ctx.Value("x-correlation-id").(string)
-		if corrID == "" {
-			corrID = reqID
-		}
-		req.Header.Set("X-Correlation-Id", corrID)
+// relayTrace injects the dual trace IDs from the canonical logger.TraceContext into
+// an outbound request (guide §2). Correlation falls back to request ID when absent.
+func relayTrace(ctx context.Context, req *http.Request) {
+	tc, ok := logger.TraceFromContext(ctx)
+	if !ok || tc.RequestID == "" {
+		return
 	}
+	req.Header.Set("X-Request-Id", tc.RequestID)
+	corr := tc.CorrelationID
+	if corr == "" {
+		corr = tc.RequestID
+	}
+	req.Header.Set("X-Correlation-Id", corr)
 }
 
-// do executes an HTTP request, retrying once with a fresh token on 401/403.
-func (c *AuthS2sClient) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	attempt := func() (*http.Response, error) {
-		token, err := c.GetValidToken()
-		if err != nil {
-			return nil, err
-		}
-		var bodyReader io.Reader
-		if body != nil {
-			bodyReader = bytes.NewReader(body)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(ctx, req, token)
-		return c.httpClient.Do(req)
-	}
-
-	resp, err := attempt()
+// newRequest builds an authenticated, trace-relayed JSON request.
+func (c *AuthS2sClient) newRequest(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
+	token, err := c.getToken(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	relayTrace(ctx, req)
+	return req, nil
+}
+
+// requestOptions tunes per-call retry behavior.
+type requestOptions struct {
+	// retryOn401 refreshes the service token and retries once on 401 (token expiry).
+	// It is deliberately 401-only: 403/404/410 are never retried, so permanent and
+	// domain errors surface — critical for PIN (403) and OTT scope mismatch (403).
+	retryOn401 bool
+}
+
+// do performs a request with optional single 401-retry.
+func (c *AuthS2sClient) do(ctx context.Context, method, path string, body []byte, opts requestOptions) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("S2S request %s %s failed: %w", method, path, err)
+	}
+	if opts.retryOn401 && resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
 		c.ClearTokenCache()
-		return attempt()
+		req2, err := c.newRequest(ctx, method, path, body)
+		if err != nil {
+			return nil, err
+		}
+		resp, err = c.httpClient.Do(req2)
+		if err != nil {
+			return nil, fmt.Errorf("S2S request %s %s retry failed: %w", method, path, err)
+		}
 	}
 	return resp, nil
 }
 
-// checkStatus reads the body and returns an error if the status is not 200.
-func checkStatus(resp *http.Response) error {
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("auth-server returned %d: %s", resp.StatusCode, b)
+// readJSON decodes a 2xx response into v, converting any >=400 status to *S2sError.
+// It always closes the body.
+func readJSON(ctx context.Context, resp *http.Response, v any) error {
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return parseError(ctx, resp)
 	}
-	return nil
+	if v == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-// GetUserProfile retrieves a user profile with TTL+ETag caching.
-func (c *AuthS2sClient) GetUserProfile(ctx context.Context, id string) (*S2sUserProfile, error) {
-	c.cacheMutex.RLock()
-	cached := c.profileCache[id]
-	c.cacheMutex.RUnlock()
-
-	if cached != nil && cached.expiresAt.After(time.Now()) {
-		return cached.data, nil
+// readError parses an error envelope ({error, message} or OAuth {error, error_description})
+// into an *S2sError without logging. The body is consumed but not closed.
+func readError(resp *http.Response) *S2sError {
+	b, _ := io.ReadAll(resp.Body)
+	se := &S2sError{StatusCode: resp.StatusCode}
+	var env struct {
+		Error            string `json:"error"`
+		Message          string `json:"message"`
+		ErrorDescription string `json:"error_description"`
 	}
-
-	token, err := c.GetValidToken()
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/internal/users/%s/profile", c.baseURL, id), nil)
-	if err != nil {
-		return nil, err
-	}
-	c.setHeaders(ctx, req, token)
-	req.Header.Set("Accept", "application/json")
-	if cached != nil && cached.etag != "" {
-		req.Header.Set("If-None-Match", cached.etag)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		if cached != nil {
-			return cached.data, nil // fail-safe: serve stale on network error
+	if json.Unmarshal(b, &env) == nil {
+		se.Code = env.Error
+		se.Message = env.Message
+		if se.Message == "" {
+			se.Message = env.ErrorDescription
 		}
-		return nil, fmt.Errorf("profile request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusNotModified:
-		if cached == nil {
-			return nil, fmt.Errorf("304 received but no local cache")
+	if se.Code == "" {
+		se.Code = "unknown_error"
+		if se.Message == "" {
+			se.Message = strings.TrimSpace(string(b))
 		}
-		c.cacheMutex.Lock()
-		cached.expiresAt = time.Now().Add(ProfileTTL)
-		c.cacheMutex.Unlock()
-		return cached.data, nil
-
-	case http.StatusOK:
-		var profile S2sUserProfile
-		if err := json.NewDecoder(resp.Body).Decode(&profile); err != nil {
-			return nil, fmt.Errorf("failed to decode profile: %w", err)
-		}
-		c.cacheMutex.Lock()
-		c.profileCache[id] = &cacheEntry{
-			etag:      resp.Header.Get("ETag"),
-			data:      &profile,
-			expiresAt: time.Now().Add(ProfileTTL),
-		}
-		c.cacheMutex.Unlock()
-		return &profile, nil
-
-	default:
-		if cached != nil && resp.StatusCode >= 500 {
-			return cached.data, nil // fail-safe: serve stale on server error
-		}
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("profile request returned %d: %s", resp.StatusCode, b)
 	}
+	return se
 }
 
-// GetUserScopes returns the user's active (autoGrant) and elevatable scopes.
-func (c *AuthS2sClient) GetUserScopes(ctx context.Context, id string) (*UserScopesResponse, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/internal/users/"+id+"/scopes", nil)
-	if err != nil {
-		return nil, fmt.Errorf("getUserScopes failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result UserScopesResponse
-	return &result, json.NewDecoder(resp.Body).Decode(&result)
+// parseError parses and logs an error response at Error level (guide §1②), then
+// returns it. The body is consumed but not closed (caller defers Close).
+func parseError(ctx context.Context, resp *http.Response) *S2sError {
+	se := readError(resp)
+	logger.FromContext(ctx, log).Error("aib-auth S2S error response",
+		"status", se.StatusCode, "code", se.Code, "message", se.Message)
+	return se
 }
 
-// BatchGetUsers retrieves multiple user profiles in one request (max 100).
-func (c *AuthS2sClient) BatchGetUsers(ctx context.Context, ids []string) ([]S2sUserProfile, error) {
-	body, err := json.Marshal(map[string][]string{"ids": ids})
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, http.MethodPost, "/internal/users/batch", body)
-	if err != nil {
-		return nil, fmt.Errorf("batchGetUsers failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result struct {
-		Users []S2sUserProfile `json:"users"`
-	}
-	return result.Users, json.NewDecoder(resp.Body).Decode(&result)
-}
-
-// SearchUsers queries users by field filters with pagination. Each result is a full profile.
-func (c *AuthS2sClient) SearchUsers(ctx context.Context, params SearchParams) (*SearchResponse, error) {
-	q := url.Values{}
-	if params.Email != "" {
-		q.Set("email", params.Email)
-	}
-	if params.Role != "" {
-		q.Set("role", params.Role)
-	}
-	if params.Group != "" {
-		q.Set("group", params.Group)
-	}
-	if params.Status != "" {
-		q.Set("status", params.Status)
-	}
-	if params.ProfileKey != "" {
-		q.Set("profileKey", params.ProfileKey)
-	}
-	if params.ProfileValue != "" {
-		q.Set("profileValue", params.ProfileValue)
-	}
-	if params.Page > 0 {
-		q.Set("page", strconv.Itoa(params.Page))
-	}
-	if params.Take > 0 {
-		q.Set("take", strconv.Itoa(params.Take))
-	}
-
-	path := "/internal/users/search"
-	if encoded := q.Encode(); encoded != "" {
-		path += "?" + encoded
-	}
-
-	resp, err := c.do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("searchUsers failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result SearchResponse
-	return &result, json.NewDecoder(resp.Body).Decode(&result)
-}
-
-// GetPeers retrieves users sharing the same group as id. Pass group="" for all groups.
-func (c *AuthS2sClient) GetPeers(ctx context.Context, id, group string) (*PeersResponse, error) {
-	path := "/internal/users/" + id + "/peers"
-	if group != "" {
-		path += "?group=" + group
-	}
-	resp, err := c.do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("getPeers failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result PeersResponse
-	return &result, json.NewDecoder(resp.Body).Decode(&result)
-}
-
-// GetGroupMembers retrieves all members of a group.
-func (c *AuthS2sClient) GetGroupMembers(ctx context.Context, groupID string) (*GroupMembersResponse, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/internal/groups/"+groupID+"/members", nil)
-	if err != nil {
-		return nil, fmt.Errorf("getGroupMembers failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result GroupMembersResponse
-	return &result, json.NewDecoder(resp.Body).Decode(&result)
-}
-
-// VerifyOneTimeToken verifies and immediately consumes a one-time token.
-func (c *AuthS2sClient) VerifyOneTimeToken(ctx context.Context, token, expectedScope string) (*OttVerifyResponse, error) {
-	body, err := json.Marshal(map[string]string{
-		"token":         token,
-		"expectedScope": expectedScope,
-	})
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.do(ctx, http.MethodPost, "/internal/ott/verify", body)
-	if err != nil {
-		return nil, fmt.Errorf("verifyOTT failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if err := checkStatus(resp); err != nil {
-		return nil, err
-	}
-	var result OttVerifyResponse
-	return &result, json.NewDecoder(resp.Body).Decode(&result)
-}
-
-// InvalidateUser removes a user's profile from the local cache.
-func (c *AuthS2sClient) InvalidateUser(id string) {
-	c.cacheMutex.Lock()
-	delete(c.profileCache, id)
-	c.cacheMutex.Unlock()
-}
-
-// ClearTokenCache forces a token refresh on the next request.
+// ClearTokenCache forces a fresh service token on the next request.
 func (c *AuthS2sClient) ClearTokenCache() {
-	c.tokenMutex.Lock()
+	c.tokenMu.Lock()
 	c.cachedToken = ""
 	c.tokenExpiresAt = time.Time{}
-	c.tokenMutex.Unlock()
+	c.tokenMu.Unlock()
 }
 
-// InvalidateAllCaches clears both the token cache and all profile caches.
-func (c *AuthS2sClient) InvalidateAllCaches() {
-	c.ClearTokenCache()
-	c.cacheMutex.Lock()
-	c.profileCache = make(map[string]*cacheEntry)
-	c.cacheMutex.Unlock()
+// InvalidateUser drops a user's profile from the local cache (guide §3.5). Call after
+// locally mutating that user's state to avoid serving a stale cached profile.
+func (c *AuthS2sClient) InvalidateUser(id string) {
+	c.cacheMu.Lock()
+	delete(c.profileCache, id)
+	c.cacheMu.Unlock()
 }

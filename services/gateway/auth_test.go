@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
 
 // TestAuthSpace_Unauthorized verifies that missing Tyk identity headers
@@ -280,9 +281,9 @@ func TestTraceIdRelayPropagation(t *testing.T) {
 
 	client := auth_s2s.NewClient(mockAuthServer.URL, "test-client", "test-secret")
 
-	// Inject trace IDs into context (simulating what loggingMiddleware provides)
-	ctx := context.WithValue(context.Background(), "x-request-id", expectedRequestID)
-	ctx = context.WithValue(ctx, "x-correlation-id", expectedCorrelationID)
+	// Inject trace IDs into context via the canonical logger.TraceContext
+	// (simulating what loggingMiddleware provides; the S2S client relays from here)
+	ctx := logger.ContextWithTrace(context.Background(), expectedRequestID, expectedCorrelationID)
 
 	profile, err := client.GetUserProfile(ctx, targetUserID)
 	if err != nil {

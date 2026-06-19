@@ -81,3 +81,12 @@ func FromContext(ctx context.Context, log *slog.Logger) *slog.Logger {
 	}
 	return log
 }
+
+// TraceFromContext extracts the dual trace IDs stored by ContextWithTrace.
+// Returns ok=false when no trace context is present. This is the canonical,
+// type-safe source for trace relay (e.g. S2S outbound header injection) — callers
+// must not depend on stringly-typed context keys.
+func TraceFromContext(ctx context.Context) (TraceContext, bool) {
+	tc, ok := ctx.Value(traceKey).(TraceContext)
+	return tc, ok
+}

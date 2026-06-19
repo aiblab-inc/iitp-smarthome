@@ -48,9 +48,9 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// Extract the profileData inner node to keep Redis cache streamlined
+	// Extract the profile_data inner node to keep Redis cache streamlined
 	var parsed struct {
-		ProfileData json.RawMessage `json:"profileData"`
+		ProfileData json.RawMessage `json:"profile_data"`
 	}
 	if err := json.Unmarshal(rawProfile, &parsed); err != nil {
 		log.Warn("Failed to unmarshal user profile body for Redis mirroring", "userID", userID, "err", err)
@@ -117,7 +117,7 @@ func projectMessengerRouting(profileData json.RawMessage) string {
 }
 
 // VerifyOneTimeToken verifies WebSocket OTT ticket over secure S2S (auth.md §2.1 G5/N8 단일콜).
-// verify가 name + userScopes(active)를 직접 반환하므로 별도 getUserScopes 호출이 불요하다.
+// verify가 name + user_scopes(active)를 직접 반환하므로 별도 getUserScopes 호출이 불요하다.
 // roles[]는 인가에 쓰지 않는다(scope 기반).
 func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (id, name string, scopes []string, err error) {
 	res, err := c.sdkClient.VerifyOneTimeToken(ctx, ticket, "tmp:auth:ws:execute")

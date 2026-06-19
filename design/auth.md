@@ -74,7 +74,7 @@ Content-Type: application/json
 
 1. **Trace ID Relay**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(`context.Context`)에 보관하고, 아웃바운드 S2S 호출 시 두 헤더를 릴레이 주입한다. `X-Correlation-Id` 누락 시 `X-Request-Id` 값으로 폴백. (이는 **동기 경계** 부분 — trace 전파 전체 정본 계약[비동기 경계·루트 ID 생성·공유 logger]은 `ipc-contracts.md §8.5`, D23-6 X5.)
 2. **인메모리 ETag 캐시**: 단일 사용자 프로필 조회 API(`GET /api/internal/users/{id}/profile`) 호출 시 TTL 60초 + `If-None-Match` / `304 Not Modified` 조건부 캐싱을 Go Gateway에 Thread-safe하게 구현한다.
-3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profileData`) 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 Redis UDS 캐시를 조회하여 사용자 프로필 상태를 획득한다.
+3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profile_data`) 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 Redis UDS 캐시를 조회하여 사용자 프로필 상태를 획득한다.
 
 #### WebSocket 핸드셰이크 흐름
 
@@ -86,9 +86,9 @@ Content-Type: application/json
    Authorization: Bearer <JWT 또는 S2S 기기 JWT>
    { 
      "scope": "tmp:auth:ws:execute", 
-     "tokenType": "UUID", 
-     "ttlSeconds": 60,
-     "autoGrant": true                 ← 월패드 기기(Client Credentials)인 경우 추가 주입 (대표거주자 스코프 획득)
+     "token_type": "UUID", 
+     "ttl_seconds": 60,
+     "auto_grant": true                ← 월패드 기기(Client Credentials)인 경우 추가 주입 (대표거주자 스코프 획득)
    }
    → 201: { "ticket": "<OTT UUID>" }
    ※ OTT 발급은 auth-server가 직접 처리. Gateway는 ③의 검증(verify)만 담당.
@@ -103,16 +103,16 @@ Content-Type: application/json
 
 ④ [Gateway] → auth-server S2S
    s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
-   → active: true, user { id, name }, userScopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
-   → 세션에 { id, name, scopes = userScopes } 바인딩 (verify가 name+userScopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
+   → active: true, user { id, name }, user_scopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
+   → 세션에 { id, name, scopes = user_scopes } 바인딩 (verify가 name+user_scopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
    → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
 ⑤ 주기 재인증 (in-band, ~15분 창): 앱/월패드가 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
-   → Gateway 재verify → name·userScopes·신선도 갱신 (연결 유지, 끊김 없음)
+   → Gateway 재verify → name·user_scopes·신선도 갱신 (연결 유지, 끊김 없음)
    → 세션 무효(로그아웃/만료/기기 비활성화) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
 ```
 
-> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 2026-06-15):** `{ active, user:{id, email, name}, roles[], groups[], userScopes[], scope, metadata }`. OmniHub는 `user.{id,name}` + `userScopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+userScopes를 포함하므로 WS 경로의 별도 `getUserScopes` 호출은 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.userScopes(active)엔 미포함 — 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. 월패드 기기 로그인 시에는 `autoGrant`가 켜져 있어 대표 거주자의 `omnihub:resident`가 `userScopes`에 주입되어 검증(Verify)됩니다.
+> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18):** `{ active, user:{id, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. 월패드 기기 로그인 시에는 `auto_grant`가 켜져 있어 대표 거주자의 `omnihub:resident`가 `user_scopes`에 주입되어 검증(Verify)됩니다. **월패드 2모드**: 기기 기본 보기/제어는 이 autoGrant 대표거주자 경로를 쓰고, **chat은 사용자 PIN 위임으로 실제 사용자 신원을 바인딩**한다(verify가 대표거주자 대신 PIN 인증 사용자를 반환 — §2.9 PIN 위임 흐름).
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
@@ -126,18 +126,18 @@ Content-Type: application/json
 
 ```
 발급: POST /api/auth/ott/issue
-      { "scope": "tmp:auth:ws:execute", "tokenType": "UUID", "ttlSeconds": 60 }
+      { "scope": "tmp:auth:ws:execute", "token_type": "UUID", "ttl_seconds": 60 }
 검증: POST /api/internal/ott/verify
-      { "token": "<OTT>", "expectedScope": "tmp:auth:ws:execute" }
+      { "token": "<OTT>", "expected_scope": "tmp:auth:ws:execute" }
 ```
 
 #### ② 메신저 봇 페어링 — OTT 폐기, 프로필 self-assert (D23-4 N1 해소)
 
-> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profileData.accounts`, 역조회는 §2.3.
+> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profile_data.accounts`, 역조회는 §2.3.
 
 ### 2.3 메신저 봇 신원 조회 — aib-auth 프로필 바인딩 (D23-4 N1)
 
-메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profileData.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다. **단 이 search는 flat key 매칭만 보장**(2026-06-15 `swagger.json` 대조) — 폴백 사용 시 중첩 `accounts.telegram` 직접 역조회는 비보장이므로 provider별 flat profile key 저장 필요. 런타임 정상 경로는 `messenger_routing` 역색인이라 영향 없음.
+메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profile_data.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다. **단 이 search는 flat key 매칭만 보장**(2026-06-15 `swagger.json` 대조) — 폴백 사용 시 중첩 `accounts.telegram` 직접 역조회는 비보장이므로 provider별 flat profile key 저장 필요. 런타임 정상 경로는 `messenger_routing` 역색인이라 영향 없음.
 
 상세 인바운드/아웃바운드(채널 선택·quiet)는 `integration-messengers.md §2.1·§2.2`.
 
@@ -146,7 +146,7 @@ Content-Type: application/json
 OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
 - **인가**: Tyk 주입 헤더(`X-User-Scopes`, JSON 배열)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
-- **메신저 페어링 정보** (`telegramId`, `discordId`): **aib-auth `profileData.accounts`가 정본**(D23-4 N1). Gateway가 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
+- **메신저 페어링 정보** (`telegramId`, `discordId`): **aib-auth `profile_data.accounts`가 정본**(D23-4 N1). Gateway가 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
 
 > **좁은 예외 (D23-2 G2):** 모바일 백그라운드 재실 하트비트용 **기기 presence 토큰**은 Gateway SQLite `presence_devices`(db-schema §2.4, 해시→user_id)에 보관한다. aib-auth에 장수명 기기 토큰 primitive가 없어 Gateway가 발급·검증(HA webhook식). 이는 **사용자 auth/권한 저장소가 아니라** presence 기록 전용·비보안·저위험 device 자격증명이며, 위 "권한 테이블 없음" 원칙의 명시적 한정 예외다.
 
@@ -176,7 +176,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | 분류 | 해당 엔드포인트 | 요구 인가 |
 |---|---|---|
 | **읽기** | GET `/api/spaces`, `/api/devices`, `/api/automation/rules`, `/api/automation/suggestions`, `/api/health/services` | `omnihub:resident` (거주자) |
-| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크의 verify가 반환하는 `userScopes`로 scope 바인딩(§2.1, D23-2 G5) |
+| **기기 제어** | POST `/api/devices/control`(Gateway→Matter 직접, D21-11) · WebSocket chat 경유 | `omnihub:resident` (거주자) — WS는 in-band OTT 핸드셰이크의 verify가 반환하는 `user_scopes`로 scope 바인딩(§2.1, D23-2 G5) |
 | **기기 presence 토큰 발급** | POST `/api/presence/device/register` | `omnihub:resident` (거주자) |
 | **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
@@ -201,7 +201,7 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
 
 ### 2.8 동적 프로필 (Dynamic Profile) 연동 규격
 
-가족 구성원의 신원 정보뿐만 아니라 **스마트홈 전용 정보, 극비 민감 정보(건강 상태, 복약 정보, 인지/의존 수준) 및 자동화 선호도 설정(선호 온/습도, 조도, 시간 주기)**까지 모두 `aib-auth` v0.5.0의 동적 프로필(`profileData`)로 전면 이관하여 일원화 관리한다.
+가족 구성원의 신원 정보뿐만 아니라 **스마트홈 전용 정보, 극비 민감 정보(건강 상태, 복약 정보, 인지/의존 수준) 및 자동화 선호도 설정(선호 온/습도, 조도, 시간 주기)**까지 모두 `aib-auth` v0.5.0의 동적 프로필(`profile_data`)로 전면 이관하여 일원화 관리한다.
 
 #### ① 동적 프로필 정의 스펙 (`config/profile-definitions.json`)
 가입 및 개인정보 수정 단계의 사전 유효성 검증(Validation) 및 동적 UI 렌더링에 사용된다. 5초 주기로 파일 mtime을 대조하여 무중단(Hot-Reload)으로 투영된다.
@@ -230,9 +230,43 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
   - 사용자가 동적 프로필을 변경하여 Gateway가 Redis Hash `omnihub:state:home:profiles`를 갱신할 때마다, 즉각 기존 통합 프로필 갱신 채널인 **`omnihub:event:home:profile_updated`**로 변경 이벤트를 발행(`PUBLISH`)합니다.
   - 이를 수신하는 타 마이크로서비스(특히 Agent)는 공간/기기 변경 이벤트와 동일하게 즉각 `self_heal()`을 가동하여 `omnihub:state:home:profiles` 전체를 메모리 캐시로 동기적으로 재스캔/재정렬하여 극단적으로 단순하면서도 원자적인 정합성을 보장합니다.
 
----
+### 2.9 aib-auth v0.11.0 와이어 규약 (정합 — 2026-06-18)
 
-## 3. 이중 Redis 물리 격리
+aib-auth v0.11.0이 와이어 계약을 전면 정리했다. OmniHub 연동의 정합 규약:
+
+- **와이어 필드 = snake_case (바디 한정):** 모든 요청/응답 **JSON 바디** 필드는 snake_case다(`user_scopes`·`profile_data`·`expected_scope`·`token_type`·`ttl_seconds`·`auto_grant`·`access_token`·`refresh_token`·`mfa_token`·`is_elevated`·`updated_at`·`total_pages`·`user_id`). **단 쿼리 파라미터는 camelCase 유지**(`/internal/users/search?profileKey=...&profileValue=...`) — 바디와 구분한다. Go S2S 클라이언트(`packages/shared-go/auth_s2s`)의 JSON 태그가 정본이며 회귀는 `client_test.go`가 가드한다.
+- **JWT access-token의 scope claim은 `scopes`로 불변:** Tyk가 `X-User-Scopes ← $tyk_context.jwt_claims_scopes`로 주입하는 인가 경로는 v0.11.0에서 안 깨진다(§1.2·§2.5). snake_case 전환은 **S2S 백채널 바디**에만 영향하고 Tyk 헤더 경로와 무관.
+- **에러 envelope (M11):** S2S 에러 응답은 공통 `{ "error": "<머신코드 snake_case>", "message": "<i18n 메시지>" }`(ErrorResponse). OAuth2 토큰 엔드포인트(`/auth/token`)만 RFC 6749 형식 `{ "error": ..., "error_description": ... }`(OAuthErrorResponse). Gateway S2S는 비-200을 이 형태로 해석한다.
+- **S2S 인증 = Client Credentials Bearer:** `X-Service-Key` 폐기 확정(§2.1). `POST /auth/token`(grant_type=client_credentials) → `access_token` Bearer.
+
+#### step-up acr 정책 (현행 유지 — acr 미강제)
+
+v0.11.0은 elevate/PIN 위임 토큰에 `acr`(aal1/aal2/aal3)를 각인한다. **OmniHub는 critical 라우트에 특정 acr 레벨을 강제하지 않는다** — `omnihub:critical` scope 보유만 게이팅한다(§2.5). acr는 전달되나 인가 판단 기준이 아니다(결정 2026-06-18).
+
+#### PIN 위임 토큰 (`/internal/token/pin`) — 도입 확정 (2026-06-18, 월패드 공용장치 chat 발화자 식별)
+
+v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` 설정)가 사용자 PIN을 검증해 그 사용자 명의 단기 토큰(sub=대상자, acr=aal1, scope = 대상자 baseline ∩ 천장, refresh 없음)을 발급한다.
+
+**용처 = 공용 월패드 chat의 발화자 식별.** 공용 월패드는 기기 자격증명(Client Credentials)으로 자동 로그인해 **대표 거주자 신원**으로 동작하므로(autoGrant, §2.1) chat에서 "누가 말하는지"를 모른다. PIN 위임으로 chat을 **실제 사용자**에 바인딩해 개인화·도구 인가·attribution을 정확히 한다. (게스트 도어 PIN은 별개 — `omnihub:critical` elevation 유지.)
+
+**중개 주체 = OmniHub Gateway (강제).** `/internal/token/pin`은 S2S 백채널(호출 클라이언트 secret 필요)이라 **브라우저 SPA가 직접 호출 불가** → Gateway가 중개한다. **Gateway의 기존 S2S 클라이언트에 `ImpersonationCeiling`을 부여**(모델 A — 단일 클라이언트, Gateway는 이미 전 사용자 verify 중개자)한다. 천장 = **거주자 baseline chat scope**로 제한 → PIN-chat 사용자는 `omnihub:critical` 획득 불가(천장 밖, critical=elevatable·승격 전용 경계 유지).
+
+**흐름 (keyless+in-band+verify 모델 재사용):**
+```
+① 월패드: 가족 목록에서 본인 선택(user_id) + PIN 입력
+② 월패드 → Gateway: POST /api/wallpad/chat-auth { user_id, pin }
+③ Gateway(S2S, ImpersonationCeiling) → aib-auth: IssuePinToken(user_id, pin)
+   → 사용자 명의 UserAccessToken(sub=user, baseline∩천장, 600s, refresh 없음)
+④ Gateway → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
+⑤ Gateway → 월패드: { ott }
+⑥ 월패드 → WS keyless 연결 → in-band { type:"auth", token:OTT }
+⑦ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
+```
+④의 사용자 토큰·OTT는 **캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약). PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 월패드에 그대로 전달(재시도 금지 — lockout 카운터 보호).
+
+**구현**: Go S2S 클라이언트 `IssuePinToken`(`packages/shared-go/auth_s2s`, 안전제약 내장) 기구비 → Gateway에 `POST /api/wallpad/chat-auth` 핸들러 + **`SEED_FILE`의 Gateway S2S serviceClient에 `ImpersonationCeiling`(거주자 baseline scope) 정의**(런타임 admin 호출 아님 — OmniHub auth 도메인은 SEED_FILE 사전 프로비저닝, D19)만 추가하면 된다. 기기 기본 보기/제어는 종전대로 대표거주자(autoGrant)·REST resident 게이팅 유지(§2.1·§2.5).
+
+**PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 
 Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 Redis 프로세스를 물리적으로 격리한다.
 
@@ -270,7 +304,7 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 사용자: POST /api/auth/register → auth-server → 이메일 OTP 발송
 사용자: POST /api/auth/verify-email { code } → PENDING → ACTIVE
                                         │
-                                        ▼ JWT(accessToken + refreshToken) 발급
+                                        ▼ JWT(access_token + refresh_token) 발급
                                   Tyk Gateway (8080): JWT RS256 검증 + X-User-* 주입
                                         │
                                         ▼
@@ -283,6 +317,6 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 
 ### 5.3 MFA / 패스키
 
-`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfaToken`(3분 유효)이 반환되며, `/api/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
+`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfa_token`(3분 유효)이 반환되며, `/api/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
 
 OmniHub는 자체 가입 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존한다.
