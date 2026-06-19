@@ -4,9 +4,9 @@
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [extension-contract.md](extension-contract.md), [auth.md](auth.md)
 
 > **구현 현황: 핵심 구현 완료, 일부 미구현**  
-> 서버 코드는 `services/ext-tools/`에 존재한다(주의: `external-tools/` 아님). 구현됨 — gRPC 서버·어댑터 레지스트리(`registry.py`)·manifest(`manifest.py`)·SSRF 방어 인프라(`ssrf.py`)·HTTP 어댑터(Kakao, `adapters/kakao.py`)·데드라인 전파·self-heartbeat.  
-> **미구현 갭:** ① McpAdapter(§4) ② 어댑터별 클라이언트사이드 레이트리밋 토큰버킷(§7 — 현재 외부 429 패스스루만) ③ 비동기 디스패치·job-proxy(§10, Phase-2).  
-> (§5.1 통일 에러 계약·§5.2 결과 4000자 캡은 `services/agent/core.py`에 구현 완료.)
+> 서버 코드는 `services/ext-tools/`에 존재한다(주의: `external-tools/` 아님). 구현됨 — gRPC 서버·어댑터 레지스트리(`registry.py`)·manifest(`manifest.py`)·SSRF 방어 인프라(`ssrf.py`)·HTTP 어댑터(Kakao, `adapters/kakao.py`)·데드라인 전파·self-heartbeat·어댑터별 레이트리밋 토큰버킷(`ratelimit.py`).  
+> **미구현 갭:** ① McpAdapter(§4) ② 비동기 디스패치·job-proxy(§10, Phase-2).  
+> (§5.1 통일 에러 계약·§5.2 결과 4000자 캡은 `services/agent/core.py`에, §7 어댑터별 레이트리밋 토큰버킷은 `services/ext-tools/ratelimit.py`에 구현 완료.)
 
 ---
 
