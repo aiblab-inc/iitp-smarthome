@@ -2,9 +2,8 @@
 
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
-> **구현 현황: 구현 완료, 일부 갭**  
-> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — S2S 인증·fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작.  
-> **미구현 갭:** §6.1 인라인 버튼 중복클릭 방지(승인/거절 버튼 콜백·제안 상태조회 RPC·버튼 소거) 전체 미구현.
+> **구현 현황: 구현 완료**  
+> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — S2S 인증·fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작.
 
 ---
 
@@ -310,10 +309,11 @@ async def handle_notification(event: NotificationEvent):
 
 웹 UI 대시보드와 메신저 봇의 두 인터페이스 채널 간에 발생하는 상태 불일치, 조작 지연, 동일 알림 동시 폭격에 의한 혼동을 예방하기 위해 아래의 조율 메커니즘을 강제한다.
 
-### 6.1 인라인 키보드 중복 클릭 방지 (Telegram/Discord Edit API)
-제안 상태 실시간 푸시는 운영하지 않는다(UI는 `GetPendingSuggestions` RPC 폴링). 메신저 인라인 버튼은 **클릭 시점 lazy 검증**으로 중복 클릭을 막는다.
-1. **클릭 시점 상태 확인**: 사용자가 메신저 "승인/거절" 버튼(`InlineKeyboardButton`)을 누르면, Messenger는 처리 전 Agent RPC로 해당 제안의 현재 상태를 조회한다.
-2. **이미 처리된 제안**: 상태가 `approved`/`dismissed`이면 동작을 무시하고, **`editMessageReplyMarkup`/`editMessageText`**로 버튼을 소거하며 본문을 `[✔ 처리 완료됨]`으로 교체한다. 과거 대화에 남은 버튼의 중복 클릭에 의한 오작동을 예방한다.
+### 6.1 자동화 제안 = 통지 전용 (승인은 웹 UI)
+자동화 제안은 메신저로 **정보성 텍스트 통지만** 전달한다(`notify:dispatch` → `"[자동화 제안] …"`). **승인/거절은 웹 UI에서만** 수행한다 — 정본 `automation-predictive.md §5`("메신저는 통지 전용"). 메신저는 연결정보 관리 + 텍스트 transport 역할이므로(§1·§27 "순수 transport"), 인라인 버튼·콜백 등 **인터랙티브 조작 UI를 제공하지 않는다**.
+
+- 클라이언트 중복 클릭 안전성은 **백엔드 멱등**으로 보장된다: Agent `ApproveSuggestion`은 `pending_suggestions.status='pending'`인 제안만 처리하고, 이미 처리된 제안은 `NOT_FOUND`("already processed")로 거부한다(이중 룰 생성 없음). `RejectSuggestion`은 멱등 UPDATE.
+- 웹 UI의 제안 카드 표시·중복클릭 방지(PENDING 상태머신)는 클라이언트 UX 레이어 소관(`frontend.md`).
 
 ### 6.2 사용자 접속 맥락 인지형 알림 라우팅 (Context-aware Routing, D23-4 N6)
 
