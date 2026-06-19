@@ -43,9 +43,11 @@ func LoadConfig() {
 		_ = os.MkdirAll(runtimeDir, 0775)
 	}
 
+	// 영속 DB는 runtimeDir(휘발성)이 아니라 FHS durable 디렉토리에 둔다 (DESIGN.md "영속 DB 경로 규칙").
+	// matter(index.js getStorageDir)와 동일 해석: OMNIHUB_VAR_DIR → /var/lib/omnihub → ~/.omnihub → /tmp/omnihub.
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
-		dbPath = filepath.Join(runtimeDir, "gateway.db")
+		dbPath = filepath.Join(durableDir(), "gateway.db")
 	}
 
 	redisSocket := os.Getenv("REDIS_SOCKET")
@@ -88,6 +90,26 @@ func LoadConfig() {
 		"agent_grpc", GlobalConfig.AgentGRPC,
 		"matter_grpc", GlobalConfig.MatterGRPC,
 	)
+}
+
+// durableDir resolves the FHS durable data directory for persistent DBs (DESIGN.md "영속 DB 경로 규칙").
+// 우선순위: OMNIHUB_VAR_DIR 명시 → /var/lib/omnihub → ~/.omnihub → /tmp/omnihub (dev 폴백).
+// matter(index.js getStorageDir)와 동일 규칙으로 두 서비스가 같은 durable 위치에 합의한다.
+func durableDir() string {
+	if d := os.Getenv("OMNIHUB_VAR_DIR"); d != "" {
+		return d
+	}
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "/tmp"
+	}
+	for _, d := range []string{"/var/lib/omnihub", filepath.Join(home, ".omnihub")} {
+		if err := checkDirWritable(d); err == nil {
+			return d
+		}
+	}
+	_ = os.MkdirAll("/tmp/omnihub", 0775)
+	return "/tmp/omnihub"
 }
 
 // checkDirWritable checks if a directory exists and is writable, otherwise returns an error
