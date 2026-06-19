@@ -289,7 +289,7 @@ class FastPathParser:
         # 3.4 [가드레일 1: 다중 매칭 모호성 차단]
         # 타겟팅 대상 기기가 2개 이상 조밀 매칭되면 direct 홉을 포기하고 LLM Fallback
         if len(matched_candidates) > 1:
-            log.warn("Fast-Path rejected due to multi-device ambiguity", candidates_count=len(matched_candidates))
+            log.warning("Fast-Path rejected due to multi-device ambiguity", candidates_count=len(matched_candidates))
             return None
 
         # 3.5 [가드레일 2: 매칭 대상 기기 없음]

@@ -81,8 +81,9 @@ def test_select():
     check("normal: no last-active → discord not chosen", not select.should_deliver_normal("discord", r_both, None))
     check("normal: not linked → no", not select.should_deliver_normal("discord", r_tg, None))
     check("normal: only discord linked, no last-active → discord", select.should_deliver_normal("discord", {"accounts": {"discord": "2"}}, None))
-    check("critical: linked → deliver", select.should_deliver_critical("discord", r_both))
-    check("critical: not linked → no", not select.should_deliver_critical("discord", r_tg))
+    # critical 은 자기 계정 보유 시 발송(전 채널 강제 방송) — has_account가 곧 판정.
+    check("critical: linked → deliver", select.has_account("discord", r_both))
+    check("critical: not linked → no", not select.has_account("discord", r_tg))
 
 
 def test_parse():

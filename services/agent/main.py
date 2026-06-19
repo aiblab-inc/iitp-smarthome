@@ -93,7 +93,7 @@ def _sync_load_analysis_inputs(now: datetime) -> tuple:
             for r in _rows
         ]
     except Exception as e:
-        log.warn("Failed to load extension_log summary for analysis", err=str(e))
+        log.warning("Failed to load extension_log summary for analysis", err=str(e))
 
     return existing_rules, pending_texts, execution_summary, extension_log_summary
 
@@ -118,7 +118,7 @@ def _detect_device_patterns(home, now: datetime) -> list:
         raise ValueError("_detect_device_patterns: now는 timezone-aware datetime이어야 합니다.")
 
     if not home.spaces:
-        log.warn("_detect_device_patterns: home.spaces가 비어 있어 제안 텍스트에 방 이름이 포함되지 않습니다.")
+        log.warning("_detect_device_patterns: home.spaces가 비어 있어 제안 텍스트에 방 이름이 포함되지 않습니다.")
 
     # 기존 device_log 유형 제안 dedup — (node_id, ep, hour) 키로 중복 방지
     existing_keys: set = set()
@@ -310,7 +310,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     _sync_upsert_thread_registry, thread_id, datetime.now(timezone.utc).isoformat()
                 )
             except Exception as e:
-                log.warn("Failed to update thread_registry", err=str(e))
+                log.warning("Failed to update thread_registry", err=str(e))
             config = {"configurable": {"thread_id": thread_id}}
             from langchain_core.messages import HumanMessage
 
@@ -443,7 +443,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
-            log.warn("Failed to publish rules_updated", err=str(e))
+            log.warning("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
             rule_id=rule_id, name=request.name, trigger_events=trigger_events,
             action=request.action, enabled=True, source="user", created_at=now, updated_at=now
@@ -473,7 +473,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
-            log.warn("Failed to publish rules_updated", err=str(e))
+            log.warning("Failed to publish rules_updated", err=str(e))
         return agent_pb2.AutomationRuleMsg(
             rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3],
             enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7]
@@ -532,7 +532,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
-            log.warn("Failed to publish rules_updated", err=str(e))
+            log.warning("Failed to publish rules_updated", err=str(e))
         log.info("UpdateAutomationRule done", rule_id=request.rule_id, fields=len(sets) - 1)
         return agent_pb2.AutomationRuleMsg(
             rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3] or "",
@@ -553,7 +553,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
-            log.warn("Failed to publish rules_updated", err=str(e))
+            log.warning("Failed to publish rules_updated", err=str(e))
         return agent_pb2.DeleteAutomationRuleResponse(ok=True)
 
     async def GetPendingSuggestions(self, request, context):
@@ -619,7 +619,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
-            log.warn("Failed to publish rules_updated", err=str(e))
+            log.warning("Failed to publish rules_updated", err=str(e))
         return agent_pb2.ApproveSuggestionResponse(ok=True, rule_id=rule_id)
 
     async def RejectSuggestion(self, request, context):
@@ -664,7 +664,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             log.error("RecordDeadLetter failed", err=str(e), target_user_id=request.target_user_id)
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
             return
-        log.warn(
+        log.warning(
             "notification dead-lettered",
             id=dl_id, target_user_id=request.target_user_id,
             reason=request.reason, delivery_count=int(request.delivery_count),
@@ -767,7 +767,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 redis = aioredis.Redis(unix_socket_path=REDIS_SOCKET, socket_timeout=None)
             else:
                 _h, _p = _redis_tcp()
-                log.warn("Redis UDS not found, falling back to TCP Pub/Sub", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
+                log.warning("Redis UDS not found, falling back to TCP Pub/Sub", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
                 redis = aioredis.Redis(host=_h, port=_p, socket_timeout=None)
 
             pubsub = redis.pubsub()
@@ -1041,7 +1041,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             try:
                                 await redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
                             except Exception as ex:
-                                log.warn("Failed to publish rules_updated after datetime consume", err=str(ex))
+                                log.warning("Failed to publish rules_updated after datetime consume", err=str(ex))
                         asyncio.create_task(
                             engine.process_rule_execution(rule, event.triggered_by, trace=inherited_trace))
                     except Exception as e:
@@ -1081,7 +1081,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                                 )
                                                 _conn.close()
                                             except Exception as le:
-                                                log.warn("Failed to insert extension_log", service=svc_name, err=str(le))
+                                                log.warning("Failed to insert extension_log", service=svc_name, err=str(le))
                                 except Exception as e:
                                     log.error("Failed to update extension cached_states", service=svc_name, key=matched_key, err=str(e))
 
@@ -1105,7 +1105,7 @@ async def startup_cleanup(extensions: dict):
         conn.close()
         log.info("Cleaned up expired and rejected pending suggestions")
     except Exception as e:
-        log.warn("Failed to clean up pending suggestions", err=str(e))
+        log.warning("Failed to clean up pending suggestions", err=str(e))
 
     # 2. execution_history: 6개월 초과 실행 이력 제거
     try:
@@ -1118,7 +1118,7 @@ async def startup_cleanup(extensions: dict):
         conn.close()
         log.info("Cleaned up expired execution history")
     except Exception as e:
-        log.warn("Failed to clean up execution history", err=str(e))
+        log.warning("Failed to clean up execution history", err=str(e))
 
     # 3. device_state_log: 1년 초과 레코드 제거
     try:
@@ -1129,7 +1129,7 @@ async def startup_cleanup(extensions: dict):
         conn.close()
         log.info("Cleaned up expired DuckDB device state logs")
     except Exception as e:
-        log.warn("Failed to clean up DuckDB device state logs", err=str(e))
+        log.warning("Failed to clean up DuckDB device state logs", err=str(e))
 
     # 4. extension_log: 6개월 초과 레코드 제거
     try:
@@ -1140,7 +1140,7 @@ async def startup_cleanup(extensions: dict):
         conn.close()
         log.info("Cleaned up expired DuckDB extension logs")
     except Exception as e:
-        log.warn("Failed to clean up DuckDB extension logs", err=str(e))
+        log.warning("Failed to clean up DuckDB extension logs", err=str(e))
 
     # 5. LangGraph checkpoints: 1년 미활동 thread_id 삭제 (thread_registry 기반)
     try:
@@ -1165,7 +1165,7 @@ async def startup_cleanup(extensions: dict):
         conn.close()
         log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
     except Exception as e:
-        log.warn("Failed to clean up LangGraph checkpoints", err=str(e))
+        log.warning("Failed to clean up LangGraph checkpoints", err=str(e))
 
 
 async def extract_messages_for_user(checkpointer, user_id: str) -> list:
@@ -1324,7 +1324,7 @@ async def serve():
         redis_client = aioredis.Redis(unix_socket_path=REDIS_SOCKET)
     else:
         _h, _p = _redis_tcp()
-        log.warn("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
+        log.warning("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{_h}:{_p}")
         redis_client = aioredis.Redis(host=_h, port=_p)
 
     # 3. Initialize HomeContext & AutomationEngine
@@ -1370,7 +1370,7 @@ async def serve():
             try:
                 await redis_client.set(key, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
             except Exception as e:
-                log.warn("health heartbeat write failed", service="agent", err=str(e))
+                log.warning("health heartbeat write failed", service="agent", err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
     asyncio.create_task(heartbeat_loop())
 
@@ -1393,7 +1393,7 @@ async def serve():
                 agent_core.service_health = new_health
                 home.service_health = new_health  # X4 — context_contributions 게이팅 미러
             except Exception as e:
-                log.warn("liveness refresh failed", err=str(e))
+                log.warning("liveness refresh failed", err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
     asyncio.create_task(liveness_refresh_loop())
 
@@ -1403,7 +1403,7 @@ async def serve():
         agent_core.fast_path = FastPathParser(home_context=home)
         agent_core.fast_path.hot_compile()
     except Exception as e:
-        log.warn("FastPathParser initialization failed — fast-path disabled", err=str(e))
+        log.warning("FastPathParser initialization failed — fast-path disabled", err=str(e))
 
     # 7. Start Async gRPC Server over UDS
     server = grpc.aio.server()
@@ -1435,7 +1435,7 @@ async def serve():
             os.chmod(uds_path(AGENT_GRPC), 0o770)
             log.info("gRPC Socket permissions set to 0770", socket=uds_path(AGENT_GRPC))
         except Exception as e:
-            log.warn("Failed to set gRPC socket permissions, this is expected in non-posix or restricted runtimes", err=str(e))
+            log.warning("Failed to set gRPC socket permissions, this is expected in non-posix or restricted runtimes", err=str(e))
 
     # graceful 종료: SIGTERM/SIGINT 시 health 키 DEL(즉시 신호) 후 서버 정지
     stop_event = asyncio.Event()

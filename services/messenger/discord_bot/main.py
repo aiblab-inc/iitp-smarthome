@@ -89,7 +89,7 @@ async def main():
     else:
         async def send_fn(external_id, message, severity):
             raise errors.SendError(errors.UNAVAILABLE, "DISCORD_BOT_TOKEN absent")
-        log.warn("DISCORD_BOT_TOKEN 부재 — 구조 부팅만(인바운드/발송 라이브 이연)")
+        log.warning("DISCORD_BOT_TOKEN 부재 — 구조 부팅만(인바운드/발송 라이브 이연)")
         await runtime.start(send_fn)
 
     stop = asyncio.Event()

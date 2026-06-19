@@ -120,7 +120,7 @@ def _reset_durable_baseline(conn) -> None:
     notification_dead_letter)을 파기한다. R14는 dev에서만 허용하고 "배포 세대
     데이터 파기 아님"을 명시하므로, 반드시 명시적 dev 게이트(OMNIHUB_DB_DEV_RESET=true)
     뒤에서만 호출한다(호출부 게이트 참조)."""
-    log.warn("DB_DEV_RESET — dropping durable tables, rebuilding v1 baseline")
+    log.warning("DB_DEV_RESET — dropping durable tables, rebuilding v1 baseline")
     for table in DURABLE_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table};")
     conn.execute("DELETE FROM schema_migrations;")

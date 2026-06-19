@@ -194,7 +194,7 @@ class OutboundDelivery:
         sid = _to_str(entry_id)
         evt = parse_event(fields)
         if evt is None:
-            log.warn("critical poison: unparseable entry dropped(ack)", stream_id=sid)
+            log.warning("critical poison: unparseable entry dropped(ack)", stream_id=sid)
             return True  # 라우팅 불가 poison — 무한 재청구 차단 위해 ack drop
         user_id = evt["target_user_id"]
         routing = await get_routing(self.redis, user_id)
@@ -231,7 +231,7 @@ class OutboundDelivery:
             try:
                 await stream_redis.xack(config.STREAM_NOTIFY_CRITICAL, self.provider, entry_id)
             except Exception as e:
-                log.warn("XACK failed", stream_id=_to_str(entry_id), err=str(e))
+                log.warning("XACK failed", stream_id=_to_str(entry_id), err=str(e))
 
     async def ensure_group(self, stream_redis) -> None:
         """XGROUP CREATE <provider> ... $ MKSTREAM 멱등(BUSYGROUP 무시, §2.7 bootstrap)."""
@@ -279,7 +279,7 @@ class OutboundDelivery:
                 raise
             except Exception as e:
                 # Redis 재시작(비영속, X2) 시 스트림·그룹 소멸 → NOGROUP. 그룹 재생성으로 self-heal.
-                log.warn("critical consumer loop error, re-ensuring group + retry", err=str(e))
+                log.warning("critical consumer loop error, re-ensuring group + retry", err=str(e))
                 with contextlib.suppress(Exception):
                     await self.ensure_group(stream_redis)
                 first_pass = True  # 재연결 후 자기 PEL 재청구(min-idle 0) 재실행

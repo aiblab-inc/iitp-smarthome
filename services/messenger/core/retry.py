@@ -37,7 +37,7 @@ async def send_with_retry(send_fn, *, provider: str, user_id: str,
         except errors.SendError as e:
             if not e.transient:
                 # permanent = stale-binding 신호(§2.6) — 경고 표면화, 재시도 무의미
-                log.warn("send permanent failure (stale-binding signal)",
+                log.warning("send permanent failure (stale-binding signal)",
                          provider=provider, user_id=user_id, code=e.code, detail=e.detail)
                 return Outcome.PERMANENT
             if attempt < max_attempts - 1:
@@ -46,10 +46,10 @@ async def send_with_retry(send_fn, *, provider: str, user_id: str,
                          user_id=user_id, code=e.code, attempt=attempt + 1, delay=delay)
                 await asyncio.sleep(delay)
             else:
-                log.warn("send transient exhausted", provider=provider, user_id=user_id, code=e.code)
+                log.warning("send transient exhausted", provider=provider, user_id=user_id, code=e.code)
         except Exception as e:  # noqa: BLE001 — 미분류 예외는 transient 취급(보수적 재시도)
             if attempt < max_attempts - 1:
                 await asyncio.sleep(backoff[min(attempt, len(backoff) - 1)])
             else:
-                log.warn("send unclassified exhausted", provider=provider, user_id=user_id, err=str(e))
+                log.warning("send unclassified exhausted", provider=provider, user_id=user_id, err=str(e))
     return Outcome.TRANSIENT_EXHAUSTED

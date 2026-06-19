@@ -31,7 +31,7 @@ class S2SClient:
         self._token_exp = 0.0
         self._http = httpx.AsyncClient(timeout=_S2S_TIMEOUT)
         if not (self._base and self._client_id and self._client_secret):
-            log.warn("S2S 자격/서버 부재 — getUserScopes 라이브 이연(빈 scope graceful degrade)")
+            log.warning("S2S 자격/서버 부재 — getUserScopes 라이브 이연(빈 scope graceful degrade)")
 
     @property
     def configured(self) -> bool:
@@ -82,7 +82,7 @@ class S2SClient:
                 return [s for s in active if isinstance(s, str)]
             except Exception as e:
                 if attempt == 2:
-                    log.warn("getUserScopes failed (graceful degrade to [])", user_id=user_id, err=str(e))
+                    log.warning("getUserScopes failed (graceful degrade to [])", user_id=user_id, err=str(e))
                     return []
         return []
 

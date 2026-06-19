@@ -83,7 +83,7 @@ async def main():
     else:
         async def send_fn(external_id, message, severity):
             raise errors.SendError(errors.UNAVAILABLE, "TELEGRAM_BOT_TOKEN absent")
-        log.warn("TELEGRAM_BOT_TOKEN 부재 — 구조 부팅만(인바운드/발송 라이브 이연)")
+        log.warning("TELEGRAM_BOT_TOKEN 부재 — 구조 부팅만(인바운드/발송 라이브 이연)")
         await runtime.start(send_fn)
 
     # graceful 종료 대기

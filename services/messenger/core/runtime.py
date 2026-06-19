@@ -82,7 +82,7 @@ class Runtime:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log.warn("control pubsub loop error, retrying", err=str(e))
+                log.warning("control pubsub loop error, retrying", err=str(e))
                 await asyncio.sleep(2.0)
 
     async def _dispatch(self, channel: str, data) -> None:

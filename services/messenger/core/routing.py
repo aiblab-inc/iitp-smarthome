@@ -45,7 +45,7 @@ class RoutingIndex:
         try:
             all_routing = await redis.hgetall(config.KEY_MESSENGER_ROUTING)
         except Exception as e:
-            log.warn("routing index rebuild failed (HGETALL)", err=str(e))
+            log.warning("routing index rebuild failed (HGETALL)", err=str(e))
             return len(self._index)  # 기존 인덱스 보존(부분 유실 방지)
         for user_id, raw in (all_routing or {}).items():
             uid = user_id.decode() if isinstance(user_id, bytes) else user_id
@@ -72,7 +72,7 @@ async def get_routing(redis, user_id: str) -> "dict | None":
     try:
         raw = await redis.hget(config.KEY_MESSENGER_ROUTING, user_id)
     except Exception as e:
-        log.warn("get_routing failed", user_id=user_id, err=str(e))
+        log.warning("get_routing failed", user_id=user_id, err=str(e))
         return None
     if raw is None:
         return None
@@ -88,7 +88,7 @@ async def set_last_active(redis, user_id: str, channel: str) -> None:
     try:
         await redis.hset(config.KEY_MESSENGER_ACTIVE, user_id, payload)
     except Exception as e:
-        log.warn("set_last_active failed", user_id=user_id, channel=channel, err=str(e))
+        log.warning("set_last_active failed", user_id=user_id, channel=channel, err=str(e))
 
 
 async def get_last_active_channel(redis, user_id: str) -> "str | None":
@@ -124,7 +124,7 @@ async def household_tz(redis) -> "zoneinfo.ZoneInfo | None":
             tz = tz.decode() if isinstance(tz, bytes) else tz
             return zoneinfo.ZoneInfo(tz)
     except Exception as e:
-        log.warn("household_tz lookup failed", err=str(e))
+        log.warning("household_tz lookup failed", err=str(e))
     return None
 
 

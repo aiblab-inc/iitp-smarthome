@@ -292,7 +292,7 @@ class HomeContext:
                 profile_loaded = True
                 log.info("Successfully fetched profile via gRPC", spaces_count=len(self.spaces), devices_count=len(self.devices))
             except Exception as e:
-                log.warn("Failed to fetch home profile via Gateway gRPC, falling back to Redis", err=str(e))
+                log.warning("Failed to fetch home profile via Gateway gRPC, falling back to Redis", err=str(e))
 
         if not profile_loaded:
             try:
@@ -427,7 +427,7 @@ class HomeContext:
                 self.household_tz = zoneinfo.ZoneInfo(tz_str)
                 log.info("Loaded household timezone", tz=tz_str)
         except Exception as e:
-            log.warn("Failed to load household timezone — fallback to LOCAL_TZ", err=str(e))
+            log.warning("Failed to load household timezone — fallback to LOCAL_TZ", err=str(e))
 
         # 5. Recover extension service manifests (omnihub:services Self-Healing)
         try:
@@ -1436,7 +1436,7 @@ class AgentCore:
             return False
         socket_path = manifest.get("sockets", {}).get("grpc")
         if not socket_path:
-            log.warn("Extension has tools but no gRPC socket — skipping tool registration", service=service_name)
+            log.warning("Extension has tools but no gRPC socket — skipping tool registration", service=service_name)
             return False
         new_tools = []
         for spec in tools_spec:
@@ -1612,7 +1612,7 @@ class AgentCore:
             log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
             required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
             if required_scope and current_user_id and required_scope not in user_scopes:
-                log.warn("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)
+                log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)
                 res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
                        f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
                 tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
@@ -1638,7 +1638,7 @@ class AgentCore:
 
     def _handle_limit_exceeded_node(self, state: ChatState):
         from langchain_core.messages import AIMessage
-        log.warn("Tool call limit reached, terminating graph (R12)", count=state.get("tool_call_count", 0))
+        log.warning("Tool call limit reached, terminating graph (R12)", count=state.get("tool_call_count", 0))
         return {
             "messages": [AIMessage(content="죄송합니다. 내부 제어 명령 재시도 횟수가 초과되어 요청을 완수할 수 없습니다. 다시 시도해 주세요.")],
             "tool_call_count": state.get("tool_call_count", 0),
@@ -1700,7 +1700,7 @@ class AgentCore:
                 try:
                     apply_optimistic_state(dev, cl, action, value)
                 except Exception as mock_ex:
-                    log.warn("optimistic state update failed", node_id=node_id, err=str(mock_ex))
+                    log.warning("optimistic state update failed", node_id=node_id, err=str(mock_ex))
                 oks.append(f"'{label}'(Mock)"); continue
             if not stub:
                 fails.append(f"'{label}'(Matter 제어 채널 비가용)"); continue
@@ -2181,7 +2181,7 @@ class AgentCore:
             affected = cursor.rowcount
             conn.close()
             if affected == 0:
-                log.warn("Suggestion dismiss matched no rows", suggestion_id=suggestion_id)
+                log.warning("Suggestion dismiss matched no rows", suggestion_id=suggestion_id)
                 return f"에러: 제안 ID '{suggestion_id}'를 찾을 수 없습니다."
             log.info("Suggestion dismissed", suggestion_id=suggestion_id)
             return "제안을 거부 처리했습니다."
@@ -2374,5 +2374,5 @@ class AnalysisGraph:
             result = json.loads(text)
             return result if isinstance(result, list) else []
         except json.JSONDecodeError as e:
-            log.warn("AnalysisGraph JSON parse failed", user_id=user_id, err=str(e))
+            log.warning("AnalysisGraph JSON parse failed", user_id=user_id, err=str(e))
             return []

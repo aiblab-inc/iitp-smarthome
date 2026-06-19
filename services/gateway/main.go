@@ -1344,6 +1344,10 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		Scopes: userScopes,
 	}
 
+	// 연결 수명 ctx — WS 종료 시 in-flight Chat 스트림을 자동 취소한다(orphan 방지, svc-gateway.md §170-171).
+	connCtx, connCancel := context.WithCancel(context.Background())
+	defer connCancel()
+
 	// Dynamic cancellation helper to terminate previous active LLM stream on next incoming chat message (concurrency guard)
 	var cancelPrevStream context.CancelFunc
 	defer func() {
@@ -1442,8 +1446,9 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			cancelPrevStream()
 		}
 
-		// 2. Spawn 60 seconds strict LLM Chat Streaming RPC timeout (D8)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		// 2. Spawn 60 seconds strict LLM Chat Streaming RPC timeout (D8).
+		// connCtx 파생 — WS 종료 시 자동 취소(orphan 방지, §170-171).
+		ctx, cancel := context.WithTimeout(connCtx, 60*time.Second)
 		cancelPrevStream = cancel
 
 		md := metadata.Pairs(

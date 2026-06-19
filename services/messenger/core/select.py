@@ -39,8 +39,3 @@ def should_deliver_normal(provider: str, routing: "dict | None",
         if p in linked:
             return provider == p
     return provider == linked[0]  # 우선순위 표 밖 provider 만 있을 때
-
-
-def should_deliver_critical(provider: str, routing: "dict | None") -> bool:
-    """critical 은 연동된 전 채널 강제 방송 — 자기 계정 보유 시 발송(quiet·last-active·보류 우회)."""
-    return has_account(provider, routing)

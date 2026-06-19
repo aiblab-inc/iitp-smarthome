@@ -116,7 +116,7 @@ class ExtToolsServicer(ext_tools_pb2_grpc.ExtToolsServiceServicer):
             try:
                 r = await self.registry.call(method, args, time_remaining)
             except Exception as e:  # noqa: BLE001 — 미지 내부 오류는 호출 단위 에러로만 표면화(서비스 사망 아님, E6)
-                log.warn("CallTool internal error", method=method, err=str(e))
+                log.warning("CallTool internal error", method=method, err=str(e))
                 from errors import UPSTREAM_ERROR
                 r = {"ok": False, "error": UPSTREAM_ERROR, "detail": str(e)}
 
@@ -143,7 +143,7 @@ async def _connect_redis(socket_timeout: "float | None" = ...) -> "aioredis.Redi
         log.info("Connecting to Core Control Redis via UDS", socket=REDIS_SOCKET)
         return aioredis.Redis(unix_socket_path=REDIS_SOCKET, **kw)
     h, p = _redis_tcp()
-    log.warn("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{h}:{p}")
+    log.warning("Redis UDS not found, falling back to TCP", socket=REDIS_SOCKET, addr=f"{h}:{p}")
     return aioredis.Redis(host=h, port=p, **kw)
 
 
@@ -173,7 +173,7 @@ class _ManifestHealer:
                     await _register_manifest(self._redis, self._manifest)
                     log.info("manifest re-mirrored after Redis reconnect (X2)", service=SERVICE_NAME)
             except Exception as e:
-                log.warn("manifest re-mirror failed", err=str(e))
+                log.warning("manifest re-mirror failed", err=str(e))
             finally:
                 self._pending = False
         asyncio.create_task(_do())
@@ -197,7 +197,7 @@ async def setup_adapters(registry, redis):
     home = HomeLocation()
     key = os.getenv("KAKAO_REST_API_KEY")
     if not key:
-        log.warn("KAKAO_REST_API_KEY 부재 — KakaoLocalAdapter 미등록(라이브 이연), manifest tools 비움")
+        log.warning("KAKAO_REST_API_KEY 부재 — KakaoLocalAdapter 미등록(라이브 이연), manifest tools 비움")
         return home
 
     # 세대 주소 1회 지오코딩 (§9.7) — 실패/부재 시 전국 검색 graceful degrade
@@ -242,7 +242,7 @@ async def _control_pubsub_loop(redis, home, manifest):
                 home.xy = new_xy
                 log.info("household re-geocoded", has_xy=home.xy is not None)
         except Exception as e:
-            log.warn("control pubsub loop error, retrying", err=str(e))
+            log.warning("control pubsub loop error, retrying", err=str(e))
             await asyncio.sleep(5.0)
 
 
@@ -289,7 +289,7 @@ async def serve():
             try:
                 await redis.set(k, datetime.now(timezone.utc).isoformat(), ex=HEALTH_TTL)
             except Exception as e:
-                log.warn("health heartbeat write failed", service=SERVICE_NAME, err=str(e))
+                log.warning("health heartbeat write failed", service=SERVICE_NAME, err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
     hb = asyncio.create_task(heartbeat_loop())
 

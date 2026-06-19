@@ -39,7 +39,7 @@ class AgentChatClient:
             if resp.HasField("token"):
                 yield resp.token
             elif resp.HasField("error"):
-                log.warn("Chat stream error payload", error=resp.error)
+                log.warning("Chat stream error payload", error=resp.error)
             # resp.done 은 정상 종료 마커 — 루프 자연 종료
 
     async def record_dead_letter(self, *, target_user_id: str, message: str, severity: str,
@@ -58,7 +58,7 @@ class AgentChatClient:
             )
             return bool(resp.ok)
         except grpc.aio.AioRpcError as e:
-            log.warn("RecordDeadLetter RPC failed (XACK 보류 → PEL 잔류·재청구)",
+            log.warning("RecordDeadLetter RPC failed (XACK 보류 → PEL 잔류·재청구)",
                      code=str(e.code()), detail=e.details())
             return False
 
@@ -96,7 +96,7 @@ async def handle_inbound(*, provider: str, external_id: str, conversation_id: st
             ):
                 buffer.append(token)
         except grpc.aio.AioRpcError as e:
-            log.warn("Agent Chat unavailable", code=str(e.code()), detail=e.details())
+            log.warning("Agent Chat unavailable", code=str(e.code()), detail=e.details())
             await reply(_AGENT_DOWN)
             return
         await reply("".join(buffer) if buffer else _AGENT_DOWN)

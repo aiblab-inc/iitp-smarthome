@@ -41,7 +41,7 @@ def start_heartbeat(redis, name: str) -> asyncio.Task:
             try:
                 await redis.set(k, datetime.now(timezone.utc).isoformat(), ex=config.HEALTH_TTL)
             except Exception as e:
-                log.warn("health heartbeat write failed", service=name, err=str(e))
+                log.warning("health heartbeat write failed", service=name, err=str(e))
             await asyncio.sleep(config.HEALTH_INTERVAL)
     return asyncio.create_task(_loop())
 
@@ -71,7 +71,7 @@ class ReconnectHealer:
                 if self._extra is not None:
                     await self._extra()
             except Exception as e:
-                log.warn("reconnect re-mirror failed", service=self._name, err=str(e))
+                log.warning("reconnect re-mirror failed", service=self._name, err=str(e))
             finally:
                 self._pending = False
         asyncio.create_task(_do())
