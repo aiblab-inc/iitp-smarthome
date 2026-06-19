@@ -72,7 +72,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
     *   와이드 싱글 캔버스의 UX 일관성을 유지하기 위해 (월패드에서는) 별도 분리된 어드민 페이지 라우팅을 배제하고, 설정 톱니바퀴 클릭 시 화면 정중앙에 웅장한 **"관리 대시보드 오버레이 모달"**을 슬라이딩 오픈합니다. (관리자/사용자 웹은 전용 라우팅을 쓴다 — §11.)
     *   이 모달 내부에서 **기기 배정(Space mapping) 및 한글 별칭 주입(label)**, **구성원 프로필 수정 및 메신저 계정(Telegram) ID 바인딩**, **job-proxy 기반 CCTV/백업 진행률 리포트 관찰** 등 모든 거주자 임무를 원스톱으로 안전히 처리합니다. (기존 단말 유실 시의 S2S 기반 세션 킬스위치는 백엔드 API 부재로 인해 전면 삭제되었습니다.)
 *   **3단계: 고위험(critical) 재인증 장벽 — 단말별 분리 (2026-06-18 개정)**
-    *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, 커미셔닝)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다.
+    *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, 커미셔닝, **확장 삭제(remove/deprovision)**)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다.
     *   ⚠️ **PIN은 승격에 쓸 수 없습니다**(v0.11.0 — PIN=위임/신원 전용). 따라서 **공용 월패드는 critical을 지원하지 않습니다** — 월패드는 baseline 보기/제어 · 본인 민감정보 열람(§9, PIN 신원) · 발화자 식별 chat(§2.9) 전용입니다. 자녀·손님이 공용 월패드에서 파괴적/물리 명령을 내릴 경로 자체가 없습니다.
     *   *개인 모바일 앱(Capacitor)*: 네이티브 생체(**Passkey** FaceID/지문) elevate 서명으로 critical 승격을 수행합니다.
     *   *관리자/사용자 웹*: **PASSWORD** 또는 **MFA(TOTP)** elevate로 critical 승격을 수행합니다.
