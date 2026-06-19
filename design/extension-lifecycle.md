@@ -25,11 +25,11 @@
 
 ## 1. 공급/신뢰 모델 (D1)
 
-**통합사업자(설치사·단지 IoT 벤더)가 해당 세대/단지용으로 확장을 프로비저닝·검증하고, 사용자는 enable/disable만 한다.**
+**통합사업자(설치사·단지 IoT 벤더)는 확장을 검증해 검증된 카탈로그를 제공하고, 사용자(세대주)가 그 카탈로그에서 선택·프로비저닝(설정·자격증명 입력)해 Supervisor를 통해 설치·이용한다.**
 
-- 마켓플레이스/오픈 설치 아님 → 서명·오픈카탈로그·대규모 샌드박스 불요.
-- 신뢰 = 통합사업자 책임(운영자급). 입차/엘리베이터가 "단지 지원 시에만 존재"하는 특성과 정합.
-- 5동사 매핑: **select**(제공된 카탈로그에서) + **enable/disable**(=run/stop). `install`/`delete`(코드 배치)는 통합사업자 몫.
+- 마켓플레이스/오픈 설치 아님(**검증된 카탈로그 한정** — 사용자가 임의 이미지·레지스트리를 넣지 못함) → 서명·오픈카탈로그·대규모 샌드박스 불요.
+- **신뢰 2축 분리**: **코드 신뢰**(누가 코드를 작성·검증하나) = **통합사업자**(검증된 카탈로그, 불변) / **설치·프로비저닝 권한**(누가 선택·설정·설치·삭제하나) = **사용자**. 모든 보안 결정(§6 egress 비통제·§7.3 피어 도달 수용·§9 ACL/mTLS 이연)은 **코드 신뢰(벤더 검증)에 근거하므로 권한 이동에도 그대로 유효**하다. §4 L3 consent는 사용자가 자기 설치를 직접 승인하는 의미로 오히려 강화된다. 입차/엘리베이터가 "단지 지원 시에만 존재"하는 특성과 정합.
+- 5동사 매핑: **select**(검증된 카탈로그에서) + **provision**(설정·자격증명 입력, §7.1) + **install/remove**(Supervisor 경유, 사용자 결정) + **enable/disable**(=run/stop). 통합사업자는 **카탈로그 검증·등록**(§9)만 담당하고 코드 배치(install)는 더 이상 벤더 몫이 아니다.
 
 ### 1.1 확장 모델(단일)
 
@@ -127,8 +127,8 @@ Supervisor 강제 수준:
 ## 7. 자격증명·네트워크·gRPC 주소
 
 ### 7.1 자격증명 (D6)
-- 확장의 외부 연결 키(입차 API키 등)는 **통합사업자가 컨테이너 env로 프로비저닝**(D19 운영비밀 패턴, 사용자 비노출).
-- 사용자별 외부 인증(헬스케어 계정 등)이 필요하면 **확장 내부의 OAuth**로 처리 — OmniHub는 사용자 자격증명을 보유하지 않는다.
+- 확장의 외부 연결 키(입차 API키 등)는 **사용자가 admin 웹의 확장 설정에서 입력**한다(`DESIGN.md §960`·`frontend.md` "확장 서비스 설정") → **write-only 비밀**(UI 재노출 없음·회전식, 평문 config 금지) → **Supervisor가 컨테이너 기동 시 env로 주입**(확장은 Redis·자격저장소 미접근). 벤더는 코드/이미지 검증만 하고 운영 비밀을 보유하지 않는다(D1).
+- 사용자별 외부 인증(헬스케어 계정 등)이 필요하면 **확장 내부의 OAuth**로 처리 — OmniHub는 사용자 자격증명을 보유하지 않는다(위 설정 입력과 별개 경로).
 
 ### 7.2 인바운드 이벤트 — 각자 처리 = 아웃바운드 주도
 - OmniHub 코어는 확장용 **공유 인바운드 경로도, (인터넷이든 LAN이든) 외부 인바운드 포트 노출도 제공하지 않는다.**
@@ -166,9 +166,9 @@ Supervisor 강제 수준:
 ### 8.1 컴포넌트
 
 ```
-[통합사업자] 이미지 + 카탈로그(권한매니페스트) + 서비스 자격증명 프로비저닝
+[통합사업자] 검증된 이미지 + 카탈로그(권한매니페스트) 제공·등록 (코드 검증만, 운영비밀 미보유)
      │
-[Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · enable/disable API · L3 인증 · consent 화면
+[Gateway]    카탈로그·DESIRED 소유(SQLite→Redis) · select/provision(설정·비밀 입력)·enable/disable API · L3 인증 · consent 화면
      │ (narrow 호출)
 [Supervisor] 특권·콜드패스 — 런타임 독점(하드닝 컨테이너) · reconcile · 샌드박스 강제
      │           · 신원 토큰 발급 · 확장 레코드(manifest+주소) HSET → sys:services {name}
@@ -184,20 +184,20 @@ Supervisor 강제 수준:
 ### 8.2 상태머신
 
 ```
-provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2)
-   ▲                                          │
-(deprovision, 통합사업자)              failed(start실패/unhealthy) → 사용자 표시 → 재시도/disable
+cataloged(검증됨) ──provision+install+enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2)
+   ▲                                                              │
+(remove, 사용자 → 카탈로그로 복귀)                  failed(start실패/unhealthy) → 사용자 표시 → 재시도/disable
 ```
 **소유**: Gateway=DESIRED(declarative) · Supervisor=ACTUAL+reconcile · Redis `omnihub:sys:extensions`=카탈로그+desired+status(대시보드 1홉 직독).
 
 ### 8.3 enable 흐름(최초)
 
 ```
-세대주: [엘리베이터 확장 켜기]
+세대주: [카탈로그에서 엘리베이터 확장 선택 → 설정·비밀 입력(provision) → 켜기]
   → Gateway: 최초 enable → L3 승격(PIN/MFA) + consent 화면(권한 매니페스트 표시)
-  → 승인 → DESIRED=enabled (Gateway SQLite→Redis)
-  → Supervisor: reconcile → 이미지 카탈로그 검증 → 컨테이너 생성
-       (자원한도 + env[신원토큰·relay엔드포인트·listen포트·운영비밀] + service-name·포트 할당
+  → 승인 → DESIRED=enabled + 사용자 입력 비밀(write-only) 저장 (Gateway SQLite→Redis)
+  → Supervisor: reconcile → 이미지 카탈로그 allowlist 검증 → 검증된 레지스트리에서 pull → 컨테이너 생성
+       (자원한도 + env[신원토큰·relay엔드포인트·listen포트·사용자입력 비밀] + service-name·포트 할당
         + 레코드(정적 manifest+주소) HSET→sys:services {name} + PUBLISH service:manifest + ext-net 합류 — 코어 격리)
   → 확장 기동 → relay.heartbeat(+토큰) → relay가 sys:health SET(liveness)
   → Agent: service:manifest 수신 → 단일 레코드로 dial·툴 등록
@@ -210,7 +210,7 @@ provisioned ──enable(최초 L3 / 이후 L2)──► enabled ⇄ disabled(L2
 
 | 항목 | 내용 |
 |---|---|
-| 카탈로그 등록·서명 | 통합사업자가 카탈로그 항목을 등록/검증하는 상세 절차 |
+| 카탈로그 등록·서명·레지스트리 | **이번 버전 전제(미결 아님)**: 카탈로그 등록·서명·벤더 검증 레지스트리는 **논리 단위로 검증되었다고 가정**한다 — 메커니즘(레지스트리 인증·서명검증 구현 절차)은 본 버전 범위 밖. 주문형 설치 시 Supervisor는 이 검증된 카탈로그/레지스트리에서 pull하고 **§3/§6 allowlist가 런타임 강제점**이다. (사용자 프로비저닝(D1)으로 설치가 주문형이 되어 Supervisor의 registry pull 능력이 필요 — "벤더 사전 배치" 전제 폐기.) 상세 메커니즘은 신뢰 모델 강화/마켓플레이스 전환 시 구체화 |
 | relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(§8.5). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
 | Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |

@@ -342,7 +342,7 @@ S2S client **등록은 `SEED_FILE` 전담**이며 UI로 등록하지 않는다. 
 > **자격증명 격리 제한 우선 완화(2026-06-18):** "자격증명을 UI로 관리/노출하지 않는다"는 D9/D19 §1 보안 제한을 **우선 폐기(완화)**한다 — admin 웹(운영자 강인증)에서 위 클라이언트 자격 관리를 허용한다. 공용 월패드 비노출은 별개. KMA 등 **확장 서비스 API 키**는 bootstrap이 아니라 **확장 서비스 설정(§11-5)에서 처리**한다(2026-06-18 확정).
 
 ### 5) 확장 서비스 설정 (2026-06-18 확정)
-확장 서비스(KMA 날씨·입차·헬스케어 등 통합사업자 공급, D20)의 enable/disable과 **확장별 설정(API 키 포함)**을 admin 웹에서 처리한다 — **bootstrap 대상 아님**(bootstrap=코어 구동 필수+가족 등록 한정).
+확장 서비스(KMA 날씨·입차·헬스케어 등 — 통합사업자 검증·사용자 프로비저닝, D20)의 select·enable/disable과 **확장별 설정(API 키 포함) 입력**을 admin 웹에서 처리한다 — **bootstrap 대상 아님**(bootstrap=코어 구동 필수+가족 등록 한정).
 *   **enable/disable**: 최초 enable은 critical consent(D20 — `extension-lifecycle.md §4`). 확장=OCI 컨테이너, Supervisor가 런타임 제어.
 *   **확장별 API 키 입력**(KMA_API_KEY 등): admin이 입력 → **write-only 비밀로 저장**(UI 재노출 없음, secret 회전식 — §11-4 자격 완화 정합) → `Supervisor`가 확장 컨테이너 기동 시 **env로 주입**. 확장은 Redis·자격저장소 직접 접근 없음(extension-lifecycle 모델). config.yaml 평문 저장 금지.
 *   **공용 월패드 비노출**은 유지 — 확장 키 입력은 강인증 admin 웹 전용.
