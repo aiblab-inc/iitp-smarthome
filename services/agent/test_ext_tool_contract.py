@@ -1,0 +1,69 @@
+"""ext-tools 통일 에러 계약 단위 검증 (svc-ext-tools.md §5.1·§5.2, D23-5 E2).
+
+순수 헬퍼(_ext_retriable / _build_ext_tool_message)만 검증 — Redis·gRPC 불요.
+실행: ../../.venv/bin/python3 test_ext_tool_contract.py
+"""
+import json
+
+import core
+
+
+def test_retriable_table():
+    """§5.1 닫힌 taxonomy → retriable 도출."""
+    cases = {
+        "invalid_args": True,
+        "timeout": True,
+        "delivery_uncertain": False,
+        "rate_limited": True,
+        "auth_failed": False,
+        "blocked_url": False,
+        "unknown_method": False,
+        "unavailable": False,
+        "upstream_http_503": True,   # 5xx 재시도
+        "upstream_http_500": True,
+        "upstream_http_404": False,  # 4xx 비재시도
+        "upstream_error": True,      # 일시적 연결 오류
+        "something_unknown": False,  # 미지 코드 보수적 비재시도
+        "": False,
+    }
+    for code, expected in cases.items():
+        got = core._ext_retriable(code)
+        assert got == expected, f"_ext_retriable({code!r})={got}, expected {expected}"
+
+
+def test_success_result_cap():
+    """§5.2 성공 결과 4000자 하드 캡 + 절단 마커."""
+    small = core._build_ext_tool_message(True, {"a": 1}, "")
+    assert small == '{"a": 1}', small
+
+    big = core._build_ext_tool_message(True, {"x": "A" * 5000}, "")
+    assert big.endswith("… [결과 절단]"), "절단 마커 누락"
+    assert len(big) <= 4000 + len(" … [결과 절단]"), f"캡 초과: len={len(big)}"
+
+
+def test_failure_contract_assembly():
+    """§5.1 실패 ToolMessage {ok,error_code,message,retriable} 조립."""
+    # detail 있으면 message=detail
+    f1 = json.loads(core._build_ext_tool_message(False, {"detail": "필드 x 누락"}, "invalid_args"))
+    assert f1 == {"ok": False, "error_code": "invalid_args", "message": "필드 x 누락", "retriable": True}, f1
+
+    # detail 없으면 코드별 기본 문구
+    f2 = json.loads(core._build_ext_tool_message(False, {}, "auth_failed"))
+    assert f2["error_code"] == "auth_failed"
+    assert f2["retriable"] is False
+    assert f2["message"] == "외부 서비스 인증에 실패했습니다."
+
+    # 빈 error_code → upstream_error 폴백
+    f3 = json.loads(core._build_ext_tool_message(False, {}, ""))
+    assert f3["error_code"] == "upstream_error"
+    assert f3["retriable"] is True
+
+
+if __name__ == "__main__":
+    test_retriable_table()
+    print("OK: _ext_retriable 표 통과")
+    test_success_result_cap()
+    print("OK: 성공 4000자 캡 + 마커")
+    test_failure_contract_assembly()
+    print("OK: 실패 계약 조립 통과")
+    print("=== ext-tool 에러 계약 단위검증 전체 통과 ===")

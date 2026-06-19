@@ -385,15 +385,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             except Exception as e:
                 log.error("Failed to load scheduled rules from SQLite", err=str(e))
 
-            # 만약 아무 룰도 등록되어 있지 않은 경우를 위한 기본 Mockup 자동화 룰
-            if not rules_list:
-                rules_list.append(
-                    agent_pb2.ScheduledRule(
-                        rule_id="rule-eco-saver",
-                        trigger_events='[{"type":"cron", "expression":"*/5 * * * *"}]'
-                    )
-                )
-
+            # 룰이 없으면 빈 목록을 반환한다 (svc-scheduler.md §261 — Scheduler는 빈 규칙으로 기동).
+            # 가짜 기본 룰을 합성하지 않는다(유령 예약이 Scheduler 타이머 힙을 오염시킴).
             return agent_pb2.ScheduledRulesResponse(rules=rules_list)
         finally:
             clear_trace()

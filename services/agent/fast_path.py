@@ -58,11 +58,11 @@ class FastPathParser:
     async def merge_redis_override(self, redis_client):
         """
         Redis Shared Cache에서 맞춤형 추가 키워드를 읽어와 인메모리 합성(Merge) 수행
-        Key: omnihub:config:fast_path
+        Key: omnihub:state:request:fast_path (redis-keys.md §128 정본 — Gateway 생산, FastPathParser 소비)
         Format: HGETALL -> {"소등": "lighting:off", "개방": "valve:open"}
         """
         try:
-            overrides = await redis_client.hgetall("omnihub:config:fast_path")
+            overrides = await redis_client.hgetall("omnihub:state:request:fast_path")
             if not overrides:
                 return
 

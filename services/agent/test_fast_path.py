@@ -138,9 +138,9 @@ async def run_e2e_prototype():
     print(f"   * 판정: {'[Bypass ACK]' if pre_result else '[Fallback]'}")
 
     # 4.2 Redis에 맞춤 동사 오버라이드 등록 (예: "소등" -> off)
-    print("\n▶ [조치] Redis 해시 'omnihub:config:fast_path'에 '소등' -> 'lighting:off' 갱신 적재 완료.")
-    await redis.hset("omnihub:config:fast_path", "소등해줘", "lighting:off")
-    await redis.hset("omnihub:config:fast_path", "소등", "lighting:off")
+    print("\n▶ [조치] Redis 해시 'omnihub:state:request:fast_path'에 '소등' -> 'lighting:off' 갱신 적재 완료.")
+    await redis.hset("omnihub:state:request:fast_path", "소등해줘", "lighting:off")
+    await redis.hset("omnihub:state:request:fast_path", "소등", "lighting:off")
 
     # 4.3 에이전트 리스너의 동적 합성 및 Hot-Compile 트리거 시뮬레이션
     print("▶ [Hot-Compile] Redis 이벤트를 수신하여 런타임 인메모리 컴파일을 재시도합니다.")
@@ -157,8 +157,8 @@ async def run_e2e_prototype():
     print(f"   * 실제 판정: {'[Bypass ACK] -> ' + post_result['target_label'] + ' (' + post_result['action'] + ')' if post_result else '[Fallback]'}")
 
     # 리소스 정리 및 데이터 원복
-    await redis.hdel("omnihub:config:fast_path", "소등해줘")
-    await redis.hdel("omnihub:config:fast_path", "소등")
+    await redis.hdel("omnihub:state:request:fast_path", "소등해줘")
+    await redis.hdel("omnihub:state:request:fast_path", "소등")
     await redis.close()
     
     print("\n E2E Fast-Path Bypass Parser 프로토타입 실증이 성공적으로 완료되었습니다.")

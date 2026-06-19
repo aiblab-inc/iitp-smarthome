@@ -119,6 +119,67 @@ class SafeFormatter(string.Formatter):
 _safe_formatter = SafeFormatter()
 
 
+# ── ext-tools 통일 에러 계약 (svc-ext-tools.md §5.1·§5.2, D23-5 E2) ────────────────
+# 와이어는 error=닫힌 코드 + result.detail(선택)만 운반하고, Agent가 코드→retriable을 도출해
+# 최종 ToolMessage {ok:false, error_code, message, retriable}를 조립한다(proto 무변경).
+_EXT_MAX_RESULT_CHARS = 4000  # §5.2 결과 직렬화 하드 캡 (MCP·미지 어댑터 컨텍스트 범람 백스톱)
+_EXT_RETRIABLE = {
+    "invalid_args": True,         # 수정 후 재시도 가능 (detail로 1왕복 자가수정)
+    "timeout": True,              # 멱등 GET 데드라인 (E1)
+    "delivery_uncertain": False,  # 비멱등(POST/webhook) timeout — blind 재호출 금지
+    "rate_limited": True,         # 지연 후 재시도
+    "auth_failed": False,         # 외부 401
+    "blocked_url": False,         # SSRF 차단
+    "unknown_method": False,      # 미등록 어댑터
+    "unavailable": False,         # 서비스 사망 (통상 도구 미노출로 도달 전)
+}
+_EXT_ERROR_DEFAULT_MSG = {
+    "invalid_args": "인자 검증에 실패했습니다.",
+    "timeout": "요청 시간이 초과되었습니다.",
+    "delivery_uncertain": "전달 여부를 확인할 수 없습니다(재시도 금지).",
+    "rate_limited": "요청 한도를 초과했습니다.",
+    "auth_failed": "외부 서비스 인증에 실패했습니다.",
+    "blocked_url": "차단된 URL입니다.",
+    "unknown_method": "미등록 메서드입니다.",
+    "unavailable": "서비스를 사용할 수 없습니다.",
+}
+
+
+def _ext_retriable(error_code: str) -> bool:
+    """닫힌 taxonomy → retriable 도출 (§5.1). upstream_http_{status}는 5xx만 재시도."""
+    if error_code in _EXT_RETRIABLE:
+        return _EXT_RETRIABLE[error_code]
+    if error_code.startswith("upstream_http_"):
+        try:
+            status = int(error_code.rsplit("_", 1)[1])
+            return 500 <= status < 600
+        except (ValueError, IndexError):
+            return False
+    if error_code == "upstream_error":  # 일시적 외부 연결 오류
+        return True
+    return False  # 미지 코드는 보수적으로 비재시도
+
+
+def _build_ext_tool_message(ok: bool, result: dict, error_code: str) -> str:
+    """CallTool 응답 → LLM ToolMessage 문자열 (§5.1 실패 계약 / §5.2 결과 캡)."""
+    if ok:
+        payload = json.dumps(result, ensure_ascii=False)
+        if len(payload) > _EXT_MAX_RESULT_CHARS:
+            payload = payload[:_EXT_MAX_RESULT_CHARS] + " … [결과 절단]"
+        return payload
+    code = error_code or "upstream_error"
+    detail = result.get("detail") if isinstance(result, dict) else None
+    return json.dumps(
+        {
+            "ok": False,
+            "error_code": code,
+            "message": detail or _EXT_ERROR_DEFAULT_MSG.get(code, code),
+            "retriable": _ext_retriable(code),
+        },
+        ensure_ascii=False,
+    )
+
+
 def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     """Extension manifest의 tools[] 항목 하나로부터 LangGraph StructuredTool 생성."""
     from langchain_core.tools import StructuredTool
@@ -144,11 +205,14 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
             args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
             req = ext_tools_pb2.CallToolRequest(method=name, args=args_struct)
             resp = stub.CallTool(req, timeout=10.0)
-            if resp.ok:
-                return json.dumps(dict(resp.result), ensure_ascii=False)
-            return f"[{service_name}.{name} 오류] {resp.error}"
+            return _build_ext_tool_message(resp.ok, dict(resp.result), resp.error)
+        except grpc.RpcError as e:
+            # 전송 계층 오류(서비스 도달 불가, E6). Agent가 통상 health 게이팅하나 백스톱.
+            log.warning("ext-tool RPC 실패", service=service_name, tool=name, code=str(e.code()))
+            return _build_ext_tool_message(False, {"detail": f"{service_name}.{name} 호출 실패: {e.code().name}"}, "unavailable")
         except Exception as e:
-            return f"[{service_name}.{name} 연결 오류] {str(e)}"
+            log.warning("ext-tool 호출 예외", service=service_name, tool=name, err=str(e))
+            return _build_ext_tool_message(False, {"detail": f"{service_name}.{name} 연결 오류: {str(e)}"}, "unavailable")
         finally:
             channel.close()
 
