@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,6 +47,26 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
+// WebSocket in-band OTT 핸드셰이크 파라미터 (auth.md §2.1, svc-gateway.md §143-153).
+// keyless 연결 후 첫 in-band 메시지로 OTT를 검증하고, ~15분 창마다 재인증한다.
+// 테스트에서 짧은 값으로 오버라이드할 수 있도록 const가 아닌 var.
+var (
+	wsAuthDeadline     = 5 * time.Second  // 첫 auth 메시지 데드라인 (③) — 초과 시 close
+	wsOTTVerifyTimeout = 2 * time.Second  // OTT verify S2S 타임아웃 (svc-gateway.md §277)
+	wsReAuthWindow     = 15 * time.Minute // 주기 재인증 창 (⑤) — 만료 시 close
+	wsMaxUnauthConns   = int64(64)        // 미인증 동시연결 상한 — 자원 소모 방어 (③)
+)
+
+// pendingAuthWSConns counts upgraded-but-not-yet-authenticated sockets (atomic).
+var pendingAuthWSConns int64
+
+// closeWS sends a Close control frame (so the client re-auths instead of blind-reconnecting,
+// the post-hijack analog of §277 "403 후 종료") then closes the socket.
+func closeWS(ws *SafeWebSocket, code int, reason string) {
+	_ = ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason))
+	_ = ws.Close()
+}
+
 // Native gRPC ServiceConfig for UDS robust resilience retries (D8)
 const grpcRetryConfig = `{
 	"methodConfig": [{
@@ -63,7 +84,8 @@ const grpcRetryConfig = `{
 
 // WSRequest represents incoming payload from client
 type WSRequest struct {
-	Type      string                 `json:"type"`       // "chat" | "control"
+	Type      string                 `json:"type"`            // "auth" | "sync" | "control" | "chat"
+	Token     string                 `json:"token,omitempty"` // type:auth — in-band OTT (auth.md §2.1 ③⑤)
 	Message   string                 `json:"message"`
 	SessionID string                 `json:"session_id"`
 	NodeID    string                 `json:"node_id"`
@@ -331,14 +353,12 @@ func main() {
 	}
 	s2sClient := NewAuthS2SClient(authServerURL, s2sClientID, s2sClientSecret)
 
-
 	if !GlobalConfig.MockAuth {
 		log.Info("Bootstrapping user profiles from auth-server")
 		if err := s2sClient.BootstrapProfiles(ctx); err != nil {
 			log.Warn("Failed to bootstrap user profiles from auth-server", "err", err)
 		}
 	}
-
 
 	server := &GatewayServer{
 		db:           db,
@@ -577,7 +597,7 @@ func main() {
 
 	sig := <-sigChan
 	log.Info("Termination signal received, shutting down gracefully", "signal", sig)
-	hbStop()  // DEL sys:health:gateway (즉시 사망 신호)
+	hbStop() // DEL sys:health:gateway (즉시 사망 신호)
 	cancel() // Cancels UDS gRPC Server and stops goroutines
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1230,59 +1250,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	var userID string
-	var userName string
-	var userScopes []string
-
-	if GlobalConfig.MockAuth {
-		userID = "user-mock-001"
-		userName = "Mock 아빠"
-		userScopes = []string{"omnihub:resident", "omnihub:critical"}
-	} else {
-		// Secure WebSocket Handshake: S2S OTT ticket verification (auth.md §2.1 G5/N8 단일콜)
-		token := r.URL.Query().Get("token")
-		if token != "" {
-			var ottErr error
-			userID, userName, userScopes, ottErr = s.s2sClient.VerifyOneTimeToken(r.Context(), token)
-			if ottErr != nil {
-				log.Warn("WebSocket OTT verification failed", "err", ottErr)
-				http.Error(w, "Forbidden: Invalid or expired OTT ticket", http.StatusForbidden)
-				return
-			}
-
-			// Proactively trigger profile caching for this user
-			go func() {
-				if s.s2sClient != nil {
-					_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
-				}
-			}()
-		} else {
-			// Fallback: extract credentials from Tyk-injected headers if no token is supplied
-			userID = r.Header.Get("X-User-Id")
-			userName = r.Header.Get("X-User-Name")
-			userScopes = parseJSONStringArray(r.Header.Get("X-User-Scopes"))
-			if userID == "" {
-				http.Error(w, "Unauthorized: no token or identity headers provided", http.StatusUnauthorized)
-				return
-			}
-		}
-	}
-
-	wsConn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		log.Error("WebSocket upgrade failed", "err", err)
-		return
-	}
-
-	ws := NewSafeWebSocket(wsConn)
-	ws.userID = userID
-	registerWSClient(ws)
-	defer func() {
-		unregisterWSClient(ws)
-		ws.Close()
-	}()
-
-	// Extract trace IDs from Tyk-injected headers (present only at upgrade handshake)
+	// Trace IDs from Tyk-injected headers (issued even on keyless routes; read before upgrade).
 	requestID := r.Header.Get("X-Request-Id")
 	correlationID := r.Header.Get("X-Correlation-Id")
 	if requestID == "" {
@@ -1292,6 +1260,82 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		correlationID = requestID
 	}
 	connLog := logger.WithTrace(log, requestID, correlationID)
+
+	// 연결은 keyless로 열고, 인증은 연결 후 in-band OTT로 한다 (auth.md §2.1 — URL에 비밀 0).
+	wsConn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		connLog.Error("WebSocket upgrade failed", "err", err)
+		return
+	}
+	ws := NewSafeWebSocket(wsConn)
+
+	var userID, userName string
+	var userScopes []string
+
+	if GlobalConfig.MockAuth {
+		userID = "user-mock-001"
+		userName = "Mock 아빠"
+		userScopes = []string{"omnihub:resident", "omnihub:critical"}
+		_ = wsConn.SetReadDeadline(time.Time{}) // dev: 재인증 데드라인 없음
+	} else {
+		// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
+		if n := atomic.AddInt64(&pendingAuthWSConns, 1); n > wsMaxUnauthConns {
+			atomic.AddInt64(&pendingAuthWSConns, -1)
+			connLog.Warn("WebSocket rejected — too many unauthenticated connections", "pending", n)
+			closeWS(ws, websocket.ClosePolicyViolation, "too many unauthenticated connections")
+			return
+		}
+		pendingReleased := false
+		releasePending := func() {
+			if !pendingReleased {
+				pendingReleased = true
+				atomic.AddInt64(&pendingAuthWSConns, -1)
+			}
+		}
+		defer releasePending() // close-before-auth 백스톱
+
+		// 첫 in-band auth 메시지 (③ 5초 데드라인) → OTT verify (④ 2초 타임아웃, svc-gateway.md §277)
+		_ = wsConn.SetReadDeadline(time.Now().Add(wsAuthDeadline))
+		_, msgBytes, rerr := wsConn.ReadMessage()
+		if rerr != nil {
+			connLog.Warn("WebSocket auth deadline/read error before authentication", "err", rerr)
+			closeWS(ws, websocket.ClosePolicyViolation, "auth required")
+			return
+		}
+		var authReq WSRequest
+		if jerr := json.Unmarshal(msgBytes, &authReq); jerr != nil || authReq.Type != "auth" || authReq.Token == "" {
+			connLog.Warn("WebSocket first message is not a valid auth message")
+			closeWS(ws, websocket.ClosePolicyViolation, "first message must be {type:auth,token}")
+			return
+		}
+		// upgrade 이후엔 r.Context() 사용 금지(hijack됨) — trace를 새 background ctx에 실어 S2S relay 보존.
+		vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
+		vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
+		id, name, scopes, verr := s.s2sClient.VerifyOneTimeToken(vctx, authReq.Token)
+		vcancel()
+		if verr != nil {
+			connLog.Warn("WebSocket OTT verification failed", "err", verr)
+			closeWS(ws, websocket.ClosePolicyViolation, "invalid or expired OTT")
+			return
+		}
+		userID, userName, userScopes = id, name, scopes
+		releasePending()                                           // 인증 완료 — 미인증 카운트 해제
+		_ = wsConn.SetReadDeadline(time.Now().Add(wsReAuthWindow)) // ⑤ 재인증 창
+
+		// Proactively trigger profile caching for this user
+		go func() {
+			if s.s2sClient != nil {
+				_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
+			}
+		}()
+	}
+
+	ws.userID = userID
+	registerWSClient(ws)
+	defer func() {
+		unregisterWSClient(ws)
+		ws.Close()
+	}()
 	connLog.Info("WebSocket client connected", "addr", ws.RemoteAddr().String(), "user_id", userID)
 
 	user := &pbTypes.User{
@@ -1319,6 +1363,33 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		if err := json.Unmarshal(msgBytes, &req); err != nil {
 			connLog.Error("Invalid WebSocket JSON", "err", err)
 			s.sendWSError(ws, "invalid_json", "Invalid JSON format received")
+			continue
+		}
+
+		// 주기 재인증 (⑤): 동일 세션의 새 OTT로 name·scopes·신선도 갱신, 재인증 창 연장.
+		// 다른 메시지는 데드라인을 갱신하지 않으므로 창 만료 시 read timeout으로 close된다.
+		if req.Type == "auth" {
+			if GlobalConfig.MockAuth {
+				continue // dev: 재인증 불요
+			}
+			vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
+			vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
+			id, name, scopes, verr := s.s2sClient.VerifyOneTimeToken(vctx, req.Token)
+			vcancel()
+			if verr != nil {
+				connLog.Warn("WebSocket re-auth verification failed", "err", verr)
+				closeWS(ws, websocket.ClosePolicyViolation, "re-auth failed")
+				return
+			}
+			if id != userID { // 동일 세션 보장 — 신원 교체는 거부 (ws_active refcount 정합)
+				connLog.Warn("WebSocket re-auth user_id mismatch", "bound", userID, "got", id)
+				closeWS(ws, websocket.ClosePolicyViolation, "re-auth identity mismatch")
+				return
+			}
+			userName, userScopes = name, scopes
+			user = &pbTypes.User{Id: userID, Name: userName, Scopes: userScopes}
+			_ = wsConn.SetReadDeadline(time.Now().Add(wsReAuthWindow))
+			connLog.Info("WebSocket re-authenticated", "user_id", userID)
 			continue
 		}
 

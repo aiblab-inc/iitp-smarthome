@@ -587,16 +587,17 @@
         const resp = await fetch(`${authUrl}/api/auth/ott/issue`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "Authorization": `Bearer ${jwt}` },
-          body: JSON.stringify({ scope: "websocket_handshake", tokenType: "UUID", ttlSeconds: 60 })
+          // auth.md §2.1①: scope=tmp:auth:ws:execute, v0.11.0 snake_case 바디, 응답 { ticket }
+          body: JSON.stringify({ scope: "tmp:auth:ws:execute", token_type: "UUID", ttl_seconds: 60 })
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
-        const ott = data.token;
+        const ott = data.ticket ?? data.token;
         document.getElementById("ott-ticket").value = ott;
+        // keyless 연결 — URL에 토큰을 넣지 않는다(auth.md §2.1). OTT는 연결 후 in-band 메시지로 전달.
         const tykOrigin = new URL(document.getElementById("tyk-url").value);
-        const wsUrl = `ws://${tykOrigin.hostname}:${tykOrigin.port}/ws?token=${encodeURIComponent(ott)}`;
-        document.getElementById("ws-url").value = wsUrl;
-        showToast("OTT 티켓 발급 완료. WebSocket URL 설정됨.", "success");
+        document.getElementById("ws-url").value = `ws://${tykOrigin.hostname}:${tykOrigin.port}/ws`;
+        showToast("OTT 티켓 발급 완료. 연결 시 in-band auth로 전송됩니다.", "success");
       } catch (err) {
         showToast("OTT 발급 실패: " + err.message, "error");
       }
@@ -621,7 +622,16 @@
         ws.onopen = () => {
           logToTerminal("SYS", "WebSocket 채널이 성공적으로 오픈되었습니다!");
           document.getElementById("ws-status-dot").className = "w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]";
-          showToast("WebSocket 연결 성공", "success");
+          // in-band 인증 (auth.md §2.1③): 연결 직후 첫 메시지로 OTT 전달. 5초 데드라인 내 전송.
+          // (주기 재인증은 ~15분 창 — 디버그 툴은 미구현, 만료 시 수동 재연결)
+          const ott = document.getElementById("ott-ticket").value;
+          if (ott) {
+            ws.send(JSON.stringify({ type: "auth", token: ott }));
+            logToTerminal("OUT", '{"type":"auth","token":"<OTT>"}');
+          } else {
+            logToTerminal("SYS", "⚠ OTT 미발급 — 먼저 'OTT 발급'을 눌러주세요(미인증 시 5초 후 연결 종료).");
+          }
+          showToast("WebSocket 연결 성공 (in-band 인증 전송)", "success");
         };
 
         ws.onmessage = (evt) => {

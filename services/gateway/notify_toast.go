@@ -11,17 +11,20 @@ import (
 // N6 — WS-active 신호(대시보드 응시) + 웹 알림 토스트 출구.
 // 정본: svc-gateway §171~181 · redis-keys §2·§6 · integration-messengers §6.2.
 const (
-	wsActiveKeyPrefix     = "omnihub:state:home:ws_active:"
-	wsActiveChangedChan   = "omnihub:event:home:ws_active_changed"
-	wsActiveTTL           = 30 * time.Second
-	wsActiveRefresh       = 15 * time.Second
-	notifyNormalChannel   = "omnihub:event:notify:dispatch"
-	notifyCriticalStream  = "omnihub:stream:notify:dispatch"
+	wsActiveKeyPrefix    = "omnihub:state:home:ws_active:"
+	wsActiveChangedChan  = "omnihub:event:home:ws_active_changed"
+	wsActiveTTL          = 30 * time.Second
+	wsActiveRefresh      = 15 * time.Second
+	notifyNormalChannel  = "omnihub:event:notify:dispatch"
+	notifyCriticalStream = "omnihub:stream:notify:dispatch"
 )
 
 // setWSActive SETs/DELs state:home:ws_active:{user} on refcount transition and
 // publishes event:home:ws_active_changed (전환 시에만). liveness-tied라 TTL 보유.
 func setWSActive(userID string, active bool) {
+	if GlobalRedis == nil || GlobalRedis.client == nil {
+		return // Redis 미연결(테스트·부팅 초기) — ws_active 미러는 best-effort
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	key := wsActiveKeyPrefix + userID
@@ -65,7 +68,7 @@ func startWSActiveRefresh(ctx context.Context) {
 
 // webToastMsg is the WS output frame for a web notification (N6).
 type webToastMsg struct {
-	Type     string `json:"type"`     // "notify"
+	Type     string `json:"type"` // "notify"
 	Message  string `json:"message"`
 	Severity string `json:"severity"`
 }
@@ -78,6 +81,7 @@ func pushToast(userID, message, severity string) {
 // startNotifyToastConsumers consumes notify dispatch and toasts active web sessions.
 //   - normal:   SUBSCRIBE event:notify:dispatch (JSON, best-effort)
 //   - critical: groupless XREAD $ tail on stream:notify:dispatch (live-only, replay 없음)
+//
 // 둘 다 대상 user의 활성 WS 있으면 토스트, 없으면 무시(메신저가 처리).
 func startNotifyToastConsumers(ctx context.Context) {
 	// normal pub/sub
