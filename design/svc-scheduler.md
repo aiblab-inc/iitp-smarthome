@@ -290,11 +290,11 @@ Scheduler 기동
   2. Redis SUBSCRIBE omnihub:event:automation:rules_updated + omnihub:event:home:household_updated
      (유실 방지를 위해 gRPC 전에 먼저. household_updated 수신 → timezone 재로드·Location 재초기화)
   3. Redis HSET omnihub:sys:services [manifest_json] + PUBLISH omnihub:event:sys:service_manifest "scheduler"
-     > ⚠️ 구현 현황: 미구현 (D22 코드정렬)
+     > ✅ 구현됨 (services/scheduler/main.go — registerManifest)
   4. AgentService.GetScheduledRules gRPC 호출 → 타이머 힙 초기화
   5. 타이머 루프 시작
   6. Liveness heartbeat 고루틴 시작: 5초 주기 SET omnihub:sys:health:scheduler EX 15s
-     > ⚠️ 구현 현황: 미구현 (D22 코드정렬)
+     > ✅ 구현됨 (packages/shared-go/health — StartHeartbeat)
 
 Agent 재시작 감지 (gRPC 연결 끊김):
   → 지수 백오프로 재연결 시도

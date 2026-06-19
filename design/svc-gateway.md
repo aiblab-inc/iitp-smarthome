@@ -98,16 +98,20 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 | 메서드 | 경로 | 요구 인가 | 설명 |
 |---|---|---|---|
 | `POST` | `/api/presence/device/register` | `omnihub:resident` (거주자) | 기기 presence 토큰 발급(1회 포그라운드, 인증). Gateway가 불투명 토큰 생성·`hash→{user_id, device_id}` SQLite 저장·반환 (아래 기기 토큰 §) |
-| `POST` | `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** | 모바일 앱(Capacitor) 재실 보고 — 본문 `{present: bool}`. 앱이 **홈 지오펜스(home zone) enter/exit**로 재실/외출을 판정해 **전환 시 이벤트 구동 보고**(프록시 IP 무관 — D23-2 G2). Gateway가 토큰 검증→user_id 매핑 후 **단일 writer**로 `state:home:presence` HSET(last-known-value, TTL 없음) + 전환 시에만 `event:home:presence_updated` 발행. exit 이벤트 유실 backstop으로 last-seen 만료(기본 30분) 적용. **사용자 JWT 불요**(백그라운드 무재로그인). **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
+| `POST` | `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** | 모바일 앱(Capacitor) 재실 보고 — 본문 `{present: bool}`. 앱이 **홈 WiFi SSID 접속 중 주기적으로** `{present:true}` 보고(온넷, 프록시 IP 무관 — D23-2 G2 개정). Gateway가 토큰 검증→user_id 매핑 후 **단일 writer**로 `state:home:presence` HSET + 변화 시에만 `event:home:presence_updated` 발행. **외출(exit)=하트비트 침묵 last-seen TTL(기본 30분, 튜닝) 만료로 추론**(off-network exit 전송 불요 — 1차 메커니즘). **사용자 JWT 불요**(백그라운드 무재로그인). **추정 재실 등급** — 보안성 판단(빈집 전제 개방 등) 사용 금지 |
 
-#### 재실 판정 — 홈 지오펜스 (D23-2 G2)
+#### 재실 판정 — 홈 WiFi SSID + TTL 추론 (D23-2 G2 · 2026-06-18 개정)
 
-모바일 앱이 **홈 지오펜스(region monitoring)**로 재실을 판정한다. mDNS·source IP 방식을 모두 대체한다.
+> **⬜ 미결 재개 (2026-06-18):** presence 판정 **메커니즘 결정은 미결로 재개**됐다(DESIGN G2). 아래 SSID+TTL 스펙은 **정본이 아니라 결정 전까지의 잠정 incumbent(옵션 1)**이며 교체될 수 있다. 옵션 1/2/3·SSID→BSSID 보정·HA `device_tracker` 참조모델·exit 분석은 `design/presence.md`(§6·§9). presence **인프라**(기기토큰·heartbeat·단일 writer)는 확정·유지 — **미결 중 소비자/인프라 구현 가이드는 presence.md §1.1 seam 규약**(seam=`state:home:presence`, 생산자만 교체).
 
-- **판정**: OS region monitoring이 **귀가/외출 시 백그라운드에서 앱을 안정적으로 깨움**(OS 특권 트리거) → 앱이 zone enter→`{present:true}`, exit→`{present:false}`를 보고. 주기 폴링 불요(이벤트 구동). 백그라운드 실행창 의존(mDNS의 최대 약점)을 메커니즘으로 해소.
-- **홈 zone**: 중심 좌표는 **D19 `household.address` 지오코딩** 또는 온보딩 시 현재 위치로 1회 설정(앱이 집에 있을 때 캡처), 반경 ~100m. 새 서버 데이터 불요(주소 기존 보유).
-- **앱 권한**: 백그라운드 **Location 권한**(가장 민감 — D21-7 "권한 0"에서 한 단계 상향). iOS/Android 공통 region monitoring API.
-- **정밀도**: 건물 단위(WiFi 접속급 아님)지만 presence는 **household 단위 추정 재실**이라 "거주지 도착=재실"이면 충분. 지나가다 잠깐 오탐 가능 — 허용(보안 판단 금지).
+> **개정 (지오펜스 primary → 홈 WiFi SSID primary):** 지오펜스는 최소 반경 ~100m라 **집 단위 정밀 재실 판정이 불가**(동네 수준). 따라서 **정밀 재실(당시 잠정 정본, 현 incumbent) = 홈 WiFi SSID 참여**로 전환한다. 지오펜스는 폐기하지 않고 **iOS 백그라운드 wake 보조로만** 강등한다. mDNS·source IP·MAC/LAN 스캔은 미사용(앱 자가보고).
+
+- **판정(정본) = 홈 SSID 주기 하트비트**: 모바일 앱이 **홈 WiFi SSID에 접속해 있는 동안 주기적으로** `/api/presence/heartbeat {present:true}`를 보낸다(전부 온넷 — 홈 WiFi라 LAN 도달, 원격 접근 불요). SSID=집 단위 정밀(WiFi 접속급).
+- **외출(exit) = TTL 추론(정본)**: off-network 전환 시 exit를 "내보낼" 수 없으므로, **하트비트 침묵이 last-seen TTL(기본 30분, 튜닝 가능)을 넘으면 Gateway가 away로 판정**한다(별도 전송 불요). 위 heartbeat 행의 last-seen 만료가 **백스톱이 아니라 1차 exit 메커니즘**이 된다. (지오펜스-exit wake 시 앱이 best-effort `{present:false}`를 시도할 수 있으나 의존하지 않음.)
+- **지오펜스 = iOS wake 보조(~100m)로만**: iOS는 일반 앱의 백그라운드 주기 실행을 강하게 제한하므로(유휴 시 하트비트 끊김→false-away 위험), **iOS에서만** region monitoring(OS 특권 백그라운드 wake)으로 앱을 깨워 SSID 확인·하트비트를 촉발한다. 지오펜스는 **정밀 판정이 아니라 깨우기 용도**(반경 ~100m, 집 단위 정밀 불가). **Android는 foreground service / WorkManager(~15분)로 주기 하트비트가 가능해 지오펜스 wake 의존이 약함**.
+- **홈 zone(wake용)**: 중심=`household.address` 지오코딩 또는 온보딩 1회 캡처, 반경 ~100m. 정밀 판정이 아니므로 동네 수준으로 충분.
+- **앱 권한**: 백그라운드 **Location 권한**(iOS wake 보조용) + 홈 WiFi SSID 식별. (Android는 Location 권한이 WiFi SSID 조회에도 필요.)
+- **posture = best-effort 저위험(X1·X2)**: iOS 유휴 false-away는 **넉넉한 TTL + 자동화 레이어 보정**("야간 재실이면 away 전환 억제" 등)으로 감쇄·수용한다. 추정 재실이므로 보안성 판단(빈집 전제 등)엔 사용 금지.
 - **서버는 클라 IP를 보지 않는다** — Gateway는 토큰→user_id로 귀속하고 보고된 flag만 신뢰(추정 재실·저위험이므로 앱 자가보고 수용).
 
 #### 기기 presence 토큰 (D23-2 G2 — HA webhook식, Path 2)
@@ -142,11 +146,11 @@ WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
   ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT>" }
        (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
   ④ Gateway → auth-server S2S:
-       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user{id, name}, userScopes[] (roles[] 무시) + OTT 소멸
-       → 세션에 { id, name, scopes = userScopes } 바인딩 (verify가 name+userScopes 직접 반환
+       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user{id, name}, user_scopes[] (roles[] 무시) + OTT 소멸
+       → 세션에 { id, name, scopes = user_scopes } 바인딩 (verify가 name+user_scopes 직접 반환
          → getUserScopes 불요, 단일콜). Goroutine 시작. 실패 시 연결 종료
   ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify로
-       name·userScopes·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
+       name·user_scopes·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출 (ctx = 연결 ctx 파생)
@@ -172,8 +176,8 @@ Gorilla WebSocket은 **연결당 동시 writer 1개만** 허용한다. 챗 토�
 
 §6.2 옴니채널 조율을 위해 Gateway는 **WS 연결 사실을 신호로 노출**하고 **웹 알림 토스트의 출구**가 된다. (`integration-messengers.md §6.2`가 정본 동작.)
 
-- **WS-active 신호(소유)**: Gateway는 인증 WS 연결의 user_id별 **연결 카운트(refcount)**를 hub 레지스트리로 추적한다. 첫 연결(0→1)에서 `state:home:ws_active:{user_id}` SET(짧은 TTL ~30s), 연결 유지 중 주기 갱신(TTL refresh), 마지막 종료(1→0)에서 DEL. 전환(active↔inactive) 시 `event:home:ws_active_changed{user_id, active}` 발행. **키 존재⟺대시보드 응시**. 지오펜스 `presence`(G2)와 별개 — ws_active는 liveness-tied라 TTL 보유(Gateway 크래시 시 TTL 만료로 자동 inactive, stale-active 잔존 방지).
-  - **용어 정정**: §6.2의 "재실/외출"은 이 **WS-active(대시보드 응시)**를 뜻하며, G2의 "재실"(지오펜스 물리 재실)과 다른 개념이다(혼용 금지).
+- **WS-active 신호(소유)**: Gateway는 인증 WS 연결의 user_id별 **연결 카운트(refcount)**를 hub 레지스트리로 추적한다. 첫 연결(0→1)에서 `state:home:ws_active:{user_id}` SET(짧은 TTL ~30s), 연결 유지 중 주기 갱신(TTL refresh), 마지막 종료(1→0)에서 DEL. 전환(active↔inactive) 시 `event:home:ws_active_changed{user_id, active}` 발행. **키 존재⟺대시보드 응시**. 물리 재실 `presence`(G2 — 홈 WiFi SSID+TTL)와 별개 — ws_active는 liveness-tied라 TTL 보유(Gateway 크래시 시 TTL 만료로 자동 inactive, stale-active 잔존 방지).
+  - **용어 정정**: §6.2의 "재실/외출"은 이 **WS-active(대시보드 응시)**를 뜻하며, G2의 "재실"(홈 WiFi SSID 기반 물리 재실)과 다른 개념이다(혼용 금지).
 - **웹 알림 소비자(출구)**: Gateway가 notify를 소비해 활성 WS로 토스트를 push한다(`hub send` 채널 경유, 그 user 연결들만).
   - **normal** → `event:notify:dispatch` SUBSCRIBE. 대상 user `ws_active` 존재 시 토스트, 부재면 skip(메신저가 처리).
   - **critical** → `stream:notify:dispatch`를 **groupless `XREAD` tail(`$`부터)**로 읽음(consumer group 아님 — 항상 즉시 ack는 무의미, best-effort live toaster엔 tail이 정합). 활성 WS 있으면 토스트, 없으면 무시.

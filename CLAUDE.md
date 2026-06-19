@@ -27,6 +27,7 @@
 | 기본 LLM | `gemma4:latest` |
 | 패키지 버전 | `0.0.0-dev` 고정 (릴리스 시 교체, `package-lock.json` 제외) |
 | 프론트엔드 | 최하위 우선순위. 점검·디버깅 기준은 Gateway 정적 서빙 `/debug`(`debug.html`) |
+| ext-tools Kakao | 라이브 운영 전제(운영자 제공): `KAKAO_REST_API_KEY`(카카오 developers REST 키, `.env`·미커밋) + 세대 주소(`PUT /api/household` → `state:home:household.address`). 부재 시 코드·단위검증만, 라이브 E2E 이연 |
 
 ## 로깅 규격
 
@@ -37,7 +38,7 @@
 - Node.js: `packages/shared-js/logger.js` (`pino^9`) — `matter`
 
 JSON 포맷: `ts`, `level`, `service`, `trace.{request_id, correlation_id}`, `msg`.
-trace 전파 키 — `x-request-id`(Tyk 발급), `x-correlation-id`(브라우저 SDK pass-through). Gateway가 WebSocket upgrade 헤더에서 읽어 downstream gRPC metadata로 전달.
+trace 전파 키 — `x-request-id`(Tyk가 매 요청 발급), `x-correlation-id`(있으면 Tyk pass-through, **없으면 백엔드가 request_id로 폴백**). 브라우저 SDK는 correlation을 기본 미주입하고 `withTransaction()` 묶음에만 발급하므로(aib-auth v0.11.0), 평시 web/WS 경로의 correlation은 사실상 request_id다. Gateway가 ingress 헤더에서 읽어 downstream gRPC metadata로 전달.
 
 ## 핵심 문서
 

@@ -60,6 +60,14 @@ LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메�
 | **Gateway Service** | `MOCK_AUTH=true` | 외부 aib-auth 서버 연동을 우회하고 `user-mock-001` 고정 세션을 생성하여 bypass | 내부 뼈대 UDS 파이프라인 및 웹소켓 릴레이 |
 | **Frontend Web** | *MSW 활성화* | 백엔드 포트를 호출하지 않고 브라우저 서비스 워커단에서 가상 REST/WS JSON 패킷 모사 | CSS Aesthetics, 와이드 그리드 렌더링 성능 |
 
+### 3.1 dev/test 레이턴시 분석 (임시 도구 — 상주 미포함)
+
+서비스 간 레이턴시·인과 추적은 **dev/test 때만 임시로** 분석한다(운영 어플라이언스에 관측 스택 미상주). 공유 logger가 상시 방출하는 `trace.{request_id, correlation_id}` + `duration_ms`/`hop` 필드(`ipc-contracts §8.5·§8.6`)를 원료로:
+- **(권장·경량)** `docker compose logs > run.jsonl` 캡처 후 **DuckDB `read_json_auto`** 로 SQL 질의(서비스/홉별 p95·`correlation_id` 단일 흐름). 띄울 인프라 0.
+- **(시각 탐색)** 운영 compose와 분리된 **debug profile**로 ephemeral Loki+Grafana를 띄웠다 내림.
+
+상시 코드/운영 compose에는 포함하지 않는다. 정본 = `ipc-contracts.md §8.6`.
+
 ---
 
 ## 4. 기대 효과

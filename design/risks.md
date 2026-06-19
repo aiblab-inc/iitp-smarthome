@@ -44,6 +44,7 @@
 | R23 | 소켓 바인딩 미세 오차 및 Slow Joiner 타이밍 예외 | 🟠 초기 스프린트 | ✅ 해결 |
 | R24 | gRPC UDS Broken Pipe 및 커넥션 유실 위험 | 🟠 초기 스프린트 | ✅ 해결 |
 | R25 | Redis 공유 메모리 SPOF 및 systemd 생명주기 의존성 | 🟠 초기 스프린트 | ✅ 해결 |
+| R26 | ICD(배터리 슬리핑) 기기 — matter.js check-in 미구현으로 신뢰 제어 불가 | 🟡 구현 중 | ⛔ 미지원으로 정리(upstream 대기) |
 
 ---
 
@@ -162,6 +163,8 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 **결정:** Python 마이크로서비스 공통으로 `structlog` 구조화 로깅 채택. stdout → systemd journal에 JSON 포맷 적재. 핵심 메트릭(`llm_call`, `tool_call` 등) 트래킹.
 
+> **로그 sink·관측 정본 (2026-06-18 — `ipc-contracts.md §8.5·§8.6`):** 3개 언어 공유 logger(Go slog / Python structlog / Node pino) 모두 **stdout JSON** 출력 — 영속은 런타임 위임(컨테이너 로그 드라이버/journald가 서비스별 파일 누적, 앱은 파일 직접 미작성). **상주 로그집계·관측 스택(Loki/ELK/OTel) 미도입.** 레이턴시 분석은 **계측(상시 `duration_ms`/`hop` 로그 필드) + 분석(dev/test 임시: DuckDB `read_json_auto` 로그파일 질의 / 또는 ephemeral Loki+Grafana debug profile)**으로 처리. 정본 = `ipc-contracts §8.6`.
+
 ---
 
 ## R18 — matter.js 버전 고정 — 표준 업그레이드 대응 🟢
@@ -220,3 +223,21 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 1. **이중 Redis 물리 격리:** 인증망 Redis(TCP 6379, localhost)와 제어망 Redis(UDS, `/var/run/omnihub/redis.sock`, 770 perm)를 완전히 분리된 2개 독립 프로세스로 이중화.
 2. **systemd 의존성 밀착:** `omnihub-redis.service` 유닛 구성. 모든 코어 마이크로서비스 systemd unit에 `Requires=omnihub-redis.service` 및 `After=omnihub-redis.service` 엄격 주입.
 3. **유실 후 복구 (D23-6 X2):** 제어망 Redis는 의도적 비영속(X1)이라 재시작=전 키 유실 — 각 서비스의 **Redis reconnect 핸들러**가 정본(SQLite/DuckDB/aib-auth)에서 재미러(소유자 `HSET→PUBLISH` / 소비자 `SUBSCRIBE→HGETALL`)하여 자가 복구한다. 정본 없는 critical 알림 Stream의 무손실 범위는 N5·X1 한정. 상세 `redis-keys.md §11.6`.
+
+---
+
+## R26 — ICD(배터리 슬리핑) 기기 신뢰 제어 — matter.js check-in 미구현 🟡
+
+**문제:**
+1. 실제 LIT-ICD(배터리 도어록 등)는 대부분 idle(unreachable)이며, 깬 순간을 알리는 Matter 표준 신호는 **Check-In 메시지(0x50)**다.
+2. **matter.js(현 0.17.3)는 check-in을 client·server 양측 모두 미구현**(`MATTER_COMPATIBILITY.md:16`; CHANGELOG상 ICD는 MDNS 광고 수준만, 기능 미구현). `RegisterClient` 자동 등록도 없음.
+3. OmniHub M3 pending 큐의 재전달 트리거(wake)는 matter.js `PairedNode.stateChanged → Connected`(재연결)에 묶여 있는데, 이는 실제 ICD의 wake와 동기화될 근거가 없다 — `Connected`는 blind mDNS 재시도(15s→…→1h)나 살아있는 구독 리포트에만 의존. SIT-ICD(idle ≤15s)는 우연히 동작할 수 있으나 **LIT-ICD는 큐 명령이 대개 TTL 5분 만료**된다.
+
+**결정 (2026-06-18 — 미지원으로 정리):**
+1. **전제**: OmniHub는 **matter.js가 ICD를 지원하는 상태에서 운영**한다 — check-in을 **자체 포크 구현하지 않는다**(SDK 일관성·유지부채 회피, "matter.js 지원 의존" 원칙).
+2. **현재 = 공식 미지원**: ICD 신뢰 제어는 미지원으로 명문화. 부분 지원(SIT만 되고 LIT는 조용히 실패)은 배제 — 깊게 자는 LIT-ICD는 **graceful 실패**(`EXPIRED` → `queued_result`)로 통지(무성 손실 아님).
+3. **구조 유지(forward-compat)**: M3 기계(`isIcdNode` 판별·`sleeping`·`queued:true`·pending 큐·wake 콜백)는 **제거하지 않고 유지** → matter.js upstream이 check-in을 구현하면 **수정 없이 신뢰 동작**한다. `isIcdNode`는 matter.js 네이티브 `node.deviceInformation.isIntermittentlyConnected`(root serverList 기준) 플래그로 정렬 완료(탐지 정확 — 구 `getDevices()` 순회는 app endpoint만 봐 root 클러스터를 못 보던 버그).
+4. **검증 한계**: matter-sim(matter.js 기반)은 server 측 check-in도 미구현이라 **진짜 ICD wake를 발신 못 함** — sim의 offline/online 토글 테스트는 큐/flush 배관만 검증할 뿐 실 ICD wake 가정을 증명하지 못한다(거짓 확신 주의).
+5. **추적**: upstream matter.js의 ICD/check-in 구현 여부. 구현 시 R26 재개(미지원 해제 + 라이브 검증).
+
+정본: `svc-matter.md` DM5.1 경계 박스·DM2.1 sleeping·`queued` 필드.

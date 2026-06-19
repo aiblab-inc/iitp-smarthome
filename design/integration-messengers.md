@@ -2,8 +2,9 @@
 
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
-> ⚠️ **구현 현황: 전체 미구현 (계획 단계)**  
-> 메신저 서비스 코드(`services/messenger/` 등)가 존재하지 않는다. Redis 채널 `omnihub:event:notify:dispatch`는 어디서도 발행/구독되지 않는다. 아래 내용은 설계 계획 문서다.
+> **구현 현황: 구현 완료, 일부 갭**  
+> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — S2S 인증·fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작.  
+> **미구현 갭:** §6.1 인라인 버튼 중복클릭 방지(승인/거절 버튼 콜백·제안 상태조회 RPC·버튼 소거) 전체 미구현.
 
 ---
 

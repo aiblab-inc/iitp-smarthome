@@ -219,6 +219,11 @@ service AgentService {
   rpc GetPendingSuggestions(GetPendingSuggestionsRequest) returns (GetPendingSuggestionsResponse);
   rpc ApproveSuggestion(ApproveSuggestionRequest) returns (ApproveSuggestionResponse);
   rpc RejectSuggestion(RejectSuggestionRequest) returns (RejectSuggestionResponse);
+
+  // 전달불가 critical 알림 dead-letter 기록 (Messenger → Agent, D22-8b·db-schema §3.5 X1·N5)
+  // Messenger(무상태)가 poison-cap K 초과·영구 실패 critical을 Agent 단일-writer SQLite에 durable 기록.
+  // Messenger는 응답 ok=true 수신 후에만 XACK(durable-write-gated ack — Agent 다운 시 PEL 잔류·재청구).
+  rpc RecordDeadLetter(RecordDeadLetterRequest) returns (RecordDeadLetterResponse);
 }
 
 message ChatRequest {
@@ -340,6 +345,20 @@ message RejectSuggestionRequest {
 }
 message RejectSuggestionResponse {
   bool ok = 1;
+}
+
+message RecordDeadLetterRequest {
+  string target_user_id = 1;
+  string message        = 2;
+  string severity       = 3;  // 사실상 'critical' 고정
+  string stream_id      = 4;  // Redis Stream(stream:notify:dispatch) 엔트리 ID
+  int32  delivery_count = 5;  // poison-cap K 초과 시점 누적 전달 시도
+  string reason         = 6;  // 'poison_cap' | 'permanent_error' | 'no_recipient'
+  string correlation_id = 7;  // trace 계승 (X5)
+}
+message RecordDeadLetterResponse {
+  bool   ok = 1;
+  string id = 2;  // 기록된 dead-letter row uuid
 }
 ```
 
@@ -531,7 +550,7 @@ message NotificationEvent {
   string severity       = 3;  // "normal" | "critical" — Messenger 라우팅 등급 + transport 분기(D23-4 N5)
                               // normal: pub/sub·재실 보류·quiet hours 존중 / critical: Stream(at-least-once)·전 채널 강제 방송
                               // (integration-messengers.md §2.7·§6.2)
-  // TraceContext trace = 4;  // 인과 체인 trace (D23-6 X5, §8.5) — 필드 추가는 D22
+  TraceContext trace    = 4;  // 인과 체인 trace (D23-6 X5, §8.5)
 }
 
 // omnihub:event:automation:rules_updated
@@ -546,7 +565,13 @@ message TriggerFiredEvent {
   string expression   = 3;  // cron 표현식 (cron 타입)
   string at           = 4;  // 단발성 실행 일시 (datetime 타입)
   string fired_at     = 5;  // 실제 발화 일시 ISO 8601
-  // TraceContext trace = 6;  // Scheduler 발화당 root trace (D23-6 X5, §8.5) — 필드 추가는 D22
+  TraceContext trace  = 6;  // Scheduler 발화당 root trace (D23-6 X5, §8.5)
+}
+
+// 비동기 경계 인과 체인 trace (D23-6 X5, §8.5) — events.proto 활성 필드
+message TraceContext {
+  string request_id     = 1;  // per-hop 물리 trace (Tyk 발급 또는 비-Tyk 기원 생성)
+  string correlation_id = 2;  // end-to-end 인과 체인 (누락 시 request_id 폴백)
 }
 
 // omnihub:event:ext:kma:current_updated
@@ -601,13 +626,34 @@ message WeatherForecast {
 
 > `CLAUDE.md` 로깅 규격·`auth.md §1·§2.5`(Tyk 헤더)·`flow-device-event.md §3.1`(gRPC metadata)에 흩어진 trace 계약을 **정본 통합**하고 **비동기 경계**를 신설한다. 코드(proto 필드 추가·context 키 채움)는 **D22**.
 
-**키 2종**: `request_id`(per-hop 물리 trace, Tyk 발급 또는 비-Tyk 기원이 생성)·`correlation_id`(end-to-end 인과 체인). `correlation_id` 누락 시 `request_id`로 폴백(`auth.md §2.5`).
+**키 2종**: `request_id`(per-hop 물리 trace, Tyk 발급 또는 비-Tyk 기원이 생성)·`correlation_id`(end-to-end 인과 체인). `correlation_id` 누락 시 `request_id`로 폴백(`auth.md §2.5`). `correlation_id`는 **관측 전용**(로그 계보·`db-schema §automation_run.correlation_id`)이며 분기·dedup·idempotency·캐시 키로 쓰지 않는다 — 따라서 per-request 폴백이 동작을 바꾸지 않는다. **web/브라우저 correlation은 opt-in**: aib-auth v0.11.0 브라우저 SDK는 correlation을 기본 미주입하고 `withTransaction()` 묶음에만 발급하므로, 평시 web 경로는 `correlation_id=request_id`로 수렴한다(raw WebSocket은 브라우저가 헤더 설정 불가라 항상 폴백 — SDK 정책과 무관).
 
 - **동기 경계(기존·정본화)**: Tyk가 `X-Request-Id` 발급(keyless 라우트 포함 — 모든 프록시 요청에 발급) → Gateway가 `context.Context`에 보관 → 다운스트림 gRPC **metadata**로 전파(`auth.md §75` S2S 릴레이 · `flow-device-event §3.1` `caller`/`transaction_id`와 동거).
 - **비동기 경계(신규)**: Redis 이벤트는 **envelope 금지**(§12.3 — 토픽=discriminator)라 **per-message `TraceContext trace` 필드**로 운반한다. **단 `event:automation:trigger_fired`·`event:notify:dispatch` 2개에만 부착**(저빈도, 인간이 디버깅하는 인과 체인 — "왜 이 룰이 새벽에?"·"알림이 왜 안 왔나"). **device 이벤트(attribute_changed·matter_event·availability·catalog…)는 미부착** — 고빈도·**물리 기원**(상류 요청 없음)이라 매 보고마다 ID 발급은 무가치하고, 반응 체인은 `rule_id`+`execution_history`(S4 `rule_name` 스냅샷)+`device_state_log`+ts로 재구성. 생산자가 자기 trace를 stamp, 소비자가 `correlation_id` 계승(+필요 시 child `request_id`).
 - **루트 ID 생성(비-Tyk 기원 — 핵심 공백)**: 상류 세션이 없으면 `correlation_id = request_id`(자기 루트). ⓐ **Scheduler tick**: 발화마다 신규 root 생성→`trigger_fired.trace`. ⓑ **relay 주기 발행**(kma 등): 발행마다 신규 root. ⓒ **messenger 인바운드**: `correlation_id = chat/conversation id`(사용자 메시지 간 연속성), `request_id`=메시지당 신규 → `ChatRequest` gRPC metadata. ⓓ **presence 하트비트**: Tyk keyless도 `X-Request-Id` 발급되므로 그대로(세션 correlation 없어 폴백).
 - **공유 logger ambient 컨텍스트(디버깅 가치의 실현부)**: ingress가 trace 컨텍스트를 확립하면 매 로그 라인이 이를 읽어 `trace.{request_id, correlation_id}`를 **수동 스레딩 0으로** 방출한다. 언어별 패턴 — **Go**=`context.Context` value + slog handler / **Python**=`contextvars` + structlog processor / **Node**=`AsyncLocalStorage` + pino mixin.
 - **TraceContext 메시지**(D22 proto): `message TraceContext { string request_id = 1; string correlation_id = 2; }` — `TriggerFiredEvent`·`NotificationEvent`에 `TraceContext trace` 필드 추가(코드 D22). gateway-code-review L1의 "context 키 미채움"도 D22 코드 수정.
+
+### 8.6 레이턴시 분석 규약 — span-lite duration 로깅 + dev/test 임시 분석 (OTel·상주 관측 스택 미도입)
+
+> **결정(2026-06-18):** 분산 레이턴시 분석에 **OpenTelemetry/Jaeger/Tempo, 상주 로그집계 스택(Loki/ELK 등)은 운영에 도입하지 않는다.** OmniHub는 **단일 세대 단일 호스트 어플라이언스**라 전 서비스가 **같은 시스템 클럭**을 공유 → 서비스 간 타임스탬프가 **직접 비교 가능**(clock skew ≈ 0)하고, span 백엔드·상주 관측 스택은 홈 박스에 과중하다. 대신 **계측은 상시(로그 필드), 분석은 dev/test 때만 임시 도구로** 한다. OTel·상주 스택은 escalation 항목(아래).
+
+**계측 (상시) = 경계 duration 로그**
+- 처리 경계(Gateway 요청처리·다운스트림 gRPC 호출·Redis 쓰기·Agent LLM 호출 등)에서, §8.5 ambient 컨텍스트가 이미 방출하는 `trace.{request_id, correlation_id}` 로그 라인에 **`duration_ms`(소요)와 `hop`(경계명, 예 `gw→agent.chat`)** 필드를 더한다. 신규 인프라·신규 키 없음.
+- **범위 = 저빈도 경계만**(§8.5 원칙 계승): chat·control·trigger_fired·notify_dispatch 등 인간이 디버깅하는 저빈도 경로에 한정. **device 고빈도 이벤트(attribute_changed·matter_event…)는 미부착**(폭증 회피, §8.5와 동일 경계).
+- 로그 sink = **stdout JSON**(공유 logger) → 런타임 로그 드라이버/journald가 서비스별 파일로 누적(앱은 파일을 직접 쓰지 않음 — 12-factor). **상주 적재 파이프라인 없음.**
+
+**분석 (dev/test 한정·임시) — 상주 인프라 0**
+- **(권장·최경량) DuckDB가 로그 파일을 직접 질의**: `docker compose logs` 출력은 **순수 JSON이 아님**(줄마다 `서비스명 | ` 프리픽스·ANSI + 부팅 배너·스택트레이스 등 비-JSON 노이즈) → **정제 후** 질의한다.
+    - **캡처(정제)**: `docker compose logs --no-color --no-log-prefix | grep '^{' > run.jsonl` — 프리픽스·색상 제거(`--no-log-prefix`/`--no-color`) + `^{` 라인만 통과(비-JSON 탈락). 서비스 구분은 JSON 내 `service` 필드로 보존(프리픽스 불요).
+    - **질의**: `read_json('run.jsonl', format='newline_delimited', ignore_errors=true)` (잔여 비파싱 줄 스킵) + **기대 필드 필터**(`WHERE duration_ms IS NOT NULL` / `service IS NOT NULL`)로 "공유 logger 로그만" 스코핑. 예) 서비스/홉별 `quantile_cont(duration_ms,0.95) GROUP BY service,hop`, 단일 흐름은 `WHERE correlation_id='…' ORDER BY ts`(단일 클럭이라 hop 차감 정확).
+    - **주의**: DuckDB는 "어느 줄이 우리 로그인지" 모름 → "로그만 질의"는 **① JSON 유효성(`grep '^{'`/`ignore_errors`) + ② 스키마 필드 필터** 두 스코핑으로 성립. **적재 파이프라인 불요 — 파일을 그 자리에서 읽음**. 기보유 DuckDB 재사용.
+- **(시각 탐색 시) ephemeral Loki+Grafana**: **운영 compose와 분리된 debug profile**(`docker-compose.observability.yml` / `--profile debug`)로 Loki(single-binary)+Grafana(+Loki docker driver, shipper 컨테이너 불요)를 **띄웠다 내린다**. LogQL `quantile_over_time(duration_ms) by (hop)`·`correlation_id` 필터. ⚠️ `correlation_id`는 고카디널리티라 **Loki 라벨 금지**(본문 필드 필터). 분석 종료 시 `compose down` → **운영 풋프린트 0**.
+
+**한계·경계**
+- ① 경계마다 **수동 계측**(서비스 ~6개라 감당 가능) ② **자동 워터폴 UI 없음**(DuckDB 질의 / 임시 Grafana) ③ sub-operation 세분은 로그 포인트 추가 필요.
+- **escalation → OTel·상주 스택**: ⓐ 다수 라이브러리 **자동 계측**, ⓑ sub-operation **span tree**, ⓒ **상시 운영 대시보드/알림**, ⓓ **다중 호스트**로 확장(시계 조율 필요) 시에만 OTel(+OTLP)·상주 Loki/Prometheus를 별도 주제로 도입한다. 현재는 불요.
+- **상태**: 계측 규약 신설(본 §8.6). 코드는 X5 ambient 로깅의 연장으로 **후속**(경계별 `duration_ms`/`hop` 방출 추가) — 현 시점 미구현. 분석 도구(DuckDB 질의·debug-profile Grafana)는 dev 편의로 상시 코드에 포함하지 않음.
 
 ---
 
