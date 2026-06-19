@@ -222,7 +222,7 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 위 HSET들은 **변경 시점**에만 일어난다 — 제어망 Redis가 재시작돼 전 키가 사라지면(X1: Redis 비영속), 변경이 없는 한 빈 상태가 고착된다. Gateway는 **Redis client reconnect 핸들러**로 전체 재미러를 트리거한다(프로세스 재시작과 독립, `redis-keys.md §11.6`).
 
 *   **gateway.db 소유분(로컬·확실) = 무조건 재미러**: `state:home:spaces`·`state:home:household`·`state:device:reg`를 SQLite에서 전량 재HSET → `profile_updated`/`household_updated` PUBLISH(순서: HSET→PUBLISH, 소비자 self-heal 유도).
-*   **aib-auth 미러(`profiles`·`messenger_routing`) = best-effort**: 외부 aib-auth 의존이라 복구 중 함께 down일 수 있다 → 전체 재미러를 여기에 **블로킹하지 않고**, S2S로 거주자(`omnihub-residents` 그룹 멤버) 프로필을 재조회해 재HSET하되 **aib-auth 복구 시 재시도**. 빈 profiles는 이미 graceful(개인화 점진, `DESIGN §975`). 완료분마다 `profile_updated` PUBLISH.
+*   **aib-auth 미러(`profiles`·`messenger_routing`) = best-effort**: 외부 aib-auth 의존이라 복구 중 함께 down일 수 있다 → 전체 재미러를 여기에 **블로킹하지 않고**, S2S로 거주자(`omnihub-residents` 그룹 멤버) 프로필을 재조회해 재HSET하되 **aib-auth 복구 시 재시도**. (aib-auth는 **단일 세대** 거주자만 등록·관리하므로 등록 사용자 전원이 거주자다 → `SearchUsers` 전체 스캔이 곧 거주자 스캔이며, 그룹 필터는 불요하다. SearchUsers API도 그룹 서버필터를 제공하지 않는다.) 빈 profiles는 이미 graceful(개인화 점진, `DESIGN §975`). 완료분마다 `profile_updated` PUBLISH.
 *   **FLUSHALL-while-connected**(disconnect 없는 admin 조작)는 reconnect 미발화 → 수동 재시작 필요(admin-op 경계, `redis-keys.md §11.6`).
 
 ### 확장 서비스 데이터 획득 격리 (Agnostic Direct-Load)

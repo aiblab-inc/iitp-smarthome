@@ -37,6 +37,7 @@ from core import (
     HEALTH_TTL,
     HEALTH_INTERVAL,
     _validate_trigger_events,
+    _TIME_TRIGGER_TYPES,
     _AUDIENCES_PREFIX,
 )
 
@@ -375,10 +376,21 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 cursor.execute("SELECT id, trigger_events FROM automation_rules WHERE enabled = 1;")
                 rows = cursor.fetchall()
                 for r in rows:
+                    raw = r[1]
+                    # 시간형 트리거(cron/datetime/rrule)를 하나라도 가진 룰만 Scheduler에 반환한다
+                    # (svc-agent.md §474 — event/absence 전용 룰은 Scheduler 소관 아님).
+                    try:
+                        triggers = json.loads(raw) if raw else []
+                    except (json.JSONDecodeError, TypeError):
+                        triggers = []
+                    if not isinstance(triggers, list):
+                        triggers = []
+                    if not any(isinstance(t, dict) and t.get("type") in _TIME_TRIGGER_TYPES for t in triggers):
+                        continue
                     rules_list.append(
                         agent_pb2.ScheduledRule(
                             rule_id=r[0],
-                            trigger_events=r[1] # raw JSON string
+                            trigger_events=raw # raw JSON string
                         )
                     )
                 conn.close()

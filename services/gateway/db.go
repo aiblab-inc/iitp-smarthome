@@ -117,6 +117,18 @@ func applyMigrations(db *sql.DB) error {
 				);
 			`,
 		},
+		{
+			// 온보딩 완료 상태(D19 setup_state) — 확정 Gateway SQLite 4종 중 하나.
+			// 단일 행(id=1) setup_completed 플래그. 온보딩 마법사 완료 여부 정본.
+			Version: 6,
+			Query: `
+				CREATE TABLE IF NOT EXISTS setup_state (
+					id              INTEGER PRIMARY KEY CHECK (id = 1),
+					setup_completed INTEGER NOT NULL DEFAULT 0
+				);
+				INSERT OR IGNORE INTO setup_state (id, setup_completed) VALUES (1, 0);
+			`,
+		},
 	}
 
 	for _, m := range migrations {
