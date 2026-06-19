@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -49,13 +50,22 @@ var upgrader = websocket.Upgrader{
 
 // WebSocket in-band OTT 핸드셰이크 파라미터 (auth.md §2.1, svc-gateway.md §143-153).
 // keyless 연결 후 첫 in-band 메시지로 OTT를 검증하고, ~15분 창마다 재인증한다.
-// 테스트에서 짧은 값으로 오버라이드할 수 있도록 const가 아닌 var.
+// 테스트가 동시에 오버라이드하므로 atomic 접근(핸들러 읽기 ↔ 테스트 쓰기 race-free).
 var (
-	wsAuthDeadline     = 5 * time.Second  // 첫 auth 메시지 데드라인 (③) — 초과 시 close
-	wsOTTVerifyTimeout = 2 * time.Second  // OTT verify S2S 타임아웃 (svc-gateway.md §277)
-	wsReAuthWindow     = 15 * time.Minute // 주기 재인증 창 (⑤) — 만료 시 close
-	wsMaxUnauthConns   = int64(64)        // 미인증 동시연결 상한 — 자원 소모 방어 (③)
+	wsAuthDeadlineNs atomic.Int64 // 첫 auth 메시지 데드라인 (ns, ③)
+	wsReAuthWindowNs atomic.Int64 // 주기 재인증 창 (ns, ⑤)
+	wsMaxUnauthConns atomic.Int64 // 미인증 동시연결 상한 (③)
+	wsSendBufferN    atomic.Int64 // 연결당 송신 버퍼 크기 (§172)
 )
+
+const wsOTTVerifyTimeout = 2 * time.Second // OTT verify S2S 타임아웃 (svc-gateway.md §277)
+
+func init() {
+	wsAuthDeadlineNs.Store(int64(5 * time.Second))
+	wsReAuthWindowNs.Store(int64(15 * time.Minute))
+	wsMaxUnauthConns.Store(64)
+	wsSendBufferN.Store(64)
+}
 
 // pendingAuthWSConns counts upgraded-but-not-yet-authenticated sockets (atomic).
 var pendingAuthWSConns int64
@@ -1212,26 +1222,82 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 }
 
 // -----------------------------------------------------------------------------
-// SafeWebSocket wraps a websocket.Conn with a sync.Mutex to guarantee thread-safe writes.
-// This prevents concurrent write panic crashes when multiple goroutines write to the same WebSocket.
+// SafeWebSocket serializes ALL writes through a single writer goroutine (writePump):
+// 모든 producer(broadcast·toast·chat 스트림·sync)는 버퍼 send 채널로 enqueue만 하고,
+// 오직 writePump만 conn.WriteMessage를 호출한다(단일 writer, svc-gateway.md §165-173).
+// 느린 클라이언트로 버퍼가 차면 해당 연결만 종료해 producer를 블로킹하지 않는다(backpressure §172).
+var errWSClosed = errors.New("websocket connection closing")
+
+type wsFrame struct {
+	mtype int
+	data  []byte
+}
+
 type SafeWebSocket struct {
-	ws     *websocket.Conn
-	mu     sync.Mutex
-	userID string // 인증된 세션 user_id (ws_active refcount·toast 타깃)
+	ws        *websocket.Conn
+	send      chan wsFrame
+	done      chan struct{}
+	closeOnce sync.Once
+	userID    string // 인증된 세션 user_id (ws_active refcount·toast 타깃)
 }
 
 func NewSafeWebSocket(ws *websocket.Conn) *SafeWebSocket {
-	return &SafeWebSocket{ws: ws}
+	sw := &SafeWebSocket{
+		ws:   ws,
+		send: make(chan wsFrame, int(wsSendBufferN.Load())),
+		done: make(chan struct{}),
+	}
+	go sw.writePump()
+	return sw
 }
 
+// WriteMessage enqueues a frame for the single writer goroutine. 논블로킹:
+// 버퍼가 가득 차면(느린 클라) 연결을 종료하고 errWSClosed를 반환한다(producer 비블로킹).
 func (sw *SafeWebSocket) WriteMessage(messageType int, data []byte) error {
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-	return sw.ws.WriteMessage(messageType, data)
+	select {
+	case sw.send <- wsFrame{mtype: messageType, data: data}:
+		return nil
+	case <-sw.done:
+		return errWSClosed
+	default:
+		sw.shutdown() // 버퍼 만석 = 느린 소비자 → 연결 격리 종료 (backpressure)
+		return errWSClosed
+	}
+}
+
+// writePump is the ONLY goroutine that calls conn.WriteMessage (연결당 1개).
+func (sw *SafeWebSocket) writePump() {
+	defer sw.ws.Close()
+	for {
+		select {
+		case f := <-sw.send:
+			if err := sw.ws.WriteMessage(f.mtype, f.data); err != nil {
+				return
+			}
+			if f.mtype == websocket.CloseMessage {
+				return // close 프레임 송신 후 종료
+			}
+		case <-sw.done:
+			// 종료 신호 — 버퍼에 남은 프레임(예: close)을 비블로킹 송신 후 종료.
+			for {
+				select {
+				case f := <-sw.send:
+					_ = sw.ws.WriteMessage(f.mtype, f.data)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (sw *SafeWebSocket) shutdown() {
+	sw.closeOnce.Do(func() { close(sw.done) })
 }
 
 func (sw *SafeWebSocket) Close() error {
-	return sw.ws.Close()
+	sw.shutdown() // writePump가 defer로 실제 conn.Close 수행
+	return nil
 }
 
 func (sw *SafeWebSocket) RemoteAddr() net.Addr {
@@ -1279,7 +1345,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		_ = wsConn.SetReadDeadline(time.Time{}) // dev: 재인증 데드라인 없음
 	} else {
 		// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
-		if n := atomic.AddInt64(&pendingAuthWSConns, 1); n > wsMaxUnauthConns {
+		if n := atomic.AddInt64(&pendingAuthWSConns, 1); n > wsMaxUnauthConns.Load() {
 			atomic.AddInt64(&pendingAuthWSConns, -1)
 			connLog.Warn("WebSocket rejected — too many unauthenticated connections", "pending", n)
 			closeWS(ws, websocket.ClosePolicyViolation, "too many unauthenticated connections")
@@ -1295,7 +1361,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		defer releasePending() // close-before-auth 백스톱
 
 		// 첫 in-band auth 메시지 (③ 5초 데드라인) → OTT verify (④ 2초 타임아웃, svc-gateway.md §277)
-		_ = wsConn.SetReadDeadline(time.Now().Add(wsAuthDeadline))
+		_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsAuthDeadlineNs.Load())))
 		_, msgBytes, rerr := wsConn.ReadMessage()
 		if rerr != nil {
 			connLog.Warn("WebSocket auth deadline/read error before authentication", "err", rerr)
@@ -1319,8 +1385,8 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		userID, userName, userScopes = id, name, scopes
-		releasePending()                                           // 인증 완료 — 미인증 카운트 해제
-		_ = wsConn.SetReadDeadline(time.Now().Add(wsReAuthWindow)) // ⑤ 재인증 창
+		releasePending()                                                                   // 인증 완료 — 미인증 카운트 해제
+		_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load()))) // ⑤ 재인증 창
 
 		// Proactively trigger profile caching for this user
 		go func() {
@@ -1392,7 +1458,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			}
 			userName, userScopes = name, scopes
 			user = &pbTypes.User{Id: userID, Name: userName, Scopes: userScopes}
-			_ = wsConn.SetReadDeadline(time.Now().Add(wsReAuthWindow))
+			_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load())))
 			connLog.Info("WebSocket re-authenticated", "user_id", userID)
 			continue
 		}

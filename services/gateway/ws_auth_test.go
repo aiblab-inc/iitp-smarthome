@@ -105,9 +105,9 @@ func TestWSAuth_ValidHandshake(t *testing.T) {
 }
 
 func TestWSAuth_NoAuthWithinDeadline(t *testing.T) {
-	orig := wsAuthDeadline
-	wsAuthDeadline = 150 * time.Millisecond
-	defer func() { wsAuthDeadline = orig }()
+	orig := wsAuthDeadlineNs.Load()
+	wsAuthDeadlineNs.Store(int64(150 * time.Millisecond))
+	defer wsAuthDeadlineNs.Store(orig)
 
 	wsURL, cleanup := newWSAuthHarness(t)
 	defer cleanup()
@@ -151,9 +151,9 @@ func TestWSAuth_ReauthIdentityMismatch(t *testing.T) {
 
 // 재인증 창 만료 → close.
 func TestWSAuth_ReAuthWindowExpiry(t *testing.T) {
-	orig := wsReAuthWindow
-	wsReAuthWindow = 200 * time.Millisecond
-	defer func() { wsReAuthWindow = orig }()
+	orig := wsReAuthWindowNs.Load()
+	wsReAuthWindowNs.Store(int64(200 * time.Millisecond))
+	defer wsReAuthWindowNs.Store(orig)
 
 	wsURL, cleanup := newWSAuthHarness(t)
 	defer cleanup()
@@ -166,11 +166,11 @@ func TestWSAuth_ReAuthWindowExpiry(t *testing.T) {
 
 // 미인증 동시연결 상한 초과 → 즉시 close.
 func TestWSAuth_UnauthConnectionCap(t *testing.T) {
-	origCap := wsMaxUnauthConns
-	origDL := wsAuthDeadline
-	wsMaxUnauthConns = 2
-	wsAuthDeadline = 5 * time.Second // 1·2번 연결이 데드라인 전에 살아있도록
-	defer func() { wsMaxUnauthConns = origCap; wsAuthDeadline = origDL }()
+	origCap := wsMaxUnauthConns.Load()
+	origDL := wsAuthDeadlineNs.Load()
+	wsMaxUnauthConns.Store(2)
+	wsAuthDeadlineNs.Store(int64(5 * time.Second)) // 1·2번 연결이 데드라인 전에 살아있도록
+	defer func() { wsMaxUnauthConns.Store(origCap); wsAuthDeadlineNs.Store(origDL) }()
 
 	wsURL, cleanup := newWSAuthHarness(t)
 	defer cleanup()
@@ -186,4 +186,35 @@ func TestWSAuth_UnauthConnectionCap(t *testing.T) {
 	c3 := dialWS(t, wsURL)
 	defer c3.Close()
 	expectClosed(t, c3, "unauthenticated connection cap exceeded")
+}
+
+// 느린 클라이언트(읽지 않는 소비자)는 송신 버퍼가 차면 격리 종료된다(backpressure, §172).
+func TestWSAuth_SlowClientBackpressure(t *testing.T) {
+	origBuf := wsSendBufferN.Load()
+	wsSendBufferN.Store(2) // 작은 버퍼로 빠르게 만석 유도
+	defer wsSendBufferN.Store(origBuf)
+
+	wsURL, cleanup := newWSAuthHarness(t)
+	defer cleanup()
+	c := dialWS(t, wsURL)
+	defer c.Close()
+	sendJSON(t, c, map[string]string{"type": "auth", "token": "good-ott"})
+	time.Sleep(100 * time.Millisecond) // 인증·등록 완료 대기
+
+	// 클라이언트가 읽지 않는 동안 서버가 다량 푸시 → TCP·send 버퍼 포화 → 해당 연결만 drop.
+	payload := []byte(strings.Repeat("x", 4096))
+	for i := 0; i < 500; i++ {
+		broadcastToAll(payload)
+	}
+	// drop 전 버퍼된 메시지를 먼저 받을 수 있으므로, 메시지를 드레인하며 close까지 읽는다.
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		_, _, err := c.ReadMessage()
+		if err != nil {
+			if isTimeout(err) {
+				t.Fatal("slow client backpressure drop: 연결이 닫히지 않음(read timeout)")
+			}
+			break // 연결 종료 확인
+		}
+	}
 }
