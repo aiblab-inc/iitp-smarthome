@@ -8,7 +8,7 @@
 
 manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백엔드 + kma 등 확장)가 Agent와 동적으로 연동되는 방식을 정의한다.
 
-**Agent 소비(읽기) 관점에서 모두 동급 참여자**다. matter, kma 등을 특별 취급하지 않고 동일한 Manifest 패턴으로 소비된다. (등록 *쓰기* 경로는 역할별로 다르다 — 코어=직접 HSET / 확장=relay, §2.)
+**Agent 소비(읽기) 관점에서 모두 동급 참여자**다. matter, kma 등을 특별 취급하지 않고 동일한 Manifest 패턴으로 소비된다. (등록 *쓰기* 경로는 역할별로 다르다 — 코어=직접 HSET / 확장=Supervisor, §2.)
 
 **목적:**
 - 서비스 추가/제거 시 Agent 재시작 없이 Tool 동적 등록/해제
@@ -28,15 +28,12 @@ manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백�
   ② Redis PUBLISH omnihub:event:sys:service_manifest [service_name]
 ```
 
-**(B) 확장 서비스** (kma 포함 — Redis 미접근, relay 경유, `extension-lifecycle.md §5`):
+**(B) 확장 서비스** (kma 포함 모든 확장 — Redis 미접근, Supervisor가 단일 writer, `extension-lifecycle.md §5·§7.3`):
 ```
-Tier-1 확장 기동 (주소 없음 — 예: kma)
-  ① relay.register(manifest)  ── relay가 토큰 신원에서 키 도출 →
-       HSET omnihub:sys:services {name} <manifest>      (단일 해시, field={name})
+확장 배포/기동 (확장 공통)
+  Supervisor가 manifest+주소(sockets.grpc)를 통째로 HSET omnihub:sys:services {name}
        + PUBLISH omnihub:event:sys:service_manifest {name}
-
-Tier-2 확장 (주소 필요 — Supervisor 관리)
-  배포 시 Supervisor가 정적 manifest+주소(sockets.grpc)를 통째로 HSET sys:services {name} → 단독 writer (§7.3)
+  → 확장 기동 후 relay.heartbeat(+토큰) → relay가 sys:health:{name} SET(liveness)
 ```
 
 Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수신하면 즉시 gRPC Client 생성 및 Tool 동적 등록, top-level `events[]` 채널 동적 구독을 처리한다(경로 A·B 무관 동일).
@@ -195,9 +192,9 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ## 4. 서비스별 Manifest 예시
 
-### 4.1 KMA Service (기상청 실외 기상) — 확장(Tier 1), relay 경유
+### 4.1 KMA Service (기상청 실외 기상) — 확장(OmniHub 부트스트랩 시 설치), Supervisor 등록
 
-확장이 `relay.register`로 선언하는 capability. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다. top-level `events[]`는 `payload_schema` 없음 → **구독만·무파싱**(상태 갱신 신호). 상세 `svc-kma.md §9`.
+Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다. top-level `events[]`는 `payload_schema` 없음 → **구독만·무파싱**(상태 갱신 신호). 상세 `svc-kma.md §9`.
 
 ```jsonc
 {
@@ -380,16 +377,7 @@ graceful 종료(SIGTERM/SIGINT)
         + PUBLISH omnihub:event:sys:service_down [name]                  (live notify)
 ```
 
-**(B) Tier 2 확장**(Supervisor 관리): Supervisor가 stop/remove(및 reconcile로 크래시 감지) 시 **`HDEL omnihub:sys:services {name}` + `service:down` PUBLISH**. 확장 자신은 아무것도 안 한다(§7.3).
-
-**(C) Tier 1 확장**(kma — Supervisor 없음, Redis 미접근):
-```
-graceful 종료(SIGTERM)
-  → 확장: relay.deregister()   (best-effort) → relay가 HDEL omnihub:sys:services {name}
-                                              + omnihub:sys:health:{name} DEL
-                                              + PUBLISH service:down {name}
-  ※ SIGTERM 핸들러의 네트워크 왕복이라 컨테이너 kill과 경합 → 실패 가능. 그래서 **health TTL이 진짜 backstop**.
-```
+**(B) 확장**(Supervisor 관리): Supervisor가 stop/remove(및 reconcile로 크래시 감지) 시 **`HDEL omnihub:sys:services {name}` + `sys:health:{name}` DEL + `service:down` PUBLISH**. 확장 자신은 아무것도 안 한다(§7.3). 크래시(graceful 불발) 시 **health TTL이 진짜 backstop**.
 
 **소비 측 (Agent)** — 두 경로:
 ```

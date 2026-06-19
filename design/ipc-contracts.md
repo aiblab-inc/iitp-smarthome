@@ -457,8 +457,8 @@ Redis Topic 이름 자체가 이벤트 타입 식별자다.
 | `omnihub:event:automation:trigger_fired` | `TriggerFiredEvent` | Scheduler |
 | `omnihub:event:ext:kma:current_updated` | `WeatherCurrentEvent` | kma 확장 (relay 경유) |
 | `omnihub:event:ext:kma:forecast_updated` | `WeatherForecast` | kma 확장 (relay 경유) |
-| `omnihub:event:sys:service_manifest` | 서비스명 문자열 | 코어=자기 발행 · 확장=relay(register 시) |
-| `omnihub:event:sys:service_down` | 서비스명 문자열 | 코어=자기(graceful) · Tier2 확장=Supervisor(stop/reconcile) · Tier1 확장=relay(`deregister`, best-effort) — 크래시 backstop=health TTL(§8.3) |
+| `omnihub:event:sys:service_manifest` | 서비스명 문자열 | 코어=자기 발행 · 확장=Supervisor(배포 시) |
+| `omnihub:event:sys:service_down` | 서비스명 문자열 | 코어=자기(graceful) · 확장=Supervisor(stop/reconcile/크래시 감지) — 크래시 backstop=health TTL(§8.3) |
 
 ### 8.2 메시지 정의
 
@@ -598,12 +598,12 @@ message WeatherForecast {
 
 | 키 | 형식 | 쓰기 | 읽기 |
 |---|---|---|---|
-| `omnihub:sys:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler·ext-tools): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): **relay가 `register` 시 `omnihub:sys:health:{name}` SET**(등록=생존, self-heal 경합 차단), 이후 `relay.heartbeat()` 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
+| `omnihub:sys:health:{service}` | 타임스탬프 문자열, **EX 15초** | **코어**(gateway·agent·matter·scheduler·ext-tools): 각자 5초 간격 SET, graceful 종료 시 DEL. **확장**(D20, Redis 미접근): 기동 후 **첫 `relay.heartbeat()` 호출로 `omnihub:sys:health:{name}` SET**(liveness 시작), 이후 5초 간격 호출로 갱신(키는 토큰 신원에서 도출) | Agent(의존 게이팅), Gateway(집계) |
 
 - **TTL 만료 = 사망**(하드 크래시 SIGKILL 포함). **graceful DEL = 즉시 신호**(TTL 백스톱).
 - 대상: gateway·agent·matter·scheduler·ext-tools·확장. **확장은 self-SET 불가** → relay가 대행(키 권위=relay, `extension-lifecycle.md §5`). 코어(ext-tools 포함)는 self-SET. relay heartbeat 유실(확장 다운/연결 끊김) 시 TTL 만료로 사망 판정. 외부 auth-server·Redis 자체는 별도 판단.
 - **Agent 게이팅**(B): matter↓→`control_device` 도구 제외+프롬프트 안내, scheduler↓→`create_*_rule`·`update_automation_rule`의 시간형 트리거 등록·수정에 경고, **ext-tools↓→ext-tools 제공 도구 제외**(matter와 동형, D23-6 X3 — 코어 제어 루프는 생존). 개별 확장(kma 등)은 per-`sys:health:{ext}`로 동형 게이팅(X4). 인메모리 맵을 백그라운드 폴링으로 갱신(매 LLM 요청 Redis 조회 금지). 부분 다운 전체 거동은 §8.4.
-- **확장 health-gating**(D23-6 X4, G6 이월): 개별 확장(kma 등)도 코어와 동형으로 `sys:health:{ext}`로 게이팅한다 — Tier-1 하드 크래시는 `service:down`을 못 내 **health TTL 만료가 유일 backstop**이기 때문(extension-lifecycle §228). **활성화 규칙 = health-alive JOIN**: Agent는 `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나)로, **health 키 존재 엔트리만** 그 확장의 ① 도구 노출 ② HomeContext `context_contributions` 프롬프트 주입을 활성화한다. `sys:health:{ext}` 부재(TTL 만료) 시 **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 시 stale 기기상태 미표시와 동일 원칙). **manifest reap과 디커플**: 게이팅은 `sys:health` 기준이라 stale manifest(`sys:services` 잔존, §9 reap 전)가 있어도 health 부재면 비활성 — reap은 위생용일 뿐. **양방향**: 확장 복구(relay.register→health SET+manifest 재발행) 시 재활성. **X3와 계층**: `sys:health:ext-tools` 부재=relay 전체↓(전 확장 도구↓) / per-`sys:health:{ext}`=개별 확장↓. (svc-agent §176 "크래시 감지 시 자동 격리"를 하드 크래시 경로로 실현.)
+- **확장 health-gating**(D23-6 X4, G6 이월): 개별 확장(kma 등)도 코어와 동형으로 `sys:health:{ext}`로 게이팅한다 — 확장 하드 크래시는 `service:down`을 못 내 **health TTL 만료가 유일 backstop**이기 때문(extension-lifecycle §228). **활성화 규칙 = health-alive JOIN**: Agent는 `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나)로, **health 키 존재 엔트리만** 그 확장의 ① 도구 노출 ② HomeContext `context_contributions` 프롬프트 주입을 활성화한다. `sys:health:{ext}` 부재(TTL 만료) 시 **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 시 stale 기기상태 미표시와 동일 원칙). **manifest reap과 디커플**: 게이팅은 `sys:health` 기준이라 stale manifest(`sys:services` 잔존, §9 reap 전)가 있어도 health 부재면 비활성 — reap은 위생용일 뿐. **양방향**: 확장 복구(Supervisor register→manifest 재발행 + relay.heartbeat→health SET) 시 재활성. **X3와 계층**: `sys:health:ext-tools` 부재=relay 전체↓(전 확장 도구↓) / per-`sys:health:{ext}`=개별 확장↓. (svc-agent §176 "크래시 감지 시 자동 격리"를 하드 크래시 경로로 실현.)
 - **Gateway 집계**: `GET /api/health/services` — **사람 표시용**(거주자 상태판) liveness 집계. **기계 게이팅 소비자 없음**(Agent는 위 B처럼 `sys:health`를 직접 폴링; HTTP API 경유 아님). **열거 출처 = 고정 코어목록(agent·matter·scheduler) ∪ `HKEYS sys:services`**(집합 dedup) — gateway·agent는 `sys:services` 미등록(extension-contract 엣지·허브 미등록 규칙)이라 코어목록으로 보강 필수. 각 `sys:health:{name}`에 pipelined `EXISTS`, Gateway 자신은 응답 가능=`up`(self). **반환 = per-service 이진맵 + `overall` 롤업**(**필수 3종**(agent·matter·scheduler) 누락=`down` / 그 외 누락(ext-tools·확장)=`degraded` / 전부 생존=`healthy`). 롤업의 "코어"는 **criticality 필수 3종**을 가리킨다 — ext-tools는 아키텍처상 코어(Redis 직접)지만 보조 기능(webhook·검색)이라 누락 시 `degraded`(홈 제어 코어 루프는 생존, D23-5 E6). per-service degraded는 신호원(heartbeat 이진)·소비자 모두 없어 불채택.
 
 ### 8.4 서비스 부분 다운 거동 매트릭스 (D23-6 X3)

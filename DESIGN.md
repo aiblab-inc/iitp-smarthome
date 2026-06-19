@@ -161,8 +161,8 @@ omnihub/
 │   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
 │   ├── scheduler/      # Go · 10초 주기 인메모리 맵 틱 폴링 기반 초경량 단일 스케줄러
 │   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
-├── extensions/         # 교체 가능한 도메인 확장 (D20 · relay 경유, Redis 직접접근 없음)
-│   └── kma/            # Python · 기상청(KMA) API 폴링 · 확장(Tier 1, service name=kma)
+├── extensions/         # 교체 가능한 도메인 확장 (D20 · Supervisor 관리 · relay 데이터 평면, Redis 직접접근 없음)
+│   └── kma/            # Python · 기상청(KMA) API 폴링 · 확장(service name=kma)
 ├── packages/
 │   ├── proto/          # Protobuf 정의 + gRPC 생성 코드 (Python·Node.js 공유)
 │   └── shared-py/      # Python 공통 모듈 (gRPC/Redis 헬퍼, Pydantic 모델 등)
@@ -499,10 +499,10 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
 
 ## D7 — Service Manifest 디스커버리 설계 ✅
 
-백엔드·확장 서비스(matter·scheduler·kma 등)가 시작 시 자신의 manifest 정보를 등록하는 디커플링 설계입니다(코어=직접 HSET / 확장=relay 경유, 아래 note).
+백엔드·확장 서비스(matter·scheduler·kma 등)가 시작 시 자신의 manifest 정보를 등록하는 디커플링 설계입니다(코어=직접 HSET / 확장=Supervisor, 아래 note).
 
 ```
-코어 서비스(matter·scheduler) 시작                    ← 확장은 relay 경유(아래 note)
+코어 서비스(matter·scheduler) 시작                    ← 확장은 Supervisor가 등록(아래 note)
   ├── (1) Redis HSET omnihub:sys:services [service_name] [manifest_json] 적재
   └── (2) Redis PUBLISH omnihub:event:sys:service_manifest [service_name] 발행
                                   │
@@ -510,7 +510,7 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
 Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Client(`sockets.grpc` — TCP/UDS) 생성 및 툴 동적 갱신
 ```
 
-> **확장(D20)의 등록 경로**: 확장은 `omnihub:sys:services`에 직접 쓰지 못한다(Redis 미접근). **능력 필드(tools·context·events)는 `relay`가 신원 토큰에서 도출한 키로 HSET**하고, **주소 필드(`sockets.grpc`)는 `Supervisor`가 같은 해시에 직접 HSET**한다 → 같은 신원·같은 키로 한 레코드에 수렴(병합 불요). 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
+> **확장(D20)의 등록 경로**: 확장은 `omnihub:sys:services`에 직접 쓰지 못한다(Redis 미접근). **manifest 전체(능력 필드 tools·context·events + 주소 필드 `sockets.grpc`)는 `Supervisor`가 통째 HSET** + `service:manifest` 발행 → Supervisor가 `sys:services` 단일 writer. 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
 
 *   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:sys:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
@@ -1033,7 +1033,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 **확장 서비스 정의**: 외부 도메인을 LLM Agent에 연결하는 어댑터(① 정보 제공 ② 명령 수행). 판별 기준 = **교체 가능한 도메인 공급자 vs 고정 플랫폼/인프라**. 코어 = `gateway`(엣지)·`matter`(프로토콜)·`scheduler`(시간)·**`ext-tools`(외부 도구 호스트)**. 확장 = `kma`(기상)·입차·엘리베이터·헬스케어.
 
-**신뢰 티어**: **Tier 1**(1st-party 기본 확장, 예 KMA) = 베이스 배포·기본활성·L3 불요. **Tier 2**(3rd-party 도메인 확장) = Supervisor 게이트 컨테이너·최초 enable L3 consent. **둘 다 relay로 Redis 격리**. (아래 D1~D6은 Tier 2 기준)
+**확장 모델(단일)**: 모든 확장은 **Supervisor 관리 OCI 컨테이너 + relay 데이터 평면(publish_state·emit_event·heartbeat) + 최초 enable 시 L3 consent** — 등급 구분 없음. 일부 확장(예: KMA)은 OmniHub 부트스트랩 시 설치/enable되고, 나머지는 운영 중 추가된다 — 설치 시점의 차이일 뿐 타입·등급 차이가 아니다. (아래 D1~D6은 확장 공통 기준)
 
 | # | 결정 | 요지 |
 |---|---|---|
@@ -1044,7 +1044,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
 | D6 | 자격증명 | 통합사업자가 컨테이너 env 프로비저닝(D19 패턴). 사용자별 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)을 env 주입**(운영비밀과 별개) |
 | — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |
-| — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **주소(`sockets.grpc`)는 Supervisor가 `omnihub:sys:services` 해시에 직접 HSET**(능력은 relay가 같은 해시에). 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
+| — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **manifest 전체(능력+주소)를 Supervisor가 `omnihub:sys:services` 해시에 통째 HSET**. 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
 
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 
@@ -1259,7 +1259,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | X1 | Redis 영속성 정책 + critical Stream durability 모순 | **2026-06-15 결정 확정·반영 완료 (ⓑ — AOF 기각)** — **모순 진단 정정**: §1.2 "영속"이 3개념(eviction / **정본 위치** / Redis-재시작 durability)을 뭉쳐 모순을 과장했음. "영속"=*정본이 DB에 존재*(state=SQLite/DuckDB 재구축 가능)이지 *Redis AOF*가 아님 → state엔 AOF 불요. **AOF 기각 근거**: 제어망 Redis는 device-attr churn 지배적·이미 DuckDB(`device_state_log`) 적재 → 전체 AOF는 정본 없는 rare 케이스(critical 알림·audit) 보호 위해 플래시 마모만 가중. **결정**: 제어망 Redis **의도적 비영속**(`appendonly no`·`save ""` 명문화) + **§1.2 3개념 분리 재프레이밍**. **N5 내구성 범위 격하**: 무손실=`"Redis 생존+소비자/메신저 재시작"`까지 — **Redis 유실=카타스트로피 등급**(파이프라인 전면 다운→다운 중 신규 critical 미생성, 복구 시 matter Active Scan 재독으로 **진행 중 비상 재발화**, 창 내 일시 critical만 손실 수용; R09가 DB정본 백업). **audit/dead-letter 정본=DB sink**(Agent SQLite, Redis "audit Stream" 비의존). 캐시 전체 유실 재구축은 X2. 정본: DESIGN §632(redis.conf)·X1 박스 · redis-keys §1.2·§6·§11.3 · integration-messengers §2.7 · N5 행 | ✅ |
 | X2 | Redis 캐시 전체 유실 시 cold-start 재구축 소유권 + 휘발 상태 정책 | **2026-06-15 결정 확정·반영 완료** — **근본 진단**: 기존 self-heal(Matter Active Scan·Gateway 미러·Agent self_heal)이 모두 **서비스 생명주기**(자기 기동/크래시)에 묶여 **Redis만 재시작(서비스 생존)** 시 아무도 재미러 안 하는 갭. **트리거 = Redis client reconnect 핸들러(전 서비스)** — Redis 생명주기에 묶인 재미러(폴링 sentinel 불요; 비-TTL state는 LRU 불가→유일 전체유실=재시작=항상 disconnect). **순서 규칙(race-closing, 필수)**: 소유자 `HSET→PUBLISH`(필수) / 소비자 `SUBSCRIBE→HGETALL` — pub/sub replay 부재 race 증명적 차단. **비용 분리**: Matter는 Redis-reconnect(생존) 시 **인메모리 구독상태서 재HSET**(기기 I/O 0), 물리 Active Scan은 자기 재시작에만; Gateway는 gateway.db 미러=무조건, **aib-auth 미러=best-effort 비블로킹**(외부 의존, 빈 profiles graceful §975). **휘발 상태(정본 없음)=재구축 안 함·손실 수용**: presence(⚠️ `source:"home"` 자동화 일시 오작동, 저위험 수용)·messenger_active(N3 fallback)·ws_active(≤30s refresh)·fast_path(기본값). **경계**: FLUSHALL-while-connected=admin-op(수동 재시작). 정본: redis-keys §11.6 · flow-device-event §4.1 · svc-gateway Redis 재미러 § · svc-agent §1 · X1(Redis 비영속) | ✅ |
 | X3 | 서비스 부분 다운 거동 매트릭스 (미명세 경로) | **2026-06-15 결정 확정·반영 완료** — **부분 다운 거동 매트릭스 신설(ipc-contracts §8.4)**, 단일-서비스-다운 기준(다중=합집합). **조직 원리=기기 제어 이중 경로**: Gateway-direct REST(Agent 우회·D21-11) + messenger→Agent→Matter(Gateway 우회·N7) → 제어는 {Gateway,Agent} 한쪽 다운에 생존, **Matter↓만 둘 다 무력화**(유일 actuator). **"raw 실패 금지" 원칙**: Agent 경로=선제 게이팅 / 결정론 경로=fail-fast→정제 오류. **구체 결정**: ① **Matter↓ 비대칭=의도**: Chat=선제 도구 제외, Gateway-direct=`InvokeCommand` 실패→**503 매핑**(헬스 선검사 아님, TOCTOU 회피·게이팅=Agent only 유지; hung은 deadline 대기) ② **ext-tools↓→Agent 게이팅 맵에 추가**(matter 동형, 코어 루프 생존; X4와 계층 합성 — ext-tools=relay 전체/per-ext=개별) ③ **Gateway↓→메신저·notify·메신저 경유 제어 생존**(직접 Agent gRPC+투영 읽기; 웹 토스트·REST·presence ingest만 사망) ④ **Agent↓→자동화+전 notify *생산* 정지**(생산자 전원 Agent측, redis-keys §6 — 메신저는 N5 적재분만 배출; advisor 정정), 수동 제어(Gateway-direct) 생존, messenger gRPC 실패→"점검 중" 정제. ⑤ **Scheduler↓→예약 발화 정지**(S3/S4 경계), 반응형 event 룰 무관. 정본: ipc-contracts §8.3·§8.4 · svc-gateway 라우트 · integration-messengers §2.1 | ✅ |
-| X4 | 확장 health-gating (D23-2 G6 이월) | **2026-06-15 결정 확정·반영 완료** — Agent 게이팅을 코어(matter·scheduler·ext-tools, X3)와 **동형으로 개별 확장에 확대**. **활성화 규칙=health-alive JOIN**: `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나) → **health 키 존재 엔트리만** ① 도구 노출 ② HomeContext `context_contributions` 주입 활성화. 하드 크래시(`service:down` 불발)는 health TTL 만료가 유일 신호 → **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 동일 원칙). **manifest reap과 디커플**(게이팅=health 기준이라 stale manifest 무해, reap은 §9 위생 후속). **양방향**(복구 시 relay.register→재활성). svc-agent §176 "크래시 자동 격리"를 하드 크래시 경로(health TTL)로 실현. 코드=D22. 정본: ipc-contracts §8.3·§8.4 · svc-agent §1·§3 · extension-lifecycle §228(갭 해소) | ✅ |
+| X4 | 확장 health-gating (D23-2 G6 이월) | **2026-06-15 결정 확정·반영 완료** — Agent 게이팅을 코어(matter·scheduler·ext-tools, X3)와 **동형으로 개별 확장에 확대**. **활성화 규칙=health-alive JOIN**: `sys:services`(manifest=무엇을) ⋈ `sys:health:{ext}`(살아있나) → **health 키 존재 엔트리만** ① 도구 노출 ② HomeContext `context_contributions` 주입 활성화. 하드 크래시(`service:down` 불발)는 health TTL 만료가 유일 신호 → **도구 unregister + context 드롭**(stale-as-live 금지 — matter↓ 동일 원칙). **manifest reap과 디커플**(게이팅=health 기준이라 stale manifest 무해, reap은 §9 위생 후속). **양방향**(복구 시 Supervisor register+heartbeat→재활성). svc-agent §176 "크래시 자동 격리"를 하드 크래시 경로(health TTL)로 실현. 코드=D22. 정본: ipc-contracts §8.3·§8.4 · svc-agent §1·§3 · extension-lifecycle §228(갭 해소) | ✅ |
 | X5 | trace 전파 — 정본 문서화 + 비동기 경계 | **2026-06-15 결정 확정·반영 완료** — **정본 통합 = `ipc-contracts.md §8.5` 신설**(CLAUDE.md·auth.md §75·flow-device-event §3.1 종합). **범위 제어(advisor — over-build 방지)**: 비동기 trace 필드는 **`trigger_fired`·`notify:dispatch` 2개에만**(저빈도·인간 디버깅 체인) — device 이벤트는 제외(고빈도·물리 기원·`rule_id`+execution_history+device_state_log+ts로 재구성). **메커니즘=per-message `TraceContext` 필드**(envelope는 §12.3에서 이미 금지). **루트 ID 생성(핵심 공백 해소)**: 세션 없으면 `correlation_id=request_id` — Scheduler tick(발화당)·relay 발행(발행당)·messenger(correlation=chat id·request=메시지당)·presence(Tyk keyless도 X-Request-Id 발급). **공유 logger ambient 계약**: Go `context.Context`+slog / Python `contextvars`+structlog / Node `AsyncLocalStorage`+pino — ingress 확립, 매 로그 자동 방출(수동 스레딩 0). **코드(proto 필드·context 키 채움)=D22**. 정본: ipc-contracts §8.5(+NotificationEvent·TriggerFiredEvent 주석) · auth.md §75 · svc-scheduler §5 · integration-messengers §1 | ✅ |
 
 ## D24 — 외부 의존 실현 가능성 대조 검증 (External-Dependency Feasibility) ✅

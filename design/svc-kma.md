@@ -18,7 +18,7 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 
 ## 2. 통신 구성
 
-> **kma는 확장(Tier 1)이다 — Redis 직접 접근 없음, 모든 쓰기는 `relay` 경유**(D20, `extension-lifecycle.md §5`). 아래 채널은 relay가 토큰 신원에서 도출한다.
+> **kma는 확장(OmniHub 부트스트랩 시 설치)이다 — Redis 직접 접근 없음, 모든 쓰기는 `relay` 경유**(D20, `extension-lifecycle.md §5`). 아래 채널은 relay가 토큰 신원에서 도출한다.
 
 > **순서 규약**: 각 루프는 `publish_state`(상태 기록) → `emit_event`(갱신 신호) **순서로 호출**한다. write-before-publish 불변식 = 이 호출 순서(Agent가 이벤트 수신 후 키를 GET하므로 키가 먼저 있어야 함). relay는 두 호출을 분리 처리하며 자동 발행하지 않는다(`extension-lifecycle.md §5`).
 
@@ -28,9 +28,9 @@ gRPC 서버를 갖지 않는다 — Redis 이벤트 발행 전용 서비스다.
 | 발행 | `relay.emit_event("current_updated", {})` | relay가 `omnihub:event:ext:kma:current_updated` PUBLISH (무파싱 갱신 신호) |
 | 상태 | `relay.publish_state("forecast", …)` | relay가 `omnihub:state:ext:kma:forecast` 기록 |
 | 발행 | `relay.emit_event("forecast_updated", {})` | relay가 `omnihub:event:ext:kma:forecast_updated` PUBLISH |
-| 등록 | `relay.register(manifest)` | relay가 `HSET omnihub:sys:services kma <manifest>` + `omnihub:sys:health:kma` SET + manifest PUBLISH |
+| 등록 | Supervisor가 배포 시 기록 | `HSET omnihub:sys:services kma <manifest>` + manifest PUBLISH (확장 자신은 register 호출 안 함) |
 | liveness | `relay.heartbeat()` | relay가 `omnihub:sys:health:kma` SET(EX 15s) 갱신 |
-| 종료 | `relay.deregister()` (graceful, best-effort) | relay가 `HDEL sys:services kma` + health DEL + `service:down` PUBLISH. 누락 시 health TTL이 backstop |
+| 종료 | Supervisor (graceful/크래시) | `HDEL sys:services kma` + health DEL + `service:down` PUBLISH. 크래시 시 health TTL이 backstop |
 
 ---
 
@@ -299,10 +299,10 @@ kma:
 
 ## 9. Service Manifest 등록
 
-확장은 `relay.register(manifest)`로 아래를 **선언**한다(키는 자유 명명하지 않고 `slot`만 선언 → relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}` 도출). top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
+Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 선언**하면 relay가 `redis_cache_key=omnihub:state:ext:kma:{slot}`를 도출해 채운다. top-level `events[]`는 **`payload_schema` 없음 = 구독만·무파싱**(상태 갱신 신호, 트리거/알림 아님). Agent `HomeContext`는 relay가 채운 `redis_cache_key`로 상태를 조회하고 `format_template`으로 프롬프트를 조립한다 (`extension-contract.md §3`).
 
 ```jsonc
-// 확장이 선언하는 capability (relay.register)
+// Supervisor가 배포 시 sys:services에 기록하는 capability manifest
 {
   "name": "kma",
   "version": "1.0.0",
@@ -333,12 +333,14 @@ kma:
 ## 10. Cold Start 절차
 
 ```
+[배포 시 — 확장 기동 전] Supervisor가 sys:services kma 레코드(manifest+주소) HSET + service:manifest PUBLISH
+
 KMA 서비스 기동
   1. config.yaml 로드 + KMA_API_KEY 환경변수 주입
   2. kma_grid.csv 로드 → 격자 인덱스 구축
   3. address → (nx, ny) 변환 (실패 시 즉시 종료)
   4. env 부트스트랩 수신: 신원 토큰 · relay gRPC 엔드포인트 (Redis 직접 연결 없음)
-  5. relay.register(manifest)          → relay가 HSET omnihub:sys:services kma <manifest> + manifest PUBLISH
+  5. relay.heartbeat() 첫 호출 → relay가 omnihub:sys:health:kma SET(liveness 시작)
   6. 캐시 초기화 (현재 시각 기준 즉시 폴링; 각 루프 publish_state → emit_event 순서):
        - 초단기실황 → relay.publish_state("current", …) → relay.emit_event("current_updated", {})
        - 초단기예보 → relay.publish_state("forecast", …) → relay.emit_event("forecast_updated", {})
@@ -346,7 +348,7 @@ KMA 서비스 기동
   8. 초단기실황 루프 + 초단기예보 루프 병렬 시작
 
 relay 연결 유실 시:
-  지수 백오프 재연결. 재연결 성공 시 relay.register 재호출 후 루프 재개. (모든 호출에 신원 토큰 첨부)
+  지수 백오프 재연결. 재연결 성공 시 heartbeat 루프 재개. (모든 호출에 신원 토큰 첨부)
 
 address 변환 실패 시:
   기동 즉시 종료 + 오류 로그 (잘못된 주소 설정)
@@ -381,6 +383,6 @@ extensions/
         └── kma_grid.csv   ← 기상청 격자 위경도 CSV (별도 배치 필요)
 ```
 
-> 프로세스 기동/종료 = 서비스 활성화/비활성화. (Tier 1 확장 — Supervisor 비관리, relay 경유)  
-> 기동 시 `relay.register`로 등록(relay가 HSET+health SET+manifest 발행), graceful 종료 시 `relay.deregister()`(best-effort) — 누락돼도 `omnihub:sys:health:kma` TTL 만료가 backstop(`extension-contract.md §5.2`).  
+> 프로세스 기동/종료 = 서비스 활성화/비활성화. (확장 — OmniHub 부트스트랩 시 설치, Supervisor 관리)  
+> Supervisor가 배포 시 `sys:services`에 manifest 사전 등록. 기동 후 `relay.heartbeat`로 liveness 유지. graceful·크래시 종료는 Supervisor가 HDEL+`service:down` 처리 — 누락돼도 `omnihub:sys:health:kma` TTL 만료가 backstop(`extension-contract.md §5.2`).  
 > 배포 구성(systemd, docker-compose 등)은 D12 배포 설계 문서에서 다룬다.

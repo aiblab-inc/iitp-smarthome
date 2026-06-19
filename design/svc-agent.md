@@ -181,7 +181,7 @@ Redis SUBSCRIBE omnihub:event:sys:service_manifest
      · graceful = service:down 수신 → 즉시 격리(unregister)
      · 하드 크래시 = service:down 불발 → sys:health:{name} TTL 만료가 유일 신호
        → health 폴링 게이팅(X4)이 도구·context 드롭(health-alive JOIN, ipc-contracts §8.3·extension-lifecycle §228)
-     · 복구 = relay.register(health SET+manifest 재발행) → 재활성
+     · 복구 = Supervisor register(manifest 재발행) + relay.heartbeat(health SET) → 재활성
 ```
 
 ### 4. DuckDB device_registrations_cache 미러링
