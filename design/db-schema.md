@@ -414,8 +414,7 @@ CREATE TABLE extensions (
   -- 사용자 프로비저닝
   config_json     TEXT,                -- 비민감 설정(JSON). GetConfig로 재조회 가능
   secrets_json    TEXT,                -- 민감 비밀(JSON). **write-only**(어떤 API도 값 미반환), env 주입 전용
-  config_version  INTEGER NOT NULL DEFAULT 0,  -- 변경 시 ++ → 실행 컨테이너 라벨과 비교(회전 drift)
-  consented       INTEGER NOT NULL DEFAULT 0,  -- 최초 enable L3 consent 1비트(§4)
+  config_version  INTEGER NOT NULL DEFAULT 0,  -- 변경 시 ++ → 실행 컨테이너 라벨과 비교(reconcile 무결성 백스톱)
   -- 라이프사이클(Supervisor 소유)
   desired         TEXT NOT NULL DEFAULT 'disabled',   -- 'enabled' | 'disabled'
   state           TEXT NOT NULL DEFAULT 'cataloged',  -- cataloged|provisioned|validated|validation_failed|enabled|running|failed
@@ -425,7 +424,7 @@ CREATE TABLE extensions (
 ```
 
 - **행 생성 = 카탈로그 seed**: 통합사업자 카탈로그를 배포 시 적재(카탈로그 컬럼 채움, `state='cataloged'`·`desired='disabled'`). 설정 전에도 `GET /api/extensions`(sys:extensions 미러) 목록에 노출.
-- `Provision(name,config,secrets)`: 정적 검증 → `config_json`/`secrets_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **`secrets_json`은 어떤 API·gRPC도 값을 반환하지 않는다**(write-only, 회전식); `GetConfig`는 config + 비밀 set/unset만. at-rest 보호(파일 권한·선택적 암호화)는 구현 시.
-- `Enable(name)`: 최초(`consented=0`)는 critical 승격 후 `consented=1`. `desired='enabled'` → 컨테이너 생성(저장된 config·비밀 env 주입, `config_version` 라벨) → `state` enabled→running.
+- `Provision(name,config,secrets)`: 정적 검증 → `config_json`/`secrets_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **비밀 미입력=기존 유지**(입력 시에만 회전). **`secrets_json`은 어떤 API·gRPC도 값을 반환하지 않는다**(write-only, 회전식); `GetConfig`는 config + 비밀 set/unset만. ⚠️ **`secrets_json` 평문 at-rest**(이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
+- `Enable(name)`(resident): `desired='enabled'` → 컨테이너 생성(저장된 config·비밀 env 주입, 최신 `config_version` 라벨) → `state` enabled→running. 별도 critical 승격·consent 없음(§4).
 - `Remove(name)`(critical): 행 삭제(deprovision — 비밀 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
 - **Redis `sys:extensions` 미러**: Supervisor가 `state` 전이마다 비밀 제외 스냅샷을 발행 + `event:sys:extensions_changed`(Gateway 대시보드 표시/WS).

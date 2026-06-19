@@ -199,7 +199,7 @@ omnihub/
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go 단일 스케줄러(10초 주기 인메모리 맵 틱 폴링)**로 설계 극대 단순화 및 Redis 실시간 동기화 |
-| **확장 서비스 생명주기** | 통합사업자 **검증**(검증된 카탈로그) + 사용자 **프로비저닝·설치·enable/disable**(Supervisor 경유). 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(런타임 제어, 하드닝 컨테이너) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). 최초 enable=L3 consent. 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
+| **확장 서비스 생명주기** | 통합사업자 **검증**(검증된 카탈로그) + 사용자 **프로비저닝·설치·enable/disable**(Supervisor 경유). 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(런타임 제어, 하드닝 컨테이너) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). provision·enable/disable=거주자, remove=critical(deprovision). 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
 
 ---
 
@@ -370,14 +370,14 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 | 스코프 | 발급 방식 | 용도 |
 |---|---|---|
 | `omnihub:resident` | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함) | **거주자 baseline — 모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). ※ **aib-auth seed config 요구사항**: `omnihub:resident` scope를 전 거주자에게 부여. 역할 `resident`(소문자)는 표시용 레이블일 뿐 인가 미사용. 구 scope `omnihub:owner`·역할 `OMNIHUB_RESIDENT`에서 개명(D23-2 G1) |
-| `omnihub:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 최초 enable consent |
+| `omnihub:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 remove(deprovision) |
 
 **인가 매트릭스 (2계층)**
 
 | 레이어 | 판단 근거 | 허용 작업 |
 |---|---|---|
 | **거주자** | JWT scope ∋ `omnihub:resident` | 조회 전반 · 기기 제어(on/off, WS chat¹) · presence 하트비트 · 공간 생성/이름변경 · 기기 할당 · 자동화 규칙 CRUD · 자동화 제안 승인/거절 |
-| **critical** | JWT scope ∋ `omnihub:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 최초 enable consent**(D20 — `extension-lifecycle.md §4`). 킬스위치는 제거됨(elevation 메커니즘 보존) |
+| **critical** | JWT scope ∋ `omnihub:critical` | 게스트 도어 PIN 발급/회수 · DELETE 기기·공간 · 기기 커미셔닝 · **확장 서비스 remove(deprovision)**(D20 — `extension-lifecycle.md §4`). 킬스위치는 제거됨(elevation 메커니즘 보존) |
 
 ¹ WS chat의 `omnihub:resident` scope 강제는 in-band OTT 핸드셰이크 시 verify가 반환하는 `user_scopes`로 scope를 바인딩해 성립한다(D23-2 G4·G5 확정 — verify가 user_scopes 반환).
 
@@ -1033,14 +1033,14 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 **확장 서비스 정의**: 외부 도메인을 LLM Agent에 연결하는 어댑터(① 정보 제공 ② 명령 수행). 판별 기준 = **교체 가능한 도메인 공급자 vs 고정 플랫폼/인프라**. 코어 = `gateway`(엣지)·`matter`(프로토콜)·`scheduler`(시간)·**`ext-tools`(외부 도구 호스트)**. 확장 = `kma`(기상)·입차·엘리베이터·헬스케어.
 
-**확장 모델(단일)**: 모든 확장은 **Supervisor 관리 OCI 컨테이너 + relay 데이터 평면(publish_state·emit_event·heartbeat) + 최초 enable 시 L3 consent** — 등급 구분 없음. 일부 확장(예: KMA)은 OmniHub 부트스트랩 시 설치/enable되고, 나머지는 운영 중 추가된다 — 설치 시점의 차이일 뿐 타입·등급 차이가 아니다. (아래 D1~D6은 확장 공통 기준)
+**확장 모델(단일)**: 모든 확장은 **Supervisor 관리 OCI 컨테이너 + relay 데이터 평면(publish_state·emit_event·heartbeat)** — 등급 구분 없음. 일부 확장(예: KMA)은 OmniHub 부트스트랩 시 설치/enable되고, 나머지는 운영 중 추가된다 — 설치 시점의 차이일 뿐 타입·등급 차이가 아니다. (아래 D1~D6은 확장 공통 기준)
 
 | # | 결정 | 요지 |
 |---|---|---|
 | D1 | 공급/신뢰 | **통합사업자 검증(검증된 카탈로그) + 사용자 프로비저닝·설치·enable/disable** (마켓플레이스 아님 — 검증된 카탈로그 한정). **신뢰 2축**: 코드 신뢰=벤더 검증(불변, 보안 결정 근거) / 설치·프로비저닝 권한=사용자 |
 | D2 | 패키징 | **독립 OCI 컨테이너** (벤더가 런타임·의존성 패키징) |
 | D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
-| D4 | 인가 | **최초 enable=L3**(consent — 벤더 코드를 집 안에서 실행·외부연결 허용 승인. 확장은 집 상태·LLM 미접근), 이후 토글·disable=L2 (킬스위치 제거로 빈 L3 소비) |
+| D4 | 인가 | **provision·enable·disable·config=거주자**(코드 신뢰=카탈로그 단계 벤더 검증, enable=운영·새 권한부여 아님), **remove=critical**(deprovision·파괴적). 권한 매니페스트=enable 화면 비-게이팅 표시. consent-once 비트 없음 |
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
 | D6 | 자격증명 | **사용자가 admin 웹에서 입력**(write-only 비밀·회전식, §960) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입**(비밀과 별개) |
 | — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |

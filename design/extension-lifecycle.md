@@ -28,15 +28,15 @@
 **통합사업자(설치사·단지 IoT 벤더)는 확장을 검증해 검증된 카탈로그를 제공하고, 사용자(세대주)가 그 카탈로그에서 선택·프로비저닝(설정·자격증명 입력)해 Supervisor를 통해 설치·이용한다.**
 
 - 마켓플레이스/오픈 설치 아님(**검증된 카탈로그 한정** — 사용자가 임의 이미지·레지스트리를 넣지 못함) → 서명·오픈카탈로그·대규모 샌드박스 불요.
-- **신뢰 2축 분리**: **코드 신뢰**(누가 코드를 작성·검증하나) = **통합사업자**(검증된 카탈로그, 불변) / **설치·프로비저닝 권한**(누가 선택·설정·설치·삭제하나) = **사용자**. 모든 보안 결정(§6 egress 비통제·§7.3 피어 도달 수용·§9 ACL/mTLS 이연)은 **코드 신뢰(벤더 검증)에 근거하므로 권한 이동에도 그대로 유효**하다. §4 L3 consent는 사용자가 자기 설치를 직접 승인하는 의미로 오히려 강화된다. 입차/엘리베이터가 "단지 지원 시에만 존재"하는 특성과 정합.
+- **신뢰 2축 분리**: **코드 신뢰**(누가 코드를 작성·검증하나) = **통합사업자**(검증된 카탈로그, 불변) / **설치·프로비저닝 권한**(누가 선택·설정·설치·삭제하나) = **사용자**. 모든 보안 결정(§6 egress 비통제·§7.3 피어 도달 수용·§9 ACL/mTLS 이연)은 **코드 신뢰(벤더 검증)에 근거하므로 권한 이동에도 그대로 유효**하다. 권한이 사용자로 이동했으므로 provision·enable은 거주자(resident) 권한으로 충분하고(별도 critical 승격 게이트 없음 — §4), 파괴적 deprovision(remove)만 critical이다. 입차/엘리베이터가 "단지 지원 시에만 존재"하는 특성과 정합.
 - 5동사 매핑: **select**(검증된 카탈로그에서) + **provision**(설정·자격증명 입력, §7.1) + **install/remove**(Supervisor 경유, 사용자 결정) + **enable/disable**(=run/stop). 통합사업자는 **카탈로그 검증·등록**(§9)만 담당하고 코드 배치(install)는 더 이상 벤더 몫이 아니다.
 
 ### 1.1 확장 모델(단일)
 
-**모든 확장은 단일 모델을 공유한다**: Supervisor 관리 OCI 컨테이너 + relay 데이터 평면(publish_state·emit_event·heartbeat)으로 Redis 격리 + 최초 enable 시 L3 consent. 등급 구분 없음.
+**모든 확장은 단일 모델을 공유한다**: Supervisor 관리 OCI 컨테이너 + relay 데이터 평면(publish_state·emit_event·heartbeat)으로 Redis 격리. 등급 구분 없음.
 
 - 일부 확장(예: KMA)은 OmniHub 설치/부트스트랩 시점에 프로비저닝·enable된다. 나머지는 운영 중 추가된다 — **설치 시점의 차이일 뿐, 타입·등급 차이가 아니다.**
-- 부트스트랩 설치 확장은 설치/셋업 흐름에서 enable되므로 별도 L3 트리거가 필요 없으나, consent 메커니즘 자체는 동일하게 적용된다(§4).
+- 부트스트랩 설치 확장(예: KMA)은 설치/셋업 흐름에서 enable되고, 운영 중 추가분과 인가·격리는 동일하다(§4).
 - 샌드박스(§6)·relay 격리(§5)·Supervisor 제어는 **모든 확장에 동일하게 강제**된다.
 
 ---
@@ -64,17 +64,15 @@
 
 ---
 
-## 4. 인가 (D4) — 'consent once'
+## 4. 인가 (D4)
 
 | 행위 | 권한 | 근거 |
 |---|---|---|
-| **최초 enable** | **L3** (`omnihub:critical`, PIN/MFA 승격) | 신뢰 경계 밖 벤더 코드를 집 안에서 실행하고 외부 연결을 허용함을 처음 승인하는 consent 순간 (확장은 집 상태·LLM에 직접 접근하지 않음 — §1·§5·§7) |
-| 이미 승인된 확장 on/off 토글 | L2 (`omnihub:resident`) | 새 권한 부여 아님(운영) |
-| disable | L2 | 능력 축소(안전) |
+| provision(설정·비밀 입력) · enable · disable · config 수정 | `omnihub:resident` (거주자) | 코드 신뢰는 카탈로그 단계(통합사업자 벤더 검증)에서 이미 확보 + 사용자가 직접 선택·provision한 것을 운영 — 새 권한 부여 아님. 확장은 집 상태·LLM에 직접 접근하지 않음(§1·§5·§7) |
+| **remove (deprovision)** | **`omnihub:critical`** (PIN/MFA 승격) | 비밀 영구 삭제·파괴적·되돌릴 수 없음 — DELETE 기기/공간과 동급(`auth.md §2.5`) |
 
-- 킬스위치 제거(DESIGN.md D9)로 무소비자였던 **L3가 확장 생명주기의 소비자**가 된다.
-- 최초 enable 시 **권한 매니페스트(§6) consent 화면** 표시("이 확장(벤더 코드)을 집 안에서 실행하며 Y 툴을 제공/실행하고 인터넷에 연결"). 확장은 집 데이터·LLM을 받지 않으며, 데이터는 **확장→공유상태(① 정보 제공)** 또는 **Agent→확장(② 명령 수행)** 방향으로만 흐른다(§1). 인터넷 egress를 통제하지 않으므로 접속 호스트를 열거하지 않는다(§6).
-- 상태에 "최초 승인 여부" 1비트 보관(consent 추적).
+- **critical 게이트는 enable이 아니라 `remove`(파괴적 deprovision)에만** 둔다. 단일 거주자 계층(DESIGN.md G1)에서 enable은 step-up이 보호할 하위 권한 사용자가 없고, 벤더 검증+샌드박스 위의 운영 행위라 critical 승격이 불요하다. 최초 enable consent-once 1비트 추적 없음.
+- enable 화면은 **권한 매니페스트(§6)를 비-게이팅 정보로 표시**("이 확장은 Y 툴을 제공/실행하고 인터넷에 연결")해 사용자가 무엇을 켜는지 알게 한다 — 표시일 뿐 critical 승격이 아니다. 확장은 집 데이터·LLM을 받지 않으며, 데이터는 **확장→공유상태(① 정보 제공)** 또는 **Agent→확장(② 명령 수행)** 방향으로만 흐른다(§1). 인터넷 egress를 통제하지 않으므로 접속 호스트를 열거하지 않는다(§6).
 
 ---
 
@@ -116,7 +114,7 @@ Supervisor 강제 수준:
 - **강제**: 자원한도(CPU/mem) — 컨테이너 레벨. **네트워크 멤버십 격리**(§7.3 — 확장은 ext-net 전용, **코어 서비스(특히 Redis) 도달 불가**).
 - **인터넷 egress 비통제**: 확장의 외부 연결(폴링·구독·외부 API)은 제한하지 않는다.
 - **컨벤션**: Redis 접근은 relay가 신원 도출로 보장(§5)하므로 별도 ACL 불요.
-- 매니페스트는 L3 consent 화면을 구동.
+- 매니페스트는 enable 화면의 비-게이팅 정보 표시를 구동(§4).
 
 > **egress allowlist를 두지 않는 이유**: 집 상태는 relay(§5)로, **코어 서비스(특히 Redis) 도달**은 §7.3 네트워크 토폴로지로 이미 격리된다. 인터넷 egress 통제(FQDN allowlist)가 *추가로* 막는 건 "침해된 의존성의 순진한 C2 비콘"이라는 좁은 위협뿐이고, 허용 도메인 터널링으로 우회 가능하다. 신뢰 모델 D1(통합사업자 신뢰)·Greenfield 단순성 원칙상 FQDN 강제 머신러리(포워드 프록시/Cilium)의 비용이 그 modest 이득을 정당화하지 못한다 → **완전 제거**.
 > 잔여 위험: ② 명령 인자 측면 채널(도메인 한정 집 행동 데이터)은 egress 계층에서 통제되지 않는다 — 통합사업자 신뢰 하 수용.
@@ -168,7 +166,7 @@ Supervisor 강제 수준:
 ```
 [통합사업자] 검증된 이미지 + 카탈로그(권한매니페스트) 제공·등록 (코드 검증만, 운영비밀 미보유)
      │
-[Gateway]    웹 엣지 — select/provision/enable/disable/config API · L2/L3 인증·consent · sys:extensions 1-hop 표시 (확장 config 미소유)
+[Gateway]    웹 엣지 — select/provision/enable/disable/config API · 인증(거주자; remove=critical) · sys:extensions 1-hop 표시 (확장 config 미소유)
      │ (narrow gRPC relay: Provision/Enable/Disable/Remove/GetConfig — 비밀 in-band)
 [Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·config·비밀·desired·actual·라이프사이클, 자체 durable 저장소)
      │           · 정적 검증 · 런타임 독점(하드닝 컨테이너) · 내부 reconcile · 샌드박스 강제
@@ -187,12 +185,12 @@ Supervisor 강제 수준:
 ```
 cataloged ─provision→ provisioned ─validate→ validated | validation_failed
                                                   │
-                                     enable(최초 L3 / 이후 L2)
+                                          enable (resident)
                                                   ▼
-                                     enabled → running ⇄ disabled(L2)
-                                                  │
+                                     enabled → running ⇄ disabled (resident)
+                                                  │           └─provision(재설정·중지 상태에서만)→ validated
                                      failed(실행 실패/unhealthy) → 사용자 표시 → 재시도/disable
-   ▲ remove(critical)
+   ▲ remove (critical)
 ```
 **소유**: **Supervisor=정본 단일 소유자**(카탈로그·config·비밀·desired·actual·라이프사이클, 자체 durable 저장소 `db-schema.md §8`) · desired↔actual reconcile은 Supervisor 내부(자족). Gateway=엣지+relay+리더. Redis `omnihub:sys:extensions`=**Supervisor 발행 상태**(대시보드 1홉 직독, 비밀 없음). 상세 §8.4.
 
@@ -203,7 +201,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
   → Gateway(인증 L2, relay): Supervisor.Provision(name, config, secrets)  (비밀 in-band gRPC, Redis 미경유)
   → Supervisor: 정적 검증 → 저장(자체 저장소) → sys:extensions 발행 validated|validation_failed
   → 세대주: 대시보드(Gateway 1-hop)에서 validated 확인 → [enable]
-  → Gateway(최초=critical 승격+consent, relay): Supervisor.Enable(name)
+  → Gateway(인증 resident, relay): Supervisor.Enable(name)
   → Supervisor: 컨테이너 생성 (이미지 pull + env[저장된 config·비밀 + 신원토큰·relay엔드포인트·listen포트] 주입
        + config_version 라벨 + service-name·포트 할당 + sys:services HSET + service:manifest PUBLISH + ext-net — 코어 격리)
   → 확장 기동 → relay.heartbeat(+토큰) → relay가 sys:health SET(liveness)
@@ -213,7 +211,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 ### 8.4 프로비저닝 인터페이스 (Gateway↔Supervisor)
 
-확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 config·비밀·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). Gateway는 **유일 웹 엣지**(인증·L2/L3 consent)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 config를 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
+확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 config·비밀·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). Gateway는 **유일 웹 엣지**(인증 — 거주자; remove만 critical)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 config를 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
 
 **카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·`env_schema`(필수/선택·표시명)·`volume`·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`가 **사용자 입력 화면을 구동**(어떤 env를 입력받을지·표시명).
 
@@ -225,7 +223,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
        → 저장(Supervisor 저장소: catalog+config+secrets, config_version++)
        → sys:extensions 상태 발행: validated | validation_failed(+사유)
   → 세대주: 대시보드(Gateway 1-hop GET)에서 validated 확인 → [enable]
-  → Gateway(인증 — 최초 critical 승격+consent): Supervisor.Enable(name) gRPC relay
+  → Gateway(인증 resident): Supervisor.Enable(name) gRPC relay
   → Supervisor: 컨테이너 생성(image pull + env[config·비밀 + 신원토큰·relay엔드포인트·listen포트] 주입
        + config_version 라벨 + service-name·포트 할당 + ext-net + sys:services HSET + manifest PUBLISH)
        → 상태 발행: enabled→running
@@ -234,7 +232,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 **소유·전송 (개정 — Supervisor 소유)**:
 - **Supervisor = 정본 소유자·단일 writer**: 카탈로그·config·비밀(자체 durable 저장소)·desired·actual·라이프사이클. `sys:services`(§5)에 더해 **`sys:extensions`도 Supervisor 단독 writer**. desired↔actual reconcile이 Supervisor **내부**라 Gateway 무관·자족(재시작·재부팅 후에도).
-- **Gateway = 엣지+relay+리더**: 웹 인증(L2/L3 consent) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
+- **Gateway = 엣지+relay+리더**: 웹 인증(거주자; remove=critical) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
 - **비밀 off-Redis·push 불변**: Gateway→Supervisor 비밀은 **gRPC point-to-point in-band**(Redis 미경유), Supervisor가 durable 저장·env 주입에만 사용. (pull 불요 — Supervisor가 이미 소유. 이전 pull>push 결론은 "Gateway가 비밀 소유" 전제에 묶였던 것으로, Supervisor-소유로 전제가 바뀌어 **push가 정합**.)
 
 **Supervisor narrow gRPC (Gateway → Supervisor, S2S)** — proto는 구현 시 신규 `supervisor.proto`:
@@ -249,26 +247,26 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 S2S 인증(Gateway 서비스 신원, aib-auth S2S Bearer), core-net 한정·웹 미노출.
 
-**재조회·수정 (사용자 입력 변경)**: 운영 중 확장의 카탈로그 정보·자기 입력 config를 다시 확인·수정할 수 있다. Gateway가 `GetConfig`로 비민감 config(+비밀 set/unset)를 받아 화면 prefill → 수정 → `Provision`(재검증 + `config_version`++). **비밀은 재노출 안 함**(write-only) — 화면엔 "설정됨/미설정"만, 재입력 시 회전. config(비민감)는 현재값 표시·편집.
+**재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 config를 다시 확인·수정할 수 있다. 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill → 수정 → Provision(재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **비밀 미입력 = 기존 유지**(write-only — 입력 시에만 회전), 화면엔 "설정됨/미설정"만. config(비민감)는 현재값 표시·편집.
 
-**회전 = `config_version` drift (Supervisor 내부)**: env는 생성 시 1회 주입 → 변경은 재생성으로 반영. `Provision`이 `config_version` bump → Supervisor가 ACTUAL(**실행 컨테이너 라벨**)과 불일치 감지 → 재생성. ACTUAL 진실=컨테이너 런타임 라벨(running/stopped와 동일 원천)이라 **Supervisor 재시작에도 회전 무반영 버그 없음**. (bump 없으면 무반영 → bump 필수.)
+**반영·회전 = `config_version` (생성 시 1회 주입)**: env는 컨테이너 생성 시 1회 주입되므로 변경은 **재생성으로만** 반영된다. 수정이 중지 상태에서만 일어나므로(위), `Enable(start)`이 항상 최신 `config_version`로 새 컨테이너를 만들어 실행 중 컨테이너는 언제나 저장된 config와 일치한다. `config_version` 컨테이너 라벨은 **reconcile 무결성 백스톱** — Supervisor 재기동 시 실행 컨테이너 라벨 ≠ `supervisor.db`면 stale로 감지·재생성(핫 재생성 트리거가 아님).
 
 **상태머신 (분리)**:
 ```
 cataloged ─provision→ provisioned ─validate→ validated | validation_failed
                                                   │
-                                     enable(최초 L3 / 이후 L2)
+                                          enable (resident)
                                                   ▼
-                                     enabled → running ⇄ disabled
-                                                  │
+                                     enabled → running ⇄ disabled (resident)
+                                                  │           └─provision(재설정·중지 상태에서만)→ validated
                                      failed(실행 실패/unhealthy) → 표시 → 재시도/disable
-   ▲ remove(critical)
+   ▲ remove (critical)
 ```
 - **검증 ≠ 실행 보장**: 정적 `validated`는 입력 완전성·이미지·자원 사전 점검일 뿐, 실제 실행 실패는 `failed`로 별도. 전 상태 Supervisor 소유, Redis `sys:extensions`=Supervisor 발행(Gateway 1-hop 표시).
 
 **reconcile·복구**: reconcile은 gRPC 명령(동기) 외에 **Supervisor 기동 시 `supervisor.db`의 desired ↔ 컨테이너 런타임 actual(`config_version` 라벨 포함)을 대조**해 start/stop/recreate한다(자족 — Gateway·Redis 불요, `supervisor.db`가 durable 정본이라 Redis 비영속 X1과 무관). Redis 전체 유실(X2, `redis-keys.md §11.6`) 시 Supervisor가 owner로서 `sys:extensions`를 `supervisor.db`에서 재미러(+`sys:services`(ext) 재등록).
 
-**인가 — 최초 enable critical 조건부**: enable은 `consented=0`(최초)이면 `omnihub:critical` 요구(`auth.md §2.5` — critical=elevatable, "확장 최초 enable consent(D20)" 용례), consent 화면=`/auth/token/elevate`(PIN/MFA), 성공 시 `consented=1` → 이후 resident. provision·config 수정·disable=resident, remove=critical.
+**인가 (§4 정합)**: provision·enable·disable·config 수정 = `omnihub:resident`. **remove만 `omnihub:critical`**(비밀 영구 삭제·파괴적, `/auth/token/elevate` PIN/MFA — `auth.md §2.5`, DELETE 기기/공간과 동급). 최초 enable에 별도 critical 승격·consent-once 비트 없음(코드 신뢰=카탈로그 단계 벤더 검증, enable=운영). 권한 매니페스트는 enable 화면 비-게이팅 표시(§4·§6).
 
 **거부**: 암호화 비밀 in Redis(off-Redis 불변 — Supervisor 키 배포 + Redis 비영속 잔존, 이득 없음).
 

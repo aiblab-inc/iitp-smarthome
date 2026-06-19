@@ -159,7 +159,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | Scope | 의미 | 부여 방식 |
 |---|---|---|
 | `omnihub:resident` | 거주자 baseline — **모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). 전 거주자가 보유 | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함). 역할 `resident`는 표시용 레이블일 뿐 인가 미사용 |
-| `omnihub:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 최초 enable consent(D20) | PIN/MFA 승격 5분 단기 토큰 |
+| `omnihub:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 remove(deprovision, D20) | PIN/MFA 승격 5분 단기 토큰 |
 
 #### `authorize()` 게이팅 (2계층 — 3-step 검증)
 
@@ -169,7 +169,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 2. **거주자 확인**: `omnihub:resident` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 모든 보호 엔드포인트의 단일 baseline 게이트다.
 3. **고위험 승격 확인**: `requiredScope == "omnihub:critical"`인 라우트는 해당 scope를 추가로 요구한다. 미보유 시 `403 Forbidden: insufficient scope`.
 
-인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간·커미셔닝)** 와 **확장 최초 enable consent**(D20)는 `omnihub:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
+인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간·커미셔닝)** 와 **확장 remove(deprovision)**(D20)는 `omnihub:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
 
 #### 엔드포인트별 요구 인가 (정본 매트릭스 정렬 — D21-12)
 
@@ -197,7 +197,7 @@ Groups는 scope와 직교하는 수평적 권한 그룹이다. Tyk가 JWT `group
 
 ### 2.7 세션 킬스위치 — 제거됨
 
-aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 현재 유일 소비자는 확장 최초 enable consent다(D20).
+aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 소비자는 게스트 도어 PIN·DELETE 기기/공간·커미셔닝·확장 remove(deprovision, D20)다.
 
 ### 2.8 동적 프로필 (Dynamic Profile) 연동 규격
 

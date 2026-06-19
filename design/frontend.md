@@ -343,7 +343,7 @@ S2S client **등록은 `SEED_FILE` 전담**이며 UI로 등록하지 않는다. 
 
 ### 5) 확장 서비스 설정 (2026-06-18 확정)
 확장 서비스(KMA 날씨·입차·헬스케어 등 — 통합사업자 검증·사용자 프로비저닝, D20)의 select·enable/disable과 **확장별 설정(API 키 포함) 입력**을 admin 웹에서 처리한다 — **bootstrap 대상 아님**(bootstrap=코어 구동 필수+가족 등록 한정).
-*   **enable/disable**: 최초 enable은 critical consent(D20 — `extension-lifecycle.md §4`). 확장=OCI 컨테이너, Supervisor가 런타임 제어.
+*   **enable/disable/provision/config**: 거주자(resident) 권한. **remove만 critical**(deprovision, D20 — `extension-lifecycle.md §4`). enable 화면은 권한 매니페스트 비-게이팅 표시(critical 승격·consent 없음). 확장=OCI 컨테이너, Supervisor가 런타임 제어.
 *   **확장별 API 키 입력**(KMA_API_KEY 등): admin이 입력 → **write-only 비밀로 저장**(UI 재노출 없음, secret 회전식 — §11-4 자격 완화 정합) → `Supervisor`가 확장 컨테이너 기동 시 **env로 주입**. 확장은 Redis·자격저장소 직접 접근 없음(extension-lifecycle 모델). config.yaml 평문 저장 금지.
 *   **공용 월패드 비노출**은 유지 — 확장 키 입력은 강인증 admin 웹 전용.
 
