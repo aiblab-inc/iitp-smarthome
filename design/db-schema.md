@@ -10,7 +10,7 @@
 
 | 저장소 파일명 | 소유 서비스 | 역할 및 속성 |
 |---|---|---|
-| `/var/lib/omnihub/gateway.db` | Gateway | 공간, 기기 등록 정보 영속 DB (정본) |
+| `/var/lib/omnihub/gateway.db` | Gateway | 공간·기기 등록·세대 설정(household·setup_state)·presence 토큰 영속 DB (정본) |
 | `/var/lib/omnihub/agent.db` | Agent | 자동화 규칙, 실행 이력, 대화 체크포인트, 자동화 제안 |
 | `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (보존 정책 → [DESIGN.md D6](../DESIGN.md#d6--db-및-redis-스키마-설계-)) |
 | `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
@@ -85,6 +85,30 @@ CREATE TABLE presence_devices (
 ### 2.5 (post-MVP forward-spec) 평면도 테이블 — v1 baseline 외
 
 > **v1 baseline(R14·G7 동결) 미포함.** 평면도 공간배치(post-MVP)용 `floorplan`(이미지 BLOB)·`device_placement`(핀 x/y)·`space_geometry`(방 bbox) 3종은 **gateway.db v2 마이그레이션** 설계로, 정본은 `frontend.md §13-6`. 백엔드 트랙이 구현 시 여기로 승격한다. (기존 `spaces`·`device_registrations`는 불변.)
+
+### 2.6 `household` · `setup_state` — 세대 설정·부트스트랩 (D19, MVP 코어)
+
+세대 부트스트랩(D19)의 Gateway SQLite 소유 테이블. **정본 = `DESIGN.md` D19 §3·§5**(여기는 DDL 구체화). `household`는 `state:home:household` Redis로 미러(소비자: weather=주소, scheduler=타임존). 둘 다 단일 세대라 **단일 행**.
+
+```sql
+CREATE TABLE household (
+  id             INTEGER PRIMARY KEY CHECK (id = 1),  -- 단일 세대 단일 행
+  household_name TEXT NOT NULL DEFAULT '',
+  address        TEXT NOT NULL DEFAULT '',
+  lat            REAL,                                -- 주소 지오코딩 파생(Kakao) — read-only·nullable
+  lon            REAL,
+  timezone       TEXT NOT NULL DEFAULT 'Asia/Seoul',
+  locale         TEXT NOT NULL DEFAULT 'ko' CHECK (locale IN ('ko','en'))
+);
+CREATE TABLE setup_state (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  setup_completed INTEGER NOT NULL DEFAULT 0          -- 0/1 완료 latch
+);
+```
+
+- `PUT /api/household`(거주자) 시 UPSERT(`INSERT OR REPLACE`) → `state:home:household` HSET + `event:home:household_updated` 발행(svc-gateway.md "세대 정보 변경 시" §). **`lat`/`lon`은 클라 미수용 — `address` 변경 시 Kakao 지오코딩 서버 파생**(read-only).
+- `setup_state.setup_completed` = 마법사 완료 **latch**. 단, `GET /api/setup/status`(keyless)의 **동적 readiness는 복합 집계로 계산**(aib-auth admin 존재 ∧ `household.address` ∧ `spaces>0` — D19 §4), latch는 재진입 단축용.
+- **users 테이블 없음** 일관(auth.md §2.4) — 구성원은 aib-auth 소유(`state:home:profiles` 미러).
 
 ---
 

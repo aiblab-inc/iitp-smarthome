@@ -47,14 +47,34 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(JSON 배열)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다.
 
+### 세대 설정·부트스트랩 (Household / Setup — D19)
+
+> 정본 = `DESIGN.md` D19 §3·§5. household·setup_state는 **Gateway SQLite 소유**(db-schema.md §2.6) + `state:home:household` Redis 미러. `PUT /api/household`의 Go 로직은 아래 "세대 정보 변경 시" §.
+
+| 메서드 | 경로 | 요구 scope (의도) | 설명 |
+|---|---|---|---|
+| `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces]}`(resumable, D19 §4) |
+| `GET` | `/api/household` | `omnihub:resident` (거주자) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드 + 파생 lat/lon 반환 (D19 §5) |
+| `PUT` | `/api/household` | `omnihub:resident` (거주자) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용). HSET `state:home:household` + `household_updated` 발행(아래 §) |
+
 ### 공간 관리
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
 | `GET` | `/api/spaces` | `omnihub:resident` (거주자) | 공간 목록 조회 |
-| `POST` | `/api/spaces` | `omnihub:resident` (거주자) | 공간 추가 |
+| `POST` | `/api/spaces` | `omnihub:resident` (거주자) | 공간 추가 — **`{name}`만 받고 서버가 불투명 id 생성·`{id}` 반환**(D19 §5, client-id 미수용) |
 | `PUT` | `/api/spaces/{space_id}` | `omnihub:resident` (거주자) | 공간 이름 변경 |
 | `DELETE` | `/api/spaces/{space_id}` | `omnihub:critical` (critical) | 공간 삭제 |
+
+### 구성원 프로필 (Member Profiles — D19·D4)
+
+> 프로필 정본 = **aib-auth 소유**(Gateway는 S2S proxy + `state:home:profiles` 미러). admin:* = 단일세대 caregiver(전원 열람·편집, frontend.md §11-10 M6/7·§9-B). 공용 월패드는 admin:* 구조적 제외(§9-A 마스킹 유지).
+
+| 메서드 | 경로 | 요구 scope (의도) | 설명 |
+|---|---|---|---|
+| `PUT` | `/api/member-profiles/me` | `omnihub:resident` (거주자, owner/member) | 본인 프로필 self-service |
+| `GET` | `/api/member-profiles` | `admin:*` | 전 세대원 프로필 조회(caregiver B) |
+| `GET`·`PUT` | `/api/member-profiles/{user_id}` | `admin:*` / 본인=self | 타 세대원 프로필 조회·편집 — Gateway가 aib-auth admin API proxy |
 
 ### 기기 관리
 
@@ -219,7 +239,8 @@ Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓
 Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한다.
 
 ### 세대 정보 변경 시 (PUT /api/household — Go Logic)
-*   Redis 해시 `omnihub:state:home:household`에 `address`·`timezone` 등 필드를 쓰기(`HSET`)한다.
+*   gateway.db `household` 단일 행 UPSERT(`household_name`·`address`·`timezone`·`locale`) 후, **`address` 변경 시 Kakao 지오코딩으로 `lat`/`lon` 서버 파생**(클라 미수용·read-only, D19 §5).
+*   Redis 해시 `omnihub:state:home:household`에 전체 필드(`{household_name, address, lat, lon, timezone, locale}`)를 쓰기(`HSET`)한다.
 *   이어서 `omnihub:event:home:household_updated` 채널로 발행한다(D23-3 S2) — **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). HSET+PUBLISH는 MULTI/EXEC 원자 적용(G8).
 
 ### 공간 변경 시 (Go Logic)
