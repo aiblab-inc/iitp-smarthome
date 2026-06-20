@@ -1281,3 +1281,70 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | **N1 S2S 폴백 정밀화(주의)** | aib-auth `search?profileKey`는 **flat key 매칭**만 문서화. 런타임 인바운드 신원해소는 `messenger_routing` Redis 투영 역색인이라 영향 없으나, 선택적 S2S 폴백을 쓸 경우 provider별 **flat key 저장** 필요(중첩 `accounts.telegram` 직접 역조회 비보장). auth.md §2.3 주석. |
 | **D22 코드 우선 플래그** | 구현 코드 3곳(`scheduler/main.go:33·389`·`agent/main.py:798`)이 구 `event:scheduler:trigger_fired` 잔존 — design/proto는 정합. D22 착수 시 동반 정정 안 하면 trigger_fired 전달이 깨짐. |
 
+---
+
+## D25 — 기기 능력·명명 모델 (Device Capability & Naming Model) 🚧
+
+> 출처: 2026-06-20 — 정합성 감사 중 발견. fast_path·agent control 맵이 WindowCovering을 **stale `259`**로 보유(D23-1 M1이 정본을 `258`로 정정했으나 agent 4곳 미반영) → 블라인드 제어가 Fast-Path·LLM control·control 자동화 전 경로에서 단절. 근본 원인 = **cluster ID 단일 정본 부재**: 같은 매핑이 `svc-matter.md` DM3 표(문서)·agent 코드 4맵(`_get_required_cluster`·`CLUSTER_NAMES`·`_ACTION_CL`·`apply_optimistic_state`)·matter `cluster_meta`(런타임)로 분산. 추가로 fast_path의 `device_type→단일 cl` 가정이 멀티-cluster 기기(디밍 조명=OnOff+LevelControl 등)에서 누수.
+
+### 25.1 식별자 vs 표현 — 2축 분리 (채택 ✅)
+
+이전엔 "단일 정본 1개"로 뭉쳤으나, 성격이 다른 두 축으로 가른다. Matter가 커미셔닝 시 이미 캡처하는 정보(`services/matter/index.js buildCatalog`): `device.deviceType`(Matter Device Type ID), 엔드포인트별 cluster 목록, BasicInformation 자기보고(`vendor_name`·`product_name`).
+
+**축 ① 구조 식별자 (고정·Matter 파생, 구성 대상 아님)**
+- `cluster_id`(258)·`device_type_id`(0x202=514) + **영문명**(`cl_name`·`device_type_name`). Matter introspection이 정본 — matter.js 표준이라 불변.
+- **device-type = Matter Device Type ID(네이티브 분류)** 로 확정 — cluster-set 추측 폐기. **타입(분류)·능력(cluster set)·해석(action→cl)** 을 분리. fast_path의 `device_type→단일 cl` 가정 폐기.
+- **주의**: device-type ID 공간 ≠ cluster ID 공간(WindowCovering = device-type `0x202`·514 vs cluster `0x102`·258). 능력의 진실은 **device_type이 아니라 endpoint의 실제 cluster set**(required+optional 중 구현분; `getAllClusterClients`). device_type은 분류·표시 + 보장 베이스라인.
+- agent는 cluster ID를 **하드코딩하지 말고 matter 파생을 소비** → **259 드리프트 근본 해소**.
+
+**축 ② 표현/지역화 (구성 가능·OmniHub)**
+- `device_type_id ↔ 한국어 친화명`(블라인드·조명·도어락 — **UI·사용자 응답용**). Matter 영문명도 기술 용어("WindowCovering")라 인간 친화 X → 한글 맵 필요. 키 = **숫자 device_type_id**.
+- **한국어 cluster명·action 동사(`올려→258`)는 agent NL 로컬**(fast_path + LLM 컨텍스트)에 유지 — 횡단 정본 아님.
+- 이 표현층은 **별도 구성 가능 데이터**(코드 밖)로 둔다 — 위치·형태는 **§25.4 확정**(공유 JSON canon).
+
+**인스턴스 명칭(축② 위에 얹힘)**: 자기보고 `vendor_name`·`product_name`(커미셔닝 캡처, 기본 제안값) + 사용자 라벨(`AssignDevice`→`state:device:reg`, per-`(node,ep)`).
+
+### 25.2 역할 모델 + 컨트롤러 (채택 ✅)
+
+device **역할은 실제 cluster set에서 파생**(device_type은 표시 힌트, 능력 진실=cluster):
+
+| 역할 | 판별(cluster) | 자동화에서 | 예 |
+|---|---|---|---|
+| target(제어 대상) | 제어용 server cluster(OnOff·WindowCovering·DoorLock·Valve·Thermostat…) | **액션 대상** + chat 제어 | 조명·블라인드·도어락 |
+| controller(입력) | Switch(59)/이벤트 방출 | **트리거 소스** | 무선버튼·디머스위치 |
+| sensor(관측) | 측정 cluster만 | **트리거 소스** + 상태표시 | 온도·재실·문열림 |
+| infra(은닉) | 제어/측정 cluster 없음 | 미표시 | RootNode·Aggregator |
+
+**컨트롤러 = 자동화 트리거 (Matter 바인딩 미채택):**
+- OmniHub는 Matter 네이티브 바인딩(Binding 0x1e, 기기↔기기 직결)을 **쓰지 않는다**(설계·코드 부재 확인). 제어기는 Switch(59) 이벤트(M2 패스스루)를 내는 **트리거 소스**일 뿐.
+- "제어기를 다른 기기에 연결" = **자동화 룰**(트리거=버튼 이벤트, 액션=대상). 기존 룰 생성 표면(`create_control_rule` + 웹 UI) 재사용 — 별도 바인딩 UI 불요. LLM 대화 생성 가능.
+- **Matter 서비스는 제어기 특별 지원 불요** — 커미셔닝 + 이벤트 패스스루로 충분(이미 구현). "컨트롤러"는 agent/automation 레이어 역할 개념.
+- **트리거의 액션 대상은 Matter 기기에 국한되지 않음** — 자동화 액션 공간(`control`·`direct_control`·`notify` + 향후 scene/extension)이 Matter·비-Matter(알림 등)를 통합 표현. 바인딩으론 비-Matter 대상 불가 → **자동화가 유일하게 충분**(④ 대상 선택 범위 = 액션 공간, "Matter 기기 목록" 아님).
+- **범위 밖**: Switch 이벤트 없이 client 클러스터만 가진 순수 바인딩형 제어기(OmniHub 이벤트 모델로 관측 불가).
+
+### 25.3 device_type 전파 = (b) 결정 (채택 ✅)
+
+matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로** 제공하나, **하류(reg·HomeContext)는 보존 안 함**(AssignDevice가 label+space만) — Redis 값 경로엔 device_type이 없다. 결정:
+
+1. **`AssignDevice` 시 `device_type`(숫자) 을 `state:device:reg`에 스냅샷**(unassigned 카탈로그에서, 삭제 직전). device_type은 불변이라 스냅샷 안전. matter proto/출력 무변경(숫자 그대로).
+2. **HomeContext가 reg에서 `device_type`(숫자) 로드** → 공유 canon(§25.4) 조회로 **en(LLM 추론)·ko(UI) 동시 획득**.
+3. **`device_type_name`(영문) 별도 전파 불요** — canon이 숫자 키로 en을 주므로 matter가 이름을 실어 나를 필요 없음(proto 변경·cl_name 대칭 작업 폐기). LLM은 canon en("DimmableLight")으로 추론, 숫자 257 직접 노출 안 함.
+
+### 25.4 타입 canon — (a) 결정 (채택 ✅)
+
+`device_type_id → {en, ko}` **공유 정적 JSON canon** 도입:
+- **위치**: 중립 공유 경로(`packages/…`) — agent·UI 공통 로드. 키 = **숫자 device_type_id**.
+- **`en`** = matter.js 표준명 미러("WindowCovering") → LLM 추론 + 기술/폴백 표시. **`ko`** = OmniHub 작성("블라인드") → UI·사용자 응답.
+- **en 출처 = matter.js 생성/동기화 권장**(전 표준 device_type 커버 → canon-miss 최소화), ko는 수기 추가(미번역 시 en 폴백).
+- **구성 형태 = (가) 파일 기본값**(운영자 편집). 타입명은 세대별 커스터마이즈 수요가 낮고 개인화는 **인스턴스 label**이 담당 → 런타임/UI 오버라이드(나)는 과투자. 단 키 구조는 (나) 호환(후일 file=default + override 얹기 가능).
+- **canon-miss**(canon에 없는 미지의 device_type): 숫자 ID / 일반 라벨로 **graceful degrade** — matter가 이름을 보내지 않으므로 영문 폴백은 없음(표준 타입은 canon이 커버하므로 실무 영향 미미).
+- **endpoint→device_type 매핑**은 reg 스냅샷(§25.3)으로 확보: agent가 `reg[node:ep].device_type`(숫자) 읽고 → canon 조회로 en(추론)/ko(표시) 획득. (Redis 값 경로엔 device_type이 없으므로 reg 스냅샷이 유일 경로 — cluster-set 추론 금지 §25.1.)
+
+**이름 레이어 최종 3종**: ① 타입 canon(`device_type_id`→en+ko, 공유 JSON) · ② 인스턴스 label(`(node,ep)`, 등록 시 사용자 지정, 기존) · ③ fast_path 키워드·cluster 한글명(agent 로컬, 기존).
+
+### 25.5 미결 — 구현 (⬜)
+
+| # | 작업 | 상태 |
+|---|---|---|
+| c | **(b)+(a) 구현 + 259 해소**: `AssignDevice`→reg `device_type`(숫자) 스냅샷 · HomeContext reg 로드 · 공유 타입 canon(en/ko, matter.js 생성) JSON 도입 + agent/UI 소비 · agent 4맵(`_get_required_cluster`·`CLUSTER_NAMES`·`_ACTION_CL`·`apply_optimistic_state`) matter 파생 cluster ID 소비로 리팩터 + stale `259→258` · fast_path `device_type→단일 cl` 가정 제거. (matter proto/출력 무변경 — device_type_name 불요.) | ⬜ |
+
