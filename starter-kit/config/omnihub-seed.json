@@ -21,13 +21,13 @@
     {
       "client_id": "${GATEWAY_S2S_CLIENT_ID}",
       "client_secret": "${GATEWAY_S2S_CLIENT_SECRET}",
-      "client_type": "SERVICE"
+      "client_type": "SERVICE",
+      "impersonation_ceiling": ["omnihub:resident"]
     },
     {
       "client_id": "${WALLPAD_S2S_CLIENT_ID}",
       "client_secret": "${WALLPAD_S2S_CLIENT_SECRET}",
-      "client_type": "SERVICE",
-      "impersonation_ceiling": ["omnihub:resident"]
+      "client_type": "SERVICE"
     }
   ]
 }

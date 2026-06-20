@@ -70,6 +70,17 @@ Content-Type: application/json
 
 이후 Gateway가 수행하는 모든 S2S 내부 API 요청에 `Authorization: Bearer <access_token>` 헤더를 주입한다. Gateway(Go)는 토큰을 Thread-safe하게 캐싱하며, 만료 10초 전 동기식으로 재발급한다.
 
+#### 월패드 baseline = Gateway 신원-매핑 (2026-06-21 확정 — aib-auth 무변경)
+
+**aib-auth는 `/internal/*`를 Tyk로 노출하지 않으므로(내부망 전용 백채널), 월패드가 그것을 직접 호출하면 토폴로지 구멍이 된다.** 따라서 월패드는 **`/internal`에 일절 닿지 않고**, 자신을 식별하는 평범한 `client_credentials` 토큰(`sub=wallpad-s2s`, `role=SERVICE`) **하나**로 Tyk/Gateway 공개 경로만 사용한다. 인가는 **Gateway가 단일 정책지점**으로서 수행한다:
+
+- **baseline 보기/제어·실시간**: Gateway가 auth 경계에서 **월패드 client 신원**(Tyk 주입 `X-User-Role=SERVICE` + 알려진 `wallpad-s2s` client_id; WS는 in-band 토큰을 Gateway가 로컬 검증)을 인식해 **세션 scope `omnihub:resident`를 주입(매핑)**한다(1개소). 이후 다운스트림 인가는 전부 기존 scope 게이팅 그대로(균일). critical·admin은 매핑에 **미포함** → 공용 월패드 구조적 제외 불변식(§9, `frontend.md §11-10`) 자동 충족.
+- **PIN 위임(chat)**: Gateway 중개(§2.9 (B)). 월패드는 Gateway PIN 라우트만 호출하고, `/internal/token/pin`은 **Gateway가 자기 S2S 자격으로** 대행한다.
+
+> **per-client scope·audience 분리(구 D-1)는 폐기(2026-06-21)**: aib-auth에 표준 per-client scope를 (재)도입하는 대신, **Gateway 신원-매핑**으로 동일 효과를 달성한다 — aib-auth 표면을 늘리지 않고(외부 의존 무변경), 복잡도를 통제 쉬운 우리 코드(Gateway)에 둔다. 월패드 토큰은 scope·audience 분리 불요.
+
+> **Tyk 정합(검증 2026-06-21)**: `omnihub-gateway.json`은 `X-User-Role ← jwt_claims_role`(client 토큰=`SERVICE`)·`X-User-Id ← jwt_claims_sub`·`jwt_policy_field_name=policy`(client_credentials 토큰도 `policy` 클레임 보유)·aud 미강제. → 월패드 client 토큰이 기존 파이프라인을 통과하고 Gateway가 `X-User-Role=SERVICE`로 식별 가능. **forward-spec 가정**: 배포 시 Tyk가 client 토큰을 `/api`에서 통과시키는지 실측 확인.
+
 #### Gateway S2S 구현 요구사항
 
 1. **Trace ID Relay**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(`context.Context`)에 보관하고, 아웃바운드 S2S 호출 시 두 헤더를 릴레이 주입한다. `X-Correlation-Id` 누락 시 `X-Request-Id` 값으로 폴백. (이는 **동기 경계** 부분 — trace 전파 전체 정본 계약[비동기 경계·루트 ID 생성·공유 logger]은 `ipc-contracts.md §8.5`, D23-6 X5.)
@@ -78,41 +89,42 @@ Content-Type: application/json
 
 #### WebSocket 핸드셰이크 흐름
 
-브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다. JWT를 Query Parameter에 실으면 로그·히스토리에 노출되고, OTT를 쿼리에 실어도 OTT가 URL에 남는다. 따라서 **연결은 keyless로 열고, 인증은 연결 후 in-band 메시지로 OTT를 전달**한다(URL에 비밀 0). 핸드셰이크와 주기 재인증이 동일 메커니즘으로 통일된다(D23-2 G4·G5).
+브라우저 표준 WebSocket API는 커스텀 헤더 주입이 불가능하다. JWT를 Query Parameter에 실으면 로그·히스토리에 노출되고, OTT를 쿼리에 실어도 OTT가 URL에 남는다. 따라서 **연결은 keyless로 열고, 인증은 연결 후 in-band 메시지로 인증 토큰**(사용자=OTT / 월패드 baseline=client 토큰, ④)을 전달한다(URL에 비밀 0). 핸드셰이크와 주기 재인증이 동일 메커니즘으로 통일된다(D23-2 G4·G5).
 
 ```
-① [Browser / Wallpad] → auth-server (직접)
+[A] 사용자 세션 (웹/모바일, 또는 월패드 PIN-chat) — OTT 경로
+① [Browser / Mobile / 월패드(PIN 위임 후)] → auth-server (직접)
    POST /api/auth/ott/issue
-   Authorization: Bearer <JWT 또는 S2S 기기 JWT>
-   { 
-     "scope": "tmp:auth:ws:execute", 
-     "token_type": "UUID", 
-     "ttl_seconds": 60,
-     "auto_grant": true                ← 월패드 기기(Client Credentials)인 경우 추가 주입 (대표거주자 스코프 획득)
-   }
-   → 201: { "ticket": "<OTT UUID>" }
+   Authorization: Bearer <사용자 JWT>        ← USER 토큰 전용 (IssueOTT=authenticateUser, S2S/기기 토큰 거부)
+   { "scope":"tmp:auth:ws:execute", "token_type":"UUID", "ttl_seconds":60 }
+   → 201: { "token": "<OTT>" }
    ※ OTT 발급은 auth-server가 직접 처리. Gateway는 ③의 검증(verify)만 담당.
+
+[B] 월패드 baseline 세션 (무PIN) — client 토큰 경로 (W1, 2026-06-21)
+   OTT 없음. 월패드는 ③에서 자신의 client 토큰(sub=wallpad-s2s 식별, scope·user 없음)을 제시 → Gateway가 신원→omnihub:resident 매핑(④[B]).
 
 ② [Browser / Wallpad] → Tyk Gateway
    wss://gateway/ws                    ← keyless 연결 (URL에 토큰 없음)
 
 ③ [Browser / Wallpad] → Gateway (연결 직후 첫 in-band 메시지)
-   { "type":"auth", "token":"<OTT>" }
+   { "type":"auth", "token":"<OTT | client 토큰>" }
    ※ 인증 데드라인(예: 5초) 내 유효 auth 메시지가 없으면 Gateway가 연결 종료.
      미인증 동시연결 상한으로 자원 소모 방어.
 
-④ [Gateway] → auth-server S2S
-   s2sClient.VerifyOneTimeToken(token, "tmp:auth:ws:execute")
-   → active: true, user { id, name }, user_scopes[]  (roles[]는 무시 — 인가 미사용) + OTT 즉시 소멸
-   → 세션에 { id, name, scopes = user_scopes } 바인딩 (verify가 name+user_scopes 직접 반환 → 별도 getUserScopes 불요, 단일콜)
-   → 이후 chat 메시지는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
+④ [Gateway] 토큰 종류 판별 → 세션 바인딩
+   • OTT        → auth-server S2S VerifyOneTimeToken(token,"tmp:auth:ws:execute")
+                  → user{id,name}·user_scopes[] (roles[] 무시) + OTT 즉시 소멸 → 사용자 세션 바인딩(단일콜)
+   • client 토큰 → Gateway 로컬 JWT 검증(aib-auth pubkey, role=SERVICE + wallpad client_id 확인)
+                  → 신원→omnihub:resident 매핑 → 기기 세션 바인딩(scopes=[omnihub:resident], user=null) — S2S verify 불요
+   → 이후 chat·device_state는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
-⑤ 주기 재인증 (in-band, ~15분 창): 앱/월패드가 새 OTT 발급(silent refresh) → ③ 동일 메시지 재전송
-   → Gateway 재verify → name·user_scopes·신선도 갱신 (연결 유지, 끊김 없음)
-   → 세션 무효(로그아웃/만료/기기 비활성화) 시 새 OTT 발급 실패 → 재인증 누락 → 창 만료 시 Gateway close
+⑤ 주기 재인증·승급 (in-band, ~15분 창): 앱/월패드가 새 토큰(OTT/client) 재전송 → ③ 동일 메시지
+   → Gateway 재바인딩 → name·scopes·신선도 갱신 (연결 유지, 끊김 없음)
+   • 월패드 baseline→PIN-chat 승급: 기기 세션 중 사용자 PIN 입력 → OTT 재전송 → 실사용자 세션으로 전환(§2.9)
+   • 세션 무효(로그아웃/만료/기기 비활성화) 시 재인증 누락 → 창 만료 시 Gateway close
 ```
 
-> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18):** `{ active, user:{id, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. 월패드 기기 로그인 시에는 `auto_grant`가 켜져 있어 대표 거주자의 `omnihub:resident`가 `user_scopes`에 주입되어 검증(Verify)됩니다. **월패드 2모드**: 기기 기본 보기/제어는 이 autoGrant 대표거주자 경로를 쓰고, **chat은 사용자 PIN 위임으로 실제 사용자 신원을 바인딩**한다(verify가 대표거주자 대신 PIN 인증 사용자를 반환 — §2.9 PIN 위임 흐름).
+> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18):** `{ active, user:{id, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. **월패드 2모드 (W1, 2026-06-21 정정)**: baseline 보기/제어·실시간 `device_state`는 **Gateway가 월패드 client 신원→`omnihub:resident` 세션 scope로 매핑**해 동작한다(REST=Tyk 경유 식별·WS=in-band client 토큰 Gateway 로컬 검증, ④[B]) — **사용자 없음(기기 신원)·aib-auth scope 무관**. **chat은 사용자 PIN 위임(Gateway 중개, §2.9 (B))**으로 실사용자 신원을 바인딩한다. ⚠️ 과거 "device login 시 `auto_grant`로 대표거주자 `omnihub:resident` 주입(Verify)" 서술은 **aib-auth 미실재 동작이라 폐기**(2026-06-21 1차소스 검증): ① client-credentials 토큰엔 `scopes` 클레임 자체가 없고(`token.go` issueClientToken), ② `IssueOTT`는 `authenticateUser`로 **USER 토큰 전용**(S2S 거부)이며 요청 구조체에 `auto_grant` 필드가 없고 OTT는 항상 호출 USER에 바인딩(`ott.go`·`helpers.go`), ③ `auto_grant`는 RoleScope→USER 속성이지 client 주입 기능이 아니다. 표준 OAuth **per-client scope(D-1)**로 대체.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
@@ -222,6 +234,7 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
 
 #### ② S2S 프로필 연동 및 Redis 공유 캐싱
 - **API Endpoints**: `GET /api/internal/users/{id}/profile` (S2S 전용, Client Credentials Bearer 토큰 인증 필수, Go Gateway 주도로만 호출)
+- **프로필 write (B3, 2026-06-21 — aib-auth 능력 요구)**: `PUT /api/internal/users/{id}/profile` (S2S 전용, coarse — 유효 service 토큰이 grant, 기존 `/internal` 읽기 모델과 동일). caregiver(admin:*)의 타 세대원 프로필 편집은 **Gateway가 admin:* 게이트 통과 후 자체 S2S 토큰으로 본 엔드포인트 호출 + `state:home:profiles` write-through 미러**(svc-gateway.md 구성원 프로필). aib-auth `/admin/*`는 USER admin 토큰 전용(service 토큰 aud/typ 거부)이라 Gateway S2S로 호출 불가 → 본 `/internal` write로 해소. ⚠️ coarse write는 service 토큰 보유 서비스 전원에 write 권한 → OmniHub S2S client는 gateway+wallpad 고정 집합이라 수용(blast radius 한정).
 - **ETag 조건부 캐시**:
   - 동적 프로필 데이터는 DB JSON 타입으로 인덱스가 생성되지 않으므로 잦은 조회 시 성능 저하 방지를 위해 Go Gateway 단에서 **60초 TTL 인메모리 캐싱**과 서버가 내려주는 **ETag 값 기반의 `If-None-Match` 조건부 304 Not Modified** 처리를 강제한다.
   - S2S 사용자 검색(`/api/internal/users/search`) 사용 시 인덱스 부재 리스크가 있으므로 단일 세대 규모에 충분한 **`take` 최대 50 이하 제한**을 준수한다.
@@ -243,26 +256,29 @@ aib-auth v0.11.0이 와이어 계약을 전면 정리했다. OmniHub 연동의 �
 
 v0.11.0은 elevate/PIN 위임 토큰에 `acr`(aal1/aal2/aal3)를 각인한다. **OmniHub는 critical 라우트에 특정 acr 레벨을 강제하지 않는다** — `omnihub:critical` scope 보유만 게이팅한다(§2.5). acr는 전달되나 인가 판단 기준이 아니다(결정 2026-06-18).
 
-#### PIN 위임 토큰 (`/internal/token/pin`) — 도입 확정 (2026-06-18 · 발급주체 **웰패드 직접**으로 개정 2026-06-21)
+#### PIN 위임 토큰 (`/internal/token/pin`) — 도입 확정 (2026-06-18 · 발급주체 **Gateway 중개**로 재확정 2026-06-21)
 
 v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` 설정)가 사용자 PIN을 검증해 그 사용자 명의 단기 토큰(sub=대상자, acr=aal1, scope = 대상자 baseline ∩ 천장, refresh 없음)을 발급한다.
 
-**용처 = 공용 월패드 chat의 발화자 식별.** 공용 월패드는 기기 자격증명(Client Credentials)으로 자동 로그인해 **대표 거주자 신원**으로 동작하므로(autoGrant, §2.1) chat에서 "누가 말하는지"를 모른다. PIN 위임으로 chat을 **실제 사용자**에 바인딩해 개인화·도구 인가·attribution을 정확히 한다. (게스트 도어 PIN은 별개 — `omnihub:critical` elevation 유지.)
+**용처 = 공용 월패드 chat의 발화자 식별.** 공용 월패드 baseline은 Gateway 신원-매핑 `omnihub:resident`로 동작하므로(§2.1 — **기기 신원, 사용자 없음**) chat에서 "누가 말하는지"를 모른다. PIN 위임으로 chat을 **실제 사용자**에 바인딩해 개인화·도구 인가·attribution을 정확히 한다. (게스트 도어 PIN은 별개 — `omnihub:critical` elevation 유지.)
 
-**발급 주체 = 웰패드 기기 직접 (Gateway 미중개, 개정 2026-06-21).** `/internal/token/pin`은 S2S 백채널(호출 클라이언트 secret 필요)이나, **웰패드는 이미 기기 자격증명(Client Credentials S2S secret, 네이티브/설정 계층 보관)을 보유**(§2.1 기기 로그인)하므로 — 브라우저 JS가 아니라 **secret 보유 기기 계층이** — `/internal/token/pin`을 **직접 호출**한다. **`ImpersonationCeiling`은 웰패드 S2S 클라이언트에 부여**(`SEED_FILE`, `impersonation_ceiling: ["omnihub:resident"]`). 천장 = **거주자 baseline**로 제한 → PIN-chat 사용자는 `omnihub:critical` 획득 불가(천장 밖, critical=elevatable·승격 전용 경계 유지). **⚠️ 보안 자세**: 사칭 가능 secret이 공용 웰패드 기기에 상주하나, **PIN 게이트**(`IssuePinToken`이 PIN 검증·lockout)와 **resident 천장**(critical 불가)으로 blast radius를 제한한다 — 온프렘 신뢰 단일 기기 전제(웰패드가 aib-auth S2S 엔드포인트에 도달 가능한 토폴로지). 기존 Gateway-중개안 대비: 단순화(Gateway PIN 라우트 제거) ↔ secret 기기 상주 트레이드오프(사용자 결정 2026-06-21).
+**발급 주체 = Gateway 중개 (재확정 2026-06-21).** aib-auth `/internal/*`는 **Tyk 미노출 내부망 백채널**이라 월패드가 직접 호출하면 ① 토폴로지 구멍(§2.1)이고 ② 직접 호출에 필요한 **사칭 가능 secret이 공용 기기에 상주**한다. 따라서 월패드는 **Gateway PIN 라우트만 호출**하고, `/internal/token/pin`은 **Gateway가 자기 S2S 자격으로 대행**한다. **`ImpersonationCeiling`은 `gateway-s2s` 클라이언트에 부여**(`SEED_FILE`, `impersonation_ceiling: ["omnihub:resident"]`). 천장 = **거주자 baseline** → PIN-chat 사용자는 `omnihub:critical` 획득 불가(천장 밖, critical=elevatable·승격 전용 경계 유지). **✅ 보안 이점**: 사칭 가능 자격이 **공용 월패드에 부재** — impersonation 능력은 백엔드(`gateway-s2s`)에만 상주하고, Gateway가 PIN 라우트를 **월패드 client 신원으로 게이팅** + PIN은 aib-auth가 검증(lockout). 침해된 월패드의 blast radius = baseline + PIN-게이트 위임 요청뿐.
 
-**흐름 (웰패드 직접 S2S + keyless+in-band+verify 재사용):**
+**흐름 (Gateway 중개 + keyless+in-band+verify 재사용):**
 ```
 ① 월패드: 가족 목록에서 본인 선택(user_id) + PIN 입력
-② 월패드(S2S, ImpersonationCeiling) → aib-auth: IssuePinToken(user_id, pin)
+② 월패드 →(Bearer: 월패드 client 토큰)→ Gateway: POST /api/wallpad/chat-auth {user_id, pin}
+   Gateway: 호출자=월패드 client 신원 확인(X-User-Role=SERVICE + wallpad client_id)
+③ Gateway(S2S, gateway-s2s ImpersonationCeiling) → aib-auth: IssuePinToken(user_id, pin)
    → 사용자 명의 UserAccessToken(sub=user, baseline∩천장, 600s, refresh 없음)
-③ 월패드 → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
-④ 월패드 → WS keyless 연결 → in-band { type:"auth", token:OTT }
-⑤ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
+④ Gateway → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
+   → Gateway가 OTT만 월패드에 반환(사용자 토큰은 Gateway가 즉시 폐기, 미반환)
+⑤ 월패드 → WS in-band { type:"auth", token:OTT } (기존 baseline WS를 ⑤ 재인증으로 승급, §2.1 W1)
+⑥ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
 ```
-②③의 사용자 토큰·OTT는 웰패드가 **캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약 — 세션 종료 시 폐기, §2 ephemeral PIN-identity). PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 그대로 처리(재시도 금지 — lockout 카운터 보호). **Gateway는 PIN 흐름에 미관여 — WS verify(⑤)만 담당**(in-band OTT, §2.1).
+③④의 사용자 토큰·OTT는 **Gateway가 캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약 — 세션 종료 시 폐기, §2 ephemeral PIN-identity). 사용자 토큰은 OTT 발급 즉시 폐기하고 월패드엔 **OTT만 반환**. PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 그대로 월패드에 전파(재시도 금지 — lockout 카운터 보호).
 
-**구현**: 웰패드가 `IssuePinToken`·`/auth/ott/issue`를 **직접 호출**(웰패드 S2S 클라이언트 자격) → **Gateway `POST /api/wallpad/chat-auth` 라우트 불요·제거**(중개 책임 소멸, Gateway는 WS verify만). **`SEED_FILE`의 웰패드 S2S serviceClient에 `impersonation_ceiling: ["omnihub:resident"]` 정의**(런타임 admin 호출 아님 — SEED_FILE 사전 프로비저닝, D19; 정본 seed = `starter-kit/config/omnihub-seed.json`). `IssuePinToken` Go S2S 클라이언트(`packages/shared-go/auth_s2s`, 안전제약 내장)는 웰패드 백엔드/네이티브 계층이 사용. 기기 기본 보기/제어는 종전대로 대표거주자(autoGrant)·REST resident 게이팅 유지(§2.1·§2.5).
+**구현**: Gateway가 **`POST /api/wallpad/chat-auth` 라우트 제공**(월패드 client 신원 게이트) → `IssuePinToken`·`/auth/ott/issue`를 **Gateway가 직접 호출**(`gateway-s2s` 자격). **`SEED_FILE`의 `gateway-s2s` serviceClient에 `impersonation_ceiling: ["omnihub:resident"]` 정의**(런타임 admin 호출 아님 — SEED_FILE 사전 프로비저닝, D19; 정본 seed = `starter-kit/config/omnihub-seed.json`). `IssuePinToken` Go S2S 클라이언트(`packages/shared-go/auth_s2s`, 안전제약 내장)는 Gateway가 사용. 기기 기본 보기/제어는 Gateway 신원-매핑(`omnihub:resident`)·REST resident 게이팅으로 동작한다(§2.1·§2.5). **월패드는 `/internal`에 일절 닿지 않는다.**
 
 **PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 

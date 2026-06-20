@@ -11,7 +11,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 | 클라이언트 | 단말 | 인증 | 역할 |
 |---|---|---|---|
-| **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 자동로그인(대표거주자 autoGrant) + **chat 시 사용자 PIN 위임**(`auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
+| **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 로그인(Gateway 신원-매핑 `omnihub:resident` baseline — 기기 신원) + **chat 시 사용자 PIN 위임**(Gateway 중개, `auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
 | **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
 | **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(✅ G2 옵션 1 — 홈 WiFi BSSID+TTL 자가보고, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
 
@@ -32,7 +32,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 세대에 거치된 대형 스마트 월패드(Wallpad)는 **누구나 다가와 즉시 기기를 조작하는 공용 제어 패널**이다. 개인 계정 관리를 개인 단말로 이전하고(2026-06-21), **chat이 이름+PIN 인증의 일시적 사용**임을 반영해, 레이아웃을 **제어 풀 캔버스 + chat 호출 드로어**로 확정한다 — chat을 상시 pane으로 두는 건(구 2-pane) PIN 인증·일시 사용 특성상 과대라 폐기(대부분 시간 빈 채로 대기). 구 3열 와이드 그리드도 폐기.
 
-> **사용 패턴이 다르다(2026-06-21 확정)**: **기기 제어 = 상시·공용·무인증**(대표거주자 autoGrant baseline) → **항상 보이는 베이스 레이어(풀 캔버스)**. **chat = 의도적·PIN 인증·일시적**(이름+PIN→잠시→만료) → **상시 pane 아님, 헤더 버튼으로 호출하는 우측 드로어**. 웹 홈(§11-6)은 개인 단말이라 chat 주(상시 스파인)지만, 월패드는 공용·인증형이라 제어 주·chat 호출형. 같은 `@omnihub/ui` 공유 컴포넌트(기기 위젯·chat 프리미티브, §11-11).
+> **사용 패턴이 다르다(2026-06-21 확정)**: **기기 제어 = 상시·공용·무PIN**(Gateway 신원-매핑 `omnihub:resident` baseline) → **항상 보이는 베이스 레이어(풀 캔버스)**. **chat = 의도적·PIN 인증·일시적**(이름+PIN→잠시→만료) → **상시 pane 아님, 헤더 버튼으로 호출하는 우측 드로어**. 웹 홈(§11-6)은 개인 단말이라 chat 주(상시 스파인)지만, 월패드는 공용·인증형이라 제어 주·chat 호출형. 같은 `@omnihub/ui` 공유 컴포넌트(기기 위젯·chat 프리미티브, §11-11).
 
 ```
 +-----------------------------------------------------------------+
@@ -50,10 +50,10 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 ### 1) 제어 풀 캔버스 (베이스 레이어) + chat 호출 드로어
 *   **헤더**: Logo · 위치/시간 · 날씨 · **미할당 기기 배지**(U9 `unassigned_changed` — **정보성 only**: "새 기기 N — 폰/웹에서 배정" ambient 알림, 월패드 액션 없음) · **[💬 대화]**(chat 호출). 커미셔닝 결과(U10)는 토스트. **설정 ⚙·관리 모달 없음**(2026-06-21 — 관리·프로필·계정 전부 개인 단말로 이전, 아래 §2-3).
-*   **베이스 — 기기 제어 풀 캔버스(상시·무인증)**: 대표거주자 autoGrant baseline이라 **누구나 인증 없이 보기/제어**. 공간 탭(또는 평면도 방) 선택 → 해당 공간 기기 표출.
+*   **베이스 — 기기 제어 풀 캔버스(상시·무PIN)**: Gateway 신원-매핑 `omnihub:resident` baseline이라 **누구나 무PIN(기기 인증)으로 보기/제어**. 공간 탭(또는 평면도 방) 선택 → 해당 공간 기기 표출.
     *   **제어 surface = 그리드(MVP) → 평면도(post-MVP)**: MVP는 **매터 기기 카드 그리드**. **post-MVP 프리미엄 = 공간 평면도 + 기기 핀 — 월패드가 1차 타깃**(풀 캔버스라 "너무 작게" 문제 없음·핀 직접 제어 가능, 방별 상태 틴트로 glanceable 홈 개요). 좌표 미설정 기기·평면도 미작성 세대는 **그리드 폴백**. 공간 기하 인프라(방 폴리곤·기기 x/y §5 확장·`/admin/spaces` 오서링)는 웹과 공유(§11-9 post-MVP). 웹은 좁은 패널이라 평면도=개요 보조, 월패드는 풀 평면도.
     *   카드/핀 **타입 표시명=`device_type`→canon ko**(§5 D25), **제어 위젯=실제 cluster set Compose**(타입/능력 분리, D25 §25.1). **역할(role)별 렌더링**(§5): `infra`=미표시 · `controller`=자동화 트리거 소스 · `sensor`=상태 표시(+트리거) · `target`만 제어 위젯. 조작 시 0.0초 선반영(Optimistic UI, §8 ICD 위젯 공유).
-*   **chat — 호출형 우측 드로어(PIN 인증·일시)**: 헤더 **[💬 대화]** 탭 → **이름 선택 + 4~6자리 PIN 위임**(웰패드가 aib-auth `IssuePinToken` **직접 호출** → PIN 위임 토큰 → OTT, `auth.md §2.9` (A) 웰패드-직접) → **우측 드로어 슬라이드**로 임시 오픈, 실제 사용자 신원에 바인딩(개인화·도구 인가·attribution). PIN 토큰은 거주자 baseline로 down-scope(admin:*·critical 제외, §9-A 불변식). **무활동 타임아웃/세션 종료 시 드로어 자동 닫힘·재인증** → 제어 풀 캔버스 복귀. 스트리밍 + 자동화 제안 시 **[수락/거절] 카드**. 개인 단말(웹·모바일)은 개인 세션이라 PIN 위임 불요(§11-6 대조).
+*   **chat — 호출형 우측 드로어(PIN 인증·일시)**: 헤더 **[💬 대화]** 탭 → **이름 선택 + 4~6자리 PIN 위임**(월패드가 Gateway `POST /api/wallpad/chat-auth` 호출 → Gateway가 `gateway-s2s` 자격으로 `IssuePinToken`·OTT 대행, `auth.md §2.9` (B) Gateway 중개) → **우측 드로어 슬라이드**로 임시 오픈, 실제 사용자 신원에 바인딩(개인화·도구 인가·attribution). PIN 토큰은 거주자 baseline로 down-scope(admin:*·critical 제외, §9-A 불변식). **무활동 타임아웃/세션 종료 시 드로어 자동 닫힘·재인증** → 제어 풀 캔버스 복귀. 스트리밍 + 자동화 제안 시 **[수락/거절] 카드**. 개인 단말(웹·모바일)은 개인 세션이라 PIN 위임 불요(§11-6 대조).
 *   **월패드 PIN = chat 발화자 식별 전용(2026-06-21)**: 관리 모달·본인 민감정보 열람이 월패드에서 제거되면서(§2-3·§9-A N/A), 월패드의 PIN 위임은 **chat 1곳만** 쓴다("이름+PIN → 잠시 → 3분 무활동 닫힘"). (민감정보 열람·관리는 개인 단말 — 거기선 개인 세션 신원이라 PIN 불요.)
 *   **PIN 위임 chat 세션 상태머신 (2026-06-21 확정)**:
     ```
@@ -77,7 +77,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 *   **이전된 것(월패드에 없음)**: 기기 배정·공간 관리·가족 로스터·본인 민감정보 열람·개인 계정(프로필·메신저·비번/PIN/Passkey)·확장·리포트 → **웹 `/admin/*`·`/profile`(U12)·모바일**. 미할당 기기도 거기서 배정(월패드는 정보성 배지만). 즉 월패드엔 *관리 surface가 없다* → 잠금/마스킹 대상도 없다.
 *   **1단계: 스코프 기반 동적 UI 렌더링 — 3종 공통**
-    *   세션 시작 시 활성 스코프(`user_scopes`)를 프론트 상태로 관리. `omnihub:resident` 결여 세션은 진입 원천 차단(403). (월패드는 autoGrant 대표거주자라 baseline 보기/제어만 노출 — critical·admin:* 컴포넌트는 애초에 없음.)
+    *   세션 시작 시 활성 스코프(`user_scopes`)를 프론트 상태로 관리. `omnihub:resident` 결여 세션은 진입 원천 차단(403). (월패드는 Gateway 신원-매핑 `omnihub:resident`라 baseline 보기/제어만 노출 — critical·admin:* 컴포넌트는 애초에 없음.)
 *   **2단계: 고위험(critical) 재인증 장벽 — 단말별 분리 (2026-06-18 개정)**
     *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, 커미셔닝, **확장 삭제(remove/deprovision)**)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다.
     *   ⚠️ **PIN은 승격에 쓸 수 없습니다**(v0.11.0 — PIN=위임/신원 전용). 따라서 **공용 월패드는 critical을 지원하지 않습니다** — 월패드는 **baseline 보기/제어 · 발화자 식별 chat(§2.9, PIN 위임) 전용**입니다. 자녀·손님이 공용 월패드에서 파괴적/물리 명령을 내릴 경로 자체가 없습니다.
@@ -132,9 +132,9 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 *   **일반 브라우저/모바일 환경**: `aib-auth` Browser SDK를 통해 대화형 OAuth 2.0 로그인(ID/PW)을 수행하여 사용자 JWT 토큰을 취득합니다.
 *   **공용 월패드(Wallpad) 환경 (자동 로그인)**:
-    *   Vite 환경변수 또는 디바이스 판정이 `WALLPAD`인 경우, 사용자 직접 로그인 과정을 우회하고 월패드 자체 자격증명(Client Credentials)을 사용해 백채널로 `POST /api/auth/token`을 호출하여 기기 전용 S2S JWT를 발급받습니다.
-    *   획득한 S2S JWT를 Bearer 토큰으로 하여, 일회성 웹소켓 티켓 요청(`POST /api/auth/ott/issue`) 시 `{ "scope": "tmp:auth:ws:execute", "auto_grant": true }`를 주입하여 대표 거주자 권한(`omnihub:resident` scope)이 자동으로 위임 및 매핑된 OTT 티켓을 획득해 WebSocket 자동 연결을 이룹니다.
-    *   **단 이 autoGrant·대표거주자 경로는 기기 기본 보기/제어(및 `device_state` 실시간 푸시)용**이다. **chat은 발화자 식별을 위해 사용자 PIN 위임 경로**(가족 선택 + PIN → 웰패드가 aib-auth `IssuePinToken` **직접 호출**(웰패드 S2S 자격) → PIN 위임 토큰 → OTT)를 거쳐 **실제 사용자 신원**으로 연결한다(정본 `auth.md §2.9` (A) 웰패드-직접 — Gateway 미중개).
+    *   Vite 환경변수 또는 디바이스 판정이 `WALLPAD`인 경우, 사용자 직접 로그인 과정을 우회하고 월패드 자체 자격증명(Client Credentials)으로 백채널 `POST /api/auth/token`을 호출해 **자신을 식별하는 client 토큰 1개**(`sub=wallpad-s2s`, scope·audience 분리 없음)를 발급받는다. 이 토큰으로 **Tyk/Gateway 공개 경로만** 사용하고 aib-auth `/internal`엔 닿지 않는다(`auth.md §2.1`).
+    *   **baseline 보기/제어(무PIN)**: client 토큰을 Bearer로 `/api` REST 호출 → **Gateway가 월패드 신원(`X-User-Role=SERVICE` + wallpad client_id)→`omnihub:resident` 세션 매핑**(scope는 aib-auth가 아니라 Gateway가 부여). 실시간 `device_state`는 keyless WS + **in-band client 토큰** → Gateway 로컬 검증·동일 매핑 → 기기 세션(user 없음, `auth.md §2.1` ④[B]·W1). **OTT·auto_grant 미사용**(과거 `{auto_grant:true}` OTT 주입 서술은 aib-auth 미실재 동작 → 폐기).
+    *   **단 이 Gateway 신원-매핑 baseline 경로는 기기 기본 보기/제어(및 `device_state` 실시간 푸시)용**이다. **chat은 발화자 식별을 위해 사용자 PIN 위임 경로**(가족 선택 + PIN → 월패드가 **Gateway `POST /api/wallpad/chat-auth` 호출**(client 토큰) → Gateway가 `gateway-s2s` 자격으로 aib-auth `IssuePinToken`·OTT 대행 → OTT → WS in-band 승급 ④[A]·⑤)를 거쳐 **실제 사용자 신원**으로 연결한다(정본 `auth.md §2.9` (B) Gateway 중개 — 월패드는 `/internal` 미접근).
 *   **공통 인가 게이팅**:
     *   API Gateway(Tyk) 및 Go Gateway는 `X-User-Scopes`에 들어있는 스코프 목록을 단일 인가 근거로 삼습니다.
     *   일반 제어 및 대시보드 조회 화면은 `omnihub:resident` 스코프(거주자 기본 권한)만으로 통과되나, 기기 삭제/추가/게스트 PIN 등의 고위험 행위는 `/auth/token/elevate`(**PASSWORD/MFA/PASSKEY** — PIN 불가, v0.11.0)로 얻은 `omnihub:critical` 스코프를 추가로 획득하는 일시적 승격(Elevation) 흐름을 따릅니다. **단 이 critical 승격은 개인 모바일 앱·관리자 웹에 한정**되며, **공용 월패드는 critical 미지원**입니다(§2 3)-3단계).
@@ -300,7 +300,7 @@ stateDiagram-v2
     *   사용자가 잠긴 민감 영역을 터치하면 **"본인 선택 + PIN(4~6자리)"** 패널을 띄운다 → Gateway PIN 위임(chat과 동일 메커니즘, `auth.md §2.9`)으로 **사용자 신원을 확립**한다.
     *   확립된 사용자 **본인의 민감정보만** 평문 **열람(read-only)**을 허용한다(2026-06-21 — 월패드 편집 제거: **프로필 편집은 개인 단말 웹 `/profile` U12·모바일 전용**, 공용 단말은 열람만). **타 세대원 민감정보는 계속 마스킹**(공용 단말 프라이버시 보존). 타 세대원 열람(보호자/돌봄)은 **공용 월패드에선 계속 이연·미지원**(디바이스-맥락 위험). 보호자 접근은 **강인증 admin 웹에서 admin:* scope로만** 제공한다(§9 device-context 3, §11-10 M6/7) — 월패드는 강인증 admin을 지원하지 않으므로 본 정책에서 제외.
     *   **자동 재마스킹**: 무활동 타임아웃 또는 세션 종료 시 즉시 `Masked` 상태로 복원한다. (critical 토큰 미사용 — 본인 데이터 열람은 baseline 신원 기반이며, 월패드는 critical 자체를 지원하지 않는다 — §2 3)-3단계.)
-    *   **🔒 불변식 — 월패드는 admin:*·critical 구조적 제외(2026-06-20, B 안전 근거)**: 월패드 발급 토큰은 양 경로 모두 거주자 baseline으로 강제 down-scope된다 — ① **autoGrant 기기 경로**=고정 `omnihub:resident`만 주입(홈오너 전체 scope 아님, auth.md:91·115), ② **PIN 위임 경로**=대상자 baseline ∩ `ImpersonationCeiling`(거주자 baseline chat scope)이라 **대상자가 admin이어도 admin:* 탈락**(auth.md §2.9:248·252, critical도 elevatable로 제외). 따라서 §9-B의 admin:* caregiver 전원접근을 채택해도 **공용 월패드는 구조적으로 admin:*를 못 받는다**(전원접근=강인증 admin 웹·모바일 전용). **이중 안전**: 월패드는 ① admin:* 토큰을 못 받고(본 불변식) ② 프로필 surface 자체가 제거됨(§9-A N/A 2026-06-21) — 어느 한쪽만으로도 공용 단말 민감정보 노출이 불가하다.
+    *   **🔒 불변식 — 월패드는 admin:*·critical 구조적 제외(2026-06-20, B 안전 근거)**: 월패드는 양 경로 모두 거주자 baseline으로 강제 제한된다 — ① **Gateway 신원-매핑 기기 경로**=Gateway가 `omnihub:resident`만 매핑(critical·admin은 매핑 미포함, auth.md §2.1), ② **PIN 위임 경로(Gateway 중개)**=대상자 baseline ∩ `gateway-s2s ImpersonationCeiling`(거주자 baseline chat scope)이라 **대상자가 admin이어도 admin:* 탈락**(auth.md §2.9, critical도 elevatable로 제외). 따라서 §9-B의 admin:* caregiver 전원접근을 채택해도 **공용 월패드는 구조적으로 admin:*를 못 받는다**(전원접근=강인증 admin 웹·모바일 전용). **이중 안전**: 월패드는 ① admin:* 토큰을 못 받고(본 불변식) ② 프로필 surface 자체가 제거됨(§9-A N/A 2026-06-21) — 어느 한쪽만으로도 공용 단말 민감정보 노출이 불가하다.
 
 #### B. 개인 모바일 기기(Mobile) 환경 렌더링 정책 (Auto Revealed)
 *   **즉시 노출 허용**:
@@ -530,9 +530,9 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **✅ M6/M7 members·온보딩 (`/admin/members`, admin:*) — 전원 프로필 관리 + 멤버십**(2026-06-20 확정, B). 프로필 데이터·계정은 **aib-auth에 위임**(자체 폼 발명 안 함).
 *   **접근 모델(B, §9 정합)**: admin:* = **전 세대원 profileData(🔴 민감 포함) 열람·편집**(단일세대 caregiver). 비-admin 거주자=본인만(self-service `/profile` U6). 공용 월패드는 admin:* 구조적 제외(§9-A 불변식) → 충돌 없음.
-*   **M6 로스터·프로필 편집**: 전 세대원 행(이름·가족역할·연령대·주거공간·멤버십 상태) → 선택 시 5레이어 폼(member-profiles.md §2: 신체·관계·생활·선호·건강안전). 🔴 민감 필드 편집 시 확인 인터랙션. **본인 프로필=aib-auth Browser SDK(자기 세션)**, **admin 타 세대원=Gateway S2S→aib-auth admin API(admin:* 게이트)**.
+*   **M6 로스터·프로필 편집**: 전 세대원 행(이름·가족역할·연령대·주거공간·멤버십 상태) → 선택 시 5레이어 폼(member-profiles.md §2: 신체·관계·생활·선호·건강안전). 🔴 민감 필드 편집 시 확인 인터랙션. **본인 프로필=aib-auth Browser SDK(자기 세션)**, **admin 타 세대원=Gateway가 admin:* 게이트 통과 후 자체 S2S로 `/internal/users/{id}/profile` PUT(B3) 호출 + write-through 미러**(`auth.md §2.9 B3`·svc-gateway.md 구성원 프로필 — Gateway S2S는 `/admin/*` 호출 불가).
 *   **M7 온보딩**: 신규 세대원 등록=**aib-auth Browser SDK 등록 흐름** + 거주자 role/group 멤버십 할당(`omnihub:resident` autoGrant) + 제거. 계정 라이프사이클(가입·PW·MFA)=aib-auth 도메인(웹 미담당, §11-3). "등록자 전원=거주자"는 admin이 온보딩을 통제하기에 성립.
-*   **forward-spec(B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:*, 본인=self) — Gateway가 aib-auth admin API proxy. 데이터는 Gateway가 `state:home:profiles`에 전원 집계 보유.
+*   **forward-spec(B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:*, 본인=self) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출(`/admin/*` 아님 — service 토큰 거부). 데이터는 Gateway가 `state:home:profiles`에 전원 집계 보유.
 *   **bootstrap 초기 등록**: 세대원 등록도 household·공간과 동격으로 **first-run setup 마법사(M1)에 포함**(최초 관리자 생성 후 초기 세대원 등록). §11-9 항목4.
 
 **B층 잔여**: M10 reports=post-MVP 이연(백엔드 Phase-2 동일, §11-9).
@@ -546,7 +546,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ✅ **`POST /api/spaces` 서버 id 생성(M3)** → **DESIGN D19 §5**: `{name}`만 받고 서버가 불투명 id 생성·반환.
 *   ✅ **bootstrap 초기화 범위(M1, M2·M3·M6/7)** → **DESIGN D19 §4 마법사**: household·공간·세대원(admin.createUser ⑤) 초기 등록.
 *   ✅ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰)** → **DESIGN D20**: 카탈로그 파일 규격 + `AddCatalogEntry` REST + 이미지 allowlist·정적검증(서명 생략).
-*   ✅ **member-profiles/온보딩 REST(M6·M7, B caregiver)** → **DESIGN D19 §5·§7**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /{user_id}`(admin caregiver) — Gateway가 aib-auth admin API proxy. 세대원 등록=admin.createUser, 본인 자격=self-service.
+*   ✅ **member-profiles/온보딩 REST(M6·M7, B caregiver)** → **DESIGN D19 §5·§7**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /{user_id}`(admin caregiver) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출(`/admin/*` 아님 — service 토큰 거부). 세대원 등록=admin.createUser(Browser SDK 직접), 본인 자격=self-service.
 *   ✅ **본인 PIN-set(U12, §11-6-b)** — Gateway 불요(해소 2026-06-21): aib-auth Browser SDK `setPin`·`changePassword`·`setupMFA*`·`passkeyRegister*` 직지원. /profile 계정·보안은 추가 백엔드 0.
 
 > 위 항목은 **DESIGN.md D19/D20가 정본**(2026-06-21 이관). frontend.md는 웹 화면 사양의 정본이고, 백엔드 계약은 DESIGN.md를 따른다.

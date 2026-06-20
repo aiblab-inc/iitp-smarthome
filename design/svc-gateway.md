@@ -69,12 +69,14 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 ### 구성원 프로필 (Member Profiles — D19·D4)
 
 > 프로필 정본 = **aib-auth 소유**(Gateway는 S2S proxy + `state:home:profiles` 미러). admin:* = 단일세대 caregiver(전원 열람·편집, frontend.md §11-10 M6/7·§9-B). 공용 월패드는 admin:* 구조적 제외(§9-A 마스킹 유지).
+>
+> **upstream = aib-auth `/internal/*` (B3, 2026-06-21 정정)**: 프로필 read/write 공히 Gateway 자체 S2S 토큰으로 `GET·PUT /internal/users/{id}/profile`를 호출한다(coarse S2S). **인가는 Gateway가 본 `/api/member-profiles/*` 라우트에서 scope(admin:*/self)로 게이팅**하고, 그 통과 후에만 S2S write를 수행 + `state:home:profiles` write-through. ⚠️ 과거 "Gateway가 aib-auth **admin API**(`/admin/*`) proxy" 서술은 **불가**(service 토큰은 `/admin/*` aud/typ 거부, `auth.md §2.9 B3`) → `/internal` write(`PUT`, aib-auth 신설 능력)로 대체. account 라이프사이클(createUser·멤버십)은 별개로 Browser SDK 직접(`admin.createUser`, frontend.md §11-12).
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
 | `PUT` | `/api/member-profiles/me` | `omnihub:resident` (거주자, owner/member) | 본인 프로필 self-service |
 | `GET` | `/api/member-profiles` | `admin:*` | 전 세대원 프로필 조회(caregiver B) |
-| `GET`·`PUT` | `/api/member-profiles/{user_id}` | `admin:*` / 본인=self | 타 세대원 프로필 조회·편집 — Gateway가 aib-auth admin API proxy |
+| `GET`·`PUT` | `/api/member-profiles/{user_id}` | `admin:*` / 본인=self | 타 세대원 프로필 조회·편집 — Gateway가 scope 게이트(admin:*/self) 통과 후 자체 S2S로 `/internal/users/{id}/profile` GET/PUT(B3) 호출 + write-through 미러 |
 
 ### 기기 관리
 
@@ -175,17 +177,21 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Streaming을 릴레이한다.
 
 ```
-WebSocket 연결 + in-band OTT 핸드셰이크 (D23-2 G4·G5)
-  ① 클라이언트: auth-server에 직접 OTT 발급 → { "ticket": "<OTT>" } (POST /api/auth/ott/issue — Gateway 미경유)
+WebSocket 연결 + in-band 핸드셰이크 (D23-2 G4·G5 / W1 2모드 — auth.md §2.1)
+  ① [사용자세션] 클라이언트: auth-server에 직접 OTT 발급 → { "token": "<OTT>" } (POST /api/auth/ott/issue — USER 토큰 전용, Gateway 미경유)
+     [월패드 baseline] OTT 없음 — 월패드는 ③에서 client 토큰(sub=wallpad-s2s 식별)을 제시(W1)
   ② 클라이언트: wss://gateway/ws 연결 (Tyk keyless, URL에 토큰 없음)
-  ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT>" }
+  ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT | client 토큰>" }
        (인증 데드라인 5초 + 미인증 동시연결 상한 — 미인증 소켓 자원 소모 방어)
-  ④ Gateway → auth-server S2S:
-       VerifyOneTimeToken(token, "tmp:auth:ws:execute") → active, user{id, name}, user_scopes[] (roles[] 무시) + OTT 소멸
-       → 세션에 { id, name, scopes = user_scopes } 바인딩 (verify가 name+user_scopes 직접 반환
-         → getUserScopes 불요, 단일콜). Goroutine 시작. 실패 시 연결 종료
-  ⑤ 주기 재인증(~15분): 앱이 새 OTT 발급 → ③ 동일 메시지 재전송 → 재verify로
-       name·user_scopes·신선도 갱신(연결 유지). 세션 무효 시 재인증 실패 → 창 만료 시 close
+  ④ Gateway: 토큰 종류 판별 → 세션 바인딩
+       • OTT       → auth-server S2S VerifyOneTimeToken(token,"tmp:auth:ws:execute")
+                     → active, user{id,name}, user_scopes[] (roles[] 무시) + OTT 소멸 → 사용자 세션(단일콜)
+       • client 토큰 → Gateway 로컬 JWT 검증(aib-auth pubkey, role=SERVICE + wallpad client_id 확인)
+                     → 신원→omnihub:resident 매핑 → 기기 세션 { id:wallpad-s2s, name:"공용", scopes:[omnihub:resident], user:null } — S2S verify 불요
+       → Goroutine 시작. 실패 시 연결 종료
+  ⑤ 주기 재인증·승급(~15분): 앱/월패드가 새 토큰(OTT/client) 재전송 → ③ 동일 메시지 → 재바인딩
+       (name·scopes·신선도 갱신, 연결 유지). 월패드 baseline→PIN-chat은 OTT 재전송으로 사용자 세션 승급(§2.9).
+       세션 무효 시 재인증 실패 → 창 만료 시 close
 
 메시지 수신 (클라이언트 → Gateway)
   → AgentService.Chat(ChatRequest) gRPC 호출 (ctx = 연결 ctx 파생)
