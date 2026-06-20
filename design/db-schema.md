@@ -423,14 +423,14 @@ CREATE TABLE extensions (
 );
 ```
 
-**확장 신원토큰 서명키 (Supervisor 전역 — `extension-lifecycle.md §5`)**: Supervisor가 **최초 기동 시 Ed25519 키쌍을 자가생성**해 저장한다. **개인키는 여기(`supervisor.db`)에만 존재**하고 밖으로 나가지 않으며(발급 능력=특권 Supervisor 격리), **공개키만** `sys:supervisor:signing_key`(Redis)로 발행해 relay가 검증에 쓴다(`redis-keys.md §8`). 회전 지원을 위해 `kid`별 다중 행(현행+직전)을 보관한다.
+**확장 신원토큰 서명키 (Supervisor 전역 — `extension-lifecycle.md §5`)**: Supervisor가 **최초 기동 시 Ed25519 키쌍을 자가생성**해 저장한다. **개인키는 여기(`supervisor.db`)에만 존재**하고 밖으로 나가지 않으며(발급 능력=특권 Supervisor 격리), **공개키만** `sys:supervisor:signing_key`(Redis)로 발행해 relay가 검증에 쓴다(`redis-keys.md §8`). `kid`별 다중 행(현행+직전)을 보관하나, **현재 발행은 현행 1개뿐**이라 relay는 현행 키만 검증한다 — 회전 무중단(직전 키 동시 검증)은 키셋 발행 확장 시(현재 회전 미구현, `extension-lifecycle.md §5`).
 
 ```sql
 CREATE TABLE signing_keys (
   kid          TEXT PRIMARY KEY,        -- 키 식별자(토큰 헤더/클레임 kid와 매칭)
   private_key  BLOB NOT NULL,           -- Ed25519 개인키(Supervisor 단독 — 밖으로 안 나감, 파일권한·백업 암호화 권장)
   public_key   BLOB NOT NULL,           -- Ed25519 공개키(sys:supervisor:signing_key로 발행)
-  is_current   INTEGER NOT NULL DEFAULT 0,  -- 현행 발급키(1=현행). 회전 시 신규=1·직전=0(검증 유예 위해 잔존)
+  is_current   INTEGER NOT NULL DEFAULT 0,  -- 현행 발급키(1=현행). 회전 시 신규=1·직전=0(이력 보관 — 단일 발행이라 직전은 relay 미검증)
   created_at   TEXT NOT NULL            -- ISO 8601
 );
 ```
