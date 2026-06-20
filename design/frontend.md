@@ -501,7 +501,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
 *   **Read** `GET /api/spaces`→`[{id,name}]`(resident). **표 열**: `이름` · **`기기 수`**(파생 — `GET /api/devices` assigned 중 `space_id` 매칭 카운트) · 행 액션 `편집`·`삭제`.
-*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces`{name} → `{id}` 반환(resident). ⚠️ **forward-spec**: 현재 핸들러(main.go:783)는 client `id` 강제 → **`{name}`만 받고 서버 생성**으로 전환 요구.
+*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces` (요청 바디 `{name}`) → `{id}` 반환(resident). ⚠️ **forward-spec**: 현재 핸들러(main.go:783)는 바디에 client `id` 강제 → **바디 `{name}`만 받고 서버 생성**으로 전환 요구.
 *   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
 *   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
@@ -579,7 +579,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 |---|---|---|---|
 | 1 | **최초 관리자 생성** | `AuthSetupClient.bootstrap({admin:{email,password,name}})`(keyless). 거주자 role/group·S2S 클라이언트 등 seed=**SEED_FILE**(D19, 위저드 미입력) | ✅ |
 | 2 | **세대 설정** | `PUT /api/household`(household_name·address·timezone·locale, address→lat/lon 서버 파생) | ✅ |
-| 3 | **공간 등록** | `POST /api/spaces{name}`→서버 id 반복 | 권장(≥1, skip 가능) |
+| 3 | **공간 등록** | `POST /api/spaces` (바디 `{name}`)→서버 id 반복 | 권장(≥1, skip 가능) |
 | 4 | **세대원 등록** | `authClient.admin.createUser({email,name,password(임시),profileData})`(admin:* 세션, 메일 미발송·즉시 ACTIVE) + 거주자 role/group 멤버십 할당. 관리자 본인=이미 거주자 | skip 가능(M7서 추가) |
 | 5 | **본인 보안(권장)** | `setPin({currentPassword,newPin})`(월패드 chat·§9-A 해제 전제) + `passkeyRegisterInitiate/Verify`(강인증) | skip 가능(/profile U12) |
 | 6 | **완료** | → `/`(홈) 전환 | — |

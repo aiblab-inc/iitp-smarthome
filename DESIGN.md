@@ -994,7 +994,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
   ├─① 관리자 생성   POST /setup/bootstrap (AuthSetupClient, keyless) → admin + RBAC seed(SEED_FILE)
   ├─② 로그인        POST /auth/login → JWT(omnihub:resident)        (이후 인증 호출)
   ├─③ 세대 설정      PUT /api/household   (거주자; 세대명·주소·타임존·locale — 좌표 lat/lon 서버 파생)
-  ├─④ 공간          POST /api/spaces{name}→서버 id  ← 기본 아파트 템플릿 제안 후 편집 (D3)
+  ├─④ 공간          POST /api/spaces (바디 {name})→서버 id  ← 기본 아파트 템플릿 제안 후 편집 (D3)
   ├─⑤ 세대원 등록    admin.createUser(SDK, admin:*) + 거주자 role/group 멤버십  (건너뛰기 가능 — 평시 M7서 추가)
   ├─⑥ owner/본인 보안 PUT /api/member-profiles/me (D4) + setPin·passkeyRegister(SDK)  (건너뛰기 가능)
   └─► 설정 완료 ───► 일반 홈 화면
