@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc"
 
+	pb "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/supervisor"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
@@ -86,13 +89,29 @@ func main() {
 	defer rt.Close()
 	log.Info("container runtime initialized (docker-compat)")
 
-	// 6. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
+	// 6. 서비스 레이어(store+runtime+signer) — gRPC 어댑터와 reconcile 루프가 공유.
+	mgr := NewManager(store, rt, signer, log)
+
+	// 7. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
 	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)
 	defer hbStop()
 
-	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr, insecure — 네트워크 격리 단독, option 2) — store·rt·signer 주입.
+	// 8. SupervisorService gRPC 서버(insecure — 코어-코어 네트워크 격리 단독, option 2).
+	lis, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		log.Error("failed to listen", "addr", cfg.ListenAddr, "err", err)
+		os.Exit(1)
+	}
+	grpcServer := grpc.NewServer()
+	pb.RegisterSupervisorServiceServer(grpcServer, newSupervisorServer(mgr, log))
+	go func() {
+		log.Info("SupervisorService gRPC listening", "addr", cfg.ListenAddr)
+		if serveErr := grpcServer.Serve(lis); serveErr != nil {
+			log.Error("gRPC serve stopped", "err", serveErr)
+		}
+	}()
+
 	// TODO(step④): reconcile 루프(desired↔actual=rt.List) · sys:services 등록 · sys:extensions 발행.
-	_ = rt
 
 	log.Info("supervisor bootstrap complete", "signing_kid", signer.Kid())
 
@@ -101,5 +120,6 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	log.Info("shutdown signal received, stopping")
+	grpcServer.GracefulStop()
 	cancel()
 }
