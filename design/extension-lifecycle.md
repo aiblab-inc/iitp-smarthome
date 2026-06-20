@@ -241,7 +241,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 - **Gateway = 엣지+relay+리더**: 웹 인증(거주자; remove=critical) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
 - **env/volume off-Redis·push 불변**: Gateway→Supervisor 입력값은 **gRPC point-to-point in-band**(Redis 미경유 — env는 컨테이너 주입 전용이라 버스에 둘 이유 없음), Supervisor가 durable 저장·env 주입에만 사용. (pull 불요 — Supervisor가 이미 소유. 이전 pull>push 결론은 "Gateway가 입력 소유" 전제에 묶였던 것으로, Supervisor-소유로 전제가 바뀌어 **push가 정합**.)
 
-**Supervisor narrow gRPC (Gateway → Supervisor, S2S)** — **와이어 확정·proto 초안 완료** → `packages/proto/supervisor.proto`(`SupervisorService` 6 RPC). 결정 반영: 엔트리=`Struct`(Gateway pass-through·카탈로그 스키마 비결합·§9 진화 수용), env=`map<string,string>`(non-empty=설정/회전·empty/부재=유지·clear 없음), 에러=하이브리드(**gRPC status=거부**: UNAUTHENTICATED·NOT_FOUND·ALREADY_EXISTS·FAILED_PRECONDITION(불가 전이)·INVALID_ARGUMENT(구조 위반=env_schema 밖 키·예약 env 덮어쓰기) / **응답 바디=검증 결과**: 내용 위반은 거부 아니라 `config_version`++ 저장 후 `state=VALIDATION_FAILED`+msg), `ExtensionState` enum(§8.2), Provision·GetConfig만 바디·나머지 `Empty`, Enable 성공≠running(비동기 관찰)·desired 멱등:
+**Supervisor narrow gRPC (Gateway → Supervisor)** — **와이어 확정·proto 초안 완료** → `packages/proto/supervisor.proto`(`SupervisorService` 6 RPC). 결정 반영: 엔트리=`Struct`(Gateway pass-through·카탈로그 스키마 비결합·§9 진화 수용), env=`map<string,string>`(non-empty=설정/회전·empty/부재=유지·clear 없음), 에러=하이브리드(**gRPC status=거부**: NOT_FOUND·ALREADY_EXISTS·FAILED_PRECONDITION(불가 전이)·INVALID_ARGUMENT(구조 위반=env_schema 밖 키·예약 env 덮어쓰기) / **응답 바디=검증 결과**: 내용 위반은 거부 아니라 `config_version`++ 저장 후 `state=VALIDATION_FAILED`+msg), `ExtensionState` enum(§8.2), Provision·GetConfig만 바디·나머지 `Empty`, Enable 성공≠running(비동기 관찰)·desired 멱등:
 
 | RPC | 동작 |
 |---|---|
@@ -252,12 +252,9 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | `Remove(name)` | teardown + Supervisor 저장소 env·관리볼륨 **영구 삭제(deprovision)** |
 | `GetConfig(name)` | **저장된 env 값 + 카탈로그(설명·스키마·`volume_spec`)** 반환(재조회·수정 화면 prefill). env 값을 **그대로 반환**(일반 가정 — write-only 아님) |
 
-**S2S 인증·서버측 검증 계약**(Gateway 서비스 신원, aib-auth `ServiceAccessToken`): Gateway가 `Authorization: Bearer <ServiceAccessToken>` gRPC metadata로 호출하면 **Supervisor가 토큰을 로컬 검증**한다(`shared-go/auth_s2s`는 클라이언트 전용 — 서버측 검증은 신규 코드).
-- **검증 = 로컬 RS256 서명검증**: auth-core 발급 JWT(RS256, 15m). aib-auth에 introspect 라우트가 없어 **로컬 검증이 강제**(Tyk·gRPC 백엔드 동일 패턴 — `aib-auth …/guides/tyk_jwt_integration_guide.md`·`websocket_grpc_integration_guide.md`).
-- **공개키 = 정적 마운트**: Supervisor는 **core-net 한정**(auth-core는 auth-net)이라 JWKS 런타임 fetch 라우트가 없다 → auth-core 공개키(`public.pem`)를 **정적 마운트**해 검증(Tyk static `jwt_source` 패턴, SPOF-free). 키 회전은 재배포.
-- **claim 체크**: `typ=='ServiceAccessToken'` · `role=='service'` · `iss`/`aud`/`exp` 표준 + **caller-pin `sub == Gateway client_id`**(client_credentials는 `sub=client.ID` 고정 — aib-auth `token_purpose_verification_design.md` F5). Gateway 단독 호출자를 못박아 타 SEED_FILE 클라이언트의 호출을 거부. 실패 시 gRPC `UNAUTHENTICATED`(§8.4 에러 모델).
-
-core-net 한정·웹 미노출.
+**인증 = 네트워크 세그멘테이션 격리(토큰 없음)**: Gateway→Supervisor gRPC는 **별도 S2S 토큰 인증을 두지 않고** 코어-코어 gRPC 균일 모델을 따른다(gateway→agent·matter 와 동일 — insecure dial, 신뢰경계=내부망 격리). Supervisor는 **core-net 한정·웹 미노출**이라 외부·확장(ext-net)에서 **이름조차 못 댄다**(auth.md §4 멤버십 격리).
+- **인가 위치**: Remove=critical 등 인가는 **Gateway가 웹 인증·elevate로 집행**하고 Supervisor는 Gateway의 인가 결정을 신뢰한다(Supervisor 자체는 사용자 인가를 하지 않음 — §4). 토큰 검증을 빼도 이 경계는 불변(Supervisor는 원래 인가 주체가 아님).
+- **caller 한정의 성격**: "Gateway만 호출"은 **네트워크 도달성·관례**이며 암호적 강제가 아니다(option 2 — 침해된 타 코어 서비스가 core-net에서 도달 가능하다는 잔여 위험을 단일 세대 단순성과 맞바꿈). 향후 강제가 필요하면 **Gateway↔Supervisor 전용 네트워크 세그먼트**로 격리(토큰 불요).
 
 **재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env를 다시 확인·수정할 수 있다(volume은 사용자 입력 아님). 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정; prefill로 현재값이 표시되므로 **값 제거·빈값화 불가, 회전(덮어쓰기)만**). env는 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`).
 
@@ -282,7 +279,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 **거부**: env in Redis(off-Redis 불변 — env는 컨테이너 주입 전용·Supervisor 소유, Redis에 둘 이유 없음). 비밀/일반 분류·write-only 마스킹(구분 불가 → 일반 가정, §7.1).
 
-**구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway·Supervisor는 `SEED_FILE` 등록 S2S 클라이언트/서버(DESIGN.md §945) ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능. ④ 런타임 제어 = **Docker-compat Engine API**(Go `docker/docker/client`, 얇은 `Runtime` 인터페이스; 제품 Docker/Podman 미결이나 표면은 공통 — §57·§340).
+**구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway→Supervisor gRPC는 **네트워크 격리 단독**(토큰 없음 — option 2, gateway→agent/matter 동일 insecure dial). ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능. ④ 런타임 제어 = **Docker-compat Engine API**(Go `docker/docker/client`, 얇은 `Runtime` 인터페이스; 제품 Docker/Podman 미결이나 표면은 공통 — §57·§340).
 
 ### 8.5 카탈로그 엔트리 규격 (Supervisor 적재 — run-spec + manifest)
 

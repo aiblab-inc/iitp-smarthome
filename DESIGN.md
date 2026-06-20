@@ -199,7 +199,7 @@ omnihub/
 | **대시보드 실시간성** | WebSocket을 통한 기기 상태 실시간 푸시 (Redis 변경 이벤트 발생 시 0.1초 만에 화면 UI 동기화) |
 | **롱러닝 툴 격리** | **Go 기반 job-proxy**를 통한 CCTV 인코딩 및 백업 등 무거운 외부 도구 비동기 격리 실행 및 하이브리드(웹소켓+메신저) 중계 |
 | **예약 및 자동화 흐름** | **Agent SQLite 정본 관리** + **Go 단일 스케줄러(10초 주기 인메모리 맵 틱 폴링)**로 설계 극대 단순화 및 Redis 실시간 동기화 |
-| **확장 서비스 생명주기** | 통합사업자 **검증**(검증된 카탈로그) + 사용자 **프로비저닝·설치·enable/disable**(Supervisor 경유). 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(런타임 제어, 하드닝 컨테이너) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). **둘 다 Go** — supervisor=컨테이너 런타임 SDK 1급(S2S Bearer는 **서버측 검증 신규** — `shared-go/auth_s2s`는 클라이언트 전용이라 incoming 토큰 검증 미제공), relay=데이터평면 fanin 동시성·토큰버킷·`crypto/ed25519` 검증, 양자 동일 토큰 포맷 라이브러리 공유(`shared-go/logger`·proto `go_package` 기반). 제어평면(gateway·scheduler·supervisor·relay) Go 단일 스택. **런타임 제어 표면 = Docker-compat Engine API**(Go `docker/docker/client`, 얇은 `Runtime` 인터페이스 — Docker·Podman 공통; 제품 선택은 가전 스파이크 후, `extension-lifecycle.md §57·§340`). provision·enable/disable=거주자, remove=critical(deprovision). 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
+| **확장 서비스 생명주기** | 통합사업자 **검증**(검증된 카탈로그) + 사용자 **프로비저닝·설치·enable/disable**(Supervisor 경유). 확장=**OCI 컨테이너**. 신규 코어 **`omnihub-supervisor`**(런타임 제어, 하드닝 컨테이너) + **`relay`**(확장→Redis 쓰기 중계, 확장은 Redis 직접접근 없음). **둘 다 Go** — supervisor=컨테이너 런타임 SDK 1급(Gateway→Supervisor gRPC는 **네트워크 격리 단독·토큰 없음** — option 2, gateway→agent/matter 동일 insecure dial), relay=데이터평면 fanin 동시성·토큰버킷·`crypto/ed25519` 검증, 양자 동일 토큰 포맷 라이브러리 공유(`shared-go/logger`·proto `go_package` 기반). 제어평면(gateway·scheduler·supervisor·relay) Go 단일 스택. **런타임 제어 표면 = Docker-compat Engine API**(Go `docker/docker/client`, 얇은 `Runtime` 인터페이스 — Docker·Podman 공통; 제품 선택은 가전 스파이크 후, `extension-lifecycle.md §57·§340`). provision·enable/disable=거주자, remove=critical(deprovision). 인바운드=아웃바운드 주도. 상세 `design/extension-lifecycle.md`·D20 |
 
 ---
 
@@ -593,7 +593,7 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 ```
 
 *   **경계 강제 = 멤버십**: 다른 네트워크 컨테이너끼리는 기본 라우트가 없다(방화벽/프록시 불요). 제어망 Redis·코어 gRPC는 `core-net` 전용이라 인증망·확장에서 도달 불가.
-*   **크로스 경계 호출**: 신뢰 경계를 넘는 gRPC(Gateway↔Supervisor 등)는 **S2S Bearer(aib-auth)**로 인증한다(`extension-lifecycle.md §8.4`).
+*   **코어-코어 gRPC**: Gateway↔Supervisor 포함 코어 간 gRPC는 **네트워크 세그멘테이션 격리 단독**(별도 S2S 토큰 없음 — option 2, 2026-06-20). 인가(Remove=critical 등)는 Gateway가 웹 인증·elevate로 집행(`extension-lifecycle.md §8.4`).
 
 ---
 

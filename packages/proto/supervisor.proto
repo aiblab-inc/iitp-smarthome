@@ -8,10 +8,11 @@ option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/pa
 
 // SupervisorService — 확장 라이프사이클 제어 평면 (extension-lifecycle.md §3·§8.4)
 //
-// [호출자]  Gateway 단독(웹 엣지). 웹 인증(거주자; remove=critical) 통과 후 S2S 로 호출한다.
+// [호출자]  Gateway 단독(웹 엣지). 웹 인증(거주자; remove=critical) 통과 후 호출한다.
 //   Supervisor 는 브라우저 비노출(root-인접 특권 격리, §3)·core-net 한정·웹 미노출.
-// [인증]  Gateway 서비스 신원 = aib-auth S2S Bearer, gRPC metadata `authorization: Bearer <token>`.
-//   Gateway·Supervisor 는 SEED_FILE 사전 등록 S2S 클라이언트/서버(DESIGN §945).
+// [인증]  코어-코어 gRPC 균일 모델 = 네트워크 세그멘테이션 격리 단독(별도 S2S 토큰 없음 — option 2,
+//   gateway→agent/matter 와 동일 insecure dial). Supervisor 인가(Remove=critical 등)는 Gateway 가
+//   웹 인증·elevate 로 집행하고 Supervisor 는 그 결정을 신뢰(Supervisor 는 사용자 인가 주체 아님, §8.4).
 // [입력 평면]  사용자 env 는 Provision in-band(Redis 미경유 — 컨테이너 주입 전용·자격증명 가능, §8.4).
 //   카탈로그 엔트리는 Gateway 가 외부 카탈로그 서비스에서 fetch 해 AddCatalogEntry 로 전달한다
 //   (Supervisor 는 카탈로그 서비스 비접촉 — 특권 컴포넌트 인터넷 격리, §8.5).
@@ -20,7 +21,6 @@ option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/pa
 //
 // [에러 모델]  gRPC status = 명령 수락 실패(거부), 응답 바디 = 검증 결과(저장된 상태). 분리가 핵심:
 //   gRPC status:
-//     UNAUTHENTICATED     — S2S 토큰 부재·불일치
 //     NOT_FOUND           — 미지 name
 //     ALREADY_EXISTS      — AddCatalogEntry name 충돌(엔트리 간 · 예약 코어명
 //                           agent|matter|scheduler|gateway|ext-tools, §7.3)

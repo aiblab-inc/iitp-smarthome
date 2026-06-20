@@ -90,7 +90,7 @@ func main() {
 	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)
 	defer hbStop()
 
-	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr) + S2S 검증 인터셉터(auth.go) — store·rt·signer 주입.
+	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr, insecure — 네트워크 격리 단독, option 2) — store·rt·signer 주입.
 	// TODO(step④): reconcile 루프(desired↔actual=rt.List) · sys:services 등록 · sys:extensions 발행.
 	_ = rt
 

@@ -14,13 +14,6 @@ type Config struct {
 	RedisAddr string
 	// supervisor.db 경로(확장 정본 — db-schema §8). 미설정 시 durableDir/supervisor.db.
 	DBPath string
-	// S2S caller-pin: 허용 호출자 client_id(= Gateway SEED_FILE S2S client_id). incoming ServiceAccessToken
-	// 의 sub 와 일치해야 함(extension-lifecycle §8.4 검증 계약).
-	GatewayClientID string
-	// auth-core 공개키(PEM) 경로 — RS256 S2S 토큰 로컬 검증용 정적 마운트(JWKS fetch 불가, auth-net 무라우트).
-	AuthPublicKeyPath string
-	// S2S 토큰 audience 기대값(aud claim 검증).
-	ExpectedAudience string
 }
 
 const (
@@ -31,12 +24,9 @@ const (
 // LoadConfig 는 env 에서 구성을 읽는다(미설정 시 폴백).
 func LoadConfig() Config {
 	c := Config{
-		ListenAddr:        envOr("SUPERVISOR_LISTEN_ADDR", defaultListenAddr),
-		RedisAddr:         envOr("REDIS_ADDR", defaultRedisAddr),
-		DBPath:            os.Getenv("DB_PATH"),
-		GatewayClientID:   os.Getenv("GATEWAY_CLIENT_ID"),
-		AuthPublicKeyPath: os.Getenv("AUTH_PUBLIC_KEY_PATH"),
-		ExpectedAudience:  envOr("S2S_EXPECTED_AUDIENCE", "supervisor"),
+		ListenAddr: envOr("SUPERVISOR_LISTEN_ADDR", defaultListenAddr),
+		RedisAddr:  envOr("REDIS_ADDR", defaultRedisAddr),
+		DBPath:     os.Getenv("DB_PATH"),
 	}
 	if c.DBPath == "" {
 		c.DBPath = filepath.Join(durableDir(), "supervisor.db")
