@@ -58,6 +58,17 @@ func main() {
 		fatal("entry.name missing")
 	}
 
+	// env 값의 ${VAR} 를 ext-seed 환경에서 치환(비밀=운영자 .env, JSON 커밋 금지).
+	for k, v := range spec.Env {
+		if len(v) > 3 && v[0] == '$' && v[1] == '{' && v[len(v)-1] == '}' {
+			resolved := os.Getenv(v[2 : len(v)-1])
+			if resolved == "" {
+				fatal("seed env var unresolved", "key", k, "ref", v)
+			}
+			spec.Env[k] = resolved
+		}
+	}
+
 	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		fatal("dial supervisor", "target", target, "err", err)

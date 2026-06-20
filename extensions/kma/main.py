@@ -1,4 +1,4 @@
-"""KMA Extension Service — 기상청 날씨 정보를 Redis에 발행한다."""
+"""KMA Extension Service — 기상청 날씨 정보를 relay 경유로 발행한다(D20 — Redis 무접근)."""
 from __future__ import annotations
 
 import asyncio
@@ -13,11 +13,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+import grpc
 import httpx
 import pytz
-import redis.asyncio as aioredis
 import yaml
+from google.protobuf.struct_pb2 import Struct
 from omnihub_shared.logger import configure, get_logger
+from omnihub_shared.proto import relay_pb2, relay_pb2_grpc
 
 # ───────────────────────── 상수 ─────────────────────────
 
@@ -31,41 +33,8 @@ REDIS_OUTER_RETRY_MAX_S = 60
 PTY_MAP = {0: "맑음", 1: "비", 2: "비/눈", 3: "눈", 5: "빗방울", 6: "빗방울/눈날림", 7: "눈날림"}
 SKY_MAP = {1: "맑음", 3: "구름많음", 4: "흐림"}
 
-MANIFEST = {
-    "name": "kma",
-    "version": "1.0.0",
-    "tools": [],
-    "events": [
-        "omnihub:event:kma:current_updated",
-        "omnihub:event:kma:forecast_updated",
-    ],
-    "context_contributions": [
-        {
-            "section_title": "현재 야외 기상 실황",
-            "redis_cache_key": "omnihub:kma:current",
-            "format_template": (
-                "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, "
-                "강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}"
-            ),
-            "events": ["omnihub:event:kma:current_updated"],
-            "analyze_log": {
-                "event_type": "current_updated",
-                "fields": [
-                    {"name": "temp",          "label": "기온",    "unit": "°C",  "metrics": ["avg", "trend"]},
-                    {"name": "humidityPct",   "label": "습도",    "unit": "%",   "metrics": ["avg"]},
-                    {"name": "pty_condition", "label": "강수형태",               "metrics": ["latest"]},
-                    {"name": "wind_mps",      "label": "풍속",    "unit": "m/s", "metrics": ["latest"]},
-                ],
-            },
-        },
-        {
-            "section_title": "야외 기상 단기 예보",
-            "redis_cache_key": "omnihub:kma:forecast",
-            "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
-            "events": ["omnihub:event:kma:forecast_updated"],
-        },
-    ],
-}
+# manifest 는 카탈로그 엔트리(deploy/seeds/kma.json)로 이전 — Supervisor 가 enable 시 sys:services 에 등록.
+# kma 는 자기등록하지 않는다(D20 — relay/Supervisor 가 소유). 발행 슬롯: "current", "forecast".
 
 # ───────────────────────── 데이터 모델 ─────────────────────────
 
@@ -325,36 +294,56 @@ class KmaProvider:
             raise RetryableError(f"응답 구조 파싱 실패: {e}") from e
 
 
-# ───────────────────────── Redis 발행 ─────────────────────────
+# ───────────────────────── relay 데이터 평면 (D20·§5) ─────────────────────────
+# 확장은 Redis 무접근 — relay gRPC(PublishState/EmitEvent/Heartbeat)로만 중계. 신원 토큰은
+# metadata `x-ext-token`(Supervisor 발급, env 주입). relay 가 토큰의 service_name 으로 키를 도출하므로
+# kma 는 슬롯명("current"/"forecast")만 안다. state 는 Struct(필드별 JSON_PER_FIELD 로 relay 가 Hash 기록).
 
 
-async def register_manifest(redis: aioredis.Redis, log) -> None:
-    await redis.hset("omnihub:services", "kma", json.dumps(MANIFEST, ensure_ascii=False))
-    await redis.publish("omnihub:event:service:manifest", "kma")
-    log.info("Manifest 등록 완료")
+class RelayClient:
+    """relay 데이터 평면 클라이언트. grpc.aio 채널은 lazy-connect·자동 재연결."""
+
+    def __init__(self, endpoint: str, token: str) -> None:
+        self._channel = grpc.aio.insecure_channel(endpoint)
+        self._stub = relay_pb2_grpc.RelayServiceStub(self._channel)
+        self._md = (("x-ext-token", token),)
+
+    @staticmethod
+    def _struct(d: dict) -> Struct:
+        s = Struct()
+        s.update(d)
+        return s
+
+    async def publish_state(self, slot: str, state: dict) -> None:
+        await self._stub.PublishState(
+            relay_pb2.PublishStateRequest(slot=slot, state=self._struct(state)),
+            metadata=self._md,
+        )
+
+    async def emit_event(self, event_type: str, payload: dict | None = None) -> None:
+        await self._stub.EmitEvent(
+            relay_pb2.EmitEventRequest(type=event_type, payload=self._struct(payload or {})),
+            metadata=self._md,
+        )
+
+    async def heartbeat(self) -> None:
+        await self._stub.Heartbeat(relay_pb2.HeartbeatRequest(), metadata=self._md)
+
+    async def close(self) -> None:
+        await self._channel.close()
 
 
-async def shutdown_manifest(redis: aioredis.Redis, log) -> None:
-    """Graceful shutdown: manifest 엔트리(HDEL=durable)와 down 이벤트(PUBLISH=live notify)를 함께 발행.
-    Agent 가 다운돼 publish 를 놓쳐도 HDEL 이 영속되어 startup self-heal(HGETALL)에서 누락 처리된다.
-    health 키도 함께 DEL 하여 즉시 사망 신호(TTL 백스톱)."""
-    await redis.hdel("omnihub:services", "kma")
-    await redis.delete("omnihub:health:kma")
-    await redis.publish("omnihub:event:service:down", "kma")
-    log.info("Manifest 해제, health DEL 및 service:down 발행 완료")
-
-
-async def heartbeat_loop(redis: aioredis.Redis, log) -> None:
-    """omnihub:health:kma self-heartbeat (멀티 리더 liveness 모델). 간격 5초 / TTL 15초."""
+async def heartbeat_loop(relay: RelayClient, log) -> None:
+    """relay.Heartbeat() 5초 간격 — relay 가 omnihub:sys:health:kma SET(EX 15s) 대행(§8.3)."""
     while True:
         try:
-            await redis.set("omnihub:health:kma", "alive", ex=15)
+            await relay.heartbeat()
         except Exception as e:
-            log.warning("health heartbeat write 실패", err=str(e))
+            log.warning("relay heartbeat 실패", err=str(e))
         await asyncio.sleep(5)
 
 
-async def publish_current(redis: aioredis.Redis, current: WeatherCurrent, log) -> None:
+async def publish_current(relay: RelayClient, current: WeatherCurrent, log) -> None:
     state = {
         "temp": current.temperature_c,
         "feelsLikeC": current.feels_like_c,
@@ -363,17 +352,12 @@ async def publish_current(redis: aioredis.Redis, current: WeatherCurrent, log) -
         "wind_mps": current.wind_mps,
         "pty_condition": PTY_MAP.get(current.pty, "맑음"),
     }
-    await redis.set("omnihub:kma:current", json.dumps(state, ensure_ascii=False))
-    try:
-        await asyncio.wait_for(
-            redis.publish("omnihub:event:kma:current_updated", ""), timeout=2.0
-        )
-    except asyncio.TimeoutError:
-        log.warning("current PUBLISH 타임아웃, 이벤트 유실")
+    await relay.publish_state("current", state)
+    await relay.emit_event("current_updated")
     log.info("Current weather published", temp=current.temperature_c)
 
 
-async def publish_forecast(redis: aioredis.Redis, forecast: WeatherForecast, log) -> None:
+async def publish_forecast(relay: RelayClient, forecast: WeatherForecast, log) -> None:
     state = {
         "forecast_1h": forecast.condition_1h,
         "forecast_3h": forecast.condition_3h,
@@ -397,13 +381,8 @@ async def publish_forecast(redis: aioredis.Redis, forecast: WeatherForecast, log
         "sno_3h": forecast.sno_3h,
         "sno_6h": forecast.sno_6h,
     }
-    await redis.set("omnihub:kma:forecast", json.dumps(state, ensure_ascii=False))
-    try:
-        await asyncio.wait_for(
-            redis.publish("omnihub:event:kma:forecast_updated", ""), timeout=2.0
-        )
-    except asyncio.TimeoutError:
-        log.warning("forecast PUBLISH 타임아웃, 이벤트 유실")
+    await relay.publish_state("forecast", state)
+    await relay.emit_event("forecast_updated")
     log.info("Forecast published", forecast_1h=forecast.condition_1h)
 
 
@@ -430,7 +409,7 @@ async def fetch_with_retry(fn, label: str, log) -> Optional[object]:
 # ───────────────────────── Cold Start ─────────────────────────
 
 
-async def initialize_cache(provider: KmaProvider, redis: aioredis.Redis, log) -> None:
+async def initialize_cache(provider: KmaProvider, relay: RelayClient, log) -> None:
     kst = datetime.now(tz=KST)
     h, m = kst.hour, kst.minute
 
@@ -451,15 +430,15 @@ async def initialize_cache(provider: KmaProvider, redis: aioredis.Redis, log) ->
         fetch_with_retry(lambda: provider.fetch_forecast(fcst_base_time), "forecast-init", log),
     )
     if current:
-        await publish_current(redis, current, log)
+        await publish_current(relay, current, log)
     if forecast:
-        await publish_forecast(redis, forecast, log)
+        await publish_forecast(relay, forecast, log)
 
 
 # ───────────────────────── 폴링 루프 ─────────────────────────
 
 
-async def loop_current(provider: KmaProvider, redis: aioredis.Redis, log) -> None:
+async def loop_current(provider: KmaProvider, relay: RelayClient, log) -> None:
     """매 시 HH:10에 초단기실황 폴링 (base_time=HH:00)."""
     while True:
         now_kst = datetime.now(tz=KST)
@@ -475,10 +454,10 @@ async def loop_current(provider: KmaProvider, redis: aioredis.Redis, log) -> Non
             lambda bt=base_time: provider.fetch_current(bt), "current", log
         )
         if result:
-            await publish_current(redis, result, log)
+            await publish_current(relay, result, log)
 
 
-async def loop_forecast(provider: KmaProvider, redis: aioredis.Redis, log) -> None:
+async def loop_forecast(provider: KmaProvider, relay: RelayClient, log) -> None:
     """HH:15 (base_time=HH:00) / HH:45 (base_time=HH:30) 에 초단기예보 폴링."""
     while True:
         now_kst = datetime.now(tz=KST)
@@ -500,27 +479,18 @@ async def loop_forecast(provider: KmaProvider, redis: aioredis.Redis, log) -> No
             lambda bt=base_time: provider.fetch_forecast(bt), "forecast", log
         )
         if result:
-            await publish_forecast(redis, result, log)
-
-
-# ───────────────────────── Redis 연결 ─────────────────────────
-
-
-async def connect_redis(url: str, log) -> aioredis.Redis:
-    delay = REDIS_CONNECT_BASE_S
-    while True:
-        try:
-            client = aioredis.from_url(url, decode_responses=True)
-            await client.ping()
-            log.info("Redis 연결 성공", url=url)
-            return client
-        except Exception as e:
-            log.warning("Redis 연결 실패, 재시도", err=str(e), wait_s=delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, REDIS_CONNECT_MAX_S)
+            await publish_forecast(relay, result, log)
 
 
 # ───────────────────────── Entry Point ─────────────────────────
+
+
+def require_env(name: str, log) -> str:
+    val = os.environ.get(name)
+    if not val:
+        log.error("필수 환경변수 미설정", var=name)
+        sys.exit(1)
+    return val
 
 
 async def main() -> None:
@@ -552,13 +522,13 @@ async def main() -> None:
 
     log.info("격자 좌표 확인", address=address, nx=cell.nx, ny=cell.ny)
 
-    provider = KmaProvider(
-        api_key=kma_cfg["api_key"],
-        base_url=kma_cfg["base_url"],
-        cell=cell,
-    )
+    # API 키는 Provision env(KMA_API_KEY) — config.yaml 평문 금지(D20·비밀 주입). relay/토큰은 Supervisor 주입.
+    api_key = require_env("KMA_API_KEY", log)
+    relay_endpoint = require_env("OMNIHUB_RELAY_GRPC", log)
+    ext_token = require_env("OMNIHUB_EXT_TOKEN", log)
 
-    redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
+    provider = KmaProvider(api_key=api_key, base_url=kma_cfg["base_url"], cell=cell)
+    relay = RelayClient(relay_endpoint, ext_token)
     outer_delay = REDIS_CONNECT_BASE_S
 
     # SIGTERM/SIGINT → stop 이벤트. worker(폴링)를 cancel 한 뒤 finally 에서 graceful 정리.
@@ -568,19 +538,18 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):  # 비-POSIX 플랫폼 방어
             loop.add_signal_handler(sig, stop.set)
 
-    redis = None
     try:
         while not stop.is_set():
             try:
-                redis = await connect_redis(redis_url, log)
+                # grpc.aio 채널은 lazy-connect·자동 재연결 — 별도 연결 단계 불요.
+                # 초기 캐시 적재(relay 미가동/토큰 미검증이면 예외 → 아래 except 재시도).
+                await initialize_cache(provider, relay, log)
                 outer_delay = REDIS_CONNECT_BASE_S
-                await register_manifest(redis, log)
-                await initialize_cache(provider, redis, log)
                 log.info("폴링 루프 시작")
                 worker = asyncio.gather(
-                    loop_current(provider, redis, log),
-                    loop_forecast(provider, redis, log),
-                    heartbeat_loop(redis, log),
+                    loop_current(provider, relay, log),
+                    loop_forecast(provider, relay, log),
+                    heartbeat_loop(relay, log),
                 )
                 stopper = asyncio.create_task(stop.wait())
                 await asyncio.wait({worker, stopper}, return_when=asyncio.FIRST_COMPLETED)
@@ -599,10 +568,10 @@ async def main() -> None:
                 await asyncio.sleep(outer_delay)
                 outer_delay = min(outer_delay * 2, REDIS_OUTER_RETRY_MAX_S)
     finally:
-        if redis is not None:
-            log.info("종료 신호 수신, graceful shutdown 수행")
-            with contextlib.suppress(Exception):
-                await shutdown_manifest(redis, log)
+        log.info("종료 신호 수신, relay 채널 정리")
+        with contextlib.suppress(Exception):
+            await relay.close()
+        # 종료 시 sys:health:kma TTL 만료로 자연 사망 판정. sys:services 해제는 Supervisor(disable/remove) 소관.
 
 
 if __name__ == "__main__":

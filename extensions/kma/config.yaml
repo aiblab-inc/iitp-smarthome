@@ -1,5 +1,4 @@
 kma:
-  api_key: "1uVyFd1pL/B7TP929W4FbIMvNblKSQc+f45qURqCVOaYLV3w9XDxOZEvs5/H2KlF1Ntg4xmpnLcKzzbzJURTSQ=="
   base_url: "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0"
   address: "경기도 성남시 수정구 시흥동"
   grid_csv: "data/kma_grid.csv"

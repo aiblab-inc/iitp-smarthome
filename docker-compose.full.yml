@@ -203,16 +203,13 @@ services:
       - ./deploy/seeds:/seeds:ro
     networks: [core-net]
 
-  # ⚠️ kma 는 D20 상 ext-net(코어 Redis 무라우트)이어야 하나, kma 가 아직 relay 클라이언트로 전환 안 됨
-  #    (현재 REDIS_URL 직접 쓰기). relay 코어는 가동 — kma 의 relay 경유 전환 + ext-net 이주는 확장 어댑터 작업.
+  # kma 는 Supervisor 가 카탈로그(deploy/seeds/kma.json)로 ext-net 에 실행한다 → compose 는 이미지 빌드 타깃만.
+  # 기본 up 제외(profiles) — 이중 writer 방지(Supervisor 실행 인스턴스와 충돌 금지). env(KMA_API_KEY)·relay 엔드포인트·
+  # 토큰·네트워크는 모두 Supervisor 가 생성 시 주입(여기서 안 줌). 빌드: `docker compose --profile extbuild build kma`.
   kma:
+    profiles: [extbuild]
+    image: omnihub-ext-kma:dev
     build: { context: ., dockerfile: extensions/kma/Dockerfile }
-    environment:
-      REDIS_URL: "redis://omnihub-redis:6379"
-      TZ: "Asia/Seoul"
-    depends_on:
-      omnihub-redis: { condition: service_healthy }
-    networks: [core-net]
 
   # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
   # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
