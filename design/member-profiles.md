@@ -361,7 +361,7 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
 
 | 단계 | 항목 | 전제 조건 |
 |---|---|---|
-| 1 | Redis `presence` 재실 구현 (앱 홈 지오펜스 자가판정 보고 + Gateway 단일 writer — D21-7·D23-2 G2, `svc-gateway.md` 라우트) | Capacitor 앱 골격 + 지오펜스(region monitoring) |
+| 1 | Redis `presence` 재실 구현 (앱 홈 BSSID 자가보고 + Gateway 단일 writer — D21-7·D23-2 G2 옵션 1, `svc-gateway.md` 라우트) | Capacitor 앱 골격 + BSSID 읽기·지오펜스 wake(region monitoring) |
 | 2 | aib-auth `profile-definitions.json` 템플릿 적용 배포 | aib-auth 기동 환경 구성 |
 | 3 | Agent `getUserProfile()` 단일 API 연동 및 JSON 역직렬화 구축 | 2 완료 |
 | 4 | HomeContext `members` 섹션 구성 및 프롬프트 주입 | 3 완료 |

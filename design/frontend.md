@@ -13,7 +13,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 |---|---|---|---|
 | **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 자동로그인(대표거주자 autoGrant) + **chat 시 사용자 PIN 위임**(`auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
 | **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
-| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(⬜ G2 미결 — incumbent: 홈 WiFi SSID+TTL, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
+| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(✅ G2 옵션 1 — 홈 WiFi BSSID+TTL 자가보고, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
 
 ```
 각 클라이언트 → Tyk API Gateway (Port 8080)
@@ -603,22 +603,24 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   민감정보는 **개인 단말이므로 Auto Revealed**(§9-B) — 마스킹 없음.
 *   **admin:* caregiver(2026-06-21)**: 강인증 개인 단말이라 **admin:* 보유 시 웹과 동급으로 전 세대원 profileData 열람·편집 가능**(§9-B caregiver B, §11-10 M6/7). 비-admin 거주자는 본인만. (공용 월패드만 admin:* 구조적 제외 — §9-A 불변식.)
 
-### 2) 재실 presence (D23-2 G2)
-*   ⬜ **재실 판정 메커니즘은 미결**(G2 2026-06-18 재개, `design/presence.md` 옵션 1/2/3). **incumbent(잠정)** = **홈 WiFi SSID 접속 중 주기 하트비트**(`/api/presence/heartbeat`, `X-Presence-Token`) + 외출=하트비트 침묵 TTL(기본 30분) 추론, 지오펜스는 iOS wake 보조(~100m). 옵션 2(서버 스캐너) 채택 시 앱 역할이 IP-브릿지 바인딩 중심으로 바뀜(presence.md §7.3). (incumbent 스펙: `svc-gateway.md` 재실 §.)
-*   등록 시 Gateway 발급 **장수명 기기 presence 토큰**으로 백그라운드 무재로그인 보고.
+### 2) 재실 presence (D23-2 G2 — ✅ 옵션 1 확정 2026-06-21)
+*   ✅ **재실 판정 = 옵션 1(앱 BSSID 자가보고 + TTL)**(G2 2026-06-21 확정, 정본 `svc-gateway.md` 재실 §·근거 `design/presence.md`). 앱이 **현재 접속 AP의 BSSID가 등록 홈 BSSID 집합에 속하는 동안 주기 하트비트**(`/api/presence/heartbeat`, `X-Presence-Token`) + 외출=하트비트 침묵 TTL(기본 30분) 추론, 지오펜스는 iOS wake 보조(~100m). 옵션 2(서버 스캐너)는 seam 덕에 무비용 후속 업그레이드로 보류 — 채택 시에만 앱 역할이 IP-브릿지 바인딩으로 전환(presence.md §7.3).
+*   **앱이 하는 일(옵션 1 등뼈)**: ① **BSSID 읽기** — iOS `NEHotspotNetwork.fetchCurrent`(14+)·Android `WifiInfo.getBSSID()`(둘 다 Location 권한) ② **로컬 멤버십 매칭** — 현재 BSSID ∈ 홈 집합일 때만 하트비트(본문 `{present}`만, BSSID는 서버로 안 보냄) ③ **하트비트 펌프** — iOS region monitoring wake로 BSSID 확인 촉발 / Android foreground service·WorkManager ④ 등록 시 Gateway 발급 **장수명 기기 presence 토큰**으로 백그라운드 무재로그인 보고.
+*   **앱이 안 하는 일**: 자기 WiFi MAC 보고(iOS/Android 모두 읽기 불가)·"고정 Wi-Fi 주소" 안내 — 둘 다 옵션 2(스캐너 MAC 추적) 관심사라 옵션 1엔 불요.
+*   **홈 BSSID 집합 조립 = A(SSID-그룹 기회적 확장, 2026-06-21 확정)**: 앱은 한 번에 접속 AP 하나의 BSSID만 보므로 메시/다중 AP 세대에서 집합이 불완전 → false-away 위험. 조립 규칙: **등록 시 현재 BSSID + 그 SSID 저장 → 이후 presence ON·앱 포그라운드에서 같은 등록 SSID의 새 BSSID 관측 시 자동으로 집합에 추가**(SSID는 보안 식별자 아닌 **그룹핑 힌트**로만). 확장분은 authed 포그라운드 경로로 Gateway `presence_devices.home_bssids`에 upsert 동기(재설치 복구). **공유기 교체(SSID 변경)=재등록 프롬프트**. 자기유지·메시 커버·추가 UX 거의 0.
 *   **권한·등록 흐름 상태머신 (2026-06-21 확정, 프로필 탭)**:
     ```
     [OFF] "재실 자동 감지" 토글 OFF (★기본 — 프라이버시)
       │ 사용자 ON →[EXPLAIN] 왜 필요한지 안내(재실 자동화·백그라운드 위치)
-      →[PERMISSION] 위치 권한(foreground→background/Always; iOS 2단계·Android 백그라운드+foreground service)
+      →[PERMISSION] 위치 권한(foreground→background/Always; iOS 2단계·Android 백그라운드+foreground service) — BSSID 조회+iOS wake에 필수
          거부→[DEGRADED]
-      →[REGISTER] POST /api/presence/device/register(인증)→presence 토큰(X-Presence-Token) 발급·네이티브 저장
+      →[REGISTER] POST /api/presence/device/register(인증, 홈 WiFi·현재 BSSID 동봉)→presence 토큰(X-Presence-Token) 발급·네이티브 저장
       →[ACTIVE] 네이티브 백그라운드 하트비트(§12-2·§12-6) — 프로필 탭에 재실/외출·last-seen 표시
          토글 OFF / 권한 회수 →[OFF]/[DEGRADED]
     ```
     *   **A. 기본 OFF·명시적 opt-in(확정)**: 백그라운드 위치=프라이버시 민감 → **기본 비활성**, 프로필 탭에서 켤 때만. presence는 보조 자동화라 꺼도 시스템 동작.
     *   **B. 권한 거부/회수 → DEGRADED(확정)**: "재실 자동 감지 비활성 — 위치 권한 필요" + 재요청 CTA. 강제 안 함.
-    *   **C. G2 의존성(명시)**: 메커니즘 미결(옵션 1 SSID는 iOS SSID 읽기에 위치권한 / 2 서버스캐너는 앱 권한 최소 / 3 하이브리드)에 따라 **요청 권한 셋이 달라짐**. 본 UI 흐름은 메커니즘-agnostic, 구체 권한은 G2 확정 시 바인딩.
+    *   **C. 권한 셋 확정(옵션 1)**: 백그라운드 **Location 권한**(iOS wake 보조 + BSSID 조회 — 양 플랫폼 공통). iOS=Always(region monitoring wake) 2단계 요청 / Android=백그라운드 위치 + foreground service. (옵션 2 업그레이드 시 앱 권한은 오히려 축소 — 스캐너가 등뼈.)
 
 ### 3) Matter 커미셔닝 네트워크 설정
 *   앱이 **신규 Matter 기기의 네트워크 설정(WiFi 자격 전달 등)을 단말에서 수행**한 뒤, Gateway를 통해 Matter 커미셔닝을 요청한다(2026-06-18 확정). 커미셔닝 결과는 WebSocket `commissioning_result`로 수신(§10-B).
@@ -665,7 +667,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 ```
 
 *   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① Passkey elevate→`omnihub:critical`(네이티브 생체) ② 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
-*   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 홈 WiFi SSID 감지+지오펜스 wake→주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/SSID 신원 미포함). (G2 메커니즘 미결 시 incumbent=SSID+TTL, §12-2.)
+*   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
 
 ## 13. 평면도 공간배치 인프라 (공간 기하 — post-MVP, 3종 공유, 2026-06-21 설계)

@@ -68,15 +68,18 @@ CREATE TABLE schema_migrations (
 
 ```sql
 CREATE TABLE presence_devices (
-  token_hash TEXT PRIMARY KEY,   -- SHA-256(presence_token)
-  user_id    TEXT NOT NULL,      -- 토큰 소유자 (presence 귀속 대상)
-  device_id  TEXT NOT NULL,      -- 앱 인스턴스 식별
-  created_at TEXT NOT NULL       -- ISO 8601
+  token_hash  TEXT PRIMARY KEY,  -- SHA-256(presence_token)
+  user_id     TEXT NOT NULL,     -- 토큰 소유자 (presence 귀속 대상)
+  device_id   TEXT NOT NULL,     -- 앱 인스턴스 식별
+  home_bssids TEXT NOT NULL,     -- 등록 홈 BSSID 집합 (JSON 배열, G2 옵션 1) — 메시/다중 AP·2.4G/5G 대비
+  created_at  TEXT NOT NULL      -- ISO 8601
 );
 ```
 
-- `POST /api/presence/device/register`(인증) 시 행 추가, 로그아웃·기기 해제 시 삭제(즉시 무효).
-- `POST /api/presence/heartbeat`(Tyk keyless)가 `X-Presence-Token` 해시로 조회 → `user_id` 결정 → `state:home:presence` 기록(svc-gateway.md 재실 §).
+- `POST /api/presence/device/register`(인증·홈 WiFi) 시 현재 BSSID(들)와 함께 행 추가, 로그아웃·기기 해제 시 삭제(즉시 무효). 공유기 교체 → 재등록.
+- **`home_bssids` upsert**: 기존 `X-Presence-Token` 동봉 재등록 시 해당 `token_hash` 행의 `home_bssids`만 in-place 갱신(토큰 재발급 없음 — 집합 조립 A·다중 AP 동기, svc-gateway 기기토큰 §).
+- `POST /api/presence/heartbeat`(Tyk keyless)가 `X-Presence-Token` 해시로 조회 → `user_id` 결정 → `state:home:presence` 기록(svc-gateway.md 재실 §). 멤버십(BSSID ∈ `home_bssids`) 매칭은 앱이 로컬 수행(자가보고 신뢰 모델).
+- **SSID 아닌 BSSID**: SSID는 고유하지 않아(흔한 이름 충돌·로그 AP) 판정 불가 — 접속 AP의 MAC(BSSID)으로 식별(presence.md §5).
 - 범위는 presence 기록 전용(비보안·저위험). auth.md §2.4 "users 테이블 없음"의 좁은 예외.
 
 ---
