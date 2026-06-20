@@ -16,7 +16,9 @@ option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/pa
 //   첨부한다(메시지 바디 아님). relay가 토큰 서명을 검증하고 claim 의 canonical `service_name` 으로
 //   Redis 키 prefix(`omnihub:{kind}:ext:{name}:*`)를 도출한다. 확장이 페이로드에 이름을 적어도
 //   무시되며(이름 권위=Supervisor), 범위 밖 키는 이름조차 댈 수 없다(구조적 격리, redis-keys §1.7).
-//   relay 부트스트랩은 검증키(Supervisor 공개키/공유 시크릿) 하나만 공유 → per-확장 핸드셰이크 없음.
+//   토큰=비대칭 서명(Ed25519): Supervisor 개인키 발급 / relay 공개키 검증만(위조 불가).
+//   relay 부트스트랩은 Supervisor 공개키 하나만 공유(Redis `sys:supervisor:signing_key` 직독,
+//   kid 회전) → per-확장 핸드셰이크 없음. 키 부재 시 fail-closed. (extension-lifecycle §5)
 //
 // [에러 모델]  ext-tools.proto 의 in-band `{ok,error}` 와 달리 **gRPC 표준 status code** 를 쓰고
 //   성공 시 google.protobuf.Empty 를 반환한다. CallTool 은 *도메인 결과*(성공/실패가 결과의 일부)를

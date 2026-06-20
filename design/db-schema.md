@@ -15,7 +15,7 @@
 | `/var/lib/omnihub/agent.duckdb` | Agent | 시계열 상태 로그, 센서 뷰 (보존 정책 → [DESIGN.md D6](../DESIGN.md#d6--db-및-redis-스키마-설계-)) |
 | `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
 | `/var/lib/omnihub/matter.db` | Matter | matter.js 기기/페어링 정보 |
-| `/var/lib/omnihub/supervisor.db` | Supervisor | 확장 카탈로그·사용자 config·**비밀**·라이프사이클 정본 (D20·§7) |
+| `/var/lib/omnihub/supervisor.db` | Supervisor | 확장 카탈로그·사용자 config·**비밀**·라이프사이클 정본 + 신원토큰 **Ed25519 서명키**(개인키 단독 보관, §8) (D20·§7) |
 | 제어망 Redis 공유 캐시(TCP) | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성) |
 
 **중복 소유 금지:** 같은 데이터를 두 곳에서 관리하지 않는다. Redis와 DuckDB `device_registrations_cache`는 Gateway SQLite 정본의 파생 캐시이며, Agent가 직접 쓰거나 수정하지 않는다.
@@ -420,6 +420,18 @@ CREATE TABLE extensions (
   state           TEXT NOT NULL DEFAULT 'cataloged',  -- cataloged|provisioned|validated|validation_failed|enabled|running|failed
   validation_msg  TEXT,                -- validation_failed 사유(사용자 표시)
   updated_at      TEXT NOT NULL        -- ISO 8601
+);
+```
+
+**확장 신원토큰 서명키 (Supervisor 전역 — `extension-lifecycle.md §5`)**: Supervisor가 **최초 기동 시 Ed25519 키쌍을 자가생성**해 저장한다. **개인키는 여기(`supervisor.db`)에만 존재**하고 밖으로 나가지 않으며(발급 능력=특권 Supervisor 격리), **공개키만** `sys:supervisor:signing_key`(Redis)로 발행해 relay가 검증에 쓴다(`redis-keys.md §8`). 회전 지원을 위해 `kid`별 다중 행(현행+직전)을 보관한다.
+
+```sql
+CREATE TABLE signing_keys (
+  kid          TEXT PRIMARY KEY,        -- 키 식별자(토큰 헤더/클레임 kid와 매칭)
+  private_key  BLOB NOT NULL,           -- Ed25519 개인키(Supervisor 단독 — 밖으로 안 나감, 파일권한·백업 암호화 권장)
+  public_key   BLOB NOT NULL,           -- Ed25519 공개키(sys:supervisor:signing_key로 발행)
+  is_current   INTEGER NOT NULL DEFAULT 0,  -- 현행 발급키(1=현행). 회전 시 신규=1·직전=0(검증 유예 위해 잔존)
+  created_at   TEXT NOT NULL            -- ISO 8601
 );
 ```
 
