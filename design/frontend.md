@@ -281,6 +281,7 @@ stateDiagram-v2
     *   *식별*: Capacitor 런타임(`@capacitor/device`) 또는 모바일 빌드. 기기 잠금(Passkey/생체) 통과 개인 단말이므로 **Auto Revealed**(아래 B).
 3.  **관리자/사용자 웹 (3종 #2)**
     *   *식별*: 웹 빌드. 강인증(OAuth+MFA/패스키) **개인 로그인 세션**이므로 모바일과 동급으로 본인 데이터 **Auto Revealed**(B 정책 준용). 단, 공용 PC 우려가 있는 환경은 운영 정책으로 무활동 타임아웃 재마스킹을 적용할 수 있다.
+    *   **admin:* = 전 세대원 caregiver 접근(2026-06-20 확정)**: 단일세대 홈오너(=aib-auth admin)는 부모가 아동·고령을 돌보는 정당한 관리 주체이므로, **admin:* 보유 시 전 세대원 profileData(🔴 민감 포함) 열람·편집**을 허용한다(§11-10 M6/7). 비-admin 거주자는 **본인 것만**(self-service `/profile` U6). 이는 §9-A가 이연했던 "타 세대원 열람"을 **웹 admin:* 한정으로 채택**하는 것이며, **공용 월패드(A)는 불변**(디바이스-맥락 위험·강인증 admin 미지원).
 
 ### 2) 단말별 노출 통제 및 마스킹(Masking) 규격
 
@@ -290,8 +291,9 @@ stateDiagram-v2
 *   **잠금 해제 = 본인 PIN 신원 확립 (identity-first)**:
     *   ⚠️ **v0.11.0 정합**: aib-auth PIN은 위임(`/internal/token/pin`)·신원 전용이며 **승격(elevate)에 쓸 수 없다**. 구 "PIN→`/auth/token/elevate`→`omnihub:critical`" 방식은 폐기한다. 더불어 critical은 household 전체 게이트라, 구 방식은 **공용 단말에서 전 세대원 민감정보가 일괄 노출되던 프라이버시 구멍**이 있었다.
     *   사용자가 잠긴 민감 영역을 터치하면 **"본인 선택 + 6자리 PIN"** 패널을 띄운다 → Gateway PIN 위임(chat과 동일 메커니즘, `auth.md §2.9`)으로 **사용자 신원을 확립**한다.
-    *   확립된 사용자 **본인의 민감정보만** 평문 노출/편집을 허용한다. **타 세대원 민감정보는 계속 마스킹**(공용 단말 프라이버시 보존). 타 세대원 열람(보호자/돌봄)은 `auth.md §2.6` groups 확장으로 이연(현재 미구현).
+    *   확립된 사용자 **본인의 민감정보만** 평문 노출/편집을 허용한다. **타 세대원 민감정보는 계속 마스킹**(공용 단말 프라이버시 보존). 타 세대원 열람(보호자/돌봄)은 **공용 월패드에선 계속 이연·미지원**(디바이스-맥락 위험). 보호자 접근은 **강인증 admin 웹에서 admin:* scope로만** 제공한다(§9 device-context 3, §11-10 M6/7) — 월패드는 강인증 admin을 지원하지 않으므로 본 정책에서 제외.
     *   **자동 재마스킹**: 무활동 타임아웃 또는 세션 종료 시 즉시 `Masked` 상태로 복원한다. (critical 토큰 미사용 — 본인 데이터 열람은 baseline 신원 기반이며, 월패드는 critical 자체를 지원하지 않는다 — §2 3)-3단계.)
+    *   **🔒 불변식 — 월패드는 admin:*·critical 구조적 제외(2026-06-20, B 안전 근거)**: 월패드 발급 토큰은 양 경로 모두 거주자 baseline으로 강제 down-scope된다 — ① **autoGrant 기기 경로**=고정 `omnihub:resident`만 주입(홈오너 전체 scope 아님, auth.md:91·115), ② **PIN 위임 경로**=대상자 baseline ∩ `ImpersonationCeiling`(거주자 baseline chat scope)이라 **대상자가 admin이어도 admin:* 탈락**(auth.md §2.9:248·252, critical도 elevatable로 제외). 따라서 §9-B의 admin:* caregiver 전원접근을 채택해도 **공용 월패드는 구조적으로 admin:*를 못 받아** §9-A 마스킹이 그대로 성립한다(전원접근=강인증 admin 웹 전용).
 
 #### B. 개인 모바일 기기(Mobile) 환경 렌더링 정책 (Auto Revealed)
 *   **즉시 노출 허용**:
@@ -362,12 +364,11 @@ stateDiagram-v2
 *   enterprise 에디션이면 `PENDING_ADMIN` 승인 처리.
 *   **계정 라이프사이클(signup·비밀번호·MFA·이메일 템플릿·감사 로그)은 aib-auth 도메인** — 웹은 담당하지 않는다(`DESIGN.md` aib-auth 사용자/가족 관리 §1).
 
-### 4) S2S 클라이언트 자격 관리 (2026-06-18 확정)
-S2S client **등록은 `SEED_FILE` 전담**이며 UI로 등록하지 않는다. admin 웹은 운영 단계에서:
-*   aib-auth에 등록된 **client 목록 조회·확인**(read).
-*   **웰패드용 client는 secret 회전(수정)** 가능 — 웰패드 기기에 배포할 자격이므로 admin이 갱신·반출.
-*   **나머지 내부 백엔드 S2S(Gateway 등)는 UI 비관리** — server-side 전용, 자격은 seed/env. 목록 표시는 하되 secret 편집 대상 아님.
-> **자격증명 격리 제한 우선 완화(2026-06-18):** "자격증명을 UI로 관리/노출하지 않는다"는 D9/D19 §1 보안 제한을 **우선 폐기(완화)**한다 — admin 웹(운영자 강인증)에서 위 클라이언트 자격 관리를 허용한다. 공용 월패드 비노출은 별개. KMA 등 **확장 서비스 API 키**는 bootstrap이 아니라 **확장 서비스 설정(§11-5)에서 처리**한다(2026-06-18 확정).
+### 4) S2S 클라이언트 자격 관리 (2026-06-20 개정)
+S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다. 대상은 세대의 고정 집합 — **gateway + 웰패드 1대**(웰패드는 세대의 단일 기기). gateway·웰패드 공히 **seed로 설정된 secret을 그대로 유지하며 세대주가 변경하지 않는다.**
+*   admin 웹은 **client 목록 조회(read-only)만** 제공 — 타입·client_id·상태 표시(secret 비노출).
+*   **secret 회전·자격 편집·UI 등록 모두 없음** — 어떤 S2S secret도 세대주가 바꾸지 않는다. 자격은 seed 고정이며, 변경이 필요하면 seed 재적용(운영 작업)이지 UI 경로가 아니다.
+> **'자격증명 격리 제한 완화(2026-06-18 — secret 회전·UI 자격 관리 허용)'는 폐기(2026-06-20).** 세대주는 S2S secret을 관리·회전하지 않으므로 D9/D19 §1 보안 제한(자격을 UI로 관리/노출하지 않음)이 그대로 유지된다(목록 조회 read-only는 secret 비노출이라 위배 아님). KMA 등 **확장 서비스 API 키**는 bootstrap이 아니라 **확장 서비스 설정(§11-5)에서 처리**한다(2026-06-18 확정, 유지).
 
 ### 5) 확장 서비스 설정 (2026-06-18 확정)
 확장 서비스(KMA 날씨·입차·헬스케어 등 — 통합사업자 검증·사용자 프로비저닝, D20)의 select·enable/disable과 **확장별 설정(API 키 포함) 입력**을 admin 웹에서 처리한다 — **bootstrap 대상 아님**(bootstrap=코어 구동 필수+가족 등록 한정).
@@ -382,6 +383,30 @@ S2S client **등록은 `SEED_FILE` 전담**이며 UI로 등록하지 않는다. 
 *   **인라인 액션 카드 = 기존 설계 조각 재사용**. 대화 흐름 안에 들어가는 카드는 신규 컴포넌트가 아니라 `@omnihub/ui` 공유분이다: 기기 제어 위젯(§8 ICD 롤백 상태머신)·자동화 제안 수락/거절 카드(§2-1). chat 발 제어도 `device_state` 실시간 푸시(§3)로 동일 카드·관련 뷰와 양방향 동기화된다.
 *   **관리(M*)·표 중심 작업은 chat 스파인 밖**. 대량/설정성 작업(공간·기기 할당·확장·세대·리포트)은 대화로 풀기 부적합하므로 **별도 `/admin/*` 전용 라우팅**(§11-1)에 둔다 — 웹 IA = "chat 홈 + 관리 라우팅" 하이브리드.
 *   **홈 = 2-pane (chat 스파인 + 상시 기기 패널), 2026-06-20 확정**. 순수 대화형은 "조명 목록 좀 훑자" 같은 일상 동작에 발화를 강요해 피로하므로, 홈을 둘로 나눈다 — **한쪽 chat 스파인**(자연어 제어·인라인 액션 카드), **반대쪽 상시 기기/공간 패널**(공간 탭 + 기기 카드, 클릭으로 직접 제어). 두 pane은 **양방향 동기**: chat 발 제어가 패널 카드를 갱신하고(`device_state` §3), 패널 클릭 제어도 동일 §8 ICD 롤백 위젯을 거친다. "보고 클릭"과 "말하기"를 모두 1급으로 둔다. (월패드 §2 3열 와이드 그리드와 달리 2-pane이며, 가족/시스템 상태 열은 웹에선 셸 전역 요소·`/admin`으로 분산.)
+*   **기기 패널 표현 = 카드 그리드 기본, 평면도는 옵션·후순위(2026-06-20 확정 — B)**. 패널의 1차 표현은 **공간 탭 + 역할별 기기 카드 그리드**(클릭 제어, 조밀·직접적)로 둔다. "아파트 평면도에 기기를 공간 배치로 표현"하는 안은 매력적이나 — ① 평면도 기하(방 폴리곤·기기 좌표) 데이터가 현재 없고(`GET /api/spaces`={id,name}뿐, §5), ② `/admin/spaces`(M3)에 배치 오서링 UI가 새로 필요하며, ③ 좁은 패널 폭(≥1024px의 ~42%)에서 전체 평면도는 개별 기기 핀이 과소(過小)해지는 한계가 있어 — **MVP 범위에서 제외**한다. 채택 시 설계 방향은 "전체 평면도=방 선택 내비(상태 틴트·기기수 배지) → 방 상세=조작면(줌 평면도 핀 또는 그리드 폴백) + 전체화면 오버레이"로, **개요 스케일과 조작 스케일을 분리**해 과소화를 회피하고, 오서링은 풀 CAD가 아닌 **평면도 이미지 업로드 + 기기 핀 드래그(기기별 x/y만 저장)**의 경량 온램프로 한다. 좌표 미설정 기기는 그리드로 graceful degrade. (후순위 항목으로 §11-9에 적재.)
+
+#### 홈 2-pane 컴포넌트 분해 (항목 1 — ✅ 확정, 2026-06-20)
+
+**컴포넌트 트리**:
+```
+HomePage  (2-pane 컨테이너 — 좌우 split)
+├─ ChatPane  ← 중심 스파인 (좌, 주 ~58%)
+│  ├─ MessageStream            대화 스트림(불변 히스토리)
+│  │  ├─ MessageBubble         user/agent 텍스트(스트리밍 토큰 §3)
+│  │  └─ InlineActionSlot      대화 인라인 액션 카드 자리
+│  │     ├─ DeviceControlCard  = §8 ICD 롤백 위젯 (@omnihub/ui, controlled)
+│  │     └─ SuggestionCard     자동화 제안 수락/거절 (§2-1)
+│  └─ ChatInput                입력 + 전송(WS chat 송신 §3)
+└─ DevicePane  ← 상시 기기 패널 (우, ~42%, 드래그 리사이즈·접기 가능)
+   ├─ SpaceTabs                공간 탭 (GET /api/spaces)
+   └─ DeviceGrid               기기 카드 그리드 (GET /api/devices, 공간 필터)
+      └─ DeviceCard            = §8 ICD 롤백 위젯 (역할별 렌더 §5)
+```
+*   **레이아웃 기본값**: chat 좌측(주, ~58%)·기기 패널 우측(~42%), 사용자 드래그 리사이즈, 패널 접기 가능. chat이 중심 스파인이라 좌·더 넓게(보조 chat을 우측에 두는 Copilot/Linear과 반대).
+*   **상태 소유 모델 = 전역 스토어 + 위젯 controlled (A, 확정)**. 같은 기기가 인라인 카드·패널 카드·스크롤백 등 N곳에 동시 렌더되므로, §8 상태머신·값을 **단일 전역 스토어**가 `node_id:ep:attribute` 복합키로 소유한다. 각 키 = `confirmed`(마지막 `device_state` §3)·`optimistic`(조작 직후 선반영)·`prevValue`(롤백 타깃) + 상태(IDLE/PENDING/ROLLBACK)·타임아웃 핸들. **키는 attribute 단위, 카드는 device/endpoint 단위** — 디밍 조명 카드 1개 = `onOff`+`level` 두 키를 집약 렌더(pending도 attribute별). **§8 위젯은 상태를 직접 소유하지 않고**(controlled) 스토어 상태를 받아 그리며 조작은 의도(intent)만 방출 → 같은 키를 보는 모든 카드가 동시에 PENDING/롤백을 표시한다.
+*   **항목 3 연쇄(의식적 확정)**: 위 controlled 모델에 따라 **스토어는 웹 앱이 소유**하고, `@omnihub/ui`의 §8 위젯은 **dumb/controlled 컴포넌트(state in / intent out)**로 export한다(위젯 내장 싱글톤 스토어 안(B) 폐기). 항목 3 패키지 경계 설계는 이 결정을 전제로 한다.
+*   **② 두 동기 경로 명시 (확정)**. "양방향 동기"는 단일 메커니즘이 아니라 두 경로다. **(가) 직접 조작**(패널 카드 클릭·인라인 카드 토글) = 클라 optimistic 순간 있음 → §8 PENDING(선반영)→타임아웃/롤백 가동. **(나) 자연어 명령**("거실 불 꺼줘") = 클라가 의도 파싱 안 하므로 **optimistic 순간 없음** → 카드 `IDLE` 유지, 진행 표시는 **chat 스트리밍 인디케이터("에이전트 작업 중…")**에 귀속, 실제 값 변경은 agent 실행 후 `device_state`(§3) 도착 시 `confirmed` 갱신으로 eventual 반영. 분해는 두 경로를 별개로 다룬다(§8 머신은 (가)에만 적용).
+*   **③ 스크롤백 인라인 카드 = live-bound (확정)**. 인라인 카드도 동일 controlled 위젯이라 같은 스토어 키를 구독한다 → 과거 발화의 카드도 이후 `device_state`로 갱신된다("같은 기기는 어디서 보든 같은 상태"를 스크롤백까지 보장). 불변 텍스트 히스토리 안에서 액션 카드만 live 상태를 반영(frozen snapshot 안 폐기). A(단일 스토어)의 일관된 귀결.
 
 ### 7) 라우팅·셸 골격 (2026-06-20 확정)
 chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 정한다 — 홈이 이미 좌우 2-pane이라 좌측 사이드바를 더하면 3열이 되어 chat·패널이 모두 비좁아지기 때문이다.
@@ -404,15 +429,19 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
   /admin/devices           기기 할당·삭제  [M4]
   /admin/members           구성원 프로필·온보딩  [M6·M7]
   /admin/extensions        확장 서비스 설정 (§11-5)  [M9]
-  /admin/clients           S2S client 자격  [M8]
-  /admin/reports           job-proxy 리포트  [M10]
+  /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
+  /admin/reports           job-proxy 리포트  [M10]  ← post-MVP 이연 후보(§11-9)
 ```
 
-**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 7개 라우트 드롭다운) + 우측에 **WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·spaces·devices·members·extensions·system, reports는 이연) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
 
 **⌘K 커맨드 팔레트 (2026-06-20 확정)**: 셸 전역 단축키. **chat과 역할 분담** — 팔레트=*정밀·결정적(deterministic)* 명령(라우트 점프·특정 기기 즉시 토글·설정 점프, LLM 미경유 즉시 실행), chat=*자연어·모호/복합 의도*(LLM 경유 대화). 명령 레지스트리 + 퍼지 검색은 `@omnihub/ui` 공유 컴포넌트로 두어 월패드/모바일이 선택적 재사용한다. (scope 게이팅 동일 — 팔레트가 노출하는 명령도 보유 scope로 필터.)
 
 **전역 WS 이벤트 레인 (2026-06-20 확정)**: native push 미도입(§12-4)이라 웹 in-app 알림이 유일한 실시간 창구이므로, **셸이 단일 `/ws` 연결을 소유·관리**하고(라우트별 재연결·재핸드셰이크 낭비 방지) 수신 이벤트를 라우트/컴포넌트로 분배한다. 알림성 이벤트는 **셸 전역 토스트 레인**(우상단 토스트 + 종 아이콘에 누적 이력)으로 통합 표출한다 — 라우트를 떠나도 알림이 보존된다. 이벤트별 처리: `automation_suggestion`→수락/거절 카드, `commissioning_result`→성공/실패 토스트, `unassigned_changed`→미할당 배지(U9), `device_state`→홈 2-pane 양방향 동기(§11-6), `extensions_changed`→확장 설정 화면 동기(§11-5). 주기 재인증(§3, ~15분 OTT)도 셸이 단일 관리한다.
+
+**시스템 상태·헬스 이원화 (2026-06-20 확정 — M8 흡수 포함)**: 코어 서비스 헬스는 `GET /api/health/services`(scope=**`omnihub:resident`**, "거주자 상태판")가 정본 — `{ services: {agent,matter,scheduler,gateway,ext-tools,…: bool}, overall: "healthy"|"degraded"|"down" }`(롤업: 필수 3종 agent·matter·scheduler↓=down / 그 외↓=degraded). resident scope 의도를 살려 **이원화**한다:
+*   **셸 헬스 pill(거주자 가시)**: 상단 내비 우측 overall 상태 pill(healthy/degraded/down), 누구나 봄. 클릭 시 서비스별 liveness 펼침.
+*   **`/admin/system`(admin 전용 상세, read-only)**: 서비스별 liveness 표 + 확장 actual/`config_version`(§11-5 `GET /api/extensions`·WS `extensions_changed` 구독) + **S2S client 목록(M8 — gateway+웰패드 1대, secret 비노출 §11-4)** + 내 WS 연결상태. 쓰기 없음(순수 진단).
 
 **게이팅 원칙**: ① resident 결여=셸 진입 403, ② admin:* 결여=`관리▾`·`/admin/*` 미마운트, ③ critical은 라우트 진입이 아니라 **액션 시점 5분 승격**(공간/기기 삭제·확장 remove·게스트 PIN — `/auth/token/elevate` PASSWORD/MFA/PASSKEY, PIN 불가).
 
@@ -424,11 +453,80 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 ### 9) 후속 설계 항목 (⬜ 미결 — 2026-06-20 시점)
 웹(3종 #2)의 **기능 범위·라우팅·셸 골격·부가결정·범위/디자인**은 §11-1~8로 확정(✅). 코드 착수 전 남은 설계:
-*   ⬜ **홈 2-pane 컴포넌트 분해** — chat 스파인(대화 스트림·입력·인라인 액션 카드 슬롯)·기기 패널(공간 탭·기기 카드 그리드)·양방향 동기 상태 모델.
-*   ⬜ **`/admin/*` 개별 화면 사양** — 7개 라우트별 폼·표·검증·critical 액션 지점(M2~M10).
+*   ✅ **홈 2-pane 컴포넌트 분해** (2026-06-20 확정 — §11-6 "홈 2-pane 컴포넌트 분해" 블록). 컴포넌트 트리·레이아웃 기본값·상태 소유 모델(A: 전역 스토어+controlled 위젯)·두 동기 경로(②)·live-bound 인라인 카드(③) 확정.
+*   ✅ **`/admin/*` 개별 화면 사양** (항목 2 — 2026-06-20 확정, §11-10). 공통 패턴 + M2 household·M3 spaces·M4 devices·M9 extensions·M6/M7 members·`/admin/system`(M8 흡수)·셸 헬스 pill 전부 설계. **M10 reports만 post-MVP 이연**(백엔드 Phase-2 동일). 백엔드 forward-spec ledger 적재(§11-10 말미).
 *   ⬜ **`@omnihub/ui` 공유 패키지 경계** — 3종이 공유할 컴포넌트/토큰/WS 클라이언트의 정확한 export 표면(기기 카드·ICD 롤백 위젯 §8·제안 카드 §2-1·디자인 토큰·⌘K 팔레트·WS 레인 중 무엇을 공유로 승격할지).
-*   ⬜ **`/setup` first-run 마법사 화면 흐름**(M1) · **Passkey 등록 UI 흐름**(§6 미결 재참조).
+*   ⬜ **`/setup` first-run 마법사 화면 흐름**(M1) — 최초 관리자 생성 + **household 초기 설정(home_name·address·timezone·locale)** + **공간 초기 등록** + **초기 세대원 등록**(household·공간·세대원 모두 bootstrap 초기 구성→admin 수정, §11-10 M3·M6/7) + owner 프로필(선택). · **Passkey 등록 UI 흐름**(§6 미결 재참조).
+*   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP 옵션 보기**(2026-06-20, B 결정 §11-6). MVP는 카드 그리드. 채택 시: 공간 기하 데이터 모델(방 폴리곤·기기 x/y, §5 확장)·`/admin/spaces` 배치 오서링(이미지 업로드+핀 드래그)·미니맵 내비/방 상세/전체화면 오버레이 분리 설계.
 > 재개 지점: 위 ⬜ 중 하나를 지정("홈 컴포넌트 분해부터" 등)하면 해당 항목부터 설계 재개. 정본=본 §11.
+
+### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M10 reports만 이연)
+
+**공통 admin 화면 패턴 (✅ 확정)**:
+*   **레이아웃**: `관리▾` 드롭다운 진입, **전폭 콘텐츠 페이지 + 솔리드 고대비·고밀도 표면**(§11-8). admin 전용 사이드바 없음.
+*   **표준 해부**: `PageHeader`(제목 + 1차 액션 버튼) + `DataTable`(열 + 행별 액션) + 표준 빈 상태/로딩 스켈레톤/에러 배너.
+*   **① 생성·편집 = 모달 다이얼로그**(작은 폼). 단 **extensions(env 다수·검증)는 전폭 상세 패널 예외**.
+*   **② 변경 후 피드백 = 성공 시 재조회(refetch) / WS 구동**. admin CRUD는 저빈도·정확성 우선이라 권위적 재조회. extensions는 WS `extensions_changed`가 구동(수동 refetch 불요). 홈 §8 ICD 낙관/롤백 머신은 기기 *제어* 전용 — admin CRUD 미적용.
+*   **③ 파괴적·critical 액션**: 확인 다이얼로그 → 호출 → 백엔드 `403 critical-required` 시 **전역 인터셉터(§11-1)**가 승격 모달·원요청 재개. 각 화면은 승격 미구현(호출만). critical 지점=M3 공간삭제·M4 기기삭제/커미셔닝/게스트PIN·M9 remove.
+
+**A층 화면별 사양**(계약 확정·코드 구현됨):
+
+**✅ M2 household (`/admin/household`) — singleton-config 화면** (2026-06-20 확정). 컬렉션이 아니라 **인라인 설정 폼 페이지**(표·모달 없음). household 모델은 **bootstrap(M1 setup)이 초기 설정**하고 본 화면에서 **수정**한다.
+*   **household 모델 확장(forward-spec)**: 현재 백엔드 `{address, timezone}` → **`{home_name, address, lat, lon, timezone, locale}`** 로 확장 요구.
+    | 필드 | 입력 | 설명 |
+    |---|---|---|
+    | `home_name` | 텍스트 | 세대 이름("우리집") — UI 인사·알림 발신자명·agent 호칭. |
+    | `address` | 텍스트 | Kakao 지오코딩 소스(`state:home:household.address`). 날씨(U8)·presence 의존. |
+    | `lat`/`lon` | **파생·read-only** | 주소 저장 시 **백엔드가 Kakao로 파생·캐시**. 폼 입력 아님(표시만). 날씨·일출/일몰 자동화·presence가 소비. |
+    | `timezone` | IANA select(기본 `Asia/Seoul`) | 스케줄러 자동화 시각 기준. |
+    | `locale` | select `ko`/`en` | 세대 기본 언어 — UI·agent 응답·알림 템플릿(멤버별 override 추후). |
+*   **Read(prefill)**: ⚠️ **`GET /api/household` forward-spec 필요**(현재 PUT만; `GetHouseholdSnapshot` household.go:21 내부 함수 존재 → trivial wrapper, resident). 확장 필드 전체 반환(파생 lat/lon 포함).
+*   **Write**: `PUT /api/household`(resident, **not critical**) — `home_name·address·timezone·locale` 수용, **lat/lon은 서버 파생(클라 미수용)**. 백엔드 검증("최소 1개")은 확장 필드 기준으로 갱신. 성공 토스트 + refetch(②).
+*   **동시성**: `event:home:household_updated` 발행되나 WS 푸시 목록(§3) 미포함 → 단일 admin 편집 전제, refetch로 충분.
+
+**✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
+*   **Read** `GET /api/spaces`→`[{id,name}]`(resident). **표 열**: `이름` · **`기기 수`**(파생 — `GET /api/devices` assigned 중 `space_id` 매칭 카운트) · 행 액션 `편집`·`삭제`.
+*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 프론트 자동 생성 = 불투명 `space-<짧은 uuid>`**(세대주 미입력; 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces`{id,name}, resident.
+*   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
+*   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
+*   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
+*   **bootstrap 초기 등록(2026-06-20 확정)**: 공간 초기 등록은 **household와 동격으로 first-run setup 마법사(M1)에 포함**한다(`POST /api/spaces`, DESIGN.md D19 setup 흐름). 즉 household·공간 모두 **bootstrap이 초기 구성**하고 이후 `/admin/household`·`/admin/spaces`에서 **수정**하는 동일 패턴. setup 마법사 화면 흐름은 §11-9 항목4에서 설계.
+
+**✅ M4 devices (`/admin/devices`) — 2-섹션 컬렉션 화면**(2026-06-20 확정). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, admin 웹은 **할당·편집·삭제만**. 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
+*   **① 미할당 섹션(per-node)**: 행=노드(NodeInfo + ep별 canon ko 타입·역할 미리보기 §5). `[할당]` 모달 = 노드의 **할당 가능 ep 열거**, 각 ep `label`+`space` 입력 → ep별 `PUT /api/devices/{node_id}/{ep}`(device_type 서버 스냅샷). 단일 ep 축약, **infra(RootNode/Aggregator) ep 제외**(§5). resident.
+*   **② 할당됨 섹션(per-endpoint, node로 그룹)**: NodeInfo 헤더 + ep 행(다엔드포인트 가독성, 단일 ep=단일 행). 열 `label`·`타입`(canon ko §5)·**`역할` 배지**(target/controller/sensor 파생; infra 미표시)·`공간`·`[편집][삭제]`. **편집 모달** `label`+`space` 재-PUT(resident).
+*   **③ 삭제(critical, per-NODE)**: ⚠️ 할당/편집은 ep 단위지만 삭제는 **node 전체** — `DELETE /api/devices/{node_id}`→`MatterService.RemoveNode`(물리 기기 패브릭 영구 제거, 전 ep 소멸). 확인 다이얼로그 "**기기 전체(모든 엔드포인트) Matter 패브릭 영구 제거 — 복구 불가**" → `403 critical-required` → 인터셉터(§11-1) 승격·재개.
+*   **동시성**: 할당/삭제 후 refetch(②) + WS `device_state`/`unassigned_changed` 보강. M3 "기기 수"가 `space_id` 참조.
+
+**✅ M9 extensions (`/admin/extensions`) — master-detail 상세 패널**(공통패턴 ① 예외, 2026-06-20 확정).
+*   **마스터 목록**: `GET /api/extensions`(resident, `sys:extensions` 1-hop) → 행: 이름·**상태 배지**(running/stopped/validated/validation_failed)·`config_version`. `[+ 확장 추가]`=URL로 추가(아래).
+*   **확장 추가(URL + 프리뷰, A 확정)**: 외부 **공개 카탈로그 사이트(향후 개발·제공)** = *발견(discovery) UI*. 사용자가 엔트리 URL을 OmniHub admin "확장 추가"에 입력 → OmniHub가 fetch·파싱 → **프리뷰**(manifest 능력·요구 `env_schema`·요구 자원·image) 확인 → `AddCatalogEntry`. **외부 사이트 API와 비결합**(decouple). 보안=이미지 allowlist(§6)+Supervisor 정적검증(image pull·필수 env·manifest·자원), **벤더 서명 생략**(D1·Greenfield — 추후 재검토). ⚠️ `AddCatalogEntry` REST·카탈로그 파일 규격=forward-spec(아래 ledger).
+*   **상세 — 정보**: `GET /api/extensions/{name}` → description + **권한 매니페스트 비-게이팅 표시**(tools/context/events, 정보성·consent 없음).
+*   **상세 — config 폼**: **`env_schema` 스키마 구동**(키·표시명·설명·필수). 전체 셋·빈값=미적용·**마스킹 없음**(secret 플래그 부재). `PUT /{name}/config` → `validated`/`validation_failed`+`validation_msg`+`config_version`++. resident.
+*   **상세 — 라이프사이클**: enable/disable(resident, **enable은 `validated` 전제**). **remove=critical**: "deprovision — env·관리볼륨 영구 삭제" → `DELETE /api/extensions/{name}` → 인터셉터(§11-1) 승격·재개.
+*   **상태·동시성**: desired↔actual(running/stopped)·`config_version`·`validation_msg` 표시. **WS `extensions_changed` 구동**(refetch 불요), `removed:true`→목록 제거.
+
+**✅ M6/M7 members·온보딩 (`/admin/members`, admin:*) — 전원 프로필 관리 + 멤버십**(2026-06-20 확정, B). 프로필 데이터·계정은 **aib-auth에 위임**(자체 폼 발명 안 함).
+*   **접근 모델(B, §9 정합)**: admin:* = **전 세대원 profileData(🔴 민감 포함) 열람·편집**(단일세대 caregiver). 비-admin 거주자=본인만(self-service `/profile` U6). 공용 월패드는 admin:* 구조적 제외(§9-A 불변식) → 충돌 없음.
+*   **M6 로스터·프로필 편집**: 전 세대원 행(이름·가족역할·연령대·주거공간·멤버십 상태) → 선택 시 5레이어 폼(member-profiles.md §2: 신체·관계·생활·선호·건강안전). 🔴 민감 필드 편집 시 확인 인터랙션. **본인 프로필=aib-auth Browser SDK(자기 세션)**, **admin 타 세대원=Gateway S2S→aib-auth admin API(admin:* 게이트)**.
+*   **M7 온보딩**: 신규 세대원 등록=**aib-auth Browser SDK 등록 흐름** + 거주자 role/group 멤버십 할당(`omnihub:resident` autoGrant) + 제거. 계정 라이프사이클(가입·PW·MFA)=aib-auth 도메인(웹 미담당, §11-3). "등록자 전원=거주자"는 admin이 온보딩을 통제하기에 성립.
+*   **forward-spec(B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:*, 본인=self) — Gateway가 aib-auth admin API proxy. 데이터는 Gateway가 `state:home:profiles`에 전원 집계 보유.
+*   **bootstrap 초기 등록**: 세대원 등록도 household·공간과 동격으로 **first-run setup 마법사(M1)에 포함**(최초 관리자 생성 후 초기 세대원 등록). §11-9 항목4.
+
+**B층 잔여**: M10 reports=post-MVP 이연(백엔드 Phase-2 동일, §11-9).
+
+#### 백엔드 forward-spec 작업항목 (frontend 설계 발 — ⬜ 백엔드 미반영)
+
+본 웹 설계가 요구하는 **백엔드 변경/신설** 목록(staging — DESIGN.md/백엔드 설계 미반영, 채택 시 그쪽으로 이관):
+
+*   ⬜ **household 모델 확장(M2)**: 백엔드 `{address, timezone}` → **`{home_name, address, lat, lon, timezone, locale}`**.
+*   ⬜ **`GET /api/household` 신설(M2)**: resident, prefill용. `GetHouseholdSnapshot`(household.go:21) wrap, 확장 필드+파생 `lat/lon` 반환.
+*   ⬜ **`PUT /api/household` 확장(M2)**: `home_name·address·timezone·locale` 수용, **address 변경 시 `lat/lon` Kakao 지오코딩 서버 파생·캐시**, 검증을 확장 필드 기준으로 갱신.
+*   ⬜ **bootstrap(M1 setup) 초기화 범위(M2·M3·M6/7)**: household 확장 필드 + **공간 초기 등록(`POST /api/spaces`)** + **초기 세대원 등록**(aib-auth 등록 + 거주자 멤버십 할당) — household·공간·세대원 동격으로 bootstrap이 초기 구성, 이후 admin에서 수정.
+*   ⬜ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰 A 확정)**: ① **카탈로그 파일 규격 정의** — §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능한 단일 파일(YAML/JSON)+버전 필드**로 직렬화. ② **`AddCatalogEntry` REST 엔드포인트** — URL fetch·파싱·정적검증(이미지 allowlist+image pull+필수 env+manifest+자원) 후 Supervisor 적재. 프리뷰는 같은 파싱 결과 사용. (외부 공개 카탈로그 사이트는 별도 향후 개발 — discovery UI 전용, OmniHub와 비결합. 벤더 서명=현재 생략.)
+*   ⬜ **member-profiles/온보딩 REST(M6·M7, B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:* caregiver, 본인=self) — **Gateway가 aib-auth admin API proxy**(현재 S2S 미러 read 경로만, write·전원 read REST 미정의). + 거주자 role/group 멤버십 추가/제거 엣지 엔드포인트. 본인 프로필 편집은 aib-auth Browser SDK 직사용(엔드포인트 불요).
+
+> 이 ledger는 frontend 설계가 *발견·요구*한 백엔드 계약이다. 실제 구현/계약 확정은 백엔드 설계 트랙에서 처리하며, 확정 시 본 항목을 DESIGN.md 해당 D-항목으로 이관한다.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
