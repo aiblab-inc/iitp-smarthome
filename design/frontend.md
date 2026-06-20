@@ -617,3 +617,17 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **③ 프로필 (B 추가)**: 본인 프로필(**§9-B Auto Revealed — 편집 허용**, profileData via aib-auth) + **계정·보안(U12와 동일, §11-6-b)**: 비밀번호·MFA·Passkey·**PIN `setPin`** 전부 aib-auth Browser SDK 메서드(`changePassword`·`setupMFA*`·`passkeyRegister*`·`setPin`) 위임 — 추가 백엔드 0. **PIN 설정은 모바일/웹에서**(월패드엔 PIN 설정 화면 없음 → 모바일·웹이 PIN 등록 경로). admin:* 보유 시 세대원 관리(M6/7 caregiver)·온보딩도 이 영역. presence 상태·설정도 여기.
 
 *   **chat 표면 3종 정리**: 웹=2-pane 한쪽 스파인(§11-6) · 월패드=헤더 호출 드로어(PIN, §2) · **모바일=풀스크린 탭(개인 세션)**. 셸·신원 배선은 앱 전용, chat 프리미티브·WS 클라이언트는 공유(§11-11).
+
+### 6) 네이티브-웹 브리지 아키텍처 (Capacitor, 2026-06-21 확정)
+모바일은 **WebView(웹 UI §12-5) + 네이티브 플러그인 + 공통 Gateway**의 3-레이어다. **원리: 웹 UI=오케스트레이션·표시 / 네이티브=하드웨어 능력 / Gateway(REST·WS)=공통 계약**. 결과는 WS 푸시로 UI에 역동기화돼 세 레이어가 한 상태를 공유한다.
+
+```
+WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호작용
+   ↕ Capacitor 브리지 (Promise=요청응답 · Event=네이티브→JS 푸시)
+네이티브 플러그인 ── Matter 커미셔닝 · presence · 생체/Passkey (모바일 전용 §11-11)
+   ↕ (모든 레이어 동일) Gateway REST/WS
+```
+
+*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① Passkey elevate→`omnihub:critical`(네이티브 생체) ② 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
+*   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 홈 WiFi SSID 감지+지오펜스 wake→주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/SSID 신원 미포함). (G2 메커니즘 미결 시 incumbent=SSID+TTL, §12-2.)
+*   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
