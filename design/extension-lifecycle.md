@@ -56,7 +56,7 @@
 
 - **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §7.3 내부 네트워크 정책·주소 모델·자원제한을 깎을 수 있어 능력을 우선한다.
 - 컨테이너 제어 특권(docker socket=root 인접)은 **감사 가능한 단일 컴포넌트(Supervisor)에 국한**. 잔여 위험(rootful 데몬=root 인접 → Supervisor 침해 시 host root)은 Supervisor가 작고·narrow API·1st-party·소켓 접근 엄격 제한으로 완화(D1=A 신뢰 모델 하 수용).
-- **narrow API(gRPC — §8.4)**: `Provision/Enable/Disable/Remove/GetConfig`. **Gateway가 인증(§4) 후 호출**(엣지→relay), env·volume은 이 gRPC in-band(버스 밖·Redis 미경유). Supervisor가 입력값을 자체 저장하고 라이프사이클 상태를 `sys:extensions`에 발행.
+- **narrow API(gRPC — §8.4)**: `Provision/Enable/Disable/Remove/GetConfig`. **Gateway가 인증(§4) 후 호출**(엣지→relay), env는 이 gRPC in-band(버스 밖·Redis 미경유). Supervisor가 입력값을 자체 저장하고 라이프사이클 상태를 `sys:extensions`에 발행.
 - **desired↔actual reconcile (Supervisor 내부)**: desired·actual 모두 Supervisor 소유 → reconcile이 내부 완결(자족, Gateway 무관). ACTUAL 진실=컨테이너 런타임(running/stopped·`config_version` 라벨). 다르면 start/stop/recreate, health 감시. 상세 §8.4.
 - **샌드박스 강제점**(§6): 이미지 카탈로그 allowlist 검증 + 자원한도 + 자격증명 env 주입 + gRPC 주소 할당·네트워크 토폴로지(§7.3, 코어 서비스 격리). (인터넷 egress는 통제하지 않음 — §6)
 
@@ -113,7 +113,7 @@
 
 Supervisor 강제 수준:
 - **강제**: 자원한도(CPU/mem) — 컨테이너 레벨. **네트워크 멤버십 격리**(§7.3 — 확장은 ext-net 전용, **코어 서비스(특히 Redis) 도달 불가**).
-- **볼륨 격리(강제)**: 마운트는 **카탈로그 `volume_spec` 선언분만** — 사용자·벤더 모두 **host 경로 자유 마운트 불가**, Supervisor 관리 볼륨으로 코어 데이터(`/var/lib/omnihub` 등) 격리. (provision=resident이므로 자유 마운트를 열면 거주자 권한으로 코어 DB·비밀 노출 = 권한 상승 → 차단. §8.4 `volume_json`.)
+- **볼륨 격리(강제)**: 마운트는 **카탈로그 `volume_spec` 선언분만** — **Supervisor 관리 named volume**, host bind·사용자 입력 없음(코어 데이터 `/var/lib/omnihub` 등 격리). (사용자/벤더 host 경로 마운트를 열면 resident 권한으로 코어 DB 노출 = 권한 상승 → 차단. §8.5.)
 - **env 격리(강제)**: env 입력은 **카탈로그 `env_schema` 선언 키만** — 자유 키 주입 불가. **Supervisor 예약 env**(신원토큰·relay 엔드포인트·listen 포트, §7.3)는 `env_schema` 밖이라 사용자가 설정·덮어쓸 수 없다(신원 위조·중계 우회 차단). §8.4 `env_json`.
 - **인터넷 egress 비통제**: 확장의 외부 연결(폴링·구독·외부 API)은 제한하지 않는다.
 - **컨벤션**: Redis 접근은 relay가 신원 도출로 보장(§5)하므로 별도 ACL 불요.
@@ -171,7 +171,7 @@ Supervisor 강제 수준:
      │
 [Gateway]    웹 엣지 — select/provision/enable/disable/config API · 인증(거주자; remove=critical) · sys:extensions 1-hop 표시 (확장 config 미소유)
      │ (narrow gRPC relay: Provision/Enable/Disable/Remove/GetConfig — 비밀 in-band)
-[Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·env·volume·desired·actual·라이프사이클, 자체 durable 저장소)
+[Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·사용자 env·desired·actual·라이프사이클, 자체 durable 저장소)
      │           · 정적 검증 · 런타임 독점(하드닝 컨테이너) · 내부 reconcile · 샌드박스 강제
      │           · 신원 토큰 발급 · 레코드(manifest+주소) HSET → sys:services {name} · 상태 발행 → sys:extensions
      │
@@ -195,17 +195,17 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
                                      failed(실행 실패/unhealthy) → 사용자 표시 → 재시도/disable
    ▲ remove (critical)
 ```
-**소유**: **Supervisor=정본 단일 소유자**(카탈로그·env·volume·desired·actual·라이프사이클, 자체 durable 저장소 `db-schema.md §8`) · desired↔actual reconcile은 Supervisor 내부(자족). Gateway=엣지+relay+리더. Redis `omnihub:sys:extensions`=**Supervisor 발행 상태**(대시보드 1홉 직독, env 값 없음). 상세 §8.4.
+**소유**: **Supervisor=정본 단일 소유자**(카탈로그·사용자 env·desired·actual·라이프사이클, 자체 durable 저장소 `db-schema.md §8`) · desired↔actual reconcile은 Supervisor 내부(자족). Gateway=엣지+relay+리더. Redis `omnihub:sys:extensions`=**Supervisor 발행 상태**(대시보드 1홉 직독, env 값 없음). 상세 §8.4.
 
 ### 8.3 enable 흐름 (2단계 — provision→검증→enable, 상세 §8.4)
 
 ```
 세대주: [카탈로그 선택 → env_schema 기반 입력 → 설정·비밀 입력(provision)]
-  → Gateway(인증 resident, relay): Supervisor.Provision(name, env, volume)  (in-band gRPC, Redis 미경유)
+  → Gateway(인증 resident, relay): Supervisor.Provision(name, env)  (in-band gRPC, Redis 미경유)
   → Supervisor: 정적 검증 → 저장(자체 저장소) → sys:extensions 발행 validated|validation_failed
   → 세대주: 대시보드(Gateway 1-hop)에서 validated 확인 → [enable]
   → Gateway(인증 resident, relay): Supervisor.Enable(name)
-  → Supervisor: 컨테이너 생성 (이미지 pull + env[저장된 env·volume + 신원토큰·relay엔드포인트·listen포트] 주입
+  → Supervisor: 컨테이너 생성 (이미지 pull + env[저장된 env + 신원토큰·relay엔드포인트·listen포트] 주입 + volume_spec 관리볼륨 마운트
        + config_version 라벨 + service-name·포트 할당 + sys:services HSET + service:manifest PUBLISH + ext-net — 코어 격리)
   → 확장 기동 → relay.heartbeat(+토큰) → relay가 sys:health SET(liveness)
   → Agent: service:manifest 수신 → 단일 레코드로 dial·툴 등록
@@ -214,27 +214,27 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 ### 8.4 프로비저닝 인터페이스 (Gateway↔Supervisor)
 
-확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 env·volume·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). Gateway는 **유일 웹 엣지**(인증 — 거주자; remove만 critical)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 입력을 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
+확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 env·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). (volume은 카탈로그 `volume_spec`가 선언하고 Supervisor가 관리 — 사용자 입력 없음, §8.5.) Gateway는 **유일 웹 엣지**(인증 — 거주자; remove만 critical)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 입력을 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
 
-**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`·`volume_spec`가 **사용자 입력 화면을 구동**(어떤 env·volume을 입력받을지·표시명·설명). **env는 `env_schema` 선언 키만·volume은 `volume_spec` 선언 마운트만** 채움(자유 키·host 경로 입력 불가 — 샌드박스 §6·§7.3). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1).
+**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`가 **사용자 입력 화면을 구동**(어떤 env를 입력받을지·표시명·설명). `volume_spec`은 Supervisor 관리 볼륨 선언(사용자 입력 없음). **env는 `env_schema` 선언 키만** 채움(자유 키 입력 불가 — 샌드박스 §6·§7.3). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1). 엔트리 전체 규격은 §8.5.
 
 **흐름 (2단계 — provision→검증→enable)**:
 ```
-세대주: [카탈로그 선택 → env_schema·volume_spec 기반 입력 화면 → env·volume 값 입력(전체 셋)]
-  → Gateway(인증 resident): Supervisor.Provision(name, env, volume) gRPC relay (in-band, Redis 미경유)
+세대주: [카탈로그 선택 → env_schema 기반 입력 화면 → env 값 입력(전체 셋)]
+  → Gateway(인증 resident): Supervisor.Provision(name, env) gRPC relay (in-band, Redis 미경유)
   → Supervisor: 정적 검증(image pull 가능·필수 env 충족·manifest 파싱·자원 적합)
        → 저장(Supervisor 저장소: catalog+env+volume, config_version++)
        → sys:extensions 상태 발행: validated | validation_failed(+사유)
   → 세대주: 대시보드(Gateway 1-hop GET)에서 validated 확인 → [enable]
   → Gateway(인증 resident): Supervisor.Enable(name) gRPC relay
-  → Supervisor: 컨테이너 생성(image pull + env[저장된 env·volume + 신원토큰·relay엔드포인트·listen포트] 주입
+  → Supervisor: 컨테이너 생성(image pull + env[저장된 env + 신원토큰·relay엔드포인트·listen포트] 주입 + volume_spec 관리볼륨 마운트
        + config_version 라벨 + service-name·포트 할당 + ext-net + sys:services HSET + manifest PUBLISH)
        → 상태 발행: enabled→running
   → 확장 기동 → relay.heartbeat → sys:health SET
 ```
 
 **소유·전송 (개정 — Supervisor 소유)**:
-- **Supervisor = 정본 소유자·단일 writer**: 카탈로그·사용자 입력 env·volume(자체 durable 저장소)·desired·actual·라이프사이클. `sys:services`(§5)에 더해 **`sys:extensions`도 Supervisor 단독 writer**. desired↔actual reconcile이 Supervisor **내부**라 Gateway 무관·자족(재시작·재부팅 후에도).
+- **Supervisor = 정본 소유자·단일 writer**: 카탈로그(volume_spec 포함)·사용자 입력 env(자체 durable 저장소)·desired·actual·라이프사이클. `sys:services`(§5)에 더해 **`sys:extensions`도 Supervisor 단독 writer**. desired↔actual reconcile이 Supervisor **내부**라 Gateway 무관·자족(재시작·재부팅 후에도).
 - **Gateway = 엣지+relay+리더**: 웹 인증(거주자; remove=critical) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
 - **env/volume off-Redis·push 불변**: Gateway→Supervisor 입력값은 **gRPC point-to-point in-band**(Redis 미경유 — env는 컨테이너 주입 전용이라 버스에 둘 이유 없음), Supervisor가 durable 저장·env 주입에만 사용. (pull 불요 — Supervisor가 이미 소유. 이전 pull>push 결론은 "Gateway가 입력 소유" 전제에 묶였던 것으로, Supervisor-소유로 전제가 바뀌어 **push가 정합**.)
 
@@ -242,17 +242,17 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 | RPC | 동작 |
 |---|---|
-| `Provision(name, env, volume)` | **env·volume 전체 셋** 제출 → 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동**. 항목 **빈값 = 미적용(기존 유지)**, **clear 연산 없음**(키 집합은 카탈로그 고정, 회전만). **env·volume은 카탈로그 `env_schema`/`volume_spec` 선언분으로 제한**(자유 키·host 경로 입력 불가, Supervisor 예약 env 덮어쓰기 불가 — §6·§7.3) |
-| `Enable(name)` | desired=enabled → 컨테이너 생성·기동(저장된 env·volume 주입) |
+| `Provision(name, env)` | **env 전체 셋** 제출 → 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동**. 항목 **빈값 = 미적용(기존 유지)**, **clear 연산 없음**(키 집합은 카탈로그 고정, 회전만). **env는 카탈로그 `env_schema` 선언 키로 제한**(자유 키 입력·Supervisor 예약 env 덮어쓰기 불가 — §6·§7.3). volume은 사용자 입력 아님(카탈로그 `volume_spec`) |
+| `Enable(name)` | desired=enabled → 컨테이너 생성·기동(저장된 env 주입 + `volume_spec` 관리볼륨 마운트) |
 | `Disable(name)` | desired=disabled → 컨테이너 stop |
-| `Remove(name)` | teardown + Supervisor 저장소 env·volume **영구 삭제(deprovision)** |
-| `GetConfig(name)` | **저장된 env·volume 값 + 카탈로그(설명·스키마)** 반환(재조회·수정 화면 prefill). 값을 **그대로 반환**(일반 가정 — write-only 아님) |
+| `Remove(name)` | teardown + Supervisor 저장소 env·관리볼륨 **영구 삭제(deprovision)** |
+| `GetConfig(name)` | **저장된 env 값 + 카탈로그(설명·스키마·`volume_spec`)** 반환(재조회·수정 화면 prefill). env 값을 **그대로 반환**(일반 가정 — write-only 아님) |
 
 S2S 인증(Gateway 서비스 신원, aib-auth S2S Bearer), core-net 한정·웹 미노출.
 
-**재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env·volume을 다시 확인·수정할 수 있다. 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정; prefill로 현재값이 표시되므로 **값 제거·빈값화 불가, 회전(덮어쓰기)만**). env·volume은 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`). volume 편집은 `volume_spec` 선언 마운트로 제한(§6).
+**재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env를 다시 확인·수정할 수 있다(volume은 사용자 입력 아님). 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정; prefill로 현재값이 표시되므로 **값 제거·빈값화 불가, 회전(덮어쓰기)만**). env는 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`).
 
-**반영·회전 = `config_version` (생성 시 1회 주입)**: env는 컨테이너 생성 시 1회 주입되므로 변경은 **재생성으로만** 반영된다. 수정이 중지 상태에서만 일어나므로(위), `Enable(start)`이 항상 최신 `config_version`로 새 컨테이너를 만들어 실행 중 컨테이너는 언제나 저장된 env·volume과 일치한다. `config_version` 컨테이너 라벨은 **reconcile 무결성 백스톱** — Supervisor 재기동 시 실행 컨테이너 라벨 ≠ `supervisor.db`면 stale로 감지·재생성(핫 재생성 트리거가 아님).
+**반영·회전 = `config_version` (생성 시 1회 주입)**: env는 컨테이너 생성 시 1회 주입되므로 변경은 **재생성으로만** 반영된다. 수정이 중지 상태에서만 일어나므로(위), `Enable(start)`이 항상 최신 `config_version`로 새 컨테이너를 만들어 실행 중 컨테이너는 언제나 저장된 env와 일치한다. `config_version` 컨테이너 라벨은 **reconcile 무결성 백스톱** — Supervisor 재기동 시 실행 컨테이너 라벨 ≠ `supervisor.db`면 stale로 감지·재생성(핫 재생성 트리거가 아님).
 
 **상태머신 (분리)**:
 ```
@@ -274,6 +274,54 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 **거부**: env in Redis(off-Redis 불변 — env는 컨테이너 주입 전용·Supervisor 소유, Redis에 둘 이유 없음). 비밀/일반 분류·write-only 마스킹(구분 불가 → 일반 가정, §7.1).
 
 **구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway·Supervisor는 `SEED_FILE` 등록 S2S 클라이언트/서버(DESIGN.md §945) ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능.
+
+### 8.5 카탈로그 엔트리 규격 (Supervisor 적재 — run-spec + manifest)
+
+통합사업자가 제공·검증한 카탈로그는 **엔트리 배열**이고, 각 엔트리는 확장 1개의 **run-spec + 임베드 manifest**(자기완결 JSON)다. 배포 시점 **seed 파일(JSON)**로 Supervisor에 전달되어 기동 시 `supervisor.db`(`db-schema.md §8`) `extensions` 행으로 적재된다(`state='cataloged'`). aib-auth `SEED_FILE` 패턴(`DESIGN.md §945`)과 동형. 서명·레지스트리 검증은 §9 "논리 단위 검증 전제"(이번 버전 미구현).
+
+```jsonc
+{
+  "name": "kma",                       // canonical name = PK = sys:services {name}. [a-z0-9_]
+  "version": "1.2.0",                  // 카탈로그 엔트리 버전(semver)
+  "description": "기상청 날씨·공기질 확장",  // 사용자 표시
+  "image": "registry.io/omnihub/kma@sha256:abc…",  // ★digest 핀(불변 — 태그 금지)
+  "resource_limits": {                 // 생략 가능 → Supervisor 기본값 강제(항상 bounded, §6)
+    "cpus":   0.5,                     // CPU 코어 수(소수 — 런타임 --cpus)
+    "mem_mb": 256,                     // 메모리 상한 MB(--memory)
+    "pids":   128                      // 선택: PID 상한(fork-bomb 방지 --pids-limit)
+  },
+  "env_schema": [                      // 사용자 입력 env 키 선언(자유 키 불가·secret 플래그 없음·전부 일반)
+    {
+      "key": "KMA_API_KEY",            // ✅ env 변수명 [A-Z0-9_], Supervisor 예약 키 충돌 금지
+      "label": "기상청 API 키",          // ✅ 입력 화면 표시명
+      "required": true,                // ✅ 검증 통과 필수
+      "type": "string",               // 선택(기본 string): string|number|bool|enum — UI·검증
+      "values": ["hourly","daily"],   // enum일 때만(허용값)
+      "default": "",                  // 선택: 선택 키 기본값(미입력 시)
+      "description": "공공데이터포털 발급 키"  // 선택: 도움말
+    }
+  ],
+  "volume_spec": [                     // 필요 볼륨 선언(Supervisor 관리 named volume — 사용자 입력 없음)
+    {
+      "name": "data",                  // ✅ 논리명(엔트리 내 유일)
+      "container_path": "/data",       // ✅ 컨테이너 마운트 경로
+      "read_only": false,              // 선택(기본 false)
+      "size_mb": 512                   // 선택: 관리 볼륨 상한
+    }
+  ],
+  "manifest": { /* … */ }              // extension-contract.md §3 capability manifest 그대로 임베드
+}
+```
+
+**필드 규칙 (Supervisor 정적 검증 — `validated`/`validation_failed`)**:
+- **`name`**: `[a-z0-9_]`, 엔트리 간 유일. `sys:services`/`sys:extensions` 키와 동일.
+- **`image`**: **digest 핀**(`@sha256:…`) 필수 — 태그 ref 거부(검증 시점=실행 시점 이미지 동일성, D1 "불변 카탈로그").
+- **`resource_limits`**: 생략 시 Supervisor 기본값(`cpus=0.5`·`mem_mb=256`·`pids=128`) 강제 → **무제한 컨테이너 불가**(§6 자원한도 강제). 카탈로그는 예외만 선언.
+- **`env_schema[]`**: `key`는 `[A-Z0-9_]`·**Supervisor 예약 env(신원토큰·relay 엔드포인트·listen 포트, §7.3) 충돌 금지**. `required` 미충족·`type`/`values` 위반 시 `validation_failed`. `type`은 UI·검증용(env는 컨테이너에 문자열로 주입). 사용자 입력은 **선언 키만**(자유 키 거부 — §6 env 격리).
+- **`volume_spec[]`**: Supervisor가 enable 시 **관리 named volume**(`omnihub-ext-{name}-{vol.name}`)을 `container_path`에 마운트. **host bind·사용자 입력 없음**(§6 볼륨 격리). 데이터는 재시작·재생성에 유지, `Remove` 시 삭제.
+- **`manifest`**: `extension-contract.md §3` 스키마(tools·context_contributions·events) 그대로. 확장은 `slot`만 선언하면 Supervisor가 `redis_cache_key`를 도출(§7.3·`extension-contract.md §3.1`).
+
+**사용자 입력 vs 카탈로그 고정**: 사용자는 **`env_schema` 선언 키의 값만** 입력한다(`Provision(name, env)`). `image`·`resource_limits`·`volume_spec`·`manifest`는 **카탈로그 고정**(사용자 변경 불가). volume은 Supervisor 관리라 사용자 입력이 없다.
 
 ---
 

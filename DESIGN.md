@@ -1042,7 +1042,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
 | D4 | 인가 | **provision·enable·disable·config=거주자**(코드 신뢰=카탈로그 단계 벤더 검증, enable=운영·새 권한부여 아님), **remove=critical**(deprovision·파괴적). 권한 매니페스트=enable 화면 비-게이팅 표시. consent-once 비트 없음 |
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
-| D6 | 자격증명 | **사용자가 admin 웹에서 env·volume 입력**(일반 가정 — 재조회·편집, write-only 아님, §960·`extension-lifecycle §7.1`) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입** |
+| D6 | 자격증명 | **사용자가 admin 웹에서 env 입력**(일반 가정 — 재조회·편집, write-only 아님, §960·`extension-lifecycle §7.1`; volume은 카탈로그 관리·사용자 입력 없음) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입** |
 | — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |
 | — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **manifest 전체(능력+주소)를 Supervisor가 `omnihub:sys:services` 해시에 통째 HSET**. 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
 

@@ -399,7 +399,7 @@ duckdb /var/lib/omnihub/agent.duckdb  "VACUUM INTO '/backup/agent-YYYYMMDD.duckd
 
 ## 8. Supervisor SQLite (`supervisor.db`) — 확장 정본 (D20·`extension-lifecycle.md §8.4`)
 
-확장의 **단일 정본 소유자**는 Supervisor다. 카탈로그(run-spec+manifest)·사용자 입력 **env·volume**·라이프사이클을 모두 여기에 durable 저장한다. **env는 Redis 미경유**(제어망 공유·비영속 X1, 컨테이너 주입 전용) — Gateway가 `Provision` gRPC in-band로 전달하면 Supervisor가 여기 저장하고 컨테이너 env 주입에만 사용한다. env 값은 **비밀/일반 구분 불가 → 일반으로 가정**(GetConfig로 재조회·편집, write-only 아님 — `extension-lifecycle.md §7.1`); 자격증명이 섞일 수 있어 파일권한·백업 암호화 권장. `sys:extensions`(Redis)는 이 표의 **라이프사이클 상태를 Supervisor가 발행**한 파생(env 값 제외, Gateway 1-hop 표시).
+확장의 **단일 정본 소유자**는 Supervisor다. 카탈로그(run-spec+manifest, volume_spec 포함)·사용자 입력 **env**·라이프사이클을 모두 여기에 durable 저장한다. **env는 Redis 미경유**(제어망 공유·비영속 X1, 컨테이너 주입 전용) — Gateway가 `Provision` gRPC in-band로 전달하면 Supervisor가 여기 저장하고 컨테이너 env 주입에만 사용한다. env 값은 **비밀/일반 구분 불가 → 일반으로 가정**(GetConfig로 재조회·편집, write-only 아님 — `extension-lifecycle.md §7.1`); 자격증명이 섞일 수 있어 파일권한·백업 암호화 권장. `sys:extensions`(Redis)는 이 표의 **라이프사이클 상태를 Supervisor가 발행**한 파생(env 값 제외, Gateway 1-hop 표시).
 
 ```sql
 CREATE TABLE extensions (
@@ -409,12 +409,11 @@ CREATE TABLE extensions (
   image_url       TEXT NOT NULL,       -- 벤더 검증 레지스트리 이미지 ref
   description     TEXT,                -- 서비스 설명(카탈로그, 사용자 표시)
   env_schema      TEXT NOT NULL,       -- JSON: 입력 env 정의(키·필수/선택·표시명·설명) — secret 플래그 없음(일반 취급)
-  volume_spec     TEXT,                -- JSON: 필요 볼륨 정의(입력 화면 구동)
+  volume_spec     TEXT,                -- JSON: 필요 볼륨 선언(Supervisor 관리 named volume — 사용자 입력 없음, §8.5)
   resource_limits TEXT,                -- JSON: CPU/mem 한도
   manifest        TEXT NOT NULL,       -- JSON: tools/context/events 정적 manifest
-  -- 사용자 프로비저닝(env·volume 입력값 — 일반 가정: GetConfig로 값 그대로 반환)
+  -- 사용자 프로비저닝(env 입력값만 — 일반 가정: GetConfig로 값 그대로 반환. volume은 카탈로그 volume_spec, 사용자 입력 없음)
   env_json        TEXT,                -- 사용자 입력 env 값(JSON). 카탈로그 env_schema 선언 키로 제한(자유 키 주입·예약 env 덮어쓰기 불가, §6). 전체 셋 제출·빈값=미적용, clear 없음
-  volume_json     TEXT,                -- 사용자 입력 volume 값(JSON) — 카탈로그 volume_spec 선언 마운트로 제한(host 경로 자유 입력 불가, §6 샌드박스)
   config_version  INTEGER NOT NULL DEFAULT 0,  -- 변경 시 ++ → 실행 컨테이너 라벨과 비교(reconcile 무결성 백스톱)
   -- 라이프사이클(Supervisor 소유)
   desired         TEXT NOT NULL DEFAULT 'disabled',   -- 'enabled' | 'disabled'
@@ -425,7 +424,7 @@ CREATE TABLE extensions (
 ```
 
 - **행 생성 = 카탈로그 seed**: 통합사업자 카탈로그를 배포 시 적재(카탈로그 컬럼 채움, `state='cataloged'`·`desired='disabled'`). 설정 전에도 `GET /api/extensions`(sys:extensions 미러) 목록에 노출.
-- `Provision(name,env,volume)`: **env·volume 전체 셋** 제출 → 정적 검증 → `env_json`/`volume_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **항목 빈값=미적용(기존 유지)**, **clear 없음**(키 집합 카탈로그 고정, 값은 회전만). **env·volume은 카탈로그 `env_schema`/`volume_spec` 선언분으로 제한**(자유 키·host 경로 입력 불가, Supervisor 예약 env 덮어쓰기 불가 — 샌드박스 `extension-lifecycle.md §6`). `GetConfig`는 저장된 env·volume 값을 **그대로 반환**(일반 가정 — write-only 아님). ⚠️ **`env_json` 평문 at-rest**(자격증명 포함 가능, 이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
-- `Enable(name)`(resident): `desired='enabled'` → 컨테이너 생성(저장된 env·volume 주입, 최신 `config_version` 라벨) → `state` enabled→running. 별도 critical 승격·consent 없음(§4).
-- `Remove(name)`(critical): 행 삭제(deprovision — env·volume 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
+- `Provision(name,env)`: **env 전체 셋** 제출 → 정적 검증 → `env_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **항목 빈값=미적용(기존 유지)**, **clear 없음**(키 집합 카탈로그 고정, 값은 회전만). **env는 카탈로그 `env_schema` 선언 키로 제한**(자유 키 입력·Supervisor 예약 env 덮어쓰기 불가 — 샌드박스 `extension-lifecycle.md §6`). volume은 사용자 입력 아님(카탈로그 `volume_spec` — Supervisor 관리). `GetConfig`는 저장된 env 값을 **그대로 반환**(일반 가정 — write-only 아님). ⚠️ **`env_json` 평문 at-rest**(자격증명 포함 가능, 이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
+- `Enable(name)`(resident): `desired='enabled'` → 컨테이너 생성(저장된 env 주입 + `volume_spec` 관리볼륨 마운트, 최신 `config_version` 라벨) → `state` enabled→running. 별도 critical 승격·consent 없음(§4).
+- `Remove(name)`(critical): 행 삭제(deprovision — env·관리볼륨 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
 - **Redis `sys:extensions` 미러**: Supervisor가 `state` 전이마다 env 값 제외 스냅샷을 발행 + `event:sys:extensions_changed`(Gateway 대시보드 표시/WS).
