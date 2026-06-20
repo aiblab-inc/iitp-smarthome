@@ -410,8 +410,15 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
 
 ### 6-b) 본인 계정·보안 self-service (`/profile`, U12 — 2026-06-20 확정)
 거주자 본인의 계정 자격(비밀번호·MFA·Passkey·PIN)을 `/profile`의 **계정·보안 섹션**에서 self-service로 관리한다. §11-3 "계정 라이프사이클=aib-auth 도메인" 원칙을 지켜 **웹은 진입 UI만 제공하고 로직은 aib-auth에 위임**한다(M6/7 프로필 위임과 동일 패턴):
-*   **비밀번호 변경·MFA(TOTP)·Passkey 등록** → aib-auth Browser SDK 계정관리 흐름 위임. Passkey 등록 UI 흐름은 §6 미결과 합류(항목4).
-*   **PIN 등록/수정** → PIN은 **월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제**에 쓰이며 aib-auth가 검증(`IssuePinToken`). ⚠️ **PIN-set 메커니즘 forward-spec** — aib-auth Browser SDK가 PIN 설정을 지원하는지 확인 필요, 미지원 시 Gateway 경유 PIN-set 엔드포인트 신설. **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도.
+*   **계정 자격 전부 Browser SDK 메서드로 위임 확정(2026-06-21 SDK 확인)** — Gateway 엔드포인트 불요:
+    | 기능 | Browser SDK 메서드 |
+    |---|---|
+    | 비밀번호 변경 | `changePassword({currentPassword, newPassword})` |
+    | **PIN 등록/수정** | **`setPin({currentPassword, newPin})`** → `PUT /auth/me/pin`(주 암호 인증 + 4~6자리, 브루트포스 잠금 해제) |
+    | MFA 설정/해제/상태 | `setupMFAInitiate/Verify` · `disableMFA` · `getMFAStatus` |
+    | Passkey 등록/삭제 | `passkeyRegisterInitiate/Verify` · `deletePasskey` |
+*   **PIN의 의의**: 월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제에 쓰이며 aib-auth가 검증(`IssuePinToken`). **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도(§11-9 항목4). (PIN-set forward-spec 해소 — SDK `setPin` 직사용.)
+*   **Passkey 등록 UI(§6 미결)**도 SDK `passkeyRegisterInitiate/Verify`로 backed → 본 섹션에 귀속(항목4).
 *   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
 ### 7) 라우팅·셸 골격 (2026-06-20 확정)
@@ -531,7 +538,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ⬜ **bootstrap(M1 setup) 초기화 범위(M2·M3·M6/7)**: household 확장 필드 + **공간 초기 등록(`POST /api/spaces`)** + **초기 세대원 등록**(aib-auth 등록 + 거주자 멤버십 할당) — household·공간·세대원 동격으로 bootstrap이 초기 구성, 이후 admin에서 수정.
 *   ⬜ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰 A 확정)**: ① **카탈로그 파일 규격 정의** — §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능한 단일 파일(YAML/JSON)+버전 필드**로 직렬화. ② **`AddCatalogEntry` REST 엔드포인트** — URL fetch·파싱·정적검증(이미지 allowlist+image pull+필수 env+manifest+자원) 후 Supervisor 적재. 프리뷰는 같은 파싱 결과 사용. (외부 공개 카탈로그 사이트는 별도 향후 개발 — discovery UI 전용, OmniHub와 비결합. 벤더 서명=현재 생략.)
 *   ⬜ **member-profiles/온보딩 REST(M6·M7, B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:* caregiver, 본인=self) — **Gateway가 aib-auth admin API proxy**(현재 S2S 미러 read 경로만, write·전원 read REST 미정의). + 거주자 role/group 멤버십 추가/제거 엣지 엔드포인트. 본인 프로필 편집은 aib-auth Browser SDK 직사용(엔드포인트 불요).
-*   ⬜ **본인 PIN-set 메커니즘(U12, §11-6-b)**: aib-auth Browser SDK가 PIN 등록/수정을 지원하는지 확인 → 미지원 시 **Gateway 경유 PIN-set 엔드포인트** 신설(본인 PIN 설정, aib-auth 저장). 비밀번호·MFA·Passkey는 aib-auth Browser SDK 흐름 위임(엔드포인트 불요).
+*   ✅ **본인 PIN-set 메커니즘(U12, §11-6-b) — 해소(2026-06-21)**: aib-auth Browser SDK가 **`setPin({currentPassword, newPin})` → `PUT /auth/me/pin`** 직지원 확인 → **Gateway 엔드포인트 불요**. 비밀번호·MFA·Passkey도 전부 SDK 메서드(`changePassword`·`setupMFA*`·`passkeyRegister*`) 위임. /profile 계정·보안은 추가 백엔드 없이 닫힘.
 
 > 이 ledger는 frontend 설계가 *발견·요구*한 백엔드 계약이다. 실제 구현/계약 확정은 백엔드 설계 트랙에서 처리하며, 확정 시 본 항목을 DESIGN.md 해당 D-항목으로 이관한다.
 
