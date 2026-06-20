@@ -168,7 +168,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 * **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis 기기 상태 변경을 감지하면 연결된 클라이언트 WebSocket 채널로 `device_state` 이벤트를 즉각 브로드캐스트하여 0.1초 만에 화면 UI를 동화한다.
 * **기술 스택 확정 (확정)**: **Vite + React + Vanilla CSS** · 3종 독립 코드베이스 + 공유 `@omnihub/ui`(§1). 모바일은 Capacitor 네이티브 래핑.
-*   **Passkey 등록 UI 흐름 (미결)**: aib-auth WebAuthn 연동 규격 구체화 필요. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12) + setup 마법사(M1, §11-9 항목4).
+*   **Passkey 등록 UI 흐름 (✅ 해소 2026-06-21)**: aib-auth Browser SDK `passkeyRegisterInitiate/Verify`·`deletePasskey`·`getMFAStatus().passkeys`로 backed. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12) + setup 마법사 스텝5(§11-12). 별도 규격 신설 불요.
 *   **모바일 앱 = Capacitor 네이티브 (확정)**: 단일 SPA의 반응형 리플로우/PWA 오프라인 방식은 폐기하고, 개인 모바일은 별도 Capacitor 앱(§12)으로 구현한다(네이티브 생체·Matter SDK·presence 백그라운드 wake 의존).
 
 ---
@@ -464,14 +464,16 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **`/admin/*` 관리 화면** = **솔리드 고대비·고밀도 표면** — 공간 CRUD·기기 할당·확장 설정·리포트 등 표/폼이 조밀해, 글래스의 반투명·블러가 데이터 가독성과 충돌하므로 불투명 표면으로 처리한다.
 *   토큰을 둘로 가르지 않으므로(순수 웹 전용 톤 배제) 유지비를 낮추고, 글래스 일괄 적용(순수 공유) 대비 관리 표 가독성을 확보하는 절충이다.
 
-### 9) 후속 설계 항목 (⬜ 미결 — 2026-06-20 시점)
-웹(3종 #2)의 **기능 범위·라우팅·셸 골격·부가결정·범위/디자인**은 §11-1~8로 확정(✅). 코드 착수 전 남은 설계:
+### 9) 후속 설계 항목 (항목 1~4 ✅ 완료 — 2026-06-21, post-MVP만 잔여)
+웹(3종 #2)의 **기능 범위·라우팅·셸 골격·부가결정·범위/디자인**(§11-1~8) + **코드 착수 전 4개 후속 설계 항목 모두 확정(✅)**. 남은 건 post-MVP 옵션뿐. (백엔드 forward-spec ledger는 별도 백엔드 트랙 이관 대기 — §11-10 말미.)
 *   ✅ **홈 2-pane 컴포넌트 분해** (2026-06-20 확정 — §11-6 "홈 2-pane 컴포넌트 분해" 블록). 컴포넌트 트리·레이아웃 기본값·상태 소유 모델(A: 전역 스토어+controlled 위젯)·두 동기 경로(②)·live-bound 인라인 카드(③) 확정.
 *   ✅ **`/admin/*` 개별 화면 사양** (항목 2 — 2026-06-20 확정, §11-10). 공통 패턴 + M2 household·M3 spaces·M4 devices·M9 extensions·M6/M7 members·`/admin/system`(M8 흡수)·셸 헬스 pill 전부 설계. **M10 reports만 post-MVP 이연**(백엔드 Phase-2 동일). 백엔드 forward-spec ledger 적재(§11-10 말미).
 *   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
-*   ⬜ **`/setup` first-run 마법사 화면 흐름**(M1) — 최초 관리자 생성 + **household 초기 설정(home_name·address·timezone·locale)** + **공간 초기 등록** + **초기 세대원 등록**(household·공간·세대원 모두 bootstrap 초기 구성→admin 수정, §11-10 M3·M6/7) + owner 프로필(선택) + **PIN 등록 유도**(월패드 chat·민감해제 전제, §11-6-b). · **Passkey 등록 UI 흐름**(§6 미결 — `/profile` 계정·보안 §11-6-b와 합류).
-*   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP 옵션 보기**(2026-06-20, B 결정 §11-6). MVP는 카드 그리드. 채택 시: 공간 기하 데이터 모델(방 폴리곤·기기 x/y, §5 확장)·`/admin/spaces` 배치 오서링(이미지 업로드+핀 드래그)·미니맵 내비/방 상세/전체화면 오버레이 분리 설계.
-> 재개 지점: 위 ⬜ 중 하나를 지정("홈 컴포넌트 분해부터" 등)하면 해당 항목부터 설계 재개. 정본=본 §11.
+*   ✅ **`/setup` first-run 마법사 화면 흐름**(항목 4 — 2026-06-21 확정, §11-12). 6-스텝 선형 마법사(최초관리자 bootstrap·household·공간·세대원 admin.createUser·본인 보안 PIN/Passkey·완료), 전부 SDK/기존 API-backed. **Passkey 등록 UI(§6 미결)도 SDK `passkeyRegister*`로 backed → 해소**(/profile 계정·보안 §11-6-b + setup 스텝5).
+**post-MVP 잔여(⬜):**
+*   ⬜ **평면도(floor-plan) 공간 배치 표현 — 옵션 보기**(2026-06-20, B 결정 §11-6). MVP는 카드 그리드. 채택 시: 공간 기하 데이터 모델(방 폴리곤·기기 x/y, §5 확장)·`/admin/spaces` 배치 오서링(이미지 업로드+핀 드래그)·미니맵 내비/방 상세/전체화면 오버레이 분리 설계.
+*   ⬜ **M10 job-proxy 리포트(`/admin/reports`)** — 백엔드 Phase-2(DESIGN.md:746)와 동일하게 이연. 채널·엔드포인트 확정 후 화면 설계.
+> 재개 지점: MVP 웹 설계(항목 1~4)는 닫힘. 잔여=post-MVP 2건(평면도·M10) + 백엔드 forward-spec ledger 이관. 정본=본 §11.
 
 ### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M10 reports만 이연)
 
@@ -499,7 +501,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
 *   **Read** `GET /api/spaces`→`[{id,name}]`(resident). **표 열**: `이름` · **`기기 수`**(파생 — `GET /api/devices` assigned 중 `space_id` 매칭 카운트) · 행 액션 `편집`·`삭제`.
-*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 프론트 자동 생성 = 불투명 `space-<짧은 uuid>`**(세대주 미입력; 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces`{id,name}, resident.
+*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces`{name} → `{id}` 반환(resident). ⚠️ **forward-spec**: 현재 핸들러(main.go:783)는 client `id` 강제 → **`{name}`만 받고 서버 생성**으로 전환 요구.
 *   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
 *   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
@@ -535,6 +537,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ⬜ **household 모델 확장(M2)**: 백엔드 `{address, timezone}` → **`{home_name, address, lat, lon, timezone, locale}`**.
 *   ⬜ **`GET /api/household` 신설(M2)**: resident, prefill용. `GetHouseholdSnapshot`(household.go:21) wrap, 확장 필드+파생 `lat/lon` 반환.
 *   ⬜ **`PUT /api/household` 확장(M2)**: `home_name·address·timezone·locale` 수용, **address 변경 시 `lat/lon` Kakao 지오코딩 서버 파생·캐시**, 검증을 확장 필드 기준으로 갱신.
+*   ⬜ **`POST /api/spaces` 백엔드 id 생성(M3)**: 현재 client `id` 강제(main.go:783) → **`{name}`만 받고 서버가 불투명 id 생성·`{id}` 반환**으로 전환(id 생성·유일성 단일 소스, 프론트 uuid 책임 제거).
 *   ⬜ **bootstrap(M1 setup) 초기화 범위(M2·M3·M6/7)**: household 확장 필드 + **공간 초기 등록(`POST /api/spaces`)** + **초기 세대원 등록**(aib-auth 등록 + 거주자 멤버십 할당) — household·공간·세대원 동격으로 bootstrap이 초기 구성, 이후 admin에서 수정.
 *   ⬜ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰 A 확정)**: ① **카탈로그 파일 규격 정의** — §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능한 단일 파일(YAML/JSON)+버전 필드**로 직렬화. ② **`AddCatalogEntry` REST 엔드포인트** — URL fetch·파싱·정적검증(이미지 allowlist+image pull+필수 env+manifest+자원) 후 Supervisor 적재. 프리뷰는 같은 파싱 결과 사용. (외부 공개 카탈로그 사이트는 별도 향후 개발 — discovery UI 전용, OmniHub와 비결합. 벤더 서명=현재 생략.)
 *   ⬜ **member-profiles/온보딩 REST(M6·M7, B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:* caregiver, 본인=self) — **Gateway가 aib-auth admin API proxy**(현재 S2S 미러 read 경로만, write·전원 read REST 미정의). + 거주자 role/group 멤버십 추가/제거 엣지 엔드포인트. 본인 프로필 편집은 aib-auth Browser SDK 직사용(엔드포인트 불요).
@@ -567,6 +570,23 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 **공유 안 함(앱 전용)**: 셸/레이아웃(월패드 그리드·웹 2-pane+상단내비·모바일 Capacitor) · 라우팅 · `/admin/*`(웹) · **§9 마스킹·device-context 판정**(앱별 빌드) · 토스트 레인 UI(셸 §11-7) · 팔레트 **명령 정의**(앱별 라우트) · presence·커미셔닝 설정(모바일 §12).
 
 **핵심 결정(2026-06-20)**: A=기기 스토어 **로직 공유**(headless 팩토리 + 앱 인스턴스, R1) · B=chat **프리미티브 공유 — 3종 확정**(웹·모바일·월패드; 모바일=개인 세션 chat·1급 개인비서, 월패드=PIN 위임 chat; 셸/인증/WS 앱 전용) · C=**단일 패키지 + 서브패스**.
+
+### 12) `/setup` first-run 마법사 (항목 4 — M1, ✅ 2026-06-21 확정)
+
+**진입 가드**: 앱 부팅 시 `GET /api/setup/status`(Gateway) 미구성 → `/setup` 강제, 구성 완료 → `/setup`은 `/login`(또는 `/`)로 리다이렉트. aib-auth 부트스트랩 여부=`AuthSetupClient.getStatus().bootstrapped`. 전 스텝 SDK/기존 API-backed(신규 백엔드 0 — 단 §11-10 ledger의 household 확장·spaces id 서버생성·member REST 전제).
+
+**선형 마법사 스텝:**
+| # | 스텝 | 메커니즘 | 필수 |
+|---|---|---|---|
+| 1 | **최초 관리자 생성** | `AuthSetupClient.bootstrap({admin:{email,password,name}})`(keyless). 거주자 role/group·S2S 클라이언트 등 seed=**SEED_FILE**(D19, 위저드 미입력) | ✅ |
+| 2 | **세대 설정** | `PUT /api/household`(home_name·address·timezone·locale, address→lat/lon 서버 파생) | ✅ |
+| 3 | **공간 등록** | `POST /api/spaces{name}`→서버 id 반복 | 권장(≥1, skip 가능) |
+| 4 | **세대원 등록** | `authClient.admin.createUser({email,name,password(임시),profileData})`(admin:* 세션, 메일 미발송·즉시 ACTIVE) + 거주자 role/group 멤버십 할당. 관리자 본인=이미 거주자 | skip 가능(M7서 추가) |
+| 5 | **본인 보안(권장)** | `setPin({currentPassword,newPin})`(월패드 chat·§9-A 해제 전제) + `passkeyRegisterInitiate/Verify`(강인증) | skip 가능(/profile U12) |
+| 6 | **완료** | → `/`(홈) 전환 | — |
+
+*   **스텝4 방식(확정)**: 관리자가 세대원 계정을 **직접 생성**(admin.createUser, 임시 비번)하고, 세대원은 이후 `/profile`(U12)에서 본인 비밀번호·PIN·Passkey를 설정. 단일세대=가족 물리 동석이라 임시 비번 핸드오프 현실적, 메일 인프라 불요. **M7 런타임 온보딩도 동일 메커니즘**(admin.createUser + 멤버십).
+*   **필수/skip**: 1·2 필수, 3 권장(≥1 공간), 4·5 skip 가능(나중에 `/admin/members`·`/profile`). 5(본인 PIN·Passkey)는 월패드 chat·강인증 전제라 **권장 프롬프트**.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
