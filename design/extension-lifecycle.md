@@ -27,7 +27,7 @@
 
 **통합사업자(설치사·단지 IoT 벤더)는 확장을 검증해 검증된 카탈로그를 제공하고, 사용자(세대주)가 그 카탈로그에서 선택·프로비저닝(설정·자격증명 입력)해 Supervisor를 통해 설치·이용한다.**
 
-- 마켓플레이스/오픈 설치 아님(**검증된 카탈로그 한정** — 사용자가 임의 이미지·레지스트리를 넣지 못함) → 서명·오픈카탈로그·대규모 샌드박스 불요.
+- 마켓플레이스/오픈 설치 아님(**검증된 카탈로그 한정** — 사용자가 임의 이미지·레지스트리를 넣지 못함) → 대규모 샌드박스 불요. **카탈로그는 외부 카탈로그 서비스에서 fetch**(§8.5)되므로 "마켓플레이스 아님"은 *사전배치라서*가 아니라 **검증된 엔트리만 제공 + 인증된 fetch(Gateway→검증 서비스, TLS/S2S)**로 성립한다. 따라서 **서명 불요는 "인증된 fetch" 전제 하** 유효(출처 인증이 엔트리 서명을 대체 — 인증·검증 출처는 §9 TBD).
 - **신뢰 2축 분리**: **코드 신뢰**(누가 코드를 작성·검증하나) = **통합사업자**(검증된 카탈로그, 불변) / **설치·프로비저닝 권한**(누가 선택·설정·설치·삭제하나) = **사용자**. 모든 보안 결정(§6 egress 비통제·§7.3 피어 도달 수용·§9 ACL/mTLS 이연)은 **코드 신뢰(벤더 검증)에 근거하므로 권한 이동에도 그대로 유효**하다. 권한이 사용자로 이동했으므로 provision·enable은 거주자(resident) 권한으로 충분하고(별도 critical 승격 게이트 없음 — §4), 파괴적 deprovision(remove)만 critical이다. 입차/엘리베이터가 "단지 지원 시에만 존재"하는 특성과 정합.
 - 5동사 매핑: **select**(검증된 카탈로그에서) + **provision**(설정·자격증명 입력, §7.1) + **install/remove**(Supervisor 경유, 사용자 결정) + **enable/disable**(=run/stop). 통합사업자는 **카탈로그 검증·등록**(§9)만 담당하고 코드 배치(install)는 더 이상 벤더 몫이 아니다.
 
@@ -169,9 +169,9 @@ Supervisor 강제 수준:
 ```
 [통합사업자] 검증된 이미지 + 카탈로그(권한매니페스트) 제공·등록 (코드 검증만, 운영비밀 미보유)
      │
-[Gateway]    웹 엣지 — select/provision/enable/disable/config API · 인증(거주자; remove=critical) · sys:extensions 1-hop 표시 (확장 config 미소유)
-     │ (narrow gRPC relay: Provision/Enable/Disable/Remove/GetConfig — 비밀 in-band)
-[Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·사용자 env·desired·actual·라이프사이클, 자체 durable 저장소)
+[Gateway]    웹 엣지 — 외부 카탈로그 서비스 browse·엔트리 fetch · select/provision/enable/disable/config API · 인증(거주자; remove=critical) · sys:extensions 1-hop 표시 (확장 config 미소유)
+     │ (narrow gRPC relay: AddCatalogEntry/Provision/Enable/Disable/Remove/GetConfig — env in-band)
+[Supervisor] 특권·콜드패스 — **확장 정본 소유**(카탈로그·사용자 env·desired·actual·라이프사이클, 자체 durable 저장소). **카탈로그 서비스 비접촉**(엔트리는 Gateway가 fetch해 전달; 이미지 registry pull만 런타임 경로)
      │           · 정적 검증 · 런타임 독점(하드닝 컨테이너) · 내부 reconcile · 샌드박스 강제
      │           · 신원 토큰 발급 · 레코드(manifest+주소) HSET → sys:services {name} · 상태 발행 → sys:extensions
      │
@@ -242,6 +242,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 | RPC | 동작 |
 |---|---|
+| `AddCatalogEntry(entry)` | Gateway가 외부 카탈로그 서비스에서 fetch한 **엔트리(run-spec+manifest)**를 등록 → 엔트리 검증(name 유일·예약 코어명 충돌·image·schema) → `state='cataloged'` 행 생성. **Supervisor는 카탈로그 서비스 비접촉**(Gateway가 유일 fetch 주체) |
 | `Provision(name, env)` | **env 전체 셋** 제출 → 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동**. 항목 **빈값 = 미적용(기존 유지)**, **clear 연산 없음**(키 집합은 카탈로그 고정, 회전만). **env는 카탈로그 `env_schema` 선언 키로 제한**(자유 키 입력·Supervisor 예약 env 덮어쓰기 불가 — §6·§7.3). volume은 사용자 입력 아님(카탈로그 `volume_spec`) |
 | `Enable(name)` | desired=enabled → 컨테이너 생성·기동(저장된 env 주입 + `volume_spec` 관리볼륨 마운트) |
 | `Disable(name)` | desired=disabled → 컨테이너 stop |
@@ -277,7 +278,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 ### 8.5 카탈로그 엔트리 규격 (Supervisor 적재 — run-spec + manifest)
 
-통합사업자가 제공·검증한 카탈로그는 **엔트리 배열**이고, 각 엔트리는 확장 1개의 **run-spec + 임베드 manifest**(자기완결 JSON)다. **전달 = 외부 확장 카탈로그 서비스(웹서비스, 향후 규격 확정 — §9)**: 세대주가 **관리 웹**에서 이 서비스가 제공하는 **설치 가능 목록**을 조회하고 설치할 확장을 **선택**하면, Supervisor가 그 엔트리(run-spec+manifest)를 가져와 `supervisor.db`(`db-schema.md §8`) `extensions` 행으로 적재한다(`state='cataloged'` → 이후 provision). **배포 시점 seed 파일이 아니다**(주문형 설치 — '벤더 사전 배치' 전제 폐기, §9). 따라서 supervisor.db 행은 **세대주가 선택·관리 중인 확장만**이고, **설치 가능 목록의 권위는 외부 카탈로그 서비스**다. 서명·레지스트리 검증은 §9 "논리 단위 검증 전제"(이번 버전 미구현). **카탈로그 서비스 자체의 규격(목록 API·조회·인증·엔트리 취득 경로)은 후속**(§9).
+통합사업자가 제공·검증한 카탈로그는 **엔트리 배열**이고, 각 엔트리는 확장 1개의 **run-spec + 임베드 manifest**(자기완결 JSON)다. **전달 = 외부 확장 카탈로그 서비스(웹서비스, 향후 규격 확정 — §9)**: 세대주가 **관리 웹**에서 이 서비스가 제공하는 **설치 가능 목록**을 조회하고 설치할 확장을 **선택**하면, **Gateway가 그 엔트리(run-spec+manifest)를 외부 서비스에서 fetch해 narrow gRPC(`AddCatalogEntry`)로 Supervisor에 전달**하고, Supervisor가 검증·적재한다(`supervisor.db` `extensions` 행, `state='cataloged'` → 이후 provision). **Supervisor는 카탈로그 서비스에 직접 접속하지 않는다**(특권 컴포넌트 인터넷 격리 — Gateway가 유일 외부 fetch 주체; 이미지 registry pull은 컨테이너 런타임 경로로 별개, §9). **배포 시점 seed 파일이 아니다**(주문형 설치 — '벤더 사전 배치' 전제 폐기, §9). 따라서 supervisor.db 행은 **세대주가 선택·관리 중인 확장만**이고, **설치 가능 목록의 권위는 외부 카탈로그 서비스**다. 서명·레지스트리 검증은 §9 "논리 단위 검증 전제"(이번 버전 미구현). **카탈로그 서비스 자체의 규격(목록 API·조회·인증·엔트리 취득 경로)은 후속**(§9).
 
 ```jsonc
 {
@@ -331,8 +332,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 | 항목 | 내용 |
 |---|---|
-| 카탈로그 등록·서명·레지스트리 | **이번 버전 전제(미결 아님)**: 카탈로그 등록·서명·벤더 검증 레지스트리는 **논리 단위로 검증되었다고 가정**한다 — 메커니즘(레지스트리 인증·서명검증 구현 절차)은 본 버전 범위 밖. 주문형 설치 시 Supervisor는 이 검증된 카탈로그/레지스트리에서 pull하고 **§3/§6 allowlist가 런타임 강제점**이다. (사용자 프로비저닝(D1)으로 설치가 주문형이 되어 Supervisor의 registry pull 능력이 필요 — "벤더 사전 배치" 전제 폐기.) 상세 메커니즘은 신뢰 모델 강화/마켓플레이스 전환 시 구체화 |
-| 확장 카탈로그 서비스 규격 | 세대주가 관리 웹에서 설치 가능 확장을 선택하는 기준인 **외부 확장 카탈로그 서비스(웹서비스)** — 목록 API·엔트리 취득·인증·검증 출처는 **향후 확정**(이번 버전 범위 밖). 현 전제: 검증된 카탈로그 한정(D1), 엔트리 포맷=§8.5. 선택 시 Supervisor가 엔트리를 `supervisor.db`에 `cataloged` 적재(주문형 설치 — 배포 seed·벤더 사전배치 전제 폐기) |
+| 확장 카탈로그 서비스·레지스트리·서명 | **이번 버전 전제(미결 아님)**: 카탈로그 엔트리·이미지는 **논리 단위로 검증되었다고 가정**. **두 외부 엔드포인트**의 규격·인증·검증 출처는 **향후 확정** — ① **카탈로그 서비스**(설치 가능 목록·엔트리 제공 웹서비스): **Gateway가 browse·fetch**(인증 fetch가 엔트리 서명 대체 — §1), 선택 시 `AddCatalogEntry`로 Supervisor에 전달→`cataloged` 적재. ② **이미지 레지스트리**(OCI pull): 컨테이너 **런타임 경로**(Supervisor 제어). 검증된 엔트리만+인증 fetch 전제 하 D1 "마켓플레이스 아님" 성립(사전배치 아님). `§3/§6 allowlist`=런타임 강제점. 주문형 설치라 '벤더 사전배치'·배포 seed 폐기. 엔트리 포맷=§8.5. 상세는 신뢰모델 강화 시 구체화 |
 | 카탈로그 재seed·버전 업그레이드 | 이미 provision된 확장을 새 `version`(env_schema 키 추가/삭제)으로 재seed 시 **기존 `env_json` ↔ 새 schema 마이그레이션 미정의**(이번 버전 이연 — 카탈로그 서명·레지스트리와 동급 전제). 현 안전 규약: `Remove`(deprovision) 후 재seed(사용자 env 재입력)만 보장. 자동 마이그레이션은 신뢰모델/버전정책 구체화 시 |
 | relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
