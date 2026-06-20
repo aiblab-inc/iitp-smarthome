@@ -33,7 +33,7 @@
 
 공유 logger 패키지 필수 (`log.Printf`/`print()`/`console.log` 직접 사용 금지).
 
-- Go: `packages/shared-go/logger` (`log/slog`) — `gateway`, `scheduler`
+- Go: `packages/shared-go/logger` (`log/slog`) — `gateway`, `scheduler`, `supervisor`, `relay`
 - Python: `packages/shared-py/omnihub_shared/logger.py` (`structlog>=24`) — `agent`
 - Node.js: `packages/shared-js/logger.js` (`pino^9`) — `matter`
 

@@ -55,6 +55,7 @@
 **신규 코어 서비스 `omnihub-supervisor`가 컨테이너 런타임을 독점**한다.
 
 - **런타임 능력 우선 + 컨테이너 하드닝**: 네트워크 정책·inter-container DNS·cgroups 자원제한 능력을 제공하는 런타임을 사용하고, 컨테이너는 **userns-remap·cap-drop·seccomp·read-only·network policy**로 격리한다. **rootless는 능력 요건 충족 시의 선택지(강제 아님)** — rootless의 네트워크/cgroups 제약이 §7.3 내부 네트워크 정책·주소 모델·자원제한을 깎을 수 있어 능력을 우선한다.
+- **제어 API 표면 = Docker-compat Engine API 확정** (제품은 미결): Supervisor는 런타임을 **Docker Engine REST API**(Go `docker/docker/client`)로 제어한다. Docker는 네이티브, **Podman은 docker-compat 소켓으로 동일 API를 노출**하므로 이 표면 하나로 Docker·Podman을 둘 다 열어둔다(§340 "제품 선택 검증 후" 이연과 정합 — 배제되는 건 containerd 네이티브 저수준 gRPC뿐, 단일 세대엔 과함). 코드는 얇은 내부 **`Runtime` 인터페이스**(Create/Start/Stop/Remove/List/Inspect)로 추상화하고 첫 구현이 Docker-compat → 스파이크 후 제품 교체 시 **소켓 경로만** 변경.
 - 컨테이너 제어 특권(docker socket=root 인접)은 **감사 가능한 단일 컴포넌트(Supervisor)에 국한**. 잔여 위험(rootful 데몬=root 인접 → Supervisor 침해 시 host root)은 Supervisor가 작고·narrow API·1st-party·소켓 접근 엄격 제한으로 완화(D1=A 신뢰 모델 하 수용).
 - **narrow API(gRPC — §8.4)**: `Provision/Enable/Disable/Remove/GetConfig`. **Gateway가 인증(§4) 후 호출**(엣지→relay), env는 이 gRPC in-band(버스 밖·Redis 미경유). Supervisor가 입력값을 자체 저장하고 라이프사이클 상태를 `sys:extensions`에 발행.
 - **desired↔actual reconcile (Supervisor 내부)**: desired·actual 모두 Supervisor 소유 → reconcile이 내부 완결(자족, Gateway 무관). ACTUAL 진실=컨테이너 런타임(running/stopped·`config_version` 라벨). 다르면 start/stop/recreate, health 감시. 상세 §8.4.
@@ -90,7 +91,7 @@
 **신원·키 도출 (토큰 기반)**:
 - 확장은 **모든 relay 쓰기 호출에 Supervisor 발급 신원 토큰을 첨부**(gRPC metadata). relay가 토큰 서명을 검증하고 **claim의 canonical `service_name`으로 키를 도출**한다(`sys:services`의 `{name}` 필드 등).
 - **키를 확장이 정하지 않고 relay가 인증된 신원에서 도출** → 범위 밖 키를 **이름조차 댈 수 없음**(구조적 격리, Redis ACL보다 강함, ACL 계정 운영 부담 없음). 확장이 페이로드에 이름을 적어도 무시된다 — 이름의 권위는 Supervisor(§7.3).
-- **신원 토큰 = 비대칭 서명(Ed25519)**: Supervisor가 개인키로 서명·발급(`OMNIHUB_EXT_TOKEN`, §7.3), relay는 **공개키로 검증만**. 발급자(특권 Supervisor)≠검증자(비특권 relay)라 비대칭으로 **위조 능력을 Supervisor에 격리**(relay 침해 시에도 토큰 위조 불가). 클레임 최소 = `iss=supervisor`·`sub={canonical service_name}`(키 도출 권위)·`aud=relay`·`iat`·`kid`. 포맷은 PASETO v4.public 권장(JWT-EdDSA 허용 — `alg` 핀 필수); 최종 택일은 구현 언어 라이브러리 성숙도(§337).
+- **신원 토큰 = 비대칭 서명(Ed25519)**: Supervisor가 개인키로 서명·발급(`OMNIHUB_EXT_TOKEN`, §7.3), relay는 **공개키로 검증만**. 발급자(특권 Supervisor)≠검증자(비특권 relay)라 비대칭으로 **위조 능력을 Supervisor에 격리**(relay 침해 시에도 토큰 위조 불가). 클레임 최소 = `iss=supervisor`·`sub={canonical service_name}`(키 도출 권위)·`aud=relay`·`iat`·`kid`. 포맷 = **PASETO v4.public 확정**(Ed25519 전용 설계로 alg-confusion 구조적 차단, kid=footer; Go `aidantwoods/go-paseto`). 양 끝 1st-party라 JWT 생태계 이점 불필요 → 안전성 우선.
 - **공개키 분배(B) = Supervisor 자가생성 + Redis 발행**: Supervisor가 **최초 기동 시 키쌍 자체 생성**, 개인키는 `supervisor.db`에 보관(밖으로 안 나감 — `db-schema.md §8`). 공개키는 Supervisor가 **`omnihub:sys:supervisor:signing_key`에 발행**(`{kid, pubkey}`, Supervisor 단일 writer — `sys:services`와 대칭). relay는 부트스트랩 때 이를 직독해 검증에 사용 → **per-확장 핸드셰이크 없음**. 키 부재 시 **fail-closed**(검증 거부). **회전**: 새 `{kid,pubkey}` 발행→relay 재독, 토큰 `kid`로 현행/직전 키 매칭(무중단). **폐기 = 서명키 회전 + 컨테이너 재생성**(런타임 토큰 refresh 채널 없음 — env 1회 주입). Redis 유실(X2) 시 Supervisor가 owner로 재미러(`sys:extensions`와 동일 경로, `redis-keys.md §11.6`).
 
 **중앙 정책·소비 측**:
@@ -251,7 +252,12 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | `Remove(name)` | teardown + Supervisor 저장소 env·관리볼륨 **영구 삭제(deprovision)** |
 | `GetConfig(name)` | **저장된 env 값 + 카탈로그(설명·스키마·`volume_spec`)** 반환(재조회·수정 화면 prefill). env 값을 **그대로 반환**(일반 가정 — write-only 아님) |
 
-S2S 인증(Gateway 서비스 신원, aib-auth S2S Bearer), core-net 한정·웹 미노출.
+**S2S 인증·서버측 검증 계약**(Gateway 서비스 신원, aib-auth `ServiceAccessToken`): Gateway가 `Authorization: Bearer <ServiceAccessToken>` gRPC metadata로 호출하면 **Supervisor가 토큰을 로컬 검증**한다(`shared-go/auth_s2s`는 클라이언트 전용 — 서버측 검증은 신규 코드).
+- **검증 = 로컬 RS256 서명검증**: auth-core 발급 JWT(RS256, 15m). aib-auth에 introspect 라우트가 없어 **로컬 검증이 강제**(Tyk·gRPC 백엔드 동일 패턴 — `aib-auth …/guides/tyk_jwt_integration_guide.md`·`websocket_grpc_integration_guide.md`).
+- **공개키 = 정적 마운트**: Supervisor는 **core-net 한정**(auth-core는 auth-net)이라 JWKS 런타임 fetch 라우트가 없다 → auth-core 공개키(`public.pem`)를 **정적 마운트**해 검증(Tyk static `jwt_source` 패턴, SPOF-free). 키 회전은 재배포.
+- **claim 체크**: `typ=='ServiceAccessToken'` · `role=='service'` · `iss`/`aud`/`exp` 표준 + **caller-pin `sub == Gateway client_id`**(client_credentials는 `sub=client.ID` 고정 — aib-auth `token_purpose_verification_design.md` F5). Gateway 단독 호출자를 못박아 타 SEED_FILE 클라이언트의 호출을 거부. 실패 시 gRPC `UNAUTHENTICATED`(§8.4 에러 모델).
+
+core-net 한정·웹 미노출.
 
 **재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env를 다시 확인·수정할 수 있다(volume은 사용자 입력 아님). 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정; prefill로 현재값이 표시되므로 **값 제거·빈값화 불가, 회전(덮어쓰기)만**). env는 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`).
 
@@ -276,7 +282,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 **거부**: env in Redis(off-Redis 불변 — env는 컨테이너 주입 전용·Supervisor 소유, Redis에 둘 이유 없음). 비밀/일반 분류·write-only 마스킹(구분 불가 → 일반 가정, §7.1).
 
-**구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway·Supervisor는 `SEED_FILE` 등록 S2S 클라이언트/서버(DESIGN.md §945) ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능.
+**구현 시 확정 가정**: ① Supervisor가 narrow gRPC 서버 노출 + 자체 durable 저장소(SQLite — `db-schema.md §8`) ② Gateway·Supervisor는 `SEED_FILE` 등록 S2S 클라이언트/서버(DESIGN.md §945) ③ `config_version` 컨테이너 라벨은 런타임(Podman/Docker) 라벨 기능. ④ 런타임 제어 = **Docker-compat Engine API**(Go `docker/docker/client`, 얇은 `Runtime` 인터페이스; 제품 Docker/Podman 미결이나 표면은 공통 — §57·§340).
 
 ### 8.5 카탈로그 엔트리 규격 (Supervisor 적재 — run-spec + manifest)
 
@@ -336,8 +342,8 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 |---|---|
 | 확장 카탈로그 서비스·레지스트리·서명 | **이번 버전 전제(미결 아님)**: 카탈로그 엔트리·이미지는 **논리 단위로 검증되었다고 가정**. **두 외부 엔드포인트**의 규격·인증·검증 출처는 **향후 확정** — ① **카탈로그 서비스**(설치 가능 목록·엔트리 제공 웹서비스): **Gateway가 browse·fetch**(인증 fetch가 엔트리 서명 대체 — §1), 선택 시 `AddCatalogEntry`로 Supervisor에 전달→`cataloged` 적재. ② **이미지 레지스트리**(OCI pull): 컨테이너 **런타임 경로**(Supervisor 제어). 검증된 엔트리만+인증 fetch 전제 하 D1 "마켓플레이스 아님" 성립(사전배치 아님). `§3/§6 allowlist`=런타임 강제점. 주문형 설치라 '벤더 사전배치'·배포 seed 폐기. 엔트리 포맷=§8.5. 상세는 신뢰모델 강화 시 구체화 |
 | 카탈로그 재seed·버전 업그레이드 | 이미 provision된 확장을 새 `version`(env_schema 키 추가/삭제)으로 재seed 시 **기존 `env_json` ↔ 새 schema 마이그레이션 미정의**(이번 버전 이연 — 카탈로그 서명·레지스트리와 동급 전제). 현 안전 규약: `Remove`(deprovision) 후 재seed(사용자 env 재입력)만 보장. 자동 마이그레이션은 신뢰모델/버전정책 구체화 시 |
-| relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **env 부트스트랩 변수·relay 포트 확정(§7.3)**: 예약 env 3종 고정 변수명 = `OMNIHUB_EXT_TOKEN`·`OMNIHUB_RELAY_GRPC`(=`relay:50055`, 정적 구성·ext-net service-name:port)·`OMNIHUB_LISTEN_PORT`; relay listen 포트=**50055**(`0.0.0.0` 바인딩, 듀얼홈 §145). **신원 토큰 확정(§5)**: **비대칭 Ed25519**(발급=Supervisor 개인키, 검증=relay 공개키 — issuer≠verifier 권한격리, relay 위조 불가). 클레임 최소(`iss·sub=service_name·aud·iat·kid`). 공개키 분배(B)=Supervisor 자가생성·`sys:supervisor:signing_key` 발행·relay 직독·fail-closed·kid 회전. 폐기=서명키 회전+재생성. **잔여(구현 시 택일, 보안 동등)**: 포맷 PASETO v4.public(권장·alg혼동 제거) vs JWT-EdDSA(`alg` 핀 필수) — 구현 언어 라이브러리 성숙도로 결정 |
-| Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
+| relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **env 부트스트랩 변수·relay 포트 확정(§7.3)**: 예약 env 3종 고정 변수명 = `OMNIHUB_EXT_TOKEN`·`OMNIHUB_RELAY_GRPC`(=`relay:50055`, 정적 구성·ext-net service-name:port)·`OMNIHUB_LISTEN_PORT`; relay listen 포트=**50055**(`0.0.0.0` 바인딩, 듀얼홈 §145). **신원 토큰 확정(§5)**: **비대칭 Ed25519**(발급=Supervisor 개인키, 검증=relay 공개키 — issuer≠verifier 권한격리, relay 위조 불가). 클레임 최소(`iss·sub=service_name·aud·iat·kid`). 공개키 분배(B)=Supervisor 자가생성·`sys:supervisor:signing_key` 발행·relay 직독·fail-closed·kid 회전. 폐기=서명키 회전+재생성. 포맷 = **PASETO v4.public 확정**(alg-confusion 구조적 차단, Go `aidantwoods/go-paseto`; JWT-EdDSA 기각 — 양 끝 1st-party라 생태계 이점 없음·alg 핀 부담만) |
+| Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. **제어 API 표면 = Docker-compat Engine API 확정**(Docker·Podman 공통 표면, §57) — **제품 선택(Podman/Docker)만 검증 후 잔류**. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
 | Redis 전송(컨테이너) | **확정**: 제어망 Redis = 내부 TCP `omnihub-redis:6379`(`core-net` 전용, UDS 폐기 — `ipc-contracts.md §9`·`auth.md §4`). 격리=네트워크 세그멘테이션 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |
 | inter-service mTLS | 내부망 평문 TCP 방어심도 강화. **B안 CallTool 무인증 잔여 위험(피어 확장→확장 호출)을 폐색**(Agent를 유일 인증 호출자로) — §7.3 |

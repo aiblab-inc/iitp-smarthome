@@ -33,10 +33,10 @@ if ! "$PYTHON" -c "import grpc_tools.protoc" 2>/dev/null; then
 fi
 
 # ── Go 생성 ────────────────────────────────────────────────────────────────────
-PROTOS=(agent.proto events.proto ext-tools.proto gateway.proto matter.proto relay.proto types.proto)
+PROTOS=(agent.proto events.proto ext-tools.proto gateway.proto matter.proto relay.proto supervisor.proto types.proto)
 
 # 출력 서브디렉토리 사전 생성
-for dir in agent events exttools gateway matter relay types; do
+for dir in agent events exttools gateway matter relay supervisor types; do
   mkdir -p "$PROTO_DIR/$dir"
 done
 

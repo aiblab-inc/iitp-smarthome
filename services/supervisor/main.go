@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+)
+
+var log = logger.New("supervisor")
+
+// X2 — Redis reconnect 콜백(redis-keys §11.6). go-redis OnConnect 가 (재)연결마다 발화 →
+// 소유 키 재미러(공개키 재발행 + 후속: sys:services 재등록·sys:extensions 재미러). scheduler 패턴 동형.
+var (
+	reconnectCB func()
+	reconnectMu sync.Mutex
+)
+
+func setReconnectCallback(cb func()) {
+	reconnectMu.Lock()
+	reconnectCB = cb
+	reconnectMu.Unlock()
+}
+
+func fireReconnect() {
+	reconnectMu.Lock()
+	cb := reconnectCB
+	reconnectMu.Unlock()
+	if cb != nil {
+		go cb() // OnConnect 동기 실행 중 Redis I/O 금지 → 별도 goroutine
+	}
+}
+
+func main() {
+	log.Info("Starting OmniHub Supervisor (extension control plane)")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := LoadConfig()
+	log.Info("config loaded", "listen", cfg.ListenAddr, "redis", cfg.RedisAddr, "db", cfg.DBPath)
+
+	// 1. 제어망 Redis(TCP 단일 모델 — UDS 폐기). OnConnect → X2 재미러.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:      cfg.RedisAddr,
+		OnConnect: func(_ context.Context, _ *redis.Conn) error { fireReconnect(); return nil },
+	})
+	defer rdb.Close()
+
+	// 2. supervisor.db (확장 정본 + 서명키, db-schema §8).
+	store, err := OpenStore(cfg.DBPath)
+	if err != nil {
+		log.Error("failed to open supervisor.db", "err", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+	log.Info("supervisor.db opened (WAL)")
+
+	// 3. Ed25519 서명키 부트스트랩(자가생성 or 로드) + 공개키 Redis 발행(relay 검증용).
+	signer, err := BootstrapSigner(ctx, store, rdb, log)
+	if err != nil {
+		log.Error("failed to bootstrap signer", "err", err)
+		os.Exit(1)
+	}
+
+	// 4. X2 재연결 시 공개키 재발행 등록(부트스트랩 1회 발행은 위에서 완료).
+	//    후속 스텝에서 sys:services 재등록 · sys:extensions 재미러를 이 콜백에 합류시킨다.
+	setReconnectCallback(func() {
+		if err := signer.PublishPublicKey(ctx, rdb); err != nil {
+			log.Warn("X2 re-publish public key failed", "err", err)
+		}
+	})
+
+	// 5. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
+	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)
+	defer hbStop()
+
+	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr) + S2S 검증 인터셉터(auth.go).
+	// TODO(step②): Runtime(Docker-compat) 와이어 + (step④) reconcile 루프·sys:services/sys:extensions 발행.
+
+	log.Info("supervisor bootstrap complete", "signing_kid", signer.Kid())
+
+	// graceful shutdown.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	log.Info("shutdown signal received, stopping")
+	cancel()
+}

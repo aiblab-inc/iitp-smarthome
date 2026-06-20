@@ -292,7 +292,7 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 | **`ext-net`** | 확장 컨테이너 + `relay`·`agent`(듀얼홈) + 인터넷 NAT | 확장 격리 — 코어 서비스(특히 Redis)에 라우트 없음 |
 
 - **경계 강제 = 멤버십**: 다른 네트워크 컨테이너끼리는 기본 라우트가 없다(방화벽/프록시 불요). 제어망 Redis·코어 gRPC는 `core-net` 전용이라 인증망·확장에서 **이름조차 못 댐**.
-- **크로스 경계 호출**: Gateway↔Supervisor 등 신뢰 경계를 넘는 gRPC는 **S2S Bearer(aib-auth)**로 인증(`extension-lifecycle.md §8.4`). 확장→Redis 쓰기는 relay 신원 토큰으로 게이팅(`extension-lifecycle.md §5`).
+- **크로스 경계 호출**: Gateway↔Supervisor 등 신뢰 경계를 넘는 gRPC는 **S2S Bearer(aib-auth `ServiceAccessToken`)**로 인증(`extension-lifecycle.md §8.4`). **Supervisor 서버측 검증 = 로컬 RS256**(introspect 부재로 강제) — core-net 한정이라 JWKS fetch 불가 → auth-core 공개키 **정적 마운트**, claim `typ=ServiceAccessToken`·`role=service`·`iss`/`aud`/`exp` + caller-pin `sub==Gateway client_id`. `shared-go/auth_s2s`(클라이언트 전용)와 별개 신규 서버측 검증. 확장→Redis 쓰기는 relay 신원 토큰으로 게이팅(`extension-lifecycle.md §5`).
 - **검증 의존**: 이 격리는 `core-net`이 host-gateway 우회 등으로 확장·외부에 노출되지 않음을 전제한다 — 런타임 능력 스파이크에서 확인(`extension-lifecycle.md §337`).
 
 ---
