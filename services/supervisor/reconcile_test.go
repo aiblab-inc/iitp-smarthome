@@ -30,6 +30,8 @@ func newFakeRuntime() *fakeRuntime {
 	return &fakeRuntime{byName: map[string]*fakeContainer{}, byID: map[string]*fakeContainer{}}
 }
 
+func (f *fakeRuntime) EnsureNetwork(context.Context, string) error { return nil }
+
 func (f *fakeRuntime) PullImage(context.Context, string) error { return nil }
 
 func (f *fakeRuntime) Create(_ context.Context, spec ContainerSpec) (string, error) {

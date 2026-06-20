@@ -47,6 +47,22 @@ func NewDockerRuntime() (Runtime, error) {
 
 func (r *dockerRuntime) Close() error { return r.cli.Close() }
 
+// EnsureNetwork 는 네트워크가 없으면 bridge 로 생성한다(멱등 — 이미 있으면 no-op).
+func (r *dockerRuntime) EnsureNetwork(ctx context.Context, name string) error {
+	if _, err := r.cli.NetworkInspect(ctx, name, network.InspectOptions{}); err == nil {
+		return nil // 이미 존재
+	} else if !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("network inspect %q: %w", name, err)
+	}
+	if _, err := r.cli.NetworkCreate(ctx, name, network.CreateOptions{Driver: "bridge"}); err != nil {
+		if cerrdefs.IsConflict(err) {
+			return nil // 경합 생성 — 멱등
+		}
+		return fmt.Errorf("network create %q: %w", name, err)
+	}
+	return nil
+}
+
 // PullImage 는 이미지를 받고 응답 스트림을 끝까지 비운다(미배수 시 데몬 블록).
 func (r *dockerRuntime) PullImage(ctx context.Context, ref string) error {
 	rc, err := r.cli.ImagePull(ctx, ref, image.PullOptions{})

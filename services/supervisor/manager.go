@@ -511,6 +511,10 @@ func (m *Manager) Remove(name string) error {
 
 // ReconcileAll 은 전 확장의 desired↔actual 을 1회 수렴시키고 Redis 미러를 갱신한다(부팅·tick·kick).
 func (m *Manager) ReconcileAll(ctx context.Context) {
+	// 확장 부착 네트워크 보장(멱등 — 부팅 시 실패했어도 여기서 자가 치유).
+	if err := m.rt.EnsureNetwork(ctx, m.network()); err != nil {
+		m.log.Warn("ensure ext network failed", "net", m.network(), "err", err)
+	}
 	exts, err := m.store.List()
 	if err != nil {
 		m.log.Error("reconcile list failed", "err", err)

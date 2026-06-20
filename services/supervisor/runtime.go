@@ -6,6 +6,9 @@ import "context"
 // (Docker·Podman 공통 표면, runtime_docker.go). 제품 교체 시 소켓 경로만 바뀌도록 docker 타입을
 // 이 경계 밖으로 누출시키지 않는다. desired↔actual reconcile 의 actual 진실 = 이 인터페이스(§8.4).
 type Runtime interface {
+	// EnsureNetwork 는 확장 부착 네트워크(ext-net)가 없으면 생성한다(멱등). Supervisor 가 확장 런타임
+	// 소유자이므로 부팅 시 ext-net 존재를 보장한다(compose 미참조 네트워크 미생성 대비).
+	EnsureNetwork(ctx context.Context, name string) error
 	// PullImage 는 이미지를 미리 받는다(Provision 정적 검증의 image-pull 가능성 확인 — §8.4).
 	PullImage(ctx context.Context, ref string) error
 	// Create 는 명세대로 컨테이너를 생성한다(이미지 pull 포함). 미기동 상태로 ID 반환.

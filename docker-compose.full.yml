@@ -2,8 +2,8 @@
 #
 # Redis 분리(설계 D-네트워크 격리 반영):
 #   - auth-redis (auth-net)   : Tyk 세션 + auth-server 토큰 스토어 전용
-#   - omnihub-redis (control-net): OmniHub 제어망(이벤트/캐시) 전용
-# gateway 는 양 네트워크에 걸쳐 Tyk(auth-net)·auth-server(auth-net)·제어망(control-net)을 잇는다.
+#   - omnihub-redis (core-net): OmniHub 제어망(이벤트/캐시) 전용
+# gateway 는 양 네트워크에 걸쳐 Tyk(auth-net)·auth-server(auth-net)·제어망(core-net)을 잇는다.
 # 진입점: Tyk http://localhost:8080  (→ gateway:8080 로 프록시)
 #
 # 전제: aib-auth 이미지 pull 권한(GitLab registry) — starter-kit 와 동일.
@@ -89,7 +89,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
 
-  # ───────────────────── 제어 평면 (control-net) ─────────────────────
+  # ───────────────────── 제어 평면 (core-net) ─────────────────────
   omnihub-redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -98,7 +98,7 @@ services:
       interval: 3s
       timeout: 2s
       retries: 10
-    networks: [control-net]
+    networks: [core-net]
 
   gateway:
     build: { context: ., dockerfile: services/gateway/Dockerfile }
@@ -117,7 +117,7 @@ services:
     depends_on:
       omnihub-redis: { condition: service_healthy }
       auth-server: { condition: service_healthy }
-    networks: [auth-net, control-net]                   # 양 평면 브리지
+    networks: [auth-net, core-net]                   # 양 평면 브리지
 
   agent:
     build: { context: ., dockerfile: services/agent/Dockerfile }
@@ -132,7 +132,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [control-net]
+    networks: [core-net]
 
   matter:
     build: { context: ., dockerfile: services/matter/Dockerfile }
@@ -144,7 +144,7 @@ services:
     volumes: ["matter-data:/data"]
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [control-net]
+    networks: [core-net]
 
   scheduler:
     build: { context: ., dockerfile: services/scheduler/Dockerfile }
@@ -154,7 +154,7 @@ services:
       # TZ env 폐기(S2) — 타임존 정본은 state:home:household.timezone
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [control-net]
+    networks: [core-net]
 
   ext-tools:
     build: { context: ., dockerfile: services/ext-tools/Dockerfile }
@@ -164,8 +164,25 @@ services:
       KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"  # 운영자 제공(.env·미커밋). 부재 시 kakao 미등록
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [control-net]
+    networks: [core-net]
 
+  # 확장 제어 평면(D20) — 컨테이너 런타임 독점. docker.sock=root 인접 특권을 단일 감사 컴포넌트에 국한(§58).
+  # core-net 한정(웹·확장 미노출). 확장 컨테이너는 docker.sock 으로 ext-net 에 sibling 생성.
+  supervisor:
+    build: { context: ., dockerfile: services/supervisor/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_EXT_NET: "ext-net"             # 확장 부착 네트워크(literal name 정합)
+      OMNIHUB_VAR_DIR: "/var/lib/omnihub"    # supervisor.db durable 위치
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # 컨테이너 런타임 제어(특권 — 단일 컴포넌트 격리, §58)
+      - supervisor-data:/var/lib/omnihub            # supervisor.db(확장 정본 + Ed25519 서명키)
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
+
+  # ⚠️ kma 는 D20 상 ext-net(코어 Redis 무라우트)이어야 하나, relay(데이터 평면 프록시) 미구현이라
+  #    잠정 core-net 직접 접근 유지. relay 스텝에서 ext-net 이주 + REDIS_URL 제거 + relay 경유로 전환.
   kma:
     build: { context: ., dockerfile: extensions/kma/Dockerfile }
     environment:
@@ -173,7 +190,7 @@ services:
       TZ: "Asia/Seoul"
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [control-net]
+    networks: [core-net]
 
   # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
   # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
@@ -189,7 +206,7 @@ services:
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"     # 운영자 제공, 부재 시 구조 부팅만
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [auth-net, control-net]
+    networks: [auth-net, core-net]
 
   messenger-discord:
     build: { context: ., dockerfile: services/messenger/Dockerfile }
@@ -203,7 +220,7 @@ services:
       DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"       # 운영자 제공 + Message Content Intent(N7)
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [auth-net, control-net]
+    networks: [auth-net, core-net]
 
   matter-sim:
     build: { context: tools/matter-sim, dockerfile: Dockerfile }
@@ -212,7 +229,7 @@ services:
       DATA_DIR: "/data"
     ports: ["5600:5600"]
     volumes: ["sim-data:/data"]
-    networks: [control-net]
+    networks: [core-net]
 
 volumes:
   dev-auth-db:
@@ -220,9 +237,16 @@ volumes:
   agent-data:
   matter-data:
   sim-data:
+  supervisor-data:
 
 networks:
   auth-net:
     driver: bridge
-  control-net:
+  core-net:
+    driver: bridge
+  # 확장 격리망(D20) — 확장 컨테이너는 ext-net 전용이라 core-net 의 omnihub-redis 에 라우트 없음.
+  # name 고정: Supervisor 가 docker.sock 으로 만드는 sibling 확장 컨테이너가 literal "ext-net" 으로 부착하므로
+  # compose 프로젝트 프리픽스(nextomnihome_ext-net)가 아닌 고정 이름이어야 일치한다. (relay 듀얼홈은 relay 스텝)
+  ext-net:
+    name: ext-net
     driver: bridge

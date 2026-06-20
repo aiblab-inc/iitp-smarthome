@@ -85,6 +85,7 @@ func main() {
 	mgr := NewManager(ctx, store, rt, signer, log)
 	mgr.pub = NewPublisher(rdb, log)
 	mgr.extNet = cfg.ExtNet
+	// ext-net 보장은 reconcile 루프(부팅 1회 + 주기)가 수행(compose 미참조 ext-net 대비, 데몬 미준비 시 재시도).
 
 	// 6. X2 재연결 시 재미러: 공개키 재발행 + sys:extensions·sys:services 재발행(supervisor.db 정본, §11.6).
 	setReconnectCallback(func() {
