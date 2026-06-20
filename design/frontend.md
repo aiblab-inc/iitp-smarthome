@@ -478,7 +478,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
 *   ✅ **`/setup` first-run 마법사 화면 흐름**(항목 4 — 2026-06-21 확정, §11-12). 6-스텝 선형 마법사(최초관리자 bootstrap·household·공간·세대원 admin.createUser·본인 보안 PIN/Passkey·완료), 전부 SDK/기존 API-backed. **Passkey 등록 UI(§6 미결)도 SDK `passkeyRegister*`로 backed → 해소**(/profile 계정·보안 §11-6-b + setup 스텝5).
 **post-MVP 잔여(⬜):**
-*   ✅(설계 완결) / ⬜(구현 post-MVP) **평면도(floor-plan) 공간 배치 표현 — 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨). **§13-6 forward-spec 전부 확정(2026-06-21)**: ① 스키마=gateway.db v2 가산(`floorplan` BLOB·`device_placement`·`space_geometry`, v1 baseline 불변) ② 오서링 라우트(`/admin/spaces` M3 확장, 전부 resident, live-bound 단일 동기) ③ 아이콘 canon `{en,ko,icon?}` 공유키 확장. **잔여=구현 트랙**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산 제작). MVP는 카드 그리드.
+*   ✅(설계 완결) / ⬜(구현 post-MVP) **평면도(floor-plan) 공간 배치 표현 — 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨). **§13-6 forward-spec 전부 확정(2026-06-21)**: ① 스키마=gateway.db v2 가산(`floorplan` BLOB·`device_placement`·`space_geometry`, v1 baseline 불변) ② 오서링 라우트(`/admin/spaces` M3 확장, 전부 resident, live-bound 단일 동기) ③ 아이콘 canon `{en,ko,icon?}` 공유키 확장 ④ **템플릿 라이브러리(§13-7)** — bootstrap 공간 등록 2경로(템플릿 선택/이미지 업로드), 템플릿=프론트 정적 자산·기존 라우트 재사용·**백엔드 무변경**. **잔여=구현 트랙**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산·템플릿 SVG/zones.json 제작). MVP는 카드 그리드.
 *   ⬜ **M10 job-proxy 리포트(`/admin/reports`)** — 백엔드 Phase-2(DESIGN.md:746)와 동일하게 이연. 채널·엔드포인트 확정 후 화면 설계.
 > 재개 지점: MVP 웹 설계(항목 1~4)는 닫힘. 잔여=post-MVP 2건(평면도·M10) + 백엔드 forward-spec ledger 이관. 정본=본 §11.
 
@@ -593,6 +593,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 *   **스텝4 방식(확정)**: 관리자가 세대원 계정을 **직접 생성**(admin.createUser, 임시 비번)하고, 세대원은 이후 `/profile`(U12)에서 본인 비밀번호·PIN·Passkey를 설정. 단일세대=가족 물리 동석이라 임시 비번 핸드오프 현실적, 메일 인프라 불요. **M7 런타임 온보딩도 동일 메커니즘**(admin.createUser + 멤버십).
 *   **필수/skip**: 1·2 필수, 3 권장(≥1 공간), 4·5 skip 가능(나중에 `/admin/members`·`/profile`). 5(본인 PIN·Passkey)는 월패드 chat·강인증 전제라 **권장 프롬프트**.
+*   **스텝3 post-MVP 확장 — 평면도 템플릿/업로드 2경로(§13-7)**: 평면도 기능 ship 시 스텝3이 **① 템플릿 선택**(방 영역+기본 이름+이미지 일괄 구성, 이름·영역 수정) **② 자기 이미지 업로드+방 영역 직접 설정** **③ 이름만(현행 MVP)**로 확장. 템플릿=프론트 정적 자산, 백엔드 무변경(`PUT /api/floorplan`·`POST /api/spaces`·`PUT geometry` 재사용). MVP는 ③(이름만)으로 동결 유지.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
@@ -750,3 +751,15 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
     *   **canon 스키마 확장**: `device-types.json` 각 엔트리 `{en,ko}` → **`{en,ko,icon?}`**(`icon` optional). **`icon`=공유 아이콘 키**(device_type별 1:1 아님) — 변종은 같은 키 재사용으로 ~91 device_type을 작은 큐레이션 세트(~25키)가 커버. 예: `256/257/268/269 ColorTemperature… → "bulb"`, `266/267 → "plug"`, `259/260/261/271/272 → "switch"`, `10/11 → "lock"`, `514/515/560/561/574 → "blind"`, `769/778 → "thermostat"`, `322/324/325 → "camera"`, `321/323/326/328 → "doorbell"`. **`icon` 미지정(인프라 device_type: RootNode·OtaProvider·Aggregator 등)=role 폴백** → 제네릭(§5 graceful degrade 일관).
     *   **자산 규약(`@omnihub/ui`)**: 아이콘 키 1개 = SVG 1개(`currentColor` 단색·정사각 viewBox·평면도 핀/그리드 카드 공용). 3종 클라이언트 공유(§11-11). 키 네임스페이스=가전 도메인 안정 명칭(`bulb`·`plug`·`switch`·`lock`·`blind`·`thermostat`·`fan`·`ac`·`air`·`sensor-motion`·`sensor-contact`·`sensor-climate`·`sensor-leak`·`sensor-smoke`·`camera`·`doorbell`·`speaker`·`tv`·`washer`·`dryer`·`dishwasher`·`fridge`·`oven`·`cooktop`·`vacuum`·`evse`·`meter`·`valve` 등).
     *   **이연(자산 작업, 설계 아님)**: ① `device-types.json`에 실제 `icon` 키 전수 배선 ② 키별 SVG 드로잉 제작 ③ role 폴백 아이콘 세트. canon `_meta`의 icon 정책 주석은 배선 시 함께 추가(미채움 상태로 두지 않음 — 소비자 오해 방지).
+
+### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 2경로 (✅ 확정 2026-06-21, post-MVP)
+
+> **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). zone·이미지 의존이라 **post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+zone +이미지 상위집합**.
+
+*   **목적**: bootstrap **공간 등록**(setup §11-12 스텝3)을 **2경로**로 — ① 템플릿 선택 ② 자기 이미지 업로드. 템플릿 = `{평면도 SVG, 방 영역 + 기본 이름}` 번들이라, 선택 시 공간·영역·이미지가 한 번에 구성되고 세대주는 이름·영역만 다듬는다.
+*   **라이브러리 = 프론트 정적 자산(파일 시스템 운영)**: 셋업 수행 클라이언트가 정적 번들로 동봉(웹 `/setup` 주력; 월패드도 셋업 시 동일 자산). 예 `public/floorplan-templates/{id}/{plan.svg, zones.json}`. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등).
+    *   **`zones.json` 규격**: `{ "label": "84㎡ 3bay 판상형", "zones": [ {"x":0,"y":0,"w":0.4,"h":0.5,"default_name":"거실"}, … ] }` — 좌표 정규화 0~1, `default_name`=세대주 수정 가능한 방 기본 이름.
+*   **선택 흐름 = 기존 §13-6 라우트 재사용(신규 백엔드 0)**: 프론트가 선택 템플릿을 읽어 ① SVG → **`PUT /api/floorplan`**(→ gateway.db BLOB, 서버 sanitize=우리 자산이라 no-op·안전 기본값) ② zone별 `default_name` → **`POST /api/spaces`**(세대주 수정 가능) ③ zone bbox → **`PUT /api/spaces/{id}/geometry`**.
+*   **이미지 = BLOB 복사(업로드와 동일 취급)**: 선택 템플릿 이미지를 gateway.db BLOB로 복사 → 런타임 이미지 출처는 **항상 BLOB 하나**(`source`/`template_id` 판별자 불요, §13-6 `floorplan` 스키마 **무변경**).
+*   **업로드 경로(②)**: 동일하되 사용자 제공 이미지 + 방 영역 **직접 드래그**(§13-6 오서링). 템플릿/업로드 모두 결과 데이터(spaces·space_geometry·floorplan)는 동형 → 소비(렌더)는 출처 무관.
+*   **핀 좌표는 항상 사후 오서링**: bootstrap 시점엔 기기가 커미셔닝 전이라 핀 불가. 템플릿/업로드는 *이미지+방영역+방이름*까지만, 기기 핀(`device_placement`)은 기기 추가 후 `/admin/spaces`(§13-6).

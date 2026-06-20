@@ -1025,6 +1025,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 ### 7. NOT in scope / 후속
 
 - **UI 화면 설계 — 웹 /setup 실현 확정(2026-06-21)**: 마법사 화면 흐름은 `frontend.md §11-12`(6-스텝, 웹 admin /setup)에서 확정. 웰패드 UI는 별도(프론트 최하위 정책).
+- **공간 스텝 "기본 아파트 템플릿 제안" — post-MVP 상위집합(2026-06-21, frontend.md §13-7)**: 현재 스텝④ 템플릿은 **방 이름만** 제안(D3). 평면도 기능 ship 시 **+방 영역(zone) +평면도 이미지** 번들로 확장 — 템플릿 선택 시 spaces·`space_geometry`·`floorplan`(BLOB) 일괄 구성. 템플릿=프론트 정적 자산, **백엔드 무변경**(`PUT /api/floorplan`·`POST /api/spaces`·`PUT /api/spaces/{id}/geometry` 재사용, gateway.db v2 의존). MVP는 이름만 동결.
 - **다른 가족 구성원 등록·프로필 — 갱신(2026-06-21, frontend.md §11-10 M6/7 이관)**: 구 "합류 후 자가설정"을 폐기. **관리자가 `admin.createUser`(SDK)로 세대원 계정을 직접 생성**(setup ⑤ 또는 평시 M7) + 거주자 멤버십 할당. **세대원은 본인 자격(비밀번호·PIN·Passkey)만 self-service**(`/profile`, frontend.md §11-6-b). **프로필 데이터는 admin:* caregiver가 전원 열람·편집**(단일세대, §9-B 정정 — 공용 월패드는 admin:* 구조적 제외로 §9-A 마스킹 유지).
 - ✅ **`omnihub:state:home:household` 필드 스키마 확정(2026-06-21)**: `{household_name, address, lat, lon, timezone, locale}`(§3). lat/lon=주소 지오코딩 파생 read-only, locale=`ko`/`en`. Redis 미존재 시 fallback은 구현 직전.
 - 운영 비밀 런타임 회전/관리 UI
