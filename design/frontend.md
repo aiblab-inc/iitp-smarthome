@@ -478,7 +478,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
 *   ✅ **`/setup` first-run 마법사 화면 흐름**(항목 4 — 2026-06-21 확정, §11-12). 6-스텝 선형 마법사(최초관리자 bootstrap·household·공간·세대원 admin.createUser·본인 보안 PIN/Passkey·완료), 전부 SDK/기존 API-backed. **Passkey 등록 UI(§6 미결)도 SDK `passkeyRegister*`로 backed → 해소**(/profile 계정·보안 §11-6-b + setup 스텝5).
 **post-MVP 잔여(⬜):**
-*   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP, 월패드 1차 타깃**(2026-06-20 B 결정 §11-6, 월패드 재배치 2026-06-21 §2-1). MVP는 카드 그리드. 공통 인프라: 공간 기하 데이터 모델(방 폴리곤·기기 x/y, §5 확장)·`/admin/spaces` 배치 오서링(이미지 업로드+핀 드래그). **소비 분기**: **월패드=풀 캔버스 평면도(프리미엄·핀 직접 제어·상태 틴트)** — "너무 작게" 문제 없는 주 무대 / 웹=좁은 패널이라 개요·내비 보조(미니맵→방 상세→전체화면 오버레이). 좌표 미설정·평면도 미작성 세대는 그리드 폴백.
+*   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP, 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨·device_type canon 아이콘 확장). MVP는 카드 그리드, 잔여 forward-spec=스키마·오서링·아이콘 세트(§13-6).
 *   ⬜ **M10 job-proxy 리포트(`/admin/reports`)** — 백엔드 Phase-2(DESIGN.md:746)와 동일하게 이연. 채널·엔드포인트 확정 후 화면 설계.
 > 재개 지점: MVP 웹 설계(항목 1~4)는 닫힘. 잔여=post-MVP 2건(평면도·M10) + 백엔드 forward-spec ledger 이관. 정본=본 §11.
 
@@ -667,3 +667,43 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 *   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① Passkey elevate→`omnihub:critical`(네이티브 생체) ② 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
 *   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 홈 WiFi SSID 감지+지오펜스 wake→주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/SSID 신원 미포함). (G2 메커니즘 미결 시 incumbent=SSID+TTL, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
+
+## 13. 평면도 공간배치 인프라 (공간 기하 — post-MVP, 3종 공유, 2026-06-21 설계)
+
+기기를 아파트 평면도에 공간 배치로 표출하는 **post-MVP 옵션**. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6 B) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). MVP는 카드 그리드.
+
+**구성 3요소**: ① 평면도 이미지(세대당 1장, 단층 전제) · ② 기기 좌표(x/y, 정규화 0~1) · ③ 방 영역(선택 — 결정 1).
+
+### 1) 이미지 계약 (✅ 확정)
+*   **SVG 우선 + 투명 배경**: 평면도=선화라 벡터가 최적(무한 스케일·수십 KB). **투명 SVG**로 앱 테마 표면 위에 떠 레이어드 합성(아래). **선 색 = `currentColor`(테마 중립) 정규화** → 앱이 테마별 재색칠(다크엔 밝은 선·글래스엔 반투명). 픽셀 제한 없음(viewBox), **파일 ≤ 2 MB**, ⚠️ **서버 sanitize 필수**(`<script>`·이벤트핸들러·`foreignObject`·외부 ref 제거 — SVG XSS 차단).
+*   **래스터 폴백(PNG/JPG)**: 긴 변 ≤ 4096px(4K 벽 패널 여유)·≥ 512px, **파일 ≤ 5 MB**, 초과 시 서버 다운스케일·EXIF 제거. **투명 필요 시 PNG만**(JPG 알파 없음).
+*   **종횡비 자유**: 표시 `object-fit: contain`(레터박스). **좌표 정규화(0~1)**라 종횡비·표시 스케일 무관(월패드 풀·웹 축소 동일 좌표).
+
+### 2) 레이어드 렌더링 모델 (✅ 확정)
+```
+레이어 3: 기기 핀 (상태별 빛남·탭 제어) ──── 앱 렌더(x/y 정규화)
+레이어 2: 방 영역 틴트 (결정 1-B 채택 시) ── 앱 렌더
+레이어 1: 평면도 SVG (투명·방 선 geometry) ── 업로드분(currentColor 재색칠)
+레이어 0: 앱 테마 표면 (월패드 글래스 §2 / 다크) ─ 앱 제공
+```
+투명 SVG라 **배경·상태 틴트는 앱이 통제**(앱 레이어가 비침), SVG는 **선 geometry만** 제공 → 관심사 분리·테마 융화.
+
+### 3) 기하 범위 = B (핀 + 방영역, ✅ 결정 1 확정 2026-06-21)
+**이미지+기기 핀+방 영역**(사각 zone, space_id 매핑). 방 영역이 ① 웹 드릴다운 줌 타깃 ② 월패드 방별 상태 틴트를 모두 제공. (A 핀만은 웹에서 "작은 핀 직접 탭"=너무작게 재발이라 폐기.)
+
+### 4) 소비 모델 — 단일 평면도 + 줌 드릴다운 (✅ 확정)
+**세대당 평면도 1장**으로 3종 커버(별도 per-room 이미지 불요):
+*   **월패드(풀 캔버스)**: 전체 평면도 상시 표출(드릴다운 불요), **방별 상태 틴트**(어느 방 켜졌나 glanceable) + 핀 직접 제어.
+*   **웹(좁은 패널)**: 미니맵(전체, 작음) → **방 영역 탭(큰 타깃) → 그 방 bbox로 줌/팬**(단일 SVG를 transform, 벡터라 무한 선명) → 확대된 방에서 핀 탭. 방별 별도 이미지 없이 단일 평면도 줌으로 드릴다운.
+*   **모바일**: 제외(그리드만). · 공통: 좌표 미설정·평면도 미작성 → **그리드 폴백**.
+
+### 5) 핀 표현 + device_type 아이콘 (✅ 확정)
+핀 = **아이콘(정체) + 글로우(상태) + 라벨**:
+*   **정체 = 아이콘**(device_type 기반 §5): `조명→전구`·`도어락→자물쇠`·`블라인드→블라인드` 등. **canon 확장 — `device-types.json`을 `{en, ko, icon}`으로**(`packages/device-canon`, 3종 공유 정적 자산) + **Matter device_type별 SVG 아이콘 세트를 `@omnihub/ui`에 미리 준비**(`currentColor` 재색칠·벡터, 평면도/그리드 공용). 폴백 2-tier: device_type 아이콘 → **역할(role) 아이콘** → 제네릭(§5 graceful degrade 일관, cluster-set 추측 안 함).
+*   **상태 = 색·글로우**(레이어 3, on/off·밝기·열림). **라벨 = 사용자 `label`**: 월패드=핀 아래 상시 / 웹=줌·탭 시 노출(미니맵 가림 방지).
+*   **탭 → §8 ICD 제어 위젯**. 핀=**node(물리 위치) 단위** — 다엔드포인트 노드는 한 핀→탭 시 endpoint별 제어 펼침. 근접 핀=약한 클러스터링/오프셋(줌 시 펼쳐짐).
+
+### 6) ⬜ 데이터 스키마·오서링 (forward-spec, 백엔드 미반영)
+*   ⬜ **스키마**(기존 `spaces`·`device_registrations` 위 가산): ① 평면도 이미지(household 1장, Gateway 파일 저장+참조·버전) ② 기기 x/y(**핀=node 단위**라 `device_placement(node_id, x, y)` 신설 권고 — 정규화 0~1) ③ 방 영역 `space_geometry(space_id, zone)`(사각 bbox 0~1). ④ canon `device-types.json` `{en,ko,icon}` 확장.
+*   ⬜ **오서링(`/admin/spaces` 확장)**: 평면도 이미지 업로드(검증·SVG sanitize·래스터 다운스케일) + 기기 핀 드래그(node x/y) + 방 zone 드래그(space_id bbox). **소비 GET 계약**: 이미지 URL + 기기 좌표 + 방 영역(월패드 풀·웹 드릴다운 공용).
+*   ⬜ **아이콘 세트 제작**: svc-matter 지원 device_type별 SVG 아이콘.
