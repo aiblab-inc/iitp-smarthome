@@ -53,13 +53,13 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 *   **베이스 — 기기 제어 풀 캔버스(상시·무인증)**: 대표거주자 autoGrant baseline이라 **누구나 인증 없이 보기/제어**. 공간 탭(또는 평면도 방) 선택 → 해당 공간 기기 표출.
     *   **제어 surface = 그리드(MVP) → 평면도(post-MVP)**: MVP는 **매터 기기 카드 그리드**. **post-MVP 프리미엄 = 공간 평면도 + 기기 핀 — 월패드가 1차 타깃**(풀 캔버스라 "너무 작게" 문제 없음·핀 직접 제어 가능, 방별 상태 틴트로 glanceable 홈 개요). 좌표 미설정 기기·평면도 미작성 세대는 **그리드 폴백**. 공간 기하 인프라(방 폴리곤·기기 x/y §5 확장·`/admin/spaces` 오서링)는 웹과 공유(§11-9 post-MVP). 웹은 좁은 패널이라 평면도=개요 보조, 월패드는 풀 평면도.
     *   카드/핀 **타입 표시명=`device_type`→canon ko**(§5 D25), **제어 위젯=실제 cluster set Compose**(타입/능력 분리, D25 §25.1). **역할(role)별 렌더링**(§5): `infra`=미표시 · `controller`=자동화 트리거 소스 · `sensor`=상태 표시(+트리거) · `target`만 제어 위젯. 조작 시 0.0초 선반영(Optimistic UI, §8 ICD 위젯 공유).
-*   **chat — 호출형 우측 드로어(PIN 인증·일시)**: 헤더 **[💬 대화]** 탭 → **이름 선택 + 4~6자리 PIN 위임**(`POST /api/wallpad/chat-auth` → PIN 위임 토큰 → OTT, `auth.md §2.9`·§4) → **우측 드로어 슬라이드**로 임시 오픈, 실제 사용자 신원에 바인딩(개인화·도구 인가·attribution). PIN 토큰은 거주자 baseline로 down-scope(admin:*·critical 제외, §9-A 불변식). **무활동 타임아웃/세션 종료 시 드로어 자동 닫힘·재인증** → 제어 풀 캔버스 복귀. 스트리밍 + 자동화 제안 시 **[수락/거절] 카드**. 개인 단말(웹·모바일)은 개인 세션이라 PIN 위임 불요(§11-6 대조).
+*   **chat — 호출형 우측 드로어(PIN 인증·일시)**: 헤더 **[💬 대화]** 탭 → **이름 선택 + 4~6자리 PIN 위임**(웰패드가 aib-auth `IssuePinToken` **직접 호출** → PIN 위임 토큰 → OTT, `auth.md §2.9` (A) 웰패드-직접) → **우측 드로어 슬라이드**로 임시 오픈, 실제 사용자 신원에 바인딩(개인화·도구 인가·attribution). PIN 토큰은 거주자 baseline로 down-scope(admin:*·critical 제외, §9-A 불변식). **무활동 타임아웃/세션 종료 시 드로어 자동 닫힘·재인증** → 제어 풀 캔버스 복귀. 스트리밍 + 자동화 제안 시 **[수락/거절] 카드**. 개인 단말(웹·모바일)은 개인 세션이라 PIN 위임 불요(§11-6 대조).
 *   **월패드 PIN = chat 발화자 식별 전용(2026-06-21)**: 관리 모달·본인 민감정보 열람이 월패드에서 제거되면서(§2-3·§9-A N/A), 월패드의 PIN 위임은 **chat 1곳만** 쓴다("이름+PIN → 잠시 → 3분 무활동 닫힘"). (민감정보 열람·관리는 개인 단말 — 거기선 개인 세션 신원이라 PIN 불요.)
 *   **PIN 위임 chat 세션 상태머신 (2026-06-21 확정)**:
     ```
     [CLOSED] 제어 풀 캔버스 ──[💬 대화]──▶ [AUTH] 이름 피커(가족 profiles) + PIN(4~6자리)
        PIN 불일치→재시도 / aib-auth 연속실패 잠금(pin_locked)→"잠금, 잠시 후"
-       성공: POST /api/wallpad/chat-auth{user_id,pin}→PIN 토큰→OTT→WS
+       성공: 웰패드→aib-auth IssuePinToken{user_id,pin}→PIN 토큰→(웰패드)OTT→WS
     [ACTIVE] 우측 드로어(사용자 신원 바인딩, 스트리밍·제안 카드)
        ──▶ [CLOSED] ① 무활동 3분  ② 사용자 닫기  ③ PIN 토큰 만료(재인증 실패)
               → 대화 클리어 + 드로어 닫힘 + 제어 복귀
@@ -134,7 +134,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 *   **공용 월패드(Wallpad) 환경 (자동 로그인)**:
     *   Vite 환경변수 또는 디바이스 판정이 `WALLPAD`인 경우, 사용자 직접 로그인 과정을 우회하고 월패드 자체 자격증명(Client Credentials)을 사용해 백채널로 `POST /api/auth/token`을 호출하여 기기 전용 S2S JWT를 발급받습니다.
     *   획득한 S2S JWT를 Bearer 토큰으로 하여, 일회성 웹소켓 티켓 요청(`POST /api/auth/ott/issue`) 시 `{ "scope": "tmp:auth:ws:execute", "auto_grant": true }`를 주입하여 대표 거주자 권한(`omnihub:resident` scope)이 자동으로 위임 및 매핑된 OTT 티켓을 획득해 WebSocket 자동 연결을 이룹니다.
-    *   **단 이 autoGrant·대표거주자 경로는 기기 기본 보기/제어(및 `device_state` 실시간 푸시)용**이다. **chat은 발화자 식별을 위해 사용자 PIN 위임 경로**(가족 선택 + PIN → Gateway `POST /api/wallpad/chat-auth` → PIN 위임 토큰 → OTT)를 거쳐 **실제 사용자 신원**으로 연결한다(정본 `auth.md §2.9` PIN 위임 흐름).
+    *   **단 이 autoGrant·대표거주자 경로는 기기 기본 보기/제어(및 `device_state` 실시간 푸시)용**이다. **chat은 발화자 식별을 위해 사용자 PIN 위임 경로**(가족 선택 + PIN → 웰패드가 aib-auth `IssuePinToken` **직접 호출**(웰패드 S2S 자격) → PIN 위임 토큰 → OTT)를 거쳐 **실제 사용자 신원**으로 연결한다(정본 `auth.md §2.9` (A) 웰패드-직접 — Gateway 미중개).
 *   **공통 인가 게이팅**:
     *   API Gateway(Tyk) 및 Go Gateway는 `X-User-Scopes`에 들어있는 스코프 목록을 단일 인가 근거로 삼습니다.
     *   일반 제어 및 대시보드 조회 화면은 `omnihub:resident` 스코프(거주자 기본 권한)만으로 통과되나, 기기 삭제/추가/게스트 PIN 등의 고위험 행위는 `/auth/token/elevate`(**PASSWORD/MFA/PASSKEY** — PIN 불가, v0.11.0)로 얻은 `omnihub:critical` 스코프를 추가로 획득하는 일시적 승격(Elevation) 흐름을 따릅니다. **단 이 critical 승격은 개인 모바일 앱·관리자 웹에 한정**되며, **공용 월패드는 critical 미지원**입니다(§2 3)-3단계).

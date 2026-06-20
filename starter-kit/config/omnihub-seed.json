@@ -5,28 +5,29 @@
   ],
   "roles": [
     {
-      "name": "OMNIHUB_RESIDENT",
-      "description": "OmniHub 거주자 역할",
-      "assignOnActivation": true,
+      "name": "resident",
+      "description": "OmniHub 거주자 역할 (표시용 레이블 — 인가는 scope, auth.md §2.5)",
+      "assign_on_activation": true,
       "scopes": [
-        { "name": "omnihub:resident", "autoGrant": true },
-        { "name": "omnihub:critical", "autoGrant": false }
+        { "name": "omnihub:resident", "auto_grant": true },
+        { "name": "omnihub:critical", "auto_grant": false }
       ]
     }
   ],
   "groups": [
-    { "name": "omnihub-residents", "description": "이 아파트 세대 거주자 그룹", "assignOnActivation": true }
+    { "name": "omnihub-residents", "description": "이 아파트 세대 거주자 그룹", "assign_on_activation": true }
   ],
-  "serviceClients": [
+  "service_clients": [
     {
-      "clientId": "${GATEWAY_S2S_CLIENT_ID}",
-      "clientSecret": "${GATEWAY_S2S_CLIENT_SECRET}",
-      "clientType": "SERVICE"
+      "client_id": "${GATEWAY_S2S_CLIENT_ID}",
+      "client_secret": "${GATEWAY_S2S_CLIENT_SECRET}",
+      "client_type": "SERVICE"
     },
     {
-      "clientId": "${MESSENGER_S2S_CLIENT_ID}",
-      "clientSecret": "${MESSENGER_S2S_CLIENT_SECRET}",
-      "clientType": "SERVICE"
+      "client_id": "${WALLPAD_S2S_CLIENT_ID}",
+      "client_secret": "${WALLPAD_S2S_CLIENT_SECRET}",
+      "client_type": "SERVICE",
+      "impersonation_ceiling": ["omnihub:resident"]
     }
   ]
 }

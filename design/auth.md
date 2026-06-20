@@ -243,28 +243,26 @@ aib-auth v0.11.0이 와이어 계약을 전면 정리했다. OmniHub 연동의 �
 
 v0.11.0은 elevate/PIN 위임 토큰에 `acr`(aal1/aal2/aal3)를 각인한다. **OmniHub는 critical 라우트에 특정 acr 레벨을 강제하지 않는다** — `omnihub:critical` scope 보유만 게이팅한다(§2.5). acr는 전달되나 인가 판단 기준이 아니다(결정 2026-06-18).
 
-#### PIN 위임 토큰 (`/internal/token/pin`) — 도입 확정 (2026-06-18, 월패드 공용장치 chat 발화자 식별)
+#### PIN 위임 토큰 (`/internal/token/pin`) — 도입 확정 (2026-06-18 · 발급주체 **웰패드 직접**으로 개정 2026-06-21)
 
 v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` 설정)가 사용자 PIN을 검증해 그 사용자 명의 단기 토큰(sub=대상자, acr=aal1, scope = 대상자 baseline ∩ 천장, refresh 없음)을 발급한다.
 
 **용처 = 공용 월패드 chat의 발화자 식별.** 공용 월패드는 기기 자격증명(Client Credentials)으로 자동 로그인해 **대표 거주자 신원**으로 동작하므로(autoGrant, §2.1) chat에서 "누가 말하는지"를 모른다. PIN 위임으로 chat을 **실제 사용자**에 바인딩해 개인화·도구 인가·attribution을 정확히 한다. (게스트 도어 PIN은 별개 — `omnihub:critical` elevation 유지.)
 
-**중개 주체 = OmniHub Gateway (강제).** `/internal/token/pin`은 S2S 백채널(호출 클라이언트 secret 필요)이라 **브라우저 SPA가 직접 호출 불가** → Gateway가 중개한다. **Gateway의 기존 S2S 클라이언트에 `ImpersonationCeiling`을 부여**(모델 A — 단일 클라이언트, Gateway는 이미 전 사용자 verify 중개자)한다. 천장 = **거주자 baseline chat scope**로 제한 → PIN-chat 사용자는 `omnihub:critical` 획득 불가(천장 밖, critical=elevatable·승격 전용 경계 유지).
+**발급 주체 = 웰패드 기기 직접 (Gateway 미중개, 개정 2026-06-21).** `/internal/token/pin`은 S2S 백채널(호출 클라이언트 secret 필요)이나, **웰패드는 이미 기기 자격증명(Client Credentials S2S secret, 네이티브/설정 계층 보관)을 보유**(§2.1 기기 로그인)하므로 — 브라우저 JS가 아니라 **secret 보유 기기 계층이** — `/internal/token/pin`을 **직접 호출**한다. **`ImpersonationCeiling`은 웰패드 S2S 클라이언트에 부여**(`SEED_FILE`, `impersonation_ceiling: ["omnihub:resident"]`). 천장 = **거주자 baseline**로 제한 → PIN-chat 사용자는 `omnihub:critical` 획득 불가(천장 밖, critical=elevatable·승격 전용 경계 유지). **⚠️ 보안 자세**: 사칭 가능 secret이 공용 웰패드 기기에 상주하나, **PIN 게이트**(`IssuePinToken`이 PIN 검증·lockout)와 **resident 천장**(critical 불가)으로 blast radius를 제한한다 — 온프렘 신뢰 단일 기기 전제(웰패드가 aib-auth S2S 엔드포인트에 도달 가능한 토폴로지). 기존 Gateway-중개안 대비: 단순화(Gateway PIN 라우트 제거) ↔ secret 기기 상주 트레이드오프(사용자 결정 2026-06-21).
 
-**흐름 (keyless+in-band+verify 모델 재사용):**
+**흐름 (웰패드 직접 S2S + keyless+in-band+verify 재사용):**
 ```
 ① 월패드: 가족 목록에서 본인 선택(user_id) + PIN 입력
-② 월패드 → Gateway: POST /api/wallpad/chat-auth { user_id, pin }
-③ Gateway(S2S, ImpersonationCeiling) → aib-auth: IssuePinToken(user_id, pin)
+② 월패드(S2S, ImpersonationCeiling) → aib-auth: IssuePinToken(user_id, pin)
    → 사용자 명의 UserAccessToken(sub=user, baseline∩천장, 600s, refresh 없음)
-④ Gateway → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
-⑤ Gateway → 월패드: { ott }
-⑥ 월패드 → WS keyless 연결 → in-band { type:"auth", token:OTT }
-⑦ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
+③ 월패드 → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
+④ 월패드 → WS keyless 연결 → in-band { type:"auth", token:OTT }
+⑤ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
 ```
-④의 사용자 토큰·OTT는 **캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약). PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 월패드에 그대로 전달(재시도 금지 — lockout 카운터 보호).
+②③의 사용자 토큰·OTT는 웰패드가 **캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약 — 세션 종료 시 폐기, §2 ephemeral PIN-identity). PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 그대로 처리(재시도 금지 — lockout 카운터 보호). **Gateway는 PIN 흐름에 미관여 — WS verify(⑤)만 담당**(in-band OTT, §2.1).
 
-**구현**: Go S2S 클라이언트 `IssuePinToken`(`packages/shared-go/auth_s2s`, 안전제약 내장) 기구비 → Gateway에 `POST /api/wallpad/chat-auth` 핸들러 + **`SEED_FILE`의 Gateway S2S serviceClient에 `ImpersonationCeiling`(거주자 baseline scope) 정의**(런타임 admin 호출 아님 — OmniHub auth 도메인은 SEED_FILE 사전 프로비저닝, D19)만 추가하면 된다. 기기 기본 보기/제어는 종전대로 대표거주자(autoGrant)·REST resident 게이팅 유지(§2.1·§2.5).
+**구현**: 웰패드가 `IssuePinToken`·`/auth/ott/issue`를 **직접 호출**(웰패드 S2S 클라이언트 자격) → **Gateway `POST /api/wallpad/chat-auth` 라우트 불요·제거**(중개 책임 소멸, Gateway는 WS verify만). **`SEED_FILE`의 웰패드 S2S serviceClient에 `impersonation_ceiling: ["omnihub:resident"]` 정의**(런타임 admin 호출 아님 — SEED_FILE 사전 프로비저닝, D19; 정본 seed = `starter-kit/config/omnihub-seed.json`). `IssuePinToken` Go S2S 클라이언트(`packages/shared-go/auth_s2s`, 안전제약 내장)는 웰패드 백엔드/네이티브 계층이 사용. 기기 기본 보기/제어는 종전대로 대표거주자(autoGrant)·REST resident 게이팅 유지(§2.1·§2.5).
 
 **PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 

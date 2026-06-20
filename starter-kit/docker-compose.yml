@@ -80,6 +80,8 @@ services:
       - SEED_FILE=/app/config/omnihub-seed.json
       - GATEWAY_S2S_CLIENT_ID=gateway-s2s
       - GATEWAY_S2S_CLIENT_SECRET=dev-gateway-secret-change-in-prod
+      - WALLPAD_S2S_CLIENT_ID=wallpad-s2s
+      - WALLPAD_S2S_CLIENT_SECRET=dev-wallpad-secret-change-in-prod
     volumes:
       # Go Dockerfile: WORKDIR /app, mkdir -p keys data
       - ./keys:/app/keys        # RSA 키쌍 — 첫 실행 시 자동 생성, 재기동 간 유지
