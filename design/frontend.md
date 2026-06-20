@@ -750,7 +750,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 *   ✅ **아이콘/canon 설계 (2026-06-21 확정 — 자산 제작은 이연)**: §13-5 정책(SVG 강제·`currentColor`·2-tier 폴백) 위에 다음을 확정.
     *   **canon 스키마 확장**: `device-types.json` 각 엔트리 `{en,ko}` → **`{en,ko,icon?}`**(`icon` optional). **`icon`=공유 아이콘 키**(device_type별 1:1 아님) — 변종은 같은 키 재사용으로 ~91 device_type을 작은 큐레이션 세트(~25키)가 커버. 예: `256/257/268/269 ColorTemperature… → "bulb"`, `266/267 → "plug"`, `259/260/261/271/272 → "switch"`, `10/11 → "lock"`, `514/515/560/561/574 → "blind"`, `769/778 → "thermostat"`, `322/324/325 → "camera"`, `321/323/326/328 → "doorbell"`. **`icon` 미지정(인프라 device_type: RootNode·OtaProvider·Aggregator 등)=role 폴백** → 제네릭(§5 graceful degrade 일관).
     *   **자산 규약(`@omnihub/ui`)**: 아이콘 키 1개 = SVG 1개(`currentColor` 단색·정사각 viewBox·평면도 핀/그리드 카드 공용). 3종 클라이언트 공유(§11-11). 키 네임스페이스=가전 도메인 안정 명칭(`bulb`·`plug`·`switch`·`lock`·`blind`·`thermostat`·`fan`·`ac`·`air`·`sensor-motion`·`sensor-contact`·`sensor-climate`·`sensor-leak`·`sensor-smoke`·`camera`·`doorbell`·`speaker`·`tv`·`washer`·`dryer`·`dishwasher`·`fridge`·`oven`·`cooktop`·`vacuum`·`evse`·`meter`·`valve` 등).
-    *   **이연(자산 작업, 설계 아님)**: ① `device-types.json`에 실제 `icon` 키 전수 배선 ② 키별 SVG 드로잉 제작 ③ role 폴백 아이콘 세트. canon `_meta`의 icon 정책 주석은 배선 시 함께 추가(미채움 상태로 두지 않음 — 소비자 오해 방지).
+    *   **자산 제작 완료(2026-06-21)**: ① `device-types.json` `icon` 키 배선 완료(76 device_type 매핑·`_meta.icon_policy` 주석, 인프라/모호 15종=role 폴백) ② 키별 SVG 41종 제작(`packages/device-canon/icons/{key}.svg`, currentColor 24×24) ③ role 폴백 아이콘(`target`/`controller`/`sensor`/`generic`) 포함. 컨택트시트 렌더 검증.
 
 ### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 2경로 (✅ 확정 2026-06-21, post-MVP)
 

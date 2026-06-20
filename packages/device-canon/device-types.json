@@ -1,20 +1,23 @@
 {
   "_meta": {
-    "description": "Matter device_type_id → {en, ko} 공유 정본 canon (DESIGN.md D25 §25.4). agent(Python)·UI 공통 로드.",
+    "description": "Matter device_type_id → {en, ko, icon?} 공유 정본 canon (DESIGN.md D25 §25.4). agent(Python)·UI 공통 로드.",
     "keys": "device_type_id (10진 문자열). cluster_id 공간이 아님 — 예: 259=OnOffLightSwitch(device_type)이며 WindowCovering cluster(258)와 무관.",
     "lookup": "canon['types'][str(device_type)] — reg 의 device_type 은 정수이므로 문자열 변환 후 조회.",
     "en_source": "matter.js packages/model/src/standard/elements/*-device.element.ts (matter 런타임 명칭과 동일 SSOT). 재생성 시 en 덮어쓰기, ko 보존.",
     "ko_policy": "OmniHub 수기 작성. 미번역 시 en 폴백.",
-    "count": 91
+    "count": 91,
+    "icon_policy": "icon = packages/device-canon/icons/{icon}.svg 공유 키(currentColor). 미수록 device_type(인프라·모호 센서) = role 폴백(target/controller/sensor)→generic. frontend.md §13-6③."
   },
   "types": {
     "10": {
       "en": "DoorLock",
-      "ko": "도어락"
+      "ko": "도어락",
+      "icon": "lock"
     },
     "11": {
       "en": "DoorLockController",
-      "ko": "도어락 컨트롤러"
+      "ko": "도어락 컨트롤러",
+      "icon": "lock"
     },
     "14": {
       "en": "Aggregator",
@@ -22,7 +25,8 @@
     },
     "15": {
       "en": "GenericSwitch",
-      "ko": "범용 스위치"
+      "ko": "범용 스위치",
+      "icon": "switch"
     },
     "17": {
       "en": "PowerSource",
@@ -42,7 +46,8 @@
     },
     "21": {
       "en": "ContactSensor",
-      "ko": "문열림 센서"
+      "ko": "문열림 센서",
+      "icon": "contact"
     },
     "22": {
       "en": "RootNode",
@@ -50,11 +55,13 @@
     },
     "23": {
       "en": "SolarPower",
-      "ko": "태양광 발전"
+      "ko": "태양광 발전",
+      "icon": "bolt"
     },
     "24": {
       "en": "BatteryStorage",
-      "ko": "배터리 저장장치"
+      "ko": "배터리 저장장치",
+      "icon": "bolt"
     },
     "25": {
       "en": "SecondaryNetworkInterface",
@@ -62,15 +69,18 @@
     },
     "34": {
       "en": "Speaker",
-      "ko": "스피커"
+      "ko": "스피커",
+      "icon": "speaker"
     },
     "35": {
       "en": "CastingVideoPlayer",
-      "ko": "캐스팅 영상 재생기"
+      "ko": "캐스팅 영상 재생기",
+      "icon": "tv"
     },
     "36": {
       "en": "ContentApp",
-      "ko": "콘텐츠 앱"
+      "ko": "콘텐츠 앱",
+      "icon": "tv"
     },
     "39": {
       "en": "ModeSelect",
@@ -78,103 +88,128 @@
     },
     "40": {
       "en": "BasicVideoPlayer",
-      "ko": "영상 재생기"
+      "ko": "영상 재생기",
+      "icon": "tv"
     },
     "41": {
       "en": "CastingVideoClient",
-      "ko": "캐스팅 영상 클라이언트"
+      "ko": "캐스팅 영상 클라이언트",
+      "icon": "tv"
     },
     "42": {
       "en": "VideoRemoteControl",
-      "ko": "영상 리모컨"
+      "ko": "영상 리모컨",
+      "icon": "controller"
     },
     "43": {
       "en": "Fan",
-      "ko": "팬"
+      "ko": "팬",
+      "icon": "fan"
     },
     "44": {
       "en": "AirQualitySensor",
-      "ko": "공기질 센서"
+      "ko": "공기질 센서",
+      "icon": "air"
     },
     "45": {
       "en": "AirPurifier",
-      "ko": "공기청정기"
+      "ko": "공기청정기",
+      "icon": "air"
     },
     "64": {
       "en": "IrrigationSystem",
-      "ko": "관수 시스템"
+      "ko": "관수 시스템",
+      "icon": "valve"
     },
     "65": {
       "en": "WaterFreezeDetector",
-      "ko": "동결 감지기"
+      "ko": "동결 감지기",
+      "icon": "thermometer"
     },
     "66": {
       "en": "WaterValve",
-      "ko": "수도 밸브"
+      "ko": "수도 밸브",
+      "icon": "valve"
     },
     "67": {
       "en": "WaterLeakDetector",
-      "ko": "누수 감지기"
+      "ko": "누수 감지기",
+      "icon": "leak"
     },
     "68": {
       "en": "RainSensor",
-      "ko": "빗물 센서"
+      "ko": "빗물 센서",
+      "icon": "humidity"
     },
     "69": {
       "en": "SoilSensor",
-      "ko": "토양 센서"
+      "ko": "토양 센서",
+      "icon": "humidity"
     },
     "112": {
       "en": "Refrigerator",
-      "ko": "냉장고"
+      "ko": "냉장고",
+      "icon": "fridge"
     },
     "113": {
       "en": "TemperatureControlledCabinet",
-      "ko": "온도조절 보관함"
+      "ko": "온도조절 보관함",
+      "icon": "fridge"
     },
     "114": {
       "en": "RoomAirConditioner",
-      "ko": "에어컨"
+      "ko": "에어컨",
+      "icon": "ac"
     },
     "115": {
       "en": "LaundryWasher",
-      "ko": "세탁기"
+      "ko": "세탁기",
+      "icon": "washer"
     },
     "116": {
       "en": "RoboticVacuumCleaner",
-      "ko": "로봇청소기"
+      "ko": "로봇청소기",
+      "icon": "vacuum"
     },
     "117": {
       "en": "Dishwasher",
-      "ko": "식기세척기"
+      "ko": "식기세척기",
+      "icon": "dishwasher"
     },
     "118": {
       "en": "SmokeCoAlarm",
-      "ko": "연기·일산화탄소 경보기"
+      "ko": "연기·일산화탄소 경보기",
+      "icon": "smoke"
     },
     "119": {
       "en": "CookSurface",
-      "ko": "가열면"
+      "ko": "가열면",
+      "icon": "cooktop"
     },
     "120": {
       "en": "Cooktop",
-      "ko": "쿡탑"
+      "ko": "쿡탑",
+      "icon": "cooktop"
     },
     "121": {
       "en": "MicrowaveOven",
-      "ko": "전자레인지"
+      "ko": "전자레인지",
+      "icon": "microwave"
     },
     "122": {
       "en": "ExtractorHood",
-      "ko": "레인지후드"
+      "ko": "레인지후드",
+      "icon": "hood"
     },
     "123": {
       "en": "Oven",
-      "ko": "오븐"
+      "ko": "오븐",
+      "icon": "oven"
     },
     "124": {
       "en": "LaundryDryer",
-      "ko": "건조기"
+      "ko": "건조기",
+      "icon": "dryer"
     },
     "144": {
       "en": "NetworkInfrastructureManager",
@@ -186,55 +221,68 @@
     },
     "256": {
       "en": "OnOffLight",
-      "ko": "조명"
+      "ko": "조명",
+      "icon": "bulb"
     },
     "257": {
       "en": "DimmableLight",
-      "ko": "밝기조절 조명"
+      "ko": "밝기조절 조명",
+      "icon": "bulb"
     },
     "259": {
       "en": "OnOffLightSwitch",
-      "ko": "조명 스위치"
+      "ko": "조명 스위치",
+      "icon": "switch"
     },
     "260": {
       "en": "DimmerSwitch",
-      "ko": "디머 스위치"
+      "ko": "디머 스위치",
+      "icon": "switch"
     },
     "261": {
       "en": "ColorDimmerSwitch",
-      "ko": "색상 디머 스위치"
+      "ko": "색상 디머 스위치",
+      "icon": "switch"
     },
     "262": {
       "en": "LightSensor",
-      "ko": "조도 센서"
+      "ko": "조도 센서",
+      "icon": "light-sensor"
     },
     "263": {
       "en": "OccupancySensor",
-      "ko": "재실 감지 센서"
+      "ko": "재실 감지 센서",
+      "icon": "motion"
     },
     "266": {
       "en": "OnOffPlugInUnit",
-      "ko": "스마트 플러그"
+      "ko": "스마트 플러그",
+      "icon": "plug"
     },
     "267": {
       "en": "DimmablePlugInUnit",
-      "ko": "밝기조절 플러그"
+      "ko": "밝기조절 플러그",
+      "icon": "plug"
     },
     "268": {
       "en": "ColorTemperatureLight",
-      "ko": "색온도 조명"
+      "ko": "색온도 조명",
+      "icon": "bulb"
     },
     "269": {
       "en": "ExtendedColorLight",
-      "ko": "컬러 조명"
+      "ko": "컬러 조명",
+      "icon": "bulb"
     },
     "271": {
       "en": "MountedOnOffControl",
-      "ko": "매립형 On/Off 컨트롤"
+      "ko": "매립형 On/Off 컨트롤",
+      "icon": "switch"
     },
     "272": {
       "en": "MountedDimmableLoadControl",
-      "ko": "매립형 밝기조절 컨트롤"
+      "ko": "매립형 밝기조절 컨트롤",
+      "icon": "switch"
     },
     "304": {
       "en": "JointFabricAdministrator",
@@ -242,75 +290,93 @@
     },
     "320": {
       "en": "Intercom",
-      "ko": "인터폰"
+      "ko": "인터폰",
+      "icon": "doorbell"
     },
     "321": {
       "en": "AudioDoorbell",
-      "ko": "음성 초인종"
+      "ko": "음성 초인종",
+      "icon": "doorbell"
     },
     "322": {
       "en": "Camera",
-      "ko": "카메라"
+      "ko": "카메라",
+      "icon": "camera"
     },
     "323": {
       "en": "VideoDoorbell",
-      "ko": "영상 초인종"
+      "ko": "영상 초인종",
+      "icon": "doorbell"
     },
     "324": {
       "en": "FloodlightCamera",
-      "ko": "조명 카메라"
+      "ko": "조명 카메라",
+      "icon": "camera"
     },
     "325": {
       "en": "SnapshotCamera",
-      "ko": "스냅샷 카메라"
+      "ko": "스냅샷 카메라",
+      "icon": "camera"
     },
     "326": {
       "en": "Chime",
-      "ko": "차임벨"
+      "ko": "차임벨",
+      "icon": "doorbell"
     },
     "327": {
       "en": "CameraController",
-      "ko": "카메라 컨트롤러"
+      "ko": "카메라 컨트롤러",
+      "icon": "camera"
     },
     "328": {
       "en": "Doorbell",
-      "ko": "초인종"
+      "ko": "초인종",
+      "icon": "doorbell"
     },
     "514": {
       "en": "WindowCovering",
-      "ko": "블라인드"
+      "ko": "블라인드",
+      "icon": "blind"
     },
     "515": {
       "en": "WindowCoveringController",
-      "ko": "블라인드 컨트롤러"
+      "ko": "블라인드 컨트롤러",
+      "icon": "blind"
     },
     "560": {
       "en": "Closure",
-      "ko": "개폐장치"
+      "ko": "개폐장치",
+      "icon": "curtain"
     },
     "561": {
       "en": "ClosurePanel",
-      "ko": "개폐 패널"
+      "ko": "개폐 패널",
+      "icon": "curtain"
     },
     "574": {
       "en": "ClosureController",
-      "ko": "개폐 컨트롤러"
+      "ko": "개폐 컨트롤러",
+      "icon": "curtain"
     },
     "769": {
       "en": "Thermostat",
-      "ko": "온도조절기"
+      "ko": "온도조절기",
+      "icon": "thermostat"
     },
     "770": {
       "en": "TemperatureSensor",
-      "ko": "온도 센서"
+      "ko": "온도 센서",
+      "icon": "thermometer"
     },
     "771": {
       "en": "Pump",
-      "ko": "펌프"
+      "ko": "펌프",
+      "icon": "pump"
     },
     "772": {
       "en": "PumpController",
-      "ko": "펌프 컨트롤러"
+      "ko": "펌프 컨트롤러",
+      "icon": "pump"
     },
     "773": {
       "en": "PressureSensor",
@@ -322,47 +388,58 @@
     },
     "775": {
       "en": "HumiditySensor",
-      "ko": "습도 센서"
+      "ko": "습도 센서",
+      "icon": "humidity"
     },
     "777": {
       "en": "HeatPump",
-      "ko": "히트펌프"
+      "ko": "히트펌프",
+      "icon": "heater"
     },
     "778": {
       "en": "ThermostatController",
-      "ko": "온도조절기 컨트롤러"
+      "ko": "온도조절기 컨트롤러",
+      "icon": "thermostat"
     },
     "1292": {
       "en": "EnergyEvse",
-      "ko": "전기차 충전기"
+      "ko": "전기차 충전기",
+      "icon": "evse"
     },
     "1293": {
       "en": "DeviceEnergyManagement",
-      "ko": "에너지 관리"
+      "ko": "에너지 관리",
+      "icon": "bolt"
     },
     "1295": {
       "en": "WaterHeater",
-      "ko": "온수기"
+      "ko": "온수기",
+      "icon": "heater"
     },
     "1296": {
       "en": "ElectricalSensor",
-      "ko": "전력 센서"
+      "ko": "전력 센서",
+      "icon": "meter"
     },
     "1297": {
       "en": "ElectricalUtilityMeter",
-      "ko": "전력량계"
+      "ko": "전력량계",
+      "icon": "meter"
     },
     "1298": {
       "en": "MeterReferencePoint",
-      "ko": "계량 기준점"
+      "ko": "계량 기준점",
+      "icon": "meter"
     },
     "1299": {
       "en": "ElectricalEnergyTariff",
-      "ko": "전기 요금"
+      "ko": "전기 요금",
+      "icon": "bolt"
     },
     "1300": {
       "en": "ElectricalMeter",
-      "ko": "전력 계량기"
+      "ko": "전력 계량기",
+      "icon": "meter"
     },
     "2112": {
       "en": "ControlBridge",
