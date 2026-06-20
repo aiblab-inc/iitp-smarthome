@@ -487,16 +487,16 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 **A층 화면별 사양**(계약 확정·코드 구현됨):
 
 **✅ M2 household (`/admin/household`) — singleton-config 화면** (2026-06-20 확정). 컬렉션이 아니라 **인라인 설정 폼 페이지**(표·모달 없음). household 모델은 **bootstrap(M1 setup)이 초기 설정**하고 본 화면에서 **수정**한다.
-*   **household 모델 확장(forward-spec)**: 현재 백엔드 `{address, timezone}` → **`{home_name, address, lat, lon, timezone, locale}`** 로 확장 요구.
+*   **household 모델 확장(forward-spec)**: DESIGN D19 household `{household_name, address, timezone}`(household_name 기존) → **`lat`·`lon`·`locale` 3필드 추가**. (PUT 핸들러는 현재 address·timezone만 수용 → household_name·locale도 수용 필요.) 정본=DESIGN D19 §3·§5(2026-06-21 이관).
     | 필드 | 입력 | 설명 |
     |---|---|---|
-    | `home_name` | 텍스트 | 세대 이름("우리집") — UI 인사·알림 발신자명·agent 호칭. |
+    | `household_name` | 텍스트 | 세대 이름("우리집") — UI 인사·알림 발신자명·agent 호칭. |
     | `address` | 텍스트 | Kakao 지오코딩 소스(`state:home:household.address`). 날씨(U8)·presence 의존. |
     | `lat`/`lon` | **파생·read-only** | 주소 저장 시 **백엔드가 Kakao로 파생·캐시**. 폼 입력 아님(표시만). 날씨·일출/일몰 자동화·presence가 소비. |
     | `timezone` | IANA select(기본 `Asia/Seoul`) | 스케줄러 자동화 시각 기준. |
     | `locale` | select `ko`/`en` | 세대 기본 언어 — UI·agent 응답·알림 템플릿(멤버별 override 추후). |
 *   **Read(prefill)**: ⚠️ **`GET /api/household` forward-spec 필요**(현재 PUT만; `GetHouseholdSnapshot` household.go:21 내부 함수 존재 → trivial wrapper, resident). 확장 필드 전체 반환(파생 lat/lon 포함).
-*   **Write**: `PUT /api/household`(resident, **not critical**) — `home_name·address·timezone·locale` 수용, **lat/lon은 서버 파생(클라 미수용)**. 백엔드 검증("최소 1개")은 확장 필드 기준으로 갱신. 성공 토스트 + refetch(②).
+*   **Write**: `PUT /api/household`(resident, **not critical**) — `household_name·address·timezone·locale` 수용, **lat/lon은 서버 파생(클라 미수용)**. 백엔드 검증("최소 1개")은 확장 필드 기준으로 갱신. 성공 토스트 + refetch(②).
 *   **동시성**: `event:home:household_updated` 발행되나 WS 푸시 목록(§3) 미포함 → 단일 admin 편집 전제, refetch로 충분.
 
 **✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
@@ -530,20 +530,19 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **B층 잔여**: M10 reports=post-MVP 이연(백엔드 Phase-2 동일, §11-9).
 
-#### 백엔드 forward-spec 작업항목 (frontend 설계 발 — ⬜ 백엔드 미반영)
+#### 백엔드 forward-spec 작업항목 — ✅ DESIGN.md 이관 완료 (2026-06-21)
 
-본 웹 설계가 요구하는 **백엔드 변경/신설** 목록(staging — DESIGN.md/백엔드 설계 미반영, 채택 시 그쪽으로 이관):
+본 웹 설계가 *발견·요구*한 백엔드 계약을 **DESIGN.md D19/D20로 이관 완료**. 정본=DESIGN.md(아래), 본 표는 추적용 인덱스:
 
-*   ⬜ **household 모델 확장(M2)**: 백엔드 `{address, timezone}` → **`{home_name, address, lat, lon, timezone, locale}`**.
-*   ⬜ **`GET /api/household` 신설(M2)**: resident, prefill용. `GetHouseholdSnapshot`(household.go:21) wrap, 확장 필드+파생 `lat/lon` 반환.
-*   ⬜ **`PUT /api/household` 확장(M2)**: `home_name·address·timezone·locale` 수용, **address 변경 시 `lat/lon` Kakao 지오코딩 서버 파생·캐시**, 검증을 확장 필드 기준으로 갱신.
-*   ⬜ **`POST /api/spaces` 백엔드 id 생성(M3)**: 현재 client `id` 강제(main.go:783) → **`{name}`만 받고 서버가 불투명 id 생성·`{id}` 반환**으로 전환(id 생성·유일성 단일 소스, 프론트 uuid 책임 제거).
-*   ⬜ **bootstrap(M1 setup) 초기화 범위(M2·M3·M6/7)**: household 확장 필드 + **공간 초기 등록(`POST /api/spaces`)** + **초기 세대원 등록**(aib-auth 등록 + 거주자 멤버십 할당) — household·공간·세대원 동격으로 bootstrap이 초기 구성, 이후 admin에서 수정.
-*   ⬜ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰 A 확정)**: ① **카탈로그 파일 규격 정의** — §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능한 단일 파일(YAML/JSON)+버전 필드**로 직렬화. ② **`AddCatalogEntry` REST 엔드포인트** — URL fetch·파싱·정적검증(이미지 allowlist+image pull+필수 env+manifest+자원) 후 Supervisor 적재. 프리뷰는 같은 파싱 결과 사용. (외부 공개 카탈로그 사이트는 별도 향후 개발 — discovery UI 전용, OmniHub와 비결합. 벤더 서명=현재 생략.)
-*   ⬜ **member-profiles/온보딩 REST(M6·M7, B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:* caregiver, 본인=self) — **Gateway가 aib-auth admin API proxy**(현재 S2S 미러 read 경로만, write·전원 read REST 미정의). + 거주자 role/group 멤버십 추가/제거 엣지 엔드포인트. 본인 프로필 편집은 aib-auth Browser SDK 직사용(엔드포인트 불요).
-*   ✅ **본인 PIN-set 메커니즘(U12, §11-6-b) — 해소(2026-06-21)**: aib-auth Browser SDK가 **`setPin({currentPassword, newPin})` → `PUT /auth/me/pin`** 직지원 확인 → **Gateway 엔드포인트 불요**. 비밀번호·MFA·Passkey도 전부 SDK 메서드(`changePassword`·`setupMFA*`·`passkeyRegister*`) 위임. /profile 계정·보안은 추가 백엔드 없이 닫힘.
+*   ✅ **household 모델 확장(M2)** → **DESIGN D19 §3·§5**: `lat`·`lon`·`locale` 추가(household_name·address·timezone 기존). §3 스키마·§7 "필드 스키마 확정" 해소.
+*   ✅ **`GET /api/household` 신설 + `PUT` 확장(M2)** → **DESIGN D19 §5 API 표**: GET(prefill, resident) 신설 + PUT에 household_name·locale 수용·address→lat/lon Kakao 서버 파생(§2).
+*   ✅ **`POST /api/spaces` 서버 id 생성(M3)** → **DESIGN D19 §5**: `{name}`만 받고 서버가 불투명 id 생성·반환.
+*   ✅ **bootstrap 초기화 범위(M1, M2·M3·M6/7)** → **DESIGN D19 §4 마법사**: household·공간·세대원(admin.createUser ⑤) 초기 등록.
+*   ✅ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰)** → **DESIGN D20**: 카탈로그 파일 규격 + `AddCatalogEntry` REST + 이미지 allowlist·정적검증(서명 생략).
+*   ✅ **member-profiles/온보딩 REST(M6·M7, B caregiver)** → **DESIGN D19 §5·§7**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /{user_id}`(admin caregiver) — Gateway가 aib-auth admin API proxy. 세대원 등록=admin.createUser, 본인 자격=self-service.
+*   ✅ **본인 PIN-set(U12, §11-6-b)** — Gateway 불요(해소 2026-06-21): aib-auth Browser SDK `setPin`·`changePassword`·`setupMFA*`·`passkeyRegister*` 직지원. /profile 계정·보안은 추가 백엔드 0.
 
-> 이 ledger는 frontend 설계가 *발견·요구*한 백엔드 계약이다. 실제 구현/계약 확정은 백엔드 설계 트랙에서 처리하며, 확정 시 본 항목을 DESIGN.md 해당 D-항목으로 이관한다.
+> 위 항목은 **DESIGN.md D19/D20가 정본**(2026-06-21 이관). frontend.md는 웹 화면 사양의 정본이고, 백엔드 계약은 DESIGN.md를 따른다.
 
 ### 11) `@omnihub/ui` 공유 패키지 경계 (항목 3 — ✅ 2026-06-20 확정)
 
@@ -579,7 +578,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 | # | 스텝 | 메커니즘 | 필수 |
 |---|---|---|---|
 | 1 | **최초 관리자 생성** | `AuthSetupClient.bootstrap({admin:{email,password,name}})`(keyless). 거주자 role/group·S2S 클라이언트 등 seed=**SEED_FILE**(D19, 위저드 미입력) | ✅ |
-| 2 | **세대 설정** | `PUT /api/household`(home_name·address·timezone·locale, address→lat/lon 서버 파생) | ✅ |
+| 2 | **세대 설정** | `PUT /api/household`(household_name·address·timezone·locale, address→lat/lon 서버 파생) | ✅ |
 | 3 | **공간 등록** | `POST /api/spaces{name}`→서버 id 반복 | 권장(≥1, skip 가능) |
 | 4 | **세대원 등록** | `authClient.admin.createUser({email,name,password(임시),profileData})`(admin:* 세션, 메일 미발송·즉시 ACTIVE) + 거주자 role/group 멤버십 할당. 관리자 본인=이미 거주자 | skip 가능(M7서 추가) |
 | 5 | **본인 보안(권장)** | `setPin({currentPassword,newPin})`(월패드 chat·§9-A 해제 전제) + `passkeyRegisterInitiate/Verify`(강인증) | skip 가능(/profile U12) |

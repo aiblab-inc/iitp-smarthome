@@ -188,7 +188,7 @@ omnihub/
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
-| **Gateway SQLite** | spaces, device_registrations(label+space_id), household(세대명·주소·타임존), setup_state (※ users 테이블 전면 제거. 프로필은 aib-auth 소유 → Redis `state:home:profiles` 미러, 로컬 테이블 없음) |
+| **Gateway SQLite** | spaces, device_registrations(label+space_id), household(세대명·주소·좌표 lat/lon·타임존·locale), setup_state (※ users 테이블 전면 제거. 프로필은 aib-auth 소유 → Redis `state:home:profiles` 미러, 로컬 테이블 없음) |
 | **Agent SQLite** | automation_rules, execution_history(6개월), pending_suggestions(30일), thread_registry, checkpoints/writes (LangGraph, 1년) |
 | **Agent DuckDB** | device_state_log(1년), extension_log(6개월), sensor_view(View) |
 | **자동화 Cooldown** | 60초 고정. 모든 트리거(센서 및 scheduler 크론 발화) 통합 적용, 인메모리 캐시 관리 |
@@ -965,12 +965,14 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 - **주소** → Gateway `omnihub:state:home:household.address` (단일 진실 공급원). weather 서비스가 Redis에서 주소를 읽어 **자체 `kma_grid.csv`로 nx/ny 격자 도출**(KMA 벤더 지식은 weather가 소유). 주소 변경 시 `omnihub:event:home:household_updated` 구독으로 자동 재도출(D23-3 S2).
 - **타임존** → 파생 대신 **명시 설정**(기본 `Asia/Seoul`). scheduler가 `omnihub:state:home:household.timezone`을 단일 정본으로 소비(`config.yaml`·`TZ` env 미사용), `household_updated` 구독으로 변경 재로드(D23-3 S2).
+- **좌표(lat/lon)** → **주소 저장 시 Gateway가 Kakao 지오코딩으로 파생·캐시**(`household.lat/lon`, read-only — 사용자 미입력). 날씨·일출/일몰 자동화·presence 소비(weather의 nx/ny 격자 도출과는 별개 — 격자는 weather가 주소로 자체 도출, 좌표는 범용 위치값). 주소 변경 시 `household_updated`로 재파생. (frontend.md §11-10 M2 이관, 2026-06-21.)
+- **locale** → 세대 기본 언어(`ko`/`en`, 명시 설정). UI·agent 응답·알림 템플릿 기본값(멤버별 override 후속). (frontend.md §11-10 M2 이관.)
 
 ### 3. 데이터 모델
 
 ```
 [ Gateway SQLite (소유) ]                    [ 제어망 Redis 미러 ]
-  household (단일행)                           omnihub:state:home:household ──► {household_name, address, timezone}
+  household (단일행)                           omnihub:state:home:household ──► {household_name, address, lat, lon, timezone, locale}
   spaces                                       omnihub:state:home:spaces    ──► {space_id: name}
   device_registrations (label+space_id)        omnihub:state:home:profiles  ──► {auth_user_id: {...}}  (aib-auth S2S 미러)
   setup_state (setup_completed)
@@ -986,14 +988,15 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 세대주가 웰패드에서 진행하는 **단일 온보딩**이다. 사용자 관점에서는 하나의 흐름이며 내부적으로만 단계가 있다.
 
 ```
-웰패드 First-Run 마법사  (세대주 진행)
+First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md §11-12, 또는 웰패드)
   ├─[감지] GET /api/setup/status → configured? ── 예 ──► 일반 홈 화면
   │            │ 아니오 (missing[] 단계부터 재개)
-  ├─① 관리자 생성   POST /setup/bootstrap   (aib-auth, keyless) → admin + RBAC seed
+  ├─① 관리자 생성   POST /setup/bootstrap (AuthSetupClient, keyless) → admin + RBAC seed(SEED_FILE)
   ├─② 로그인        POST /auth/login → JWT(omnihub:resident)        (이후 인증 호출)
-  ├─③ 주소·타임존    PUT /api/household       (거주자)
-  ├─④ 공간          POST /api/spaces  ← 기본 아파트 템플릿 제안 후 편집 (D3)
-  ├─⑤ owner 프로필   PUT /api/member-profiles/me  (D4, 건너뛰기 가능)
+  ├─③ 세대 설정      PUT /api/household   (거주자; 세대명·주소·타임존·locale — 좌표 lat/lon 서버 파생)
+  ├─④ 공간          POST /api/spaces{name}→서버 id  ← 기본 아파트 템플릿 제안 후 편집 (D3)
+  ├─⑤ 세대원 등록    admin.createUser(SDK, admin:*) + 거주자 role/group 멤버십  (건너뛰기 가능 — 평시 M7서 추가)
+  ├─⑥ owner/본인 보안 PUT /api/member-profiles/me (D4) + setPin·passkeyRegister(SDK)  (건너뛰기 가능)
   └─► 설정 완료 ───► 일반 홈 화면
 ```
 
@@ -1006,9 +1009,12 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | 엔드포인트 | 인증 | 용도 |
 |---|---|---|
 | `GET /api/setup/status` | keyless | auth+household 복합 readiness |
-| `PUT /api/household` | 거주자(`omnihub:resident`) | 세대명·주소·타임존 |
-| `POST /api/spaces` | 거주자(`omnihub:resident`) | 공간 (기존 + 템플릿) |
-| `PUT /api/member-profiles/me` | owner/member | 본인 프로필 |
+| `GET /api/household` | 거주자(`omnihub:resident`) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드+파생 lat/lon 반환 (**신설**, frontend.md §11-10 M2) |
+| `PUT /api/household` | 거주자(`omnihub:resident`) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용), 검증 확장 필드 기준 |
+| `POST /api/spaces` | 거주자(`omnihub:resident`) | 공간 생성 — **`{name}`만 받고 서버가 불투명 id 생성·`{id}` 반환**(현 client-id 강제 → 서버 생성 전환, frontend.md §11-10 M3) |
+| `PUT /api/member-profiles/me` | owner/member | 본인 프로필 (self-service) |
+| `GET /api/member-profiles` | admin(`admin:*`) | **전 세대원 프로필 조회**(caregiver B — 단일세대 홈오너, frontend.md §11-10 M6/7·§9-B) |
+| `GET·PUT /api/member-profiles/{user_id}` | admin(`admin:*`)/본인=self | **타 세대원 프로필 조회·편집**(admin caregiver) — Gateway가 aib-auth admin API proxy |
 
 ### 6. 떨어지는 구현 작업
 
@@ -1018,10 +1024,11 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 ### 7. NOT in scope / 후속
 
-- **웰패드 UI 화면·상태 설계** (프론트 최하위 정책, 별도 주제)
-- 다른 가족 구성원 프로필 — 합류 후 자가 설정
-- `omnihub:state:home:household` 정확한 필드 스키마, Redis 미존재 시 fallback 순서 — 구현 직전 확정
+- **UI 화면 설계 — 웹 /setup 실현 확정(2026-06-21)**: 마법사 화면 흐름은 `frontend.md §11-12`(6-스텝, 웹 admin /setup)에서 확정. 웰패드 UI는 별도(프론트 최하위 정책).
+- **다른 가족 구성원 등록·프로필 — 갱신(2026-06-21, frontend.md §11-10 M6/7 이관)**: 구 "합류 후 자가설정"을 폐기. **관리자가 `admin.createUser`(SDK)로 세대원 계정을 직접 생성**(setup ⑤ 또는 평시 M7) + 거주자 멤버십 할당. **세대원은 본인 자격(비밀번호·PIN·Passkey)만 self-service**(`/profile`, frontend.md §11-6-b). **프로필 데이터는 admin:* caregiver가 전원 열람·편집**(단일세대, §9-B 정정 — 공용 월패드는 admin:* 구조적 제외로 §9-A 마스킹 유지).
+- ✅ **`omnihub:state:home:household` 필드 스키마 확정(2026-06-21)**: `{household_name, address, lat, lon, timezone, locale}`(§3). lat/lon=주소 지오코딩 파생 read-only, locale=`ko`/`en`. Redis 미존재 시 fallback은 구현 직전.
 - 운영 비밀 런타임 회전/관리 UI
+- **확장 카탈로그 추가 메커니즘** → D20(아래) 이관.
 
 ---
 
@@ -1046,7 +1053,9 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 
 **신규 컴포넌트 2개**: `omnihub-supervisor`(특권·콜드패스, 런타임 제어) + `relay`(비특권·핫패스, 확장→Redis 중계). 명령 경로(gRPC CallTool)는 relay 미경유 직접 호출. Agent 소비 측 무변경.
 
-**후속 미결**: 카탈로그 등록·서명, relay 프로토콜 API, Supervisor 런타임 능력 요건·하드닝 셋 확정+스파이크, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9) — R16 코어/확장 분리는 완료(risks.md).
+**카탈로그 추가 메커니즘 (frontend.md §11-10 M9 이관, 2026-06-21 — URL+프리뷰 A):** 세대주가 **외부 공개 카탈로그 사이트(향후 개발 — discovery UI 전용, OmniHub 비결합)**에서 엔트리 URL을 받아 admin 웹 "확장 추가"에 입력 → OmniHub가 **fetch·파싱·프리뷰**(manifest 능력·요구 env_schema·자원·image) → 확인 후 `AddCatalogEntry`. **① 카탈로그 파일 규격**: §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능 단일 파일(YAML/JSON)+버전 필드**로 직렬화(규격 정의 필요). **② `AddCatalogEntry` REST**: URL fetch·파싱·정적검증(**이미지 allowlist**+image pull+필수 env+manifest+자원) 후 Supervisor 적재. **보안=이미지 allowlist+정적검증, 벤더 서명 생략**(D1 통합사업자 신뢰·Greenfield — 추후 재검토). 상세 `extension-lifecycle.md §8.5`.
+
+**후속 미결**: ~~카탈로그 등록~~(위 메커니즘 확정·서명 생략), relay 프로토콜 API, Supervisor 런타임 능력 요건·하드닝 셋 확정+스파이크, Redis 전송(컨테이너), Redis ACL 승격(relay로 필요성 감소), inter-service mTLS. (상세 문서 §9) — R16 코어/확장 분리는 완료(risks.md).
 
 ---
 
