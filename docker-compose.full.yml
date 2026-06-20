@@ -181,8 +181,18 @@ services:
       omnihub-redis: { condition: service_healthy }
     networks: [core-net]
 
-  # ⚠️ kma 는 D20 상 ext-net(코어 Redis 무라우트)이어야 하나, relay(데이터 평면 프록시) 미구현이라
-  #    잠정 core-net 직접 접근 유지. relay 스텝에서 ext-net 이주 + REDIS_URL 제거 + relay 경유로 전환.
+  # 확장 데이터 평면(D20·§5) — 확장의 유일한 Redis 쓰기 경로(PublishState/EmitEvent/Heartbeat).
+  # 듀얼홈: ext-net(확장 호출 수신, 0.0.0.0:50055) + core-net(omnihub-redis 쓰기). Supervisor 공개키로 토큰 검증.
+  relay:
+    build: { context: ., dockerfile: services/relay/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net, ext-net]        # 듀얼홈 — 데이터평면(ext-net) + Redis 쓰기(core-net)
+
+  # ⚠️ kma 는 D20 상 ext-net(코어 Redis 무라우트)이어야 하나, kma 가 아직 relay 클라이언트로 전환 안 됨
+  #    (현재 REDIS_URL 직접 쓰기). relay 코어는 가동 — kma 의 relay 경유 전환 + ext-net 이주는 확장 어댑터 작업.
   kma:
     build: { context: ., dockerfile: extensions/kma/Dockerfile }
     environment:
