@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
+	paseto "aidanwoods.dev/go-paseto"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -90,3 +92,25 @@ func (s *Signer) PublishPublicKey(ctx context.Context, rdb *redis.Client) error 
 
 // Kid 는 현행 발급키 식별자를 반환한다.
 func (s *Signer) Kid() string { return s.kid }
+
+// IssueToken 은 확장 신원토큰(OMNIHUB_EXT_TOKEN)을 발급한다 — PASETO v4.public(Ed25519, §5).
+// 클레임 최소(iss=supervisor·sub=canonical service_name·aud=relay·iat) + footer kid. **exp 없음**:
+// 토큰은 컨테이너 생성 시 1회 주입(refresh 채널 없음)이라 수명=컨테이너 수명, 폐기=키 회전+재생성(§5).
+// sub 가 relay 의 Redis 키 prefix 권위(`ext:{name}`)이므로 canonical name 을 그대로 싣는다.
+func (s *Signer) IssueToken(serviceName string) (string, error) {
+	sk, err := paseto.NewV4AsymmetricSecretKeyFromEd25519(s.priv)
+	if err != nil {
+		return "", fmt.Errorf("build paseto signing key: %w", err)
+	}
+	footer, err := json.Marshal(map[string]string{"kid": s.kid}) // {kid} — relay 가 footer 로 키 선택
+	if err != nil {
+		return "", err
+	}
+	t := paseto.NewToken()
+	t.SetIssuer("supervisor")
+	t.SetSubject(serviceName)
+	t.SetAudience("relay")
+	t.SetIssuedAt(time.Now().UTC())
+	t.SetFooter(footer)
+	return t.V4Sign(sk, nil), nil
+}

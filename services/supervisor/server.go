@@ -67,6 +67,27 @@ func (s *supervisorServer) GetConfig(ctx context.Context, req *pb.NameRequest) (
 	}, nil
 }
 
+func (s *supervisorServer) Enable(ctx context.Context, req *pb.NameRequest) (*emptypb.Empty, error) {
+	if err := s.mgr.Enable(req.GetName()); err != nil {
+		return nil, mapErr(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
+func (s *supervisorServer) Disable(ctx context.Context, req *pb.NameRequest) (*emptypb.Empty, error) {
+	if err := s.mgr.Disable(req.GetName()); err != nil {
+		return nil, mapErr(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
+func (s *supervisorServer) Remove(ctx context.Context, req *pb.NameRequest) (*emptypb.Empty, error) {
+	if err := s.mgr.Remove(req.GetName()); err != nil {
+		return nil, mapErr(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
 // mapErr 은 Manager 에러를 gRPC status code 로 매핑한다(supervisor.proto 에러 모델).
 func mapErr(err error) error {
 	var se *StructError

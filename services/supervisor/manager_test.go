@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"testing"
@@ -11,7 +12,7 @@ import (
 func testManager(t *testing.T) *Manager {
 	t.Helper()
 	// ③a 경로(AddCatalogEntry/Provision/GetConfig)는 store 만 사용 — rt/signer nil 허용.
-	return NewManager(openTestStore(t), nil, nil, slog.Default())
+	return NewManager(context.Background(), openTestStore(t), nil, nil, slog.Default())
 }
 
 func mustStruct(t *testing.T, m map[string]any) *structpb.Struct {

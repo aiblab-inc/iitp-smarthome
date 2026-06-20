@@ -98,6 +98,10 @@ func (r *dockerRuntime) Create(ctx context.Context, spec ContainerSpec) (string,
 	}
 	hc.NanoCPUs = spec.NanoCPUs
 	hc.Memory = spec.MemoryBytes
+	if spec.PidsLimit > 0 {
+		pids := spec.PidsLimit
+		hc.PidsLimit = &pids
+	}
 	if spec.Network != "" {
 		hc.NetworkMode = container.NetworkMode(spec.Network)
 	}
@@ -134,6 +138,17 @@ func (r *dockerRuntime) Remove(ctx context.Context, id string) error {
 	// Force=true: 실행 중이어도 제거. 관리볼륨(named)은 별도 deprovision 경로에서 삭제(여기선 익명만).
 	if err := r.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil {
 		return fmt.Errorf("container remove %q: %w", id, err)
+	}
+	return nil
+}
+
+func (r *dockerRuntime) RemoveVolume(ctx context.Context, name string) error {
+	// force=true: 컨테이너 제거 후 호출되지만 경합·잔류 대비. 부재 볼륨은 무시(멱등).
+	if err := r.cli.VolumeRemove(ctx, name, true); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("volume remove %q: %w", name, err)
 	}
 	return nil
 }

@@ -90,7 +90,7 @@ func main() {
 	log.Info("container runtime initialized (docker-compat)")
 
 	// 6. 서비스 레이어(store+runtime+signer) — gRPC 어댑터와 reconcile 루프가 공유.
-	mgr := NewManager(store, rt, signer, log)
+	mgr := NewManager(ctx, store, rt, signer, log)
 
 	// 7. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
 	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)

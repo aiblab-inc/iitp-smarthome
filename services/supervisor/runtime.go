@@ -13,6 +13,8 @@ type Runtime interface {
 	Start(ctx context.Context, id string) error
 	Stop(ctx context.Context, id string) error
 	Remove(ctx context.Context, id string) error
+	// RemoveVolume 은 관리 named volume 을 삭제한다(deprovision — Remove RPC, §8.5).
+	RemoveVolume(ctx context.Context, name string) error
 	// List 는 Supervisor 관리(omnihub.managed) 확장 컨테이너만 반환한다(reconcile·재미러).
 	List(ctx context.Context) ([]ContainerInfo, error)
 	// Inspect 는 이름 또는 ID 로 1개 컨테이너 상태를 반환한다(없으면 ErrContainerNotFound).
@@ -30,6 +32,7 @@ type ContainerSpec struct {
 	Mounts        []VolumeMount     // volume_spec 관리 볼륨(사용자 입력 아님)
 	NanoCPUs      int64             // CPU 한도(10^-9 CPU 단위 — resource_limits.cpus 환산)
 	MemoryBytes   int64             // 메모리 한도(bytes)
+	PidsLimit     int64             // PID 한도(resource_limits.pids — fork 폭탄 방어)
 	ConfigVersion int64             // 컨테이너 라벨(reconcile 무결성 백스톱 — §8.4)
 }
 

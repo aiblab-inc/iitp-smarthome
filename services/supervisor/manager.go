@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,14 +18,15 @@ import (
 // Manager — 서비스 레이어(store+runtime+signer 소유). gRPC 어댑터(server.go)와 reconcile 루프(step④)가
 // 공유하는 단일 비즈니스 로직 지점. 컨테이너 제어는 reconcileOne 한 곳으로 모은다(중복 방지).
 type Manager struct {
+	bgCtx  context.Context // 백그라운드 reconcile 용(요청 ctx 취소와 무관)
 	store  *Store
 	rt     Runtime
 	signer *Signer
 	log    *slog.Logger
 }
 
-func NewManager(store *Store, rt Runtime, signer *Signer, log *slog.Logger) *Manager {
-	return &Manager{store: store, rt: rt, signer: signer, log: log}
+func NewManager(bgCtx context.Context, store *Store, rt Runtime, signer *Signer, log *slog.Logger) *Manager {
+	return &Manager{bgCtx: bgCtx, store: store, rt: rt, signer: signer, log: log}
 }
 
 // ── 에러 분류(server.go 가 gRPC code 로 매핑) ────────────────────────────────
@@ -119,7 +121,7 @@ func catalogFromStruct(entry *structpb.Struct) (*Extension, error) {
 	if err != nil {
 		return nil, err
 	}
-	volumeSpec, err := subObjectJSON(m, "volume_spec", false)
+	volumeSpec, err := subArrayJSON(m, "volume_spec") // volume_spec 은 배열(§8.5)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +157,23 @@ func subObjectJSON(m map[string]any, key string, required bool) (string, error) 
 		return "", structErr("entry.%s must be an object", key)
 	}
 	b, err := json.Marshal(obj)
+	if err != nil {
+		return "", structErr("entry.%s malformed: %v", key, err)
+	}
+	return string(b), nil
+}
+
+// subArrayJSON 은 엔트리의 하위 배열 필드(volume_spec 등)를 JSON 문자열로 직렬화한다(부재=빈 문자열).
+func subArrayJSON(m map[string]any, key string) (string, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return "", structErr("entry.%s must be an array", key)
+	}
+	b, err := json.Marshal(arr)
 	if err != nil {
 		return "", structErr("entry.%s malformed: %v", key, err)
 	}
@@ -199,11 +218,12 @@ func (m *Manager) Provision(name string, submitted map[string]string) (*Provisio
 	return &ProvisionResult{State: state, ConfigVersion: cv, Msg: validationMsg}, nil
 }
 
-// envSchemaField — env_schema 항목(필수 부분만; 표시명·설명은 검증 비관여).
+// envSchemaField — env_schema 항목(검증 관여분; 표시명·설명은 비관여).
 type envSchemaField struct {
 	Required bool     `json:"required"`
 	Type     string   `json:"type"` // "string"|"int"|"bool"|"" (기본 string)
 	Enum     []string `json:"enum"`
+	Default  string   `json:"default"` // 저장값 없을 때(최초 provision)만 시드 — §8.5
 }
 
 // validateAndMergeEnv 는 제출 env 를 검증·머지한다.
@@ -242,6 +262,19 @@ func validateAndMergeEnv(schemaJSON, existingJSON string, submitted map[string]s
 		}
 	}
 
+	// default 시드: 저장값이 없던 키만(최초 provision) — 이후 빈값=기존 유지(default 재적용 안 함, §8.5).
+	for key, field := range schema {
+		if field.Default == "" {
+			continue
+		}
+		if _, wasStored := existing[key]; wasStored {
+			continue
+		}
+		if v, ok := merged[key]; !ok || v == "" {
+			merged[key] = field.Default
+		}
+	}
+
 	// 내용 검증(머지 결과 대상).
 	var msgs []string
 	for key, field := range schema {
@@ -273,6 +306,248 @@ func validateAndMergeEnv(schemaJSON, existingJSON string, submitted map[string]s
 // GetConfig 는 저장된 확장 1개를 반환한다(server 가 GetConfigResponse 로 매핑).
 func (m *Manager) GetConfig(name string) (*Extension, error) {
 	return m.store.Get(name)
+}
+
+// ── 컨테이너 라이프사이클(Enable/Disable/Remove + reconcile) ──────────────────
+
+const (
+	extNetName           = "ext-net"      // 확장 부착 네트워크(§7.3)
+	relayGRPCAddr        = "relay:50055"  // OMNIHUB_RELAY_GRPC 정적 주입값(§5)
+	defaultExtListenPort = 50090          // OMNIHUB_LISTEN_PORT — 확장별 독립 netns라 고정값 무충돌
+	// resource_limits 미선언 시 기본값(§8.5 — 무제한 컨테이너 불가).
+	defaultCPUs  = 0.5
+	defaultMemMB = 256
+	defaultPids  = 128
+)
+
+// Enable 은 desired=enabled 로 두고 컨테이너 기동을 개시한다. 성공=명령 수락(≠RUNNING — RUNNING 은
+// reconcile 이 비동기로 sys:extensions 에 관찰, §8.4). VALIDATED/DISABLED/FAILED 아니면 FAILED_PRECONDITION.
+func (m *Manager) Enable(name string) error {
+	ext, err := m.store.Get(name)
+	if err != nil {
+		return err
+	}
+	switch ext.State {
+	case "running", "enabled":
+		return nil // 멱등 no-op
+	case "validated", "disabled", "failed":
+		// 기동 가능
+	default: // cataloged, provisioned, validation_failed
+		return fmt.Errorf("%w: cannot enable from %q (provision/validate first)", ErrFailedPrecondition, ext.State)
+	}
+	if err := m.store.SetDesired(name, "enabled"); err != nil {
+		return err
+	}
+	// 명령 수락 = desired 설정(≠RUNNING). 실제 수렴은 step④ reconcile 루프가 구동(단일 reconcile 권위).
+	return m.store.SetState(name, "enabled")
+}
+
+// Disable 은 desired=disabled 로 둔다(멱등). 정지 수렴은 step④ reconcile 루프가 구동.
+func (m *Manager) Disable(name string) error {
+	if _, err := m.store.Get(name); err != nil {
+		return err
+	}
+	return m.store.SetDesired(name, "disabled")
+}
+
+// Remove 는 teardown + 저장소·관리볼륨 영구 삭제(deprovision, 동기). 인가(critical)는 Gateway 가 집행(§4).
+func (m *Manager) Remove(name string) error {
+	ext, err := m.store.Get(name)
+	if err != nil {
+		return err
+	}
+	ctx := m.bgCtx
+	if info, ierr := m.rt.Inspect(ctx, name); ierr == nil {
+		if rerr := m.rt.Remove(ctx, info.ID); rerr != nil {
+			return rerr
+		}
+	} else if !errors.Is(ierr, ErrContainerNotFound) {
+		return ierr
+	}
+	for _, vol := range managedVolumeNames(ext) {
+		if verr := m.rt.RemoveVolume(ctx, vol); verr != nil {
+			m.log.Warn("volume remove failed", "vol", vol, "err", verr)
+		}
+	}
+	if err := m.store.Delete(name); err != nil {
+		return err
+	}
+	m.log.Info("removed (deprovisioned)", "name", name)
+	return nil
+}
+
+// reconcileOne 은 한 확장의 desired↔actual 을 수렴시킨다(step④ 주기 루프가 호출하는 단일 경로).
+func (m *Manager) reconcileOne(ctx context.Context, name string) error {
+	ext, err := m.store.Get(name)
+	if err != nil {
+		return err
+	}
+	info, ierr := m.rt.Inspect(ctx, name)
+	exists := ierr == nil
+	if ierr != nil && !errors.Is(ierr, ErrContainerNotFound) {
+		return ierr
+	}
+
+	if ext.Desired == "enabled" {
+		switch {
+		case !exists:
+			return m.createAndStart(ctx, ext)
+		case info.ConfigVersion != ext.ConfigVersion:
+			// 라벨 ≠ supervisor.db → stale, 재생성(reconcile 무결성 백스톱, §8.4).
+			m.log.Info("config_version stale, recreating", "name", name,
+				"actual", info.ConfigVersion, "want", ext.ConfigVersion)
+			if rerr := m.rt.Remove(ctx, info.ID); rerr != nil {
+				return rerr
+			}
+			return m.createAndStart(ctx, ext)
+		case !info.Running:
+			if serr := m.rt.Start(ctx, info.ID); serr != nil {
+				_ = m.store.SetState(name, "failed")
+				return serr
+			}
+			return m.store.SetState(name, "running")
+		default:
+			if ext.State != "running" {
+				return m.store.SetState(name, "running")
+			}
+			return nil
+		}
+	}
+
+	// desired == disabled
+	if exists && info.Running {
+		if serr := m.rt.Stop(ctx, info.ID); serr != nil {
+			return serr
+		}
+	}
+	if ext.State != "disabled" {
+		return m.store.SetState(name, "disabled")
+	}
+	return nil
+}
+
+// createAndStart 는 신원토큰 발급 + 예약 env 주입 + 컨테이너 생성·기동을 수행한다.
+func (m *Manager) createAndStart(ctx context.Context, ext *Extension) error {
+	spec, err := m.buildSpec(ext)
+	if err != nil {
+		_ = m.store.SetState(ext.Name, "failed")
+		return err
+	}
+	id, err := m.rt.Create(ctx, spec)
+	if err != nil {
+		_ = m.store.SetState(ext.Name, "failed")
+		return err
+	}
+	if err := m.rt.Start(ctx, id); err != nil {
+		_ = m.store.SetState(ext.Name, "failed")
+		return err
+	}
+	m.log.Info("extension container started", "name", ext.Name, "config_version", ext.ConfigVersion)
+	return m.store.SetState(ext.Name, "running")
+}
+
+// buildSpec 은 저장 env + 예약 env 3종 주입 + 자원한도·볼륨을 ContainerSpec 으로 구성한다.
+func (m *Manager) buildSpec(ext *Extension) (ContainerSpec, error) {
+	token, err := m.signer.IssueToken(ext.Name)
+	if err != nil {
+		return ContainerSpec{}, fmt.Errorf("issue token: %w", err)
+	}
+	env := map[string]string{}
+	if ext.EnvJSON != "" {
+		_ = json.Unmarshal([]byte(ext.EnvJSON), &env)
+	}
+	// 예약 env 주입(provision 에서 사용자 덮어쓰기는 이미 거부됨, §7.3).
+	env[envExtToken] = token
+	env[envRelayGRPC] = relayGRPCAddr
+	env[envListenPort] = strconv.Itoa(defaultExtListenPort)
+
+	cpus, memMB, pids := parseResourceLimits(ext.ResourceLimits)
+	return ContainerSpec{
+		Name:          ext.Name,
+		Image:         ext.ImageURL,
+		Env:           env,
+		ListenPort:    defaultExtListenPort,
+		Network:       extNetName,
+		Mounts:        managedMounts(ext),
+		NanoCPUs:      int64(cpus * 1e9),
+		MemoryBytes:   int64(memMB) * 1024 * 1024,
+		PidsLimit:     int64(pids),
+		ConfigVersion: ext.ConfigVersion,
+	}, nil
+}
+
+// resourceLimits — 카탈로그 resource_limits JSON.
+type resourceLimits struct {
+	CPUs  float64 `json:"cpus"`
+	MemMB int     `json:"mem_mb"`
+	Pids  int     `json:"pids"`
+}
+
+// parseResourceLimits 는 자원한도를 파싱하고 미선언 항목에 기본값을 강제한다(무제한 불가, §6).
+func parseResourceLimits(raw string) (cpus float64, memMB, pids int) {
+	cpus, memMB, pids = defaultCPUs, defaultMemMB, defaultPids
+	if raw == "" {
+		return
+	}
+	var rl resourceLimits
+	if err := json.Unmarshal([]byte(raw), &rl); err != nil {
+		return
+	}
+	if rl.CPUs > 0 {
+		cpus = rl.CPUs
+	}
+	if rl.MemMB > 0 {
+		memMB = rl.MemMB
+	}
+	if rl.Pids > 0 {
+		pids = rl.Pids
+	}
+	return
+}
+
+// volumeSpecEntry — 카탈로그 volume_spec[] 항목.
+type volumeSpecEntry struct {
+	Name          string `json:"name"`
+	ContainerPath string `json:"container_path"`
+}
+
+func parseVolumeSpec(raw string) []volumeSpecEntry {
+	if raw == "" {
+		return nil
+	}
+	var vs []volumeSpecEntry
+	_ = json.Unmarshal([]byte(raw), &vs)
+	return vs
+}
+
+// managedVolumeName 은 관리 named volume 이름을 도출한다(omnihub-ext-{name}-{vol}, §8.5).
+func managedVolumeName(extName, volName string) string {
+	return "omnihub-ext-" + extName + "-" + volName
+}
+
+func managedMounts(ext *Extension) []VolumeMount {
+	var out []VolumeMount
+	for _, v := range parseVolumeSpec(ext.VolumeSpec) {
+		if v.Name == "" || v.ContainerPath == "" {
+			continue
+		}
+		out = append(out, VolumeMount{
+			Source: managedVolumeName(ext.Name, v.Name),
+			Target: v.ContainerPath,
+		})
+	}
+	return out
+}
+
+func managedVolumeNames(ext *Extension) []string {
+	var out []string
+	for _, v := range parseVolumeSpec(ext.VolumeSpec) {
+		if v.Name == "" {
+			continue
+		}
+		out = append(out, managedVolumeName(ext.Name, v.Name))
+	}
+	return out
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
