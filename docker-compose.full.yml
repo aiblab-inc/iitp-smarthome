@@ -191,6 +191,18 @@ services:
       omnihub-redis: { condition: service_healthy }
     networks: [core-net, ext-net]        # 듀얼홈 — 데이터평면(ext-net) + Redis 쓰기(core-net)
 
+  # dev 카탈로그 seed(§9 외부 카탈로그 서비스 대역) — 1회성. Gateway+카탈로그가 할 일을 흉내내 Supervisor
+  # gRPC(AddCatalogEntry→Provision→Enable)를 호출. 기본 up 제외(profiles) — `docker compose run --rm ext-seed`.
+  ext-seed:
+    profiles: [seed]
+    build: { context: ., dockerfile: tools/ext-seed/Dockerfile }
+    environment:
+      SUPERVISOR_GRPC: "supervisor:50056"
+      SEED_FILE: "/seeds/${SEED_NAME:-smoke}.json"
+    volumes:
+      - ./deploy/seeds:/seeds:ro
+    networks: [core-net]
+
   # ⚠️ kma 는 D20 상 ext-net(코어 Redis 무라우트)이어야 하나, kma 가 아직 relay 클라이언트로 전환 안 됨
   #    (현재 REDIS_URL 직접 쓰기). relay 코어는 가동 — kma 의 relay 경유 전환 + ext-net 이주는 확장 어댑터 작업.
   kma:

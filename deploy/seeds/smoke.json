@@ -1,0 +1,12 @@
+{
+  "entry": {
+    "name": "smoke",
+    "version": "0.0.1",
+    "image_url": "redis:7-alpine",
+    "description": "smoke test — Supervisor 가 ext-net 에 컨테이너를 만들고 relay 를 해석하는지 검증(throwaway, stock 장기실행 이미지)",
+    "env_schema": {},
+    "manifest": { "name": "smoke", "tools": [], "events": [] }
+  },
+  "env": {},
+  "enable": true
+}

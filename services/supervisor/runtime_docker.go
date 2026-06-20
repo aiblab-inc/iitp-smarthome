@@ -63,6 +63,21 @@ func (r *dockerRuntime) EnsureNetwork(ctx context.Context, name string) error {
 	return nil
 }
 
+// ensureImage 는 이미지 준비를 보장한다 — pull 시도 → 실패 시 로컬 존재 확인(dev 로컬 빌드 이미지) →
+// 둘 다 실패면 에러. prod(레지스트리 이미지)는 pull 성공으로 끝나고, dev(로컬 태그)는 로컬 fallback.
+func (r *dockerRuntime) ensureImage(ctx context.Context, ref string) error {
+	if err := r.PullImage(ctx, ref); err != nil {
+		imgs, lerr := r.cli.ImageList(ctx, image.ListOptions{
+			Filters: filters.NewArgs(filters.Arg("reference", ref)),
+		})
+		if lerr == nil && len(imgs) > 0 {
+			return nil // 로컬 이미지 사용(pull 실패 무시 — dev 로컬 빌드)
+		}
+		return fmt.Errorf("image %q: pull failed and not present locally: %w", ref, err)
+	}
+	return nil
+}
+
 // PullImage 는 이미지를 받고 응답 스트림을 끝까지 비운다(미배수 시 데몬 블록).
 func (r *dockerRuntime) PullImage(ctx context.Context, ref string) error {
 	rc, err := r.cli.ImagePull(ctx, ref, image.PullOptions{})
@@ -77,7 +92,7 @@ func (r *dockerRuntime) PullImage(ctx context.Context, ref string) error {
 }
 
 func (r *dockerRuntime) Create(ctx context.Context, spec ContainerSpec) (string, error) {
-	if err := r.PullImage(ctx, spec.Image); err != nil {
+	if err := r.ensureImage(ctx, spec.Image); err != nil {
 		return "", err
 	}
 
@@ -109,8 +124,14 @@ func (r *dockerRuntime) Create(ctx context.Context, spec ContainerSpec) (string,
 		CapDrop:        strslice.StrSlice{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true"},
 		ReadonlyRootfs: true,
-		Mounts:         mounts,
-		RestartPolicy:  container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+		// read-only rootfs 보완 — 쓰기 가능 임시 영역(앱 런타임 필수: /tmp·/run). nosuid·nodev 로 가드.
+		// (영속 데이터는 volume_spec 관리볼륨; tmpfs 는 재시작 시 휘발.)
+		Tmpfs: map[string]string{
+			"/tmp": "rw,nosuid,nodev",
+			"/run": "rw,nosuid,nodev",
+		},
+		Mounts:        mounts,
+		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 	}
 	hc.NanoCPUs = spec.NanoCPUs
 	hc.Memory = spec.MemoryBytes
