@@ -478,7 +478,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
 *   ✅ **`/setup` first-run 마법사 화면 흐름**(항목 4 — 2026-06-21 확정, §11-12). 6-스텝 선형 마법사(최초관리자 bootstrap·household·공간·세대원 admin.createUser·본인 보안 PIN/Passkey·완료), 전부 SDK/기존 API-backed. **Passkey 등록 UI(§6 미결)도 SDK `passkeyRegister*`로 backed → 해소**(/profile 계정·보안 §11-6-b + setup 스텝5).
 **post-MVP 잔여(⬜):**
-*   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP, 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨·device_type canon 아이콘 확장). MVP는 카드 그리드, 잔여 forward-spec=스키마·오서링·아이콘 세트(§13-6).
+*   ✅(설계 완결) / ⬜(구현 post-MVP) **평면도(floor-plan) 공간 배치 표현 — 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨). **§13-6 forward-spec 전부 확정(2026-06-21)**: ① 스키마=gateway.db v2 가산(`floorplan` BLOB·`device_placement`·`space_geometry`, v1 baseline 불변) ② 오서링 라우트(`/admin/spaces` M3 확장, 전부 resident, live-bound 단일 동기) ③ 아이콘 canon `{en,ko,icon?}` 공유키 확장. **잔여=구현 트랙**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산 제작). MVP는 카드 그리드.
 *   ⬜ **M10 job-proxy 리포트(`/admin/reports`)** — 백엔드 Phase-2(DESIGN.md:746)와 동일하게 이연. 채널·엔드포인트 확정 후 화면 설계.
 > 재개 지점: MVP 웹 설계(항목 1~4)는 닫힘. 잔여=post-MVP 2건(평면도·M10) + 백엔드 forward-spec ledger 이관. 정본=본 §11.
 
@@ -706,7 +706,47 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 *   **상태 = 색·글로우**(레이어 3, on/off·밝기·열림). **라벨 = 사용자 `label`**: 월패드=핀 아래 상시 / 웹=줌·탭 시 노출(미니맵 가림 방지).
 *   **탭 → §8 ICD 제어 위젯**. 핀=**node(물리 위치) 단위** — 다엔드포인트 노드는 한 핀→탭 시 endpoint별 제어 펼침. 근접 핀=약한 클러스터링/오프셋(줌 시 펼쳐짐).
 
-### 6) ⬜ 데이터 스키마·오서링 (forward-spec, 백엔드 미반영)
-*   ⬜ **스키마**(기존 `spaces`·`device_registrations` 위 가산): ① 평면도 이미지(household 1장, Gateway 파일 저장+참조·버전) ② 기기 x/y(**핀=node 단위**라 `device_placement(node_id, x, y)` 신설 권고 — 정규화 0~1) ③ 방 영역 `space_geometry(space_id, zone)`(사각 bbox 0~1). ④ canon `device-types.json` `{en,ko,icon}` 확장.
-*   ⬜ **오서링(`/admin/spaces` 확장)**: 평면도 이미지 업로드(검증·SVG sanitize·래스터 다운스케일) + 기기 핀 드래그(node x/y) + 방 zone 드래그(space_id bbox). **소비 GET 계약**: 이미지 URL + 기기 좌표 + 방 영역(월패드 풀·웹 드릴다운 공용).
-*   ⬜ **아이콘 세트 제작**: svc-matter 지원 device_type별 SVG 아이콘.
+### 6) 데이터 스키마·오서링·아이콘 (forward-spec ✅ 확정 2026-06-21 · 구현 미반영)
+
+> **forward-spec 경계**: 아래는 **post-MVP gateway.db v2 마이그레이션** 설계다. db-schema.md v1 baseline은 동결(R14·G7)이라 **여기가 정본**이며, 백엔드 트랙이 구현 시 v2 마이그레이션으로 반영한다. db-schema.md엔 발견용 포인터만 둔다.
+
+*   ✅ **스키마 (2026-06-21 확정 — gateway.db v2 가산, 기존 `spaces`·`device_registrations` 불변)**: 이미지 저장 = **SQLite BLOB**(단일세대·1장·≤5MB라 크기 무문제, 백업이 기존 `gateway.db .backup` 하나로 통일·교체 원자성·파일↔DB 불일치 없음). 셋 다 **선택적**(미설정=그리드 폴백, 평면도는 순수 enhancement).
+    ```sql
+    -- 평면도 이미지 (세대당 1장 — 단일세대 단일 행)
+    CREATE TABLE floorplan (
+      id         INTEGER PRIMARY KEY CHECK (id = 1),  -- 단일 행 강제
+      image      BLOB    NOT NULL,                    -- SVG(sanitize 후) 또는 래스터 바이트
+      format     TEXT    NOT NULL CHECK (format IN ('svg','png','jpg')),
+      version    INTEGER NOT NULL DEFAULT 1,          -- 교체 시 +1 (ETag·클라 캐시 무효화)
+      updated_at TEXT    NOT NULL                     -- ISO 8601
+    );  -- 업로드=INSERT OR REPLACE(version=기존+1), 삭제=DELETE → 그리드 폴백
+    -- 기기 핀 좌표 (핀=node 단위, ep 아님 → 별도 테이블; device_registrations PK는 (node_id,ep)라 컬럼가산 시 다엔드포인트 중복)
+    CREATE TABLE device_placement (
+      node_id TEXT PRIMARY KEY,                       -- device_registrations.node_id 참조(노드 전체 제거 시 앱이 orphan 정리)
+      x       REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
+      y       REAL NOT NULL CHECK (y BETWEEN 0 AND 1)
+    );
+    -- 방 영역 (사각 bbox, 정규화 0~1)
+    CREATE TABLE space_geometry (
+      space_id TEXT PRIMARY KEY,                      -- spaces.id 참조(공간 DELETE 시 앱이 동반 삭제 — 기존 무-FK 관행)
+      x REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
+      y REAL NOT NULL CHECK (y BETWEEN 0 AND 1),
+      w REAL NOT NULL CHECK (w BETWEEN 0 AND 1),
+      h REAL NOT NULL CHECK (h BETWEEN 0 AND 1)
+    );
+    ```
+    *   **canon `device-types.json` `{en,ko}` → `{en,ko,icon}` 확장**(DB 아닌 `packages/device-canon` 정적 자산 — §13-6-③). `icon`=안정 키("bulb"·"lock" 등), 실 SVG는 `@omnihub/ui`. 폴백 2-tier: device_type icon → role icon → 제네릭(§13-5·§5 graceful degrade 일관).
+*   ✅ **오서링·라우트 (2026-06-21 확정, `/admin/spaces`(M3) 확장)**: 인가 = **전부 `omnihub:resident`**(평면도=순수 enhancement·그리드 폴백 상존·재업로드 용이라 삭제도 저위험 → critical 마찰 불요; `space_geometry`는 공간 DELETE(critical)에 동반 자동 정리라 별도 critical 불요).
+    | 메서드·라우트 | 인가 | 설명 |
+    |---|---|---|
+    | `PUT /api/floorplan` | resident | 이미지 업로드/교체(raw 바이트+format). 서버 **SVG sanitize / 래스터 다운스케일·EXIF 제거**(§13-1) 후 `floorplan` BLOB `INSERT OR REPLACE`, `version`+1 |
+    | `DELETE /api/floorplan` | resident | 이미지 삭제 → 그리드 폴백 |
+    | `GET /api/floorplan/image` | resident | 이미지 **바이트**(Content-Type+**ETag=version**, 캐시 가능 — `version` 변경 시에만 refetch) |
+    | `PUT /api/devices/{node}/placement` | resident | 핀 좌표 `{x,y}`(node 단위 drop-commit, device 라우트 계열 재사용). 본문 없음/DELETE=핀 제거 |
+    | `PUT /api/spaces/{space_id}/geometry` | resident | 방 bbox `{x,y,w,h}`. DELETE=영역 제거 |
+    *   **소비 계약 = live-bound 단일 경로(§11 원칙)**: 핀 좌표(node)·방 영역(space)·이미지 `version`을 기존 **홈 프로필 동기 경로**(`GetHomeProfile` 스냅샷 + 홈 프로필 Redis 투영(`state:home:spaces`·`state:device:reg`) + `profile_updated` 이벤트)에 접어 넣는다(현 spaces·device reg 동기와 동일 경로 → 재오서링이 월패드·웹에 라이브 전파, 추가 채널 0). 이미지 **바이트만** `version` 기반 별도 GET(ETag 캐시). 월패드 풀·웹 드릴다운 공용. (정확한 Redis 키 배치는 v2 구현 시 확정 — placement=device reg 투영, geometry=spaces 투영이 자연.)
+    *   **오서링 UX**(`/admin/spaces` M3): 이미지 업로드(드래그/파일) → 방 zone 드래그(사각) → 기기 핀 드래그(미할당 풀에서 배치). drop마다 per-item PUT 커밋(낙관적 갱신). 미배치 기기·미작성 평면도=그리드 폴백 안내.
+*   ✅ **아이콘/canon 설계 (2026-06-21 확정 — 자산 제작은 이연)**: §13-5 정책(SVG 강제·`currentColor`·2-tier 폴백) 위에 다음을 확정.
+    *   **canon 스키마 확장**: `device-types.json` 각 엔트리 `{en,ko}` → **`{en,ko,icon?}`**(`icon` optional). **`icon`=공유 아이콘 키**(device_type별 1:1 아님) — 변종은 같은 키 재사용으로 ~91 device_type을 작은 큐레이션 세트(~25키)가 커버. 예: `256/257/268/269 ColorTemperature… → "bulb"`, `266/267 → "plug"`, `259/260/261/271/272 → "switch"`, `10/11 → "lock"`, `514/515/560/561/574 → "blind"`, `769/778 → "thermostat"`, `322/324/325 → "camera"`, `321/323/326/328 → "doorbell"`. **`icon` 미지정(인프라 device_type: RootNode·OtaProvider·Aggregator 등)=role 폴백** → 제네릭(§5 graceful degrade 일관).
+    *   **자산 규약(`@omnihub/ui`)**: 아이콘 키 1개 = SVG 1개(`currentColor` 단색·정사각 viewBox·평면도 핀/그리드 카드 공용). 3종 클라이언트 공유(§11-11). 키 네임스페이스=가전 도메인 안정 명칭(`bulb`·`plug`·`switch`·`lock`·`blind`·`thermostat`·`fan`·`ac`·`air`·`sensor-motion`·`sensor-contact`·`sensor-climate`·`sensor-leak`·`sensor-smoke`·`camera`·`doorbell`·`speaker`·`tv`·`washer`·`dryer`·`dishwasher`·`fridge`·`oven`·`cooktop`·`vacuum`·`evse`·`meter`·`valve` 등).
+    *   **이연(자산 작업, 설계 아님)**: ① `device-types.json`에 실제 `icon` 키 전수 배선 ② 키별 SVG 드로잉 제작 ③ role 폴백 아이콘 세트. canon `_meta`의 icon 정책 주석은 배선 시 함께 추가(미채움 상태로 두지 않음 — 소비자 오해 방지).

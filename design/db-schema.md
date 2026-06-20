@@ -82,6 +82,10 @@ CREATE TABLE presence_devices (
 - **SSID 아닌 BSSID**: SSID는 고유하지 않아(흔한 이름 충돌·로그 AP) 판정 불가 — 접속 AP의 MAC(BSSID)으로 식별(presence.md §5).
 - 범위는 presence 기록 전용(비보안·저위험). auth.md §2.4 "users 테이블 없음"의 좁은 예외.
 
+### 2.5 (post-MVP forward-spec) 평면도 테이블 — v1 baseline 외
+
+> **v1 baseline(R14·G7 동결) 미포함.** 평면도 공간배치(post-MVP)용 `floorplan`(이미지 BLOB)·`device_placement`(핀 x/y)·`space_geometry`(방 bbox) 3종은 **gateway.db v2 마이그레이션** 설계로, 정본은 `frontend.md §13-6`. 백엔드 트랙이 구현 시 여기로 승격한다. (기존 `spaces`·`device_registrations`는 불변.)
+
 ---
 
 ## 3. Agent SQLite (`agent.db`)
