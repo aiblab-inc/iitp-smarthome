@@ -414,7 +414,7 @@ CREATE TABLE extensions (
   manifest        TEXT NOT NULL,       -- JSON: tools/context/events 정적 manifest
   -- 사용자 프로비저닝(env·volume 입력값 — 일반 가정: GetConfig로 값 그대로 반환)
   env_json        TEXT,                -- 사용자 입력 env 값(JSON). 전체 셋 제출·빈값=미적용, clear 없음
-  volume_json     TEXT,                -- 사용자 입력 volume 값(JSON)
+  volume_json     TEXT,                -- 사용자 입력 volume 값(JSON) — 카탈로그 volume_spec 선언 마운트로 제한(host 경로 자유 입력 불가, §6 샌드박스)
   config_version  INTEGER NOT NULL DEFAULT 0,  -- 변경 시 ++ → 실행 컨테이너 라벨과 비교(reconcile 무결성 백스톱)
   -- 라이프사이클(Supervisor 소유)
   desired         TEXT NOT NULL DEFAULT 'disabled',   -- 'enabled' | 'disabled'
@@ -425,7 +425,7 @@ CREATE TABLE extensions (
 ```
 
 - **행 생성 = 카탈로그 seed**: 통합사업자 카탈로그를 배포 시 적재(카탈로그 컬럼 채움, `state='cataloged'`·`desired='disabled'`). 설정 전에도 `GET /api/extensions`(sys:extensions 미러) 목록에 노출.
-- `Provision(name,env,volume)`: **env·volume 전체 셋** 제출 → 정적 검증 → `env_json`/`volume_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **항목 빈값=미적용(기존 유지)**, **clear 없음**(키 집합 카탈로그 고정, 값은 회전만). `GetConfig`는 저장된 env·volume 값을 **그대로 반환**(일반 가정 — write-only 아님). ⚠️ **`env_json` 평문 at-rest**(자격증명 포함 가능, 이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
+- `Provision(name,env,volume)`: **env·volume 전체 셋** 제출 → 정적 검증 → `env_json`/`volume_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **항목 빈값=미적용(기존 유지)**, **clear 없음**(키 집합 카탈로그 고정, 값은 회전만). **volume은 카탈로그 `volume_spec` 선언 마운트로 제한**(host 경로 자유 입력 불가 — 샌드박스 `extension-lifecycle.md §6`). `GetConfig`는 저장된 env·volume 값을 **그대로 반환**(일반 가정 — write-only 아님). ⚠️ **`env_json` 평문 at-rest**(자격증명 포함 가능, 이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
 - `Enable(name)`(resident): `desired='enabled'` → 컨테이너 생성(저장된 env·volume 주입, 최신 `config_version` 라벨) → `state` enabled→running. 별도 critical 승격·consent 없음(§4).
 - `Remove(name)`(critical): 행 삭제(deprovision — env·volume 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
 - **Redis `sys:extensions` 미러**: Supervisor가 `state` 전이마다 env 값 제외 스냅샷을 발행 + `event:sys:extensions_changed`(Gateway 대시보드 표시/WS).

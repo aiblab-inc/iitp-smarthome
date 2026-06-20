@@ -113,6 +113,7 @@
 
 Supervisor 강제 수준:
 - **강제**: 자원한도(CPU/mem) — 컨테이너 레벨. **네트워크 멤버십 격리**(§7.3 — 확장은 ext-net 전용, **코어 서비스(특히 Redis) 도달 불가**).
+- **볼륨 격리(강제)**: 마운트는 **카탈로그 `volume_spec` 선언분만** — 사용자·벤더 모두 **host 경로 자유 마운트 불가**, Supervisor 관리 볼륨으로 코어 데이터(`/var/lib/omnihub` 등) 격리. (provision=resident이므로 자유 마운트를 열면 거주자 권한으로 코어 DB·비밀 노출 = 권한 상승 → 차단. §8.4 `volume_json`.)
 - **인터넷 egress 비통제**: 확장의 외부 연결(폴링·구독·외부 API)은 제한하지 않는다.
 - **컨벤션**: Redis 접근은 relay가 신원 도출로 보장(§5)하므로 별도 ACL 불요.
 - 매니페스트는 enable 화면의 비-게이팅 정보 표시를 구동(§4).
@@ -214,7 +215,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 env·volume·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). Gateway는 **유일 웹 엣지**(인증 — 거주자; remove만 critical)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 입력을 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
 
-**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`·`volume_spec`가 **사용자 입력 화면을 구동**(어떤 env·volume을 입력받을지·표시명·설명). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1).
+**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`·`volume_spec`가 **사용자 입력 화면을 구동**(어떤 env·volume을 입력받을지·표시명·설명). **volume은 `volume_spec` 선언 마운트만** 채움(host 경로 자유 입력 불가 — 샌드박스 §6·§7.3). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1).
 
 **흐름 (2단계 — provision→검증→enable)**:
 ```
@@ -240,7 +241,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 | RPC | 동작 |
 |---|---|
-| `Provision(name, env, volume)` | **env·volume 전체 셋** 제출 → 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동**. 항목 **빈값 = 미적용(기존 유지)**, **clear 연산 없음**(키 집합은 카탈로그 고정, 회전만) |
+| `Provision(name, env, volume)` | **env·volume 전체 셋** 제출 → 정적 검증 → 저장 + `config_version`++ → `validated`/`validation_failed` 발행. **컨테이너 미기동**. 항목 **빈값 = 미적용(기존 유지)**, **clear 연산 없음**(키 집합은 카탈로그 고정, 회전만). **volume은 카탈로그 `volume_spec` 선언 마운트로 제한**(host 경로 자유 입력 불가 — §6·§7.3) |
 | `Enable(name)` | desired=enabled → 컨테이너 생성·기동(저장된 env·volume 주입) |
 | `Disable(name)` | desired=disabled → 컨테이너 stop |
 | `Remove(name)` | teardown + Supervisor 저장소 env·volume **영구 삭제(deprovision)** |
@@ -248,7 +249,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 S2S 인증(Gateway 서비스 신원, aib-auth S2S Bearer), core-net 한정·웹 미노출.
 
-**재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env·volume을 다시 확인·수정할 수 있다. 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정, 값은 회전만). env·volume은 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`).
+**재조회·수정 (사용자 입력 변경 — 중지 상태에서만)**: 운영 중 확장의 카탈로그 정보·자기 입력 env·volume을 다시 확인·수정할 수 있다. 단 **수정(재-Provision)은 컨테이너 중지 상태에서만 허용**된다 — 흐름 = `Disable(stop) → GetConfig prefill(현재 값 표시) → 수정 → Provision(전체 셋 재검증·config_version++) → Enable(start)`. **`Provision`은 컨테이너 실행 중이면 `FAILED_PRECONDITION`으로 거부**(running 핫 재생성 경로 없음 — 상태머신에 running→provision 엣지 없음). **항목 빈값 = 미적용(기존 유지)**(clear 없음 — 키 집합은 카탈로그 고정; prefill로 현재값이 표시되므로 **값 제거·빈값화 불가, 회전(덮어쓰기)만**). env·volume은 **일반으로 가정**해 현재값을 표시·편집한다(비밀/일반 미구분 — write-only·마스킹 없음, §7.1·`DESIGN §960`). volume 편집은 `volume_spec` 선언 마운트로 제한(§6).
 
 **반영·회전 = `config_version` (생성 시 1회 주입)**: env는 컨테이너 생성 시 1회 주입되므로 변경은 **재생성으로만** 반영된다. 수정이 중지 상태에서만 일어나므로(위), `Enable(start)`이 항상 최신 `config_version`로 새 컨테이너를 만들어 실행 중 컨테이너는 언제나 저장된 env·volume과 일치한다. `config_version` 컨테이너 라벨은 **reconcile 무결성 백스톱** — Supervisor 재기동 시 실행 컨테이너 라벨 ≠ `supervisor.db`면 stale로 감지·재생성(핫 재생성 트리거가 아님).
 
