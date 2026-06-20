@@ -101,6 +101,38 @@ func (f *fakePublisher) DeregisterService(_ context.Context, name string) {
 	delete(f.registered, name)
 }
 
+// TestServiceManifestGating 은 service_manifest/service_down 발행 게이트가
+// reconcile 매 사이클 재호출에도 변화 시 1회만 발행(스팸 방지)하는지 검증한다(redis-keys §8·ipc-contracts §8.1).
+func TestServiceManifestGating(t *testing.T) {
+	p := &Publisher{lastReg: map[string]string{}}
+
+	// 최초 등록 → service_manifest 발행(changed=true).
+	if !p.markRegistered("kma", "payload-v1") {
+		t.Fatal("first register should publish service_manifest")
+	}
+	// 동일 payload 재등록(매 사이클) → 발행 안 함.
+	if p.markRegistered("kma", "payload-v1") {
+		t.Fatal("unchanged re-register must NOT re-publish (spam)")
+	}
+	// manifest 변경(재provision) → 재발행.
+	if !p.markRegistered("kma", "payload-v2") {
+		t.Fatal("changed manifest should re-publish service_manifest")
+	}
+
+	// 등록됐던 서비스 deregister → service_down 1회.
+	if !p.markDeregistered("kma") {
+		t.Fatal("deregister of registered service should publish service_down")
+	}
+	// 이미 내려간 서비스 재deregister(매 사이클) → 발행 안 함.
+	if p.markDeregistered("kma") {
+		t.Fatal("deregister of unregistered service must NOT publish (spam)")
+	}
+	// 등록된 적 없는 서비스 deregister → 발행 안 함.
+	if p.markDeregistered("never") {
+		t.Fatal("deregister of never-registered service must NOT publish")
+	}
+}
+
 func TestReconcileAllPublishesAndRegisters(t *testing.T) {
 	m, _, store := reconcileManager(t)
 	fp := newFakePublisher()
