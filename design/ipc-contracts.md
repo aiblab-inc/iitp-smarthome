@@ -669,6 +669,7 @@ message WeatherForecast {
 | MatterService | `matter:50053` |
 | ExtToolsService | `ext-tools:50054` |
 | RelayService | `relay:50055` (확장 데이터 평면 — `extension-lifecycle.md §5·§7.3`) |
+| SupervisorService | `supervisor:50056` (확장 제어 평면 — Gateway 단독 호출 S2S·웹 미노출, `extension-lifecycle.md §8.4`, `packages/proto/supervisor.proto`) |
 | Redis (제어망) | `omnihub-redis:6379` (`REDIS_ADDR`/`REDIS_URL`) |
 
 ### 9.1 gRPC 트랜스포트 (TCP 단일 모델)
@@ -681,8 +682,10 @@ message WeatherForecast {
 | `OMNIHUB_AGENT_GRPC` | Agent | Gateway, Scheduler | `agent:50052` |
 | `OMNIHUB_MATTER_GRPC` | Matter | Gateway, Agent | `matter:50053` |
 | `OMNIHUB_EXT_TOOLS_GRPC` | Ext-Tools | Agent | `ext-tools:50054` |
+| `OMNIHUB_SUPERVISOR_GRPC` | Supervisor | Gateway | `supervisor:50056` |
 
 - **Scheduler는 gRPC 서버를 노출하지 않는다**(이벤트 발행 전용 — `extension-contract.md §3.2`). dial 주체로만 등장.
+- **Supervisor는 Gateway만 dial**(S2S Bearer)하고 **웹·확장 미노출**(특권 격리, `extension-lifecycle.md §3·§8.4`). relay 와 별개 서비스(콜드패스 제어 vs 핫패스 데이터).
 - **확장**의 자기 도구 gRPC는 Supervisor 할당 포트(`OMNIHUB_LISTEN_PORT`)에 TCP 바인딩하고 `sys:services`의 `sockets.grpc="{name}:{port}"`로 광고 — `extension-lifecycle.md §7.3`, `extension-contract.md §8.3`.
 - **예외(UDS 유지)**: 동적 Ext-Tool 소켓(`make_ext_tool`, manifest 주도)은 ext-tools 프로세스 내부 잡-프록시 경로로 UDS 유지(후속 과제) — 서비스 간 gRPC가 아님.
 

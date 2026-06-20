@@ -1,0 +1,107 @@
+syntax = "proto3";
+package omnihub.supervisor;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/supervisor;supervisor";
+
+// SupervisorService — 확장 라이프사이클 제어 평면 (extension-lifecycle.md §3·§8.4)
+//
+// [호출자]  Gateway 단독(웹 엣지). 웹 인증(거주자; remove=critical) 통과 후 S2S 로 호출한다.
+//   Supervisor 는 브라우저 비노출(root-인접 특권 격리, §3)·core-net 한정·웹 미노출.
+// [인증]  Gateway 서비스 신원 = aib-auth S2S Bearer, gRPC metadata `authorization: Bearer <token>`.
+//   Gateway·Supervisor 는 SEED_FILE 사전 등록 S2S 클라이언트/서버(DESIGN §945).
+// [입력 평면]  사용자 env 는 Provision in-band(Redis 미경유 — 컨테이너 주입 전용·자격증명 가능, §8.4).
+//   카탈로그 엔트리는 Gateway 가 외부 카탈로그 서비스에서 fetch 해 AddCatalogEntry 로 전달한다
+//   (Supervisor 는 카탈로그 서비스 비접촉 — 특권 컴포넌트 인터넷 격리, §8.5).
+// [상태 발행]  각 RPC 처리 후 라이프사이클 상태를 Redis omnihub:sys:extensions 에 발행(Gateway 1-hop 리더).
+//   desired↔actual reconcile 은 Supervisor 내부에서 자족(Gateway·Redis 불요, §8.4).
+//
+// [에러 모델]  gRPC status = 명령 수락 실패(거부), 응답 바디 = 검증 결과(저장된 상태). 분리가 핵심:
+//   gRPC status:
+//     UNAUTHENTICATED     — S2S 토큰 부재·불일치
+//     NOT_FOUND           — 미지 name
+//     ALREADY_EXISTS      — AddCatalogEntry name 충돌(엔트리 간 · 예약 코어명
+//                           agent|matter|scheduler|gateway|ext-tools, §7.3)
+//     FAILED_PRECONDITION — 현재 상태에서 불가한 전이(running 중 Provision · validated 아닌데 Enable 등 — §8.2)
+//     INVALID_ARGUMENT    — **구조 위반(=거부·미저장)**: env_schema 밖 키 · 예약 env 덮어쓰기 ·
+//                           엔트리 스키마 malformed(필수 run-spec 필드 부재 등)
+//   응답 바디(Provision): **내용 검증 실패는 거부가 아니라 저장되는 상태**다 —
+//     required env 미충족 · type/enum 위반(§8.5)은 config_version++ 저장 후 state=VALIDATION_FAILED(+msg) 로
+//     반환한다(사용자가 사유를 보고 수정). 구조 위반(위 INVALID_ARGUMENT)과 구분.
+service SupervisorService {
+  // 카탈로그 엔트리(run-spec + 임베드 manifest) 등록 → 엔트리 검증(name 유일 · 예약 코어명 충돌 ·
+  //   image · schema) → state=CATALOGED 행 생성. 검증이 행 생성을 게이팅하므로 성공 바디 불요.
+  rpc AddCatalogEntry(AddCatalogEntryRequest) returns (google.protobuf.Empty);
+
+  // 사용자 env 전체 셋 제출 → 정적 검증 → 저장 + config_version++ → VALIDATED | VALIDATION_FAILED.
+  //   컨테이너 미기동. 재-Provision 은 **중지 상태에서만**(running 이면 FAILED_PRECONDITION, §8.4).
+  rpc Provision(ProvisionRequest) returns (ProvisionResponse);
+
+  // desired=enabled → 컨테이너 생성·기동. 성공 = **명령 수락**(desired 설정 + 생성 개시)이며,
+  //   실제 RUNNING/FAILED 는 비동기로 sys:extensions 에 관찰된다(Enable OK ≠ healthy).
+  //   VALIDATED/DISABLED 아닌 상태에서 호출 시 FAILED_PRECONDITION. 이미 enabled = no-op 성공(멱등).
+  rpc Enable(NameRequest) returns (google.protobuf.Empty);
+
+  // desired=disabled → 컨테이너 stop. 이미 disabled = no-op 성공(멱등).
+  rpc Disable(NameRequest) returns (google.protobuf.Empty);
+
+  // teardown + Supervisor 저장소 env · 관리볼륨 **영구 삭제(deprovision)**.
+  //   인가는 critical(Gateway 가 /auth/token/elevate 로 집행 — §4·auth.md §2.5).
+  rpc Remove(NameRequest) returns (google.protobuf.Empty);
+
+  // 저장된 env 값 + 카탈로그(설명·env_schema·volume_spec·resource_limits) + 상태 반환(재조회·수정 prefill).
+  //   env 값은 **일반 가정** — 그대로 반환(write-only/마스킹 없음, §7.1).
+  rpc GetConfig(NameRequest) returns (GetConfigResponse);
+}
+
+// 확장 라이프사이클 상태 (extension-lifecycle.md §8.2 상태머신). 상태 집합은 고정이라 enum(타입 안전).
+enum ExtensionState {
+  EXTENSION_STATE_UNSPECIFIED = 0;
+  CATALOGED         = 1;  // 엔트리 적재(미프로비저닝)
+  PROVISIONED       = 2;  // env 제출됨(검증 전 과도 상태)
+  VALIDATED         = 3;  // 정적 검증 통과(실행 가능)
+  VALIDATION_FAILED = 4;  // 정적 검증 실패(validation_msg 참조)
+  ENABLED           = 5;  // desired=enabled(기동 개시, RUNNING 전)
+  RUNNING           = 6;  // 컨테이너 실행 · health 양호
+  DISABLED          = 7;  // desired=disabled(중지)
+  FAILED            = 8;  // 실행 실패 / unhealthy
+}
+
+message AddCatalogEntryRequest {
+  // 외부 카탈로그 서비스 엔트리(run-spec + 임베드 manifest) 통째 — §8.5 JSON 스키마.
+  //   Gateway 는 pass-through(카탈로그 스키마 비인지)이고 Supervisor 가 단독으로 정적 검증·적재한다.
+  //   Struct 로 두어 (1) Gateway 가 카탈로그 스키마에 결합되지 않고(§8.1 pass-through),
+  //   (2) 카탈로그 스키마 진화(§9)가 와이어 변경을 강제하지 않게 한다. manifest 도 이 안에 임베드.
+  google.protobuf.Struct entry = 1;
+}
+
+message ProvisionRequest {
+  string name = 1;  // 대상 확장 canonical name (카탈로그 PK)
+
+  // 사용자 입력 env 전체 셋. 키는 카탈로그 env_schema 선언 키로 제한 —
+  //   자유 키 · 예약 env(신원토큰·relay 엔드포인트·listen 포트, §7.3) 덮어쓰기는 INVALID_ARGUMENT(거부).
+  //   값 의미: **non-empty=설정/회전, empty(또는 키 부재)=기존 유지(미적용)**. clear 연산 없음
+  //   (키셋은 카탈로그 고정이라 proto3 empty-map vs unset 구분 불요 — 둘 다 '유지').
+  map<string, string> env = 2;
+}
+
+message ProvisionResponse {
+  ExtensionState state          = 1;  // VALIDATED | VALIDATION_FAILED
+  int64          config_version = 2;  // 갱신된 config_version (검증 실패에도 ++ 저장됨, §8.4)
+  string         validation_msg = 3;  // VALIDATION_FAILED 사유(사용자 표시) — 성공 시 빈 문자열
+}
+
+message NameRequest {
+  string name = 1;  // 대상 확장 canonical name
+}
+
+message GetConfigResponse {
+  // 카탈로그 run-spec(설명·env_schema·volume_spec·resource_limits) — manifest 제외(prefill 불요).
+  //   AddCatalogEntry 입력과 대칭으로 Struct(카탈로그 스키마 비결합 — admin 웹이 env_schema 로 폼 구동).
+  google.protobuf.Struct catalog        = 1;
+  map<string, string>    env_values     = 2;  // 저장된 사용자 env 값(일반·그대로 — write-only 아님, §7.1)
+  ExtensionState         state          = 3;  // 현재 라이프사이클 상태
+  int64                  config_version = 4;
+}

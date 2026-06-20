@@ -240,7 +240,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 - **Gateway = 엣지+relay+리더**: 웹 인증(거주자; remove=critical) 후 Supervisor narrow gRPC 호출. 확장 상태 표시는 **Redis `sys:extensions` 1-hop 직독**(Gateway가 소유 안 하는 actual을 미러하던 어색함 제거).
 - **env/volume off-Redis·push 불변**: Gateway→Supervisor 입력값은 **gRPC point-to-point in-band**(Redis 미경유 — env는 컨테이너 주입 전용이라 버스에 둘 이유 없음), Supervisor가 durable 저장·env 주입에만 사용. (pull 불요 — Supervisor가 이미 소유. 이전 pull>push 결론은 "Gateway가 입력 소유" 전제에 묶였던 것으로, Supervisor-소유로 전제가 바뀌어 **push가 정합**.)
 
-**Supervisor narrow gRPC (Gateway → Supervisor, S2S)** — proto는 구현 시 신규 `supervisor.proto`:
+**Supervisor narrow gRPC (Gateway → Supervisor, S2S)** — **와이어 확정·proto 초안 완료** → `packages/proto/supervisor.proto`(`SupervisorService` 6 RPC). 결정 반영: 엔트리=`Struct`(Gateway pass-through·카탈로그 스키마 비결합·§9 진화 수용), env=`map<string,string>`(non-empty=설정/회전·empty/부재=유지·clear 없음), 에러=하이브리드(**gRPC status=거부**: UNAUTHENTICATED·NOT_FOUND·ALREADY_EXISTS·FAILED_PRECONDITION(불가 전이)·INVALID_ARGUMENT(구조 위반=env_schema 밖 키·예약 env 덮어쓰기) / **응답 바디=검증 결과**: 내용 위반은 거부 아니라 `config_version`++ 저장 후 `state=VALIDATION_FAILED`+msg), `ExtensionState` enum(§8.2), Provision·GetConfig만 바디·나머지 `Empty`, Enable 성공≠running(비동기 관찰)·desired 멱등:
 
 | RPC | 동작 |
 |---|---|
