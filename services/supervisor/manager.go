@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -23,10 +24,69 @@ type Manager struct {
 	rt     Runtime
 	signer *Signer
 	log    *slog.Logger
+	extNet string        // 확장 부착 네트워크명(미설정 시 "ext-net")
+	pub    extPublisher  // sys:extensions/sys:services 발행(nil=미발행, 테스트)
+	kick   chan struct{} // reconcile 즉시 트리거(Enable/Disable → 다음 tick 대기 없이 수렴)
 }
 
 func NewManager(bgCtx context.Context, store *Store, rt Runtime, signer *Signer, log *slog.Logger) *Manager {
-	return &Manager{bgCtx: bgCtx, store: store, rt: rt, signer: signer, log: log}
+	return &Manager{bgCtx: bgCtx, store: store, rt: rt, signer: signer, log: log, kick: make(chan struct{}, 1)}
+}
+
+// kickReconcile 은 reconcile 루프에 즉시 수렴을 요청한다(논블로킹 — 이미 대기 중이면 무시).
+func (m *Manager) kickReconcile() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+// extPublisher — Redis 미러 발행(redispub.go Publisher 가 구현). best-effort(실패는 로깅만 —
+// supervisor.db 가 정본, 루프·X2 재미러가 치유). 테스트는 nil 허용.
+type extPublisher interface {
+	PublishExtension(ctx context.Context, ext *Extension, actual string)
+	UnpublishExtension(ctx context.Context, name string)
+	RegisterService(ctx context.Context, ext *Extension, port int)
+	DeregisterService(ctx context.Context, name string)
+}
+
+func (m *Manager) network() string {
+	if m.extNet == "" {
+		return defaultExtNet
+	}
+	return m.extNet
+}
+
+// syncRedis 는 한 확장의 현재 상태를 sys:extensions·sys:services 에 반영한다(전이 후 호출).
+func (m *Manager) syncRedis(name string) {
+	if m.pub == nil {
+		return
+	}
+	ext, err := m.store.Get(name)
+	if err != nil {
+		return
+	}
+	m.pub.PublishExtension(m.bgCtx, ext, deriveActual(ext.State))
+	// running 확장만 sys:services 에 등록(Agent 도구 discovery·health-gating JOIN, §607).
+	if ext.State == "running" {
+		m.pub.RegisterService(m.bgCtx, ext, defaultExtListenPort)
+	} else {
+		m.pub.DeregisterService(m.bgCtx, name)
+	}
+}
+
+// deriveActual 은 라이프사이클 status 에서 컨테이너 actual 을 도출한다(sys:extensions actual 필드).
+func deriveActual(state string) string {
+	switch state {
+	case "running":
+		return "running"
+	case "disabled":
+		return "stopped"
+	case "failed":
+		return "failed"
+	default:
+		return "absent" // cataloged/provisioned/validated/validation_failed/enabled — 컨테이너 없음
+	}
 }
 
 // ── 에러 분류(server.go 가 gRPC code 로 매핑) ────────────────────────────────
@@ -85,6 +145,7 @@ func (m *Manager) AddCatalogEntry(entry *structpb.Struct) error {
 		return err
 	}
 	m.log.Info("catalog entry added", "name", ext.Name, "version", ext.Version)
+	m.syncRedis(ext.Name)
 	return nil
 }
 
@@ -215,6 +276,7 @@ func (m *Manager) Provision(name string, submitted map[string]string) (*Provisio
 		return nil, err
 	}
 	m.log.Info("provisioned", "name", name, "state", state, "config_version", cv)
+	m.syncRedis(name)
 	return &ProvisionResult{State: state, ConfigVersion: cv, Msg: validationMsg}, nil
 }
 
@@ -308,12 +370,69 @@ func (m *Manager) GetConfig(name string) (*Extension, error) {
 	return m.store.Get(name)
 }
 
+// MirrorRedis 는 supervisor.db 의 전 확장을 sys:extensions·sys:services 에 재발행한다
+// (부팅·X2 재연결 재미러 — supervisor.db 가 정본, redis-keys §11.6). 컨테이너는 건드리지 않는다.
+func (m *Manager) MirrorRedis() {
+	if m.pub == nil {
+		return
+	}
+	exts, err := m.store.List()
+	if err != nil {
+		m.log.Error("mirror list failed", "err", err)
+		return
+	}
+	for i := range exts {
+		name := exts[i].Name
+		m.syncRedis(name)
+	}
+}
+
+// catalogMap 은 확장의 비밀 아닌 카탈로그 필드를 맵으로 만든다(sys:extensions·GetConfig 공용, manifest·env 제외).
+func catalogMap(ext *Extension) map[string]any {
+	m := map[string]any{
+		"version":     ext.Version,
+		"image_url":   ext.ImageURL,
+		"description": ext.Description,
+	}
+	addJSON := func(key, raw string, arr bool) {
+		if raw == "" {
+			return
+		}
+		if arr {
+			var v []any
+			if json.Unmarshal([]byte(raw), &v) == nil {
+				m[key] = v
+			}
+			return
+		}
+		var v map[string]any
+		if json.Unmarshal([]byte(raw), &v) == nil {
+			m[key] = v
+		}
+	}
+	addJSON("env_schema", ext.EnvSchema, false)
+	addJSON("volume_spec", ext.VolumeSpec, true)
+	addJSON("resource_limits", ext.ResourceLimits, false)
+	return m
+}
+
+// extensionSnapshot 은 sys:extensions Hash 값(redis-keys §8 계약: catalog·desired·actual·status·config_version,
+// env 제외)을 JSON 으로 직렬화한다. Gateway HGETALL 1-hop 직독 계약이라 키 집합을 임의 변경 금지.
+func extensionSnapshot(ext *Extension, actual string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"catalog":        catalogMap(ext),
+		"desired":        ext.Desired,
+		"actual":         actual,
+		"status":         ext.State,
+		"config_version": ext.ConfigVersion,
+	})
+}
+
 // ── 컨테이너 라이프사이클(Enable/Disable/Remove + reconcile) ──────────────────
 
 const (
-	extNetName           = "ext-net"      // 확장 부착 네트워크(§7.3)
-	relayGRPCAddr        = "relay:50055"  // OMNIHUB_RELAY_GRPC 정적 주입값(§5)
-	defaultExtListenPort = 50090          // OMNIHUB_LISTEN_PORT — 확장별 독립 netns라 고정값 무충돌
+	relayGRPCAddr        = "relay:50055" // OMNIHUB_RELAY_GRPC 정적 주입값(§5)
+	defaultExtListenPort = 50090         // OMNIHUB_LISTEN_PORT — 확장별 독립 netns라 고정값 무충돌
 	// resource_limits 미선언 시 기본값(§8.5 — 무제한 컨테이너 불가).
 	defaultCPUs  = 0.5
 	defaultMemMB = 256
@@ -338,16 +457,26 @@ func (m *Manager) Enable(name string) error {
 	if err := m.store.SetDesired(name, "enabled"); err != nil {
 		return err
 	}
-	// 명령 수락 = desired 설정(≠RUNNING). 실제 수렴은 step④ reconcile 루프가 구동(단일 reconcile 권위).
-	return m.store.SetState(name, "enabled")
+	// 명령 수락 = desired 설정(≠RUNNING). 실제 수렴은 reconcile 루프가 구동(단일 reconcile 권위).
+	if err := m.store.SetState(name, "enabled"); err != nil {
+		return err
+	}
+	m.kickReconcile()
+	m.syncRedis(name)
+	return nil
 }
 
-// Disable 은 desired=disabled 로 둔다(멱등). 정지 수렴은 step④ reconcile 루프가 구동.
+// Disable 은 desired=disabled 로 둔다(멱등). 정지 수렴은 reconcile 루프가 구동.
 func (m *Manager) Disable(name string) error {
 	if _, err := m.store.Get(name); err != nil {
 		return err
 	}
-	return m.store.SetDesired(name, "disabled")
+	if err := m.store.SetDesired(name, "disabled"); err != nil {
+		return err
+	}
+	m.kickReconcile()
+	m.syncRedis(name)
+	return nil
 }
 
 // Remove 는 teardown + 저장소·관리볼륨 영구 삭제(deprovision, 동기). 인가(critical)는 Gateway 가 집행(§4).
@@ -372,8 +501,44 @@ func (m *Manager) Remove(name string) error {
 	if err := m.store.Delete(name); err != nil {
 		return err
 	}
+	if m.pub != nil {
+		m.pub.UnpublishExtension(ctx, name)
+		m.pub.DeregisterService(ctx, name)
+	}
 	m.log.Info("removed (deprovisioned)", "name", name)
 	return nil
+}
+
+// ReconcileAll 은 전 확장의 desired↔actual 을 1회 수렴시키고 Redis 미러를 갱신한다(부팅·tick·kick).
+func (m *Manager) ReconcileAll(ctx context.Context) {
+	exts, err := m.store.List()
+	if err != nil {
+		m.log.Error("reconcile list failed", "err", err)
+		return
+	}
+	for _, e := range exts {
+		if rerr := m.reconcileOne(ctx, e.Name); rerr != nil {
+			m.log.Error("reconcile failed", "name", e.Name, "err", rerr)
+		}
+		m.syncRedis(e.Name)
+	}
+}
+
+// RunReconcileLoop 은 주기(interval) + kick 에 맞춰 ReconcileAll 을 돈다(부팅 시 1회 즉시). ctx 종료 시 반환.
+func (m *Manager) RunReconcileLoop(ctx context.Context, interval time.Duration) {
+	m.ReconcileAll(ctx) // 부팅 수렴(best-effort)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.ReconcileAll(ctx)
+		case <-m.kick:
+			m.ReconcileAll(ctx)
+		}
+	}
 }
 
 // reconcileOne 은 한 확장의 desired↔actual 을 수렴시킨다(step④ 주기 루프가 호출하는 단일 경로).
@@ -467,7 +632,7 @@ func (m *Manager) buildSpec(ext *Extension) (ContainerSpec, error) {
 		Image:         ext.ImageURL,
 		Env:           env,
 		ListenPort:    defaultExtListenPort,
-		Network:       extNetName,
+		Network:       m.network(),
 		Mounts:        managedMounts(ext),
 		NanoCPUs:      int64(cpus * 1e9),
 		MemoryBytes:   int64(memMB) * 1024 * 1024,

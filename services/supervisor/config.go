@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Config — Supervisor 런타임 구성. 모든 값은 env 주입(배포 시점) + 안전한 dev 폴백.
@@ -14,19 +15,27 @@ type Config struct {
 	RedisAddr string
 	// supervisor.db 경로(확장 정본 — db-schema §8). 미설정 시 durableDir/supervisor.db.
 	DBPath string
+	// 확장 컨테이너 부착 네트워크명. compose 프로젝트 프리픽스(예: nextomnihome_ext-net) 대응 위해 env 구성.
+	ExtNet string
+	// reconcile 주기(desired↔actual 수렴 루프).
+	ReconcileInterval time.Duration
 }
 
 const (
-	defaultListenAddr = ":50056"
-	defaultRedisAddr  = "omnihub-redis:6379"
+	defaultListenAddr        = ":50056"
+	defaultRedisAddr         = "omnihub-redis:6379"
+	defaultExtNet            = "ext-net"
+	defaultReconcileInterval = 10 * time.Second
 )
 
 // LoadConfig 는 env 에서 구성을 읽는다(미설정 시 폴백).
 func LoadConfig() Config {
 	c := Config{
-		ListenAddr: envOr("SUPERVISOR_LISTEN_ADDR", defaultListenAddr),
-		RedisAddr:  envOr("REDIS_ADDR", defaultRedisAddr),
-		DBPath:     os.Getenv("DB_PATH"),
+		ListenAddr:        envOr("SUPERVISOR_LISTEN_ADDR", defaultListenAddr),
+		RedisAddr:         envOr("REDIS_ADDR", defaultRedisAddr),
+		DBPath:            os.Getenv("DB_PATH"),
+		ExtNet:            envOr("OMNIHUB_EXT_NET", defaultExtNet),
+		ReconcileInterval: defaultReconcileInterval,
 	}
 	if c.DBPath == "" {
 		c.DBPath = filepath.Join(durableDir(), "supervisor.db")

@@ -130,26 +130,7 @@ func stateToEnum(state string) pb.ExtensionState {
 }
 
 // catalogToStruct 는 Extension 의 카탈로그 필드를 GetConfigResponse.catalog Struct 로 만든다
-// (manifest 제외 — prefill 불요, §GetConfigResponse). JSON 문자열 필드는 객체로 복원해 싣는다.
+// (manifest 제외 — prefill 불요, §GetConfigResponse). catalogMap 과 동일 비밀-제외 필드 집합.
 func catalogToStruct(ext *Extension) (*structpb.Struct, error) {
-	m := map[string]any{
-		"version":     ext.Version,
-		"image_url":   ext.ImageURL,
-		"description": ext.Description,
-	}
-	for key, raw := range map[string]string{
-		"env_schema":      ext.EnvSchema,
-		"volume_spec":     ext.VolumeSpec,
-		"resource_limits": ext.ResourceLimits,
-	} {
-		if raw == "" {
-			continue
-		}
-		var obj any
-		if err := json.Unmarshal([]byte(raw), &obj); err != nil {
-			return nil, err
-		}
-		m[key] = obj
-	}
-	return structpb.NewStruct(m)
+	return structpb.NewStruct(catalogMap(ext))
 }

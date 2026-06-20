@@ -72,15 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 4. X2 재연결 시 공개키 재발행 등록(부트스트랩 1회 발행은 위에서 완료).
-	//    후속 스텝에서 sys:services 재등록 · sys:extensions 재미러를 이 콜백에 합류시킨다.
-	setReconnectCallback(func() {
-		if err := signer.PublishPublicKey(ctx, rdb); err != nil {
-			log.Warn("X2 re-publish public key failed", "err", err)
-		}
-	})
-
-	// 5. 컨테이너 런타임(Docker-compat Engine API). 구성은 데몬 없이도 성공(버전 협상은 첫 호출 시).
+	// 4. 컨테이너 런타임(Docker-compat Engine API). 구성은 데몬 없이도 성공(버전 협상은 첫 호출 시).
 	rt, err := NewDockerRuntime()
 	if err != nil {
 		log.Error("failed to init container runtime", "err", err)
@@ -89,14 +81,27 @@ func main() {
 	defer rt.Close()
 	log.Info("container runtime initialized (docker-compat)")
 
-	// 6. 서비스 레이어(store+runtime+signer) — gRPC 어댑터와 reconcile 루프가 공유.
+	// 5. 서비스 레이어(store+runtime+signer) — gRPC 어댑터와 reconcile 루프가 공유.
 	mgr := NewManager(ctx, store, rt, signer, log)
+	mgr.pub = NewPublisher(rdb, log)
+	mgr.extNet = cfg.ExtNet
+
+	// 6. X2 재연결 시 재미러: 공개키 재발행 + sys:extensions·sys:services 재발행(supervisor.db 정본, §11.6).
+	setReconnectCallback(func() {
+		if err := signer.PublishPublicKey(ctx, rdb); err != nil {
+			log.Warn("X2 re-publish public key failed", "err", err)
+		}
+		mgr.MirrorRedis()
+	})
 
 	// 7. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
 	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)
 	defer hbStop()
 
-	// 8. SupervisorService gRPC 서버(insecure — 코어-코어 네트워크 격리 단독, option 2).
+	// 8. reconcile 루프(desired↔actual 수렴 + Redis 미러). 부팅 1회 + 주기 + Enable/Disable kick.
+	go mgr.RunReconcileLoop(ctx, cfg.ReconcileInterval)
+
+	// 9. SupervisorService gRPC 서버(insecure — 코어-코어 네트워크 격리 단독, option 2).
 	lis, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		log.Error("failed to listen", "addr", cfg.ListenAddr, "err", err)
@@ -110,8 +115,6 @@ func main() {
 			log.Error("gRPC serve stopped", "err", serveErr)
 		}
 	}()
-
-	// TODO(step④): reconcile 루프(desired↔actual=rt.List) · sys:services 등록 · sys:extensions 발행.
 
 	log.Info("supervisor bootstrap complete", "signing_kid", signer.Kid())
 
