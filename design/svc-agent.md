@@ -399,11 +399,11 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 
 ### 정적 사전 (`fast_path_config.json`)
 
-기기 유형별 지칭 키워드와 액션 동사 목록을 관리한다. 지원 카테고리: `lighting` (OnOff cl=6), `doorlock` (DoorLock cl=257), `valve` (Valve cl=129), `blind` (WindowCovering cl=259).
+기기 유형별 지칭 키워드와 액션 동사 목록을 관리한다. 지원 카테고리: `lighting`, `doorlock`, `valve`, `blind`. 카테고리는 **키워드 그룹·동사 매핑** 용도이며(cl 결정용 아님), 실제 cl 은 action 에서 해소한다(아래).
 
 ### 클러스터·값 추출
 
-파서는 발화에서 수치(`\d+`)를 추출하여 `value` 필드로 전달하고, `_get_required_cluster(category)` 로 Matter 클러스터 ID를 결정한다. 반환 페이로드: `{node_id, ep, cl, action, value, target_label}`.
+파서는 발화에서 수치(`\d+`)를 추출하여 `value` 필드로 전달하고, **action → cl** 단일 정본(`control_cl.ACTION_CL` — core 와 공유, D25 §25.5-c)으로 Matter 클러스터 ID를 결정한다. 기기 능력 게이트도 이 cl(예: `upOrOpen`→WindowCovering **258**)이 기기의 실제 cluster set 에 있는지로 검증한다(cat→단일 cl 가정 폐기 — 디밍 조명 등 멀티-cluster 누수 차단). 반환 페이로드: `{node_id, ep, cl, action, value, target_label}`.
 
 ---
 

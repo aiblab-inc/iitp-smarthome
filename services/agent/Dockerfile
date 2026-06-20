@@ -4,6 +4,9 @@ FROM python:3.11-slim
 WORKDIR /app
 COPY packages/shared-py /app/packages/shared-py
 RUN pip install --no-cache-dir /app/packages/shared-py
+# device_type canon(D25 §25.4) — core.py 가 ../../packages/device-canon/device-types.json 로 로드.
+# 미포함 시 런타임에 silently {} 로 degrade(en/ko 소비 무력화) → 반드시 COPY.
+COPY packages/device-canon /app/packages/device-canon
 COPY services/agent /app/services/agent
 RUN pip install --no-cache-dir /app/services/agent
 WORKDIR /app/services/agent

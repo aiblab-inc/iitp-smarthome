@@ -34,7 +34,7 @@ func (s *GatewayServer) reMirrorAll() {
 		}
 	}
 	for _, r := range snapshot.DeviceRegistrations {
-		if err := GlobalRedis.HSetDeviceReg(ctx, r.NodeId, r.EndpointId, r.Label, r.SpaceId); err != nil {
+		if err := GlobalRedis.HSetDeviceReg(ctx, r.NodeId, r.EndpointId, r.Label, r.SpaceId, r.DeviceType); err != nil {
 			log.Warn("re-mirror HSetDeviceReg failed", "node_id", r.NodeId, "err", err)
 		}
 	}

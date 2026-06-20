@@ -22,6 +22,8 @@ message DeviceRegistration {
   int32  endpoint_id = 2;
   string label       = 3;   // 미할당 시 빈 문자열
   string space_id    = 4;   // 미할당 시 빈 문자열
+  int32  device_type = 5;   // Matter Device Type ID(숫자). AssignDevice 시 unassigned 카탈로그에서 스냅샷(D25 §25.3).
+                            // canon(device-canon §25.4) 조회로 en(LLM 추론)/ko(UI) 획득. cluster_id 공간 아님.
 }
 
 message NodeCluster {

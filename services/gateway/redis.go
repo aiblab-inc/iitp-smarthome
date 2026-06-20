@@ -148,19 +148,21 @@ func (r *RedisService) HDelSpace(ctx context.Context, spaceID string) error {
 
 // DeviceRegistrationJSON represents the value format mapped in state:device:reg
 type DeviceRegistrationJSON struct {
-	Label   string `json:"label"`
-	SpaceID string `json:"space_id"`
+	Label      string `json:"label"`
+	SpaceID    string `json:"space_id"`
+	DeviceType int32  `json:"device_type"` // Matter Device Type ID 스냅샷(D25 §25.3) — canon(en/ko) 조회 키. cluster_id 아님.
 }
 
 // HSetDeviceReg mirrors device registration metadata to Redis
-func (r *RedisService) HSetDeviceReg(ctx context.Context, nodeID string, ep int32, label, spaceID string) error {
+func (r *RedisService) HSetDeviceReg(ctx context.Context, nodeID string, ep int32, label, spaceID string, deviceType int32) error {
 	if r == nil || r.client == nil {
 		return fmt.Errorf("control network Redis client is not initialized or offline")
 	}
 	regKey := fmt.Sprintf("%s:%d", nodeID, ep)
 	data := DeviceRegistrationJSON{
-		Label:   label,
-		SpaceID: spaceID,
+		Label:      label,
+		SpaceID:    spaceID,
+		DeviceType: deviceType,
 	}
 
 	val, err := json.Marshal(data)
@@ -170,6 +172,46 @@ func (r *RedisService) HSetDeviceReg(ctx context.Context, nodeID string, ep int3
 
 	log.Info("HSET Redis device_regs mirror", "key", regKey, "val", string(val))
 	return r.client.HSet(ctx, RedisKeyDeviceRegs, regKey, val).Err()
+}
+
+// unassignedCatalog is a partial view of the Matter-owned state:device:unassigned JSON
+// (services/matter/index.js buildCatalog) — only the fields needed for the device_type snapshot.
+type unassignedCatalog struct {
+	Endpoints []struct {
+		Ep         int32 `json:"ep"`
+		DeviceType int32 `json:"device_type"`
+	} `json:"endpoints"`
+}
+
+// parseDeviceTypeFromCatalog extracts the Matter Device Type ID for ep from a raw unassigned
+// catalog JSON (services/matter/index.js buildCatalog 형태). ep 부재 시 (0, nil) — canon-miss
+// degrade. 순수 함수(Redis 무관)라 카탈로그 파싱 자체를 단위 검증 가능.
+func parseDeviceTypeFromCatalog(raw string, ep int32) (int32, error) {
+	var cat unassignedCatalog
+	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
+		return 0, fmt.Errorf("failed to parse unassigned catalog: %w", err)
+	}
+	for _, e := range cat.Endpoints {
+		if e.Ep == ep {
+			return e.DeviceType, nil
+		}
+	}
+	return 0, nil // ep not present → canon-miss degrade (0)
+}
+
+// GetUnassignedDeviceType reads the Matter Device Type ID for (nodeID, ep) from the
+// unassigned catalog (Matter 소유) so AssignDevice can snapshot it into reg before the
+// catalog entry is deleted (D25 §25.3). Returns (0, redis.Nil) when the node is no longer
+// in the catalog (e.g. already assigned) — callers degrade gracefully (canon-miss).
+func (r *RedisService) GetUnassignedDeviceType(ctx context.Context, nodeID string, ep int32) (int32, error) {
+	if r == nil || r.client == nil {
+		return 0, fmt.Errorf("control network Redis client is not initialized or offline")
+	}
+	raw, err := r.client.HGet(ctx, RedisKeyUnassignedDevice, nodeID).Result()
+	if err != nil {
+		return 0, err
+	}
+	return parseDeviceTypeFromCatalog(raw, ep)
 }
 
 // HDelDeviceReg removes device registration metadata from Redis mirror

@@ -53,6 +53,13 @@ class MockHomeContext:
                 "space_id": "space_living",
                 "online": True,
                 "clusters": {6: {"onOff": "false"}}
+            },
+            # (E) 안방 블라인드 (WindowCovering) - cl=258 보유 (D25 §25.5-c: 259 stale 해소 회귀 가드)
+            ("node_0005", 1): {
+                "label": "블라인드",
+                "space_id": "space_bedroom",
+                "online": True,
+                "clusters": {258: {"currentPositionLiftPercentage": "0"}}
             }
         }
 
@@ -70,6 +77,14 @@ async def run_e2e_prototype():
     
     # 2. 최초 동적 Regex 1회 컴파일 캐싱
     parser.hot_compile()
+
+    # 2.5 [회귀 가드 — D25 §25.5-c] 블라인드(WindowCovering) cl=258 경로.
+    #     stale 259 시절엔 게이트 미스로 Fallback 했음. 이제 action(upOrOpen)→cl 258 로 Bypass 해야 한다.
+    blind = parser.parse("안방 블라인드 올려줘")
+    assert blind is not None, "REGRESSION: 블라인드 올려줘가 Bypass 되지 않음(259 stale 재발 의심)"
+    assert blind["action"] == "upOrOpen", f"REGRESSION: action 기대 upOrOpen, 실제 {blind['action']}"
+    assert blind["cl"] == 258, f"REGRESSION: WindowCovering cl 기대 258, 실제 {blind['cl']}"
+    print(f"[회귀 가드 §25.5-c] 블라인드 Bypass OK -> cl={blind['cl']}, action={blind['action']}\n")
 
     # 3. 다양한 실제 사용자 발화 테스트 케이스 셋업
     test_cases = [

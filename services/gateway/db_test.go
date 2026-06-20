@@ -106,6 +106,94 @@ func TestTransactionRollbackOnRedisFailure(t *testing.T) {
 	}
 }
 
+// TestDeviceTypeSnapshotRoundTrip verifies the D25 §25.3 device_type column exists (migration v7)
+// and round-trips through GetHomeProfileSnapshot (SQLite read path — no Redis required).
+func TestDeviceTypeSnapshotRoundTrip(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "omnihub_devtype_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	GlobalConfig = &Config{
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
+	}
+
+	db, err := InitDatabase()
+	if err != nil {
+		t.Fatalf("failed to init database: %v", err)
+	}
+	defer db.Close()
+
+	// Insert a registration carrying a Matter Device Type ID directly (bypassing the
+	// Redis-coupled AssignDeviceTx). A failure here means the device_type column is missing.
+	const wantType int32 = 514 // WindowCovering device_type (0x0202) — cluster_id 공간 아님
+	_, err = db.Exec(
+		`REPLACE INTO device_registrations (node_id, ep, label, space_id, device_type) VALUES (?, ?, ?, ?, ?)`,
+		"node-blind-1", 1, "거실 블라인드", "space-living", wantType)
+	if err != nil {
+		t.Fatalf("insert with device_type failed (migration v7 column missing?): %v", err)
+	}
+
+	snap, err := GetHomeProfileSnapshot(context.Background(), db)
+	if err != nil {
+		t.Fatalf("GetHomeProfileSnapshot failed: %v", err)
+	}
+
+	var gotType int32 = -1
+	for _, r := range snap.DeviceRegistrations {
+		if r.NodeId == "node-blind-1" {
+			gotType = r.GetDeviceType()
+		}
+	}
+	if gotType == -1 {
+		t.Fatalf("registration 'node-blind-1' not returned by GetHomeProfileSnapshot")
+	}
+	if gotType != wantType {
+		t.Errorf("device_type round-trip mismatch: want %d, got %d", wantType, gotType)
+	}
+}
+
+// TestParseDeviceTypeFromCatalog verifies the heart of the D25 §25.3 snapshot — extracting the
+// per-endpoint Matter Device Type ID from a raw unassigned catalog JSON (services/matter/index.js
+// buildCatalog 형태). Pure function, no Redis required.
+func TestParseDeviceTypeFromCatalog(t *testing.T) {
+	// Mirrors buildCatalog output: { node_id, info, availability, endpoints:[{ep,device_type,clusters}] }
+	const raw = `{
+		"node_id": "node-1",
+		"info": {"vendor_name": "Acme"},
+		"availability": "online",
+		"endpoints": [
+			{"ep": 0, "device_type": 22, "clusters": [{"cl": 29}]},
+			{"ep": 1, "device_type": 514, "clusters": [{"cl": 258}]}
+		]
+	}`
+
+	cases := []struct {
+		name string
+		ep   int32
+		want int32
+	}{
+		{"matched endpoint returns its device_type", 1, 514},
+		{"root endpoint", 0, 22},
+		{"absent endpoint degrades to 0 (canon-miss)", 9, 0},
+	}
+	for _, c := range cases {
+		got, err := parseDeviceTypeFromCatalog(raw, c.ep)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: ep=%d want device_type %d, got %d", c.name, c.ep, c.want, got)
+		}
+	}
+
+	// Malformed JSON must surface an error (not silently snapshot a wrong type).
+	if _, err := parseDeviceTypeFromCatalog("{not json", 1); err == nil {
+		t.Errorf("expected error for malformed catalog JSON, got nil")
+	}
+}
+
 // TestDeviceAssignmentRollbackOnRedisFailure verifies rollback for device assignment when Redis fails
 func TestDeviceAssignmentRollbackOnRedisFailure(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "omnihub_rollback_device_test_*")

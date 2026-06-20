@@ -10,6 +10,7 @@ import re
 import json
 from typing import Dict, Any, List, Optional, Tuple
 from omnihub_shared.logger import get_logger
+from control_cl import ACTION_CL  # action→cl 단일 정본(core 와 공유, D25 §25.5-c) — 경량 모듈
 
 log = get_logger("agent.fast_path")
 
@@ -179,24 +180,24 @@ class FastPathParser:
             if len(exact_matches) == 1:
                 node_id, ep, dev = exact_matches[0]
                 matched_action = None
+                matched_cl = None
                 value = None
-                
+
                 # 발화에서 수치 추출 시도
                 val_match = re.search(r"(\d+)", utterance)
                 if val_match:
                     value = int(val_match.group(1))
 
-                # 발화에 포함된 동작 동사 스캔
-                for cat, action_maps in self.merged_config["action_verb_maps"].items():
-                    required_cluster = self._get_required_cluster(cat)
-                    if required_cluster in dev.get("clusters", {}):
-                        for act_name, verbs in action_maps.items():
-                            for verb in verbs:
-                                if verb in utterance:
-                                    matched_action = act_name
-                                    break
-                            if matched_action:
-                                break
+                # 발화에 포함된 동작 동사 스캔 — cl 은 action 에서 해소(§25.5-c), 게이트도 그 cl 기준
+                for action_maps in self.merged_config["action_verb_maps"].values():
+                    for act_name, verbs in action_maps.items():
+                        cl = ACTION_CL.get(act_name)
+                        if cl is None or cl not in dev.get("clusters", {}):
+                            continue
+                        if any(verb in utterance for verb in verbs):
+                            matched_action = act_name
+                            matched_cl = cl
+                            break
                     if matched_action:
                         break
 
@@ -205,7 +206,7 @@ class FastPathParser:
                     return {
                         "node_id": node_id,
                         "ep": ep,
-                        "cl": self._get_required_cluster(cat),
+                        "cl": matched_cl,
                         "action": matched_action,
                         "value": value,
                         "target_label": dev["label"]
@@ -265,22 +266,21 @@ class FastPathParser:
             # (B) 기기 라벨명이 정확히 일치하거나, 지칭어 키워드가 포함되었는지 대조
             label = dev.get("label", "")
             
-            # [버그 수정 2의 연장] 후보 액션들 중, 현재 기기의 클러스터 물리 규격과 완벽히 부합하는 액션이 존재하는지 검증
-            valid_action_for_dev = None
+            # [버그 수정 2의 연장] 후보 액션들 중, 현재 기기가 그 action 의 cl(§25.5-c, action→cl)을
+            # 실제로 보유하는지 검증. (cat→단일 cl 가정 폐기 — 디밍 조명 등 멀티-cluster 누수 차단)
+            valid_action_for_dev = None  # (cat, act_name, cl)
             for cat, act_name in possible_actions:
-                required_cluster = self._get_required_cluster(cat)
-                if required_cluster in dev.get("clusters", {}):
-                    # 기기 라벨명이 정확히 일치하는 경우
-                    if device_name == label:
-                        valid_action_for_dev = (cat, act_name)
-                        break
-                    # 지칭어 키워드 대조
-                    static_keywords = self.merged_config["device_type_keywords"].get(cat, [])
-                    for kw in static_keywords:
-                        if kw in label or kw in device_name:
-                            valid_action_for_dev = (cat, act_name)
-                            break
-                if valid_action_for_dev:
+                cl = ACTION_CL.get(act_name)
+                if cl is None or cl not in dev.get("clusters", {}):
+                    continue
+                # 기기 라벨명이 정확히 일치하는 경우
+                if device_name == label:
+                    valid_action_for_dev = (cat, act_name, cl)
+                    break
+                # 지칭어 키워드 대조
+                static_keywords = self.merged_config["device_type_keywords"].get(cat, [])
+                if any(kw in label or kw in device_name for kw in static_keywords):
+                    valid_action_for_dev = (cat, act_name, cl)
                     break
 
             if valid_action_for_dev:
@@ -298,7 +298,7 @@ class FastPathParser:
             return None
 
         # 4. 단일 제어 타겟 획득 성공 (Bypass 확정)
-        node_id, ep, dev, (matched_category, matched_action) = matched_candidates[0]
+        node_id, ep, dev, (matched_category, matched_action, matched_cl) = matched_candidates[0]
         value = int(value_str) if value_str else None
 
         log.info("Fast-Path Bypass CONFIRMED", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value)
@@ -306,20 +306,8 @@ class FastPathParser:
         return {
             "node_id": node_id,
             "ep": ep,
-            "cl": self._get_required_cluster(matched_category),
+            "cl": matched_cl,
             "action": matched_action,
             "value": value,
             "target_label": dev["label"]
         }
-
-    def _get_required_cluster(self, category: str) -> int:
-        """기기 카테고리별 필수 클러스터 ID 매핑"""
-        if category == "lighting":
-            return 6  # OnOff
-        elif category == "doorlock":
-            return 257  # DoorLock
-        elif category == "valve":
-            return 129  # ValveState
-        elif category == "blind":
-            return 259  # WindowCovering
-        return 0

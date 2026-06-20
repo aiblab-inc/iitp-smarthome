@@ -129,6 +129,14 @@ func applyMigrations(db *sql.DB) error {
 				INSERT OR IGNORE INTO setup_state (id, setup_completed) VALUES (1, 0);
 			`,
 		},
+		{
+			// device_type 스냅샷(D25 §25.3) — AssignDevice 시 unassigned 카탈로그에서 캡처.
+			// Matter Device Type ID(숫자). canon(§25.4)으로 en(LLM)/ko(UI) 조회. cluster_id 공간 아님.
+			Version: 7,
+			Query: `
+				ALTER TABLE device_registrations ADD COLUMN device_type INTEGER NOT NULL DEFAULT 0;
+			`,
+		},
 	}
 
 	for _, m := range migrations {
@@ -185,7 +193,7 @@ func GetHomeProfileSnapshot(ctx context.Context, db *sql.DB) (*pbGateway.HomePro
 	}
 
 	// 2. Fetch device registrations
-	deviceRows, err := db.QueryContext(ctx, "SELECT node_id, ep, label, space_id FROM device_registrations")
+	deviceRows, err := db.QueryContext(ctx, "SELECT node_id, ep, label, space_id, device_type FROM device_registrations")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query device registrations: %w", err)
 	}
@@ -194,7 +202,7 @@ func GetHomeProfileSnapshot(ctx context.Context, db *sql.DB) (*pbGateway.HomePro
 	var regs []*pbTypes.DeviceRegistration
 	for deviceRows.Next() {
 		var dr pbTypes.DeviceRegistration
-		if err := deviceRows.Scan(&dr.NodeId, &dr.EndpointId, &dr.Label, &dr.SpaceId); err != nil {
+		if err := deviceRows.Scan(&dr.NodeId, &dr.EndpointId, &dr.Label, &dr.SpaceId, &dr.DeviceType); err != nil {
 			return nil, fmt.Errorf("failed to scan device registration: %w", err)
 		}
 		regs = append(regs, &dr)
@@ -304,16 +312,17 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 
 	// Collect affected devices before updating them
 	type devInfo struct {
-		nodeID string
-		ep     int32
-		label  string
+		nodeID     string
+		ep         int32
+		label      string
+		deviceType int32
 	}
 	var devicesToReset []devInfo
-	rows, err := tx.QueryContext(ctx, "SELECT node_id, ep, label FROM device_registrations WHERE space_id = ?", id)
+	rows, err := tx.QueryContext(ctx, "SELECT node_id, ep, label, device_type FROM device_registrations WHERE space_id = ?", id)
 	if err == nil {
 		for rows.Next() {
 			var d devInfo
-			if err := rows.Scan(&d.nodeID, &d.ep, &d.label); err == nil {
+			if err := rows.Scan(&d.nodeID, &d.ep, &d.label, &d.deviceType); err == nil {
 				devicesToReset = append(devicesToReset, d)
 			}
 		}
@@ -332,7 +341,7 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 		log.Error("Redis mirror HDEL failed after commit (DeleteSpace)", "space_id", id, "err", err)
 	}
 	for _, dev := range devicesToReset {
-		if err := GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, ""); err != nil {
+		if err := GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, "", dev.deviceType); err != nil {
 			log.Error("Redis mirror HSET failed after commit (DeleteSpace device reset)", "node_id", dev.nodeID, "err", err)
 		}
 	}
@@ -349,6 +358,26 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 
 // AssignDeviceTx upserts a device registration to SQLite and mirrors it to Redis with transactional safety
 func AssignDeviceTx(ctx context.Context, db *sql.DB, nodeID string, ep int32, label, spaceID string) error {
+	// D25 §25.3: snapshot the Matter Device Type ID from the Matter-owned unassigned catalog
+	// before it is deleted below (HDelUnassignedDevice). On a miss — re-assignment (catalog already
+	// consumed) or catalog absent — preserve the existing reg snapshot rather than wiping it to 0.
+	deviceType := int32(0)
+	{
+		lookupCtx, lcancel := context.WithTimeout(ctx, 2*time.Second)
+		dt, lerr := GlobalRedis.GetUnassignedDeviceType(lookupCtx, nodeID, ep)
+		lcancel()
+		if lerr != nil {
+			log.Warn("device_type snapshot lookup failed; will preserve existing or degrade to 0", "node_id", nodeID, "ep", ep, "err", lerr)
+		}
+		deviceType = dt
+		if deviceType == 0 {
+			var existing int32
+			if e := db.QueryRowContext(ctx, "SELECT device_type FROM device_registrations WHERE node_id = ? AND ep = ?", nodeID, ep).Scan(&existing); e == nil && existing != 0 {
+				deviceType = existing // re-assignment: keep prior snapshot
+			}
+		}
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to start tx: %w", err)
@@ -356,8 +385,8 @@ func AssignDeviceTx(ctx context.Context, db *sql.DB, nodeID string, ep int32, la
 
 	// Use REPLACE INTO for sqlite upsert representation
 	_, err = tx.ExecContext(ctx, `
-		REPLACE INTO device_registrations (node_id, ep, label, space_id)
-		VALUES (?, ?, ?, ?)`, nodeID, ep, label, spaceID)
+		REPLACE INTO device_registrations (node_id, ep, label, space_id, device_type)
+		VALUES (?, ?, ?, ?, ?)`, nodeID, ep, label, spaceID, deviceType)
 	if err != nil {
 		tx.Rollback()
 		return fmt.Errorf("sqlite replace device failed: %w", err)
@@ -366,7 +395,7 @@ func AssignDeviceTx(ctx context.Context, db *sql.DB, nodeID string, ep int32, la
 	// Redis mirror before commit — allows atomic rollback on failure
 	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := GlobalRedis.HSetDeviceReg(redisCtx, nodeID, ep, label, spaceID); err != nil {
+	if err := GlobalRedis.HSetDeviceReg(redisCtx, nodeID, ep, label, spaceID, deviceType); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("redis mirror failed, sqlite rolled back: %w", err)
 	}

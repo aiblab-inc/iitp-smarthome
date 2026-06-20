@@ -1342,9 +1342,20 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **이름 레이어 최종 3종**: ① 타입 canon(`device_type_id`→en+ko, 공유 JSON) · ② 인스턴스 label(`(node,ep)`, 등록 시 사용자 지정, 기존) · ③ fast_path 키워드·cluster 한글명(agent 로컬, 기존).
 
-### 25.5 미결 — 구현 (⬜)
+### 25.5 미결 — 구현 (✅)
 
 | # | 작업 | 상태 |
 |---|---|---|
-| c | **(b)+(a) 구현 + 259 해소**: `AssignDevice`→reg `device_type`(숫자) 스냅샷 · HomeContext reg 로드 · 공유 타입 canon(en/ko, matter.js 생성) JSON 도입 + agent/UI 소비 · agent 4맵(`_get_required_cluster`·`CLUSTER_NAMES`·`_ACTION_CL`·`apply_optimistic_state`) matter 파생 cluster ID 소비로 리팩터 + stale `259→258` · fast_path `device_type→단일 cl` 가정 제거. (matter proto/출력 무변경 — device_type_name 불요.) | ⬜ |
+| c | **(b)+(a) 구현 + 259 해소**: `AssignDevice`→reg `device_type`(숫자) 스냅샷 · HomeContext reg 로드 · 공유 타입 canon(en/ko, matter.js 생성) JSON 도입 + agent/UI 소비 · agent 4맵(`_get_required_cluster`·`CLUSTER_NAMES`·`_ACTION_CL`·`apply_optimistic_state`) matter 파생 cluster ID 소비로 리팩터 + stale `259→258` · fast_path `device_type→단일 cl` 가정 제거. (matter proto/출력 무변경 — device_type_name 불요.) | ✅ |
+
+**구현 완료(2026-06-20) — 검증:** Gateway Go build/vet/test(마이그레이션 v7·device_type 라운드트립·카탈로그 파싱·롤백) · agent import·canon 흐름·블라인드 258 fast_path 회귀 가드·E2E 전 시나리오 PASS · 259 전수 제거. **변경**: `proto/types.proto`(DeviceRegistration.device_type)·gateway `{redis,db,db_test,remirror}.go`·agent `{control_cl.py(신규),core,fast_path,test_fast_path,Dockerfile}`·`design/svc-agent.md`.
+
+**구현 범위 확정(2026-06-20):**
+- **fast_path cl 해소 = action→cl 단일 정본 통합.** `_get_required_cluster(category→단일 cl)` 폐기, LLM 경로의 `_ACTION_CL`(action→cl)로 일원화 → 멀티-cluster 기기(디밍 조명 `moveToLevel`=cl 8) 누수 근절·매핑 1곳.
+- **`_infer_device_label`(core.py:2207, cluster-set→표시명 추측)도 범위 포함.** §25.4 "cluster-set 추론 금지"와 정합 — label 미지정 기기 표시명을 `device_type→canon ko`로 교체(5번째 canon 소비점).
+- **device_type 스냅샷 = Gateway 소유.** `types.proto DeviceRegistration`에 `device_type` 필드 추가(matter proto 아님 → §25.3 "matter 무변경" 불위배) · `device_registrations` SQLite 컬럼(신규 마이그레이션) · `AssignDeviceTx`가 `HDelUnassignedDevice` 직전 unassigned 카탈로그에서 `(node,ep)` device_type 스냅샷 · `GetHomeProfileSnapshot` SELECT/Scan + reg JSON 동반(gRPC 주경로 누락 방지). agent `self_heal`은 gRPC·Redis 폴백 **양 경로** 모두 device_type 채움.
+- **259-as-cluster 전수**: `fast_path.py:324`·`core.py:102,1139,2211,2269,2271` + 문서 `design/svc-agent.md:402` → `258`. (canon JSON의 `259`=OnOffLightSwitch **device_type**은 무관 — 불변.)
+- **action→cl 정본 위치 = 경량 공유 모듈 `services/agent/control_cl.py`**(`ACTION_CL`). core(LLM 라우터·`apply_optimistic_state`)·fast_path 양쪽이 import → 진짜 단일 출처. core의 무거운 의존성(langchain/duckdb)을 fast_path 단위테스트에 전이시키지 않으려는 분리.
+- **canon 런타임 배포**: agent Dockerfile이 `packages/device-canon` 를 COPY해야 함(미포함 시 `_load_device_canon` 가 silently `{}` → en/ko 소비 무력화). 반영 완료.
+- **"UI 소비" 경계 = 데이터 가용으로 마감(사용자 확정).** device_type 이 `/api/devices` payload(HomeProfile reg)로 흐르고 canon JSON 이 공유 경로에 존재 → 어떤 UI도 로드·조회 가능. 단 현 `debug.html` 은 raw 디버그 콘솔(친화명 렌더링 surface 부재, 프론트=최하위 우선순위) → 친화명 렌더링 배선은 실 UI 구축 시점으로 이연.
 

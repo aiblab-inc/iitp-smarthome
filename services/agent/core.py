@@ -99,7 +99,7 @@ CLUSTER_NAMES: Dict[int, str] = {
     1030:  "IlluminanceMeasurement (조도 측정)",
     1280:  "IasZone (보안/누수 감지)",
     257:   "DoorLock (도어락 제어)",
-    259:   "WindowCovering (블라인드/커튼 제어)",
+    258:   "WindowCovering (블라인드/커튼 제어)",
     64636: "AirQuality (공기질 등급)",
     1067:  "CarbonDioxideConcentrationMeasurement (CO2 농도)",
     91:    "PowerSource (배터리/전원 상태)",
@@ -109,6 +109,33 @@ CLUSTER_NAMES: Dict[int, str] = {
     681:   "Pm25ConcentrationMeasurement (PM2.5 미세먼지)",
     682:   "Pm10ConcentrationMeasurement (PM10 미세먼지)",
 }
+
+# control action → cluster ID 단일 정본 (D25 §25.5-c) — fast_path 와 공유(control_cl.py).
+from control_cl import ACTION_CL
+
+# ── device_type canon (D25 §25.4) — device_type_id → {en, ko} 공유 정적 JSON ────────
+# en=LLM 추론(matter.js 표준명 미러) · ko=UI/응답(수기). 키=숫자 device_type_id(cluster_id 아님).
+_CANON_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages/device-canon/device-types.json"))
+
+def _load_device_canon() -> Dict[str, Dict[str, str]]:
+    try:
+        with open(_CANON_PATH, "r", encoding="utf-8") as f:
+            return json.load(f).get("types", {})
+    except Exception as e:
+        log.error("Failed to load device-type canon; degrading to numeric labels", path=_CANON_PATH, err=str(e))
+        return {}
+
+_DEVICE_CANON: Dict[str, Dict[str, str]] = _load_device_canon()
+
+def device_type_names(device_type: int) -> Tuple[str, str]:
+    """device_type(숫자) → (en, ko). canon-miss/미번역은 빈 문자열로 graceful degrade(§25.4).
+
+    reg 의 device_type 은 정수이므로 문자열 키로 조회. ko 미번역 시 호출측에서 en 폴백."""
+    entry = _DEVICE_CANON.get(str(device_type)) if device_type else None
+    if not entry:
+        return ("", "")
+    return (entry.get("en", ""), entry.get("ko", ""))
+
 
 class SafeFormatter(string.Formatter):
     def get_value(self, key, args, kwargs):
@@ -284,6 +311,7 @@ class HomeContext:
                     temp_devices[(reg.node_id, reg.endpoint_id)] = {
                         "label": reg.label,
                         "space_id": reg.space_id,
+                        "device_type": reg.device_type,  # D25 §25.3 스냅샷 → canon(en/ko) 조회 키
                         "online": True,
                         "sleeping": False,
                         "clusters": {}
@@ -311,6 +339,7 @@ class HomeContext:
                         temp_devices[(node_id, ep)] = {
                             "label": info.get("label", ""),
                             "space_id": info.get("space_id", ""),
+                            "device_type": int(info.get("device_type", 0)),  # D25 §25.3 reg 스냅샷
                             "online": True,
                             "sleeping": False,
                             "clusters": {}
@@ -465,6 +494,7 @@ class HomeContext:
             self.devices[key] = {
                 "label": f"Unknown {node_id}:{ep}",
                 "space_id": "",
+                "device_type": 0,  # attr-only 임시 등록 — reg 스냅샷 부재(canon-miss degrade)
                 "online": True,
                 "sleeping": False,
                 "clusters": {}
@@ -1128,16 +1158,7 @@ _TOOL_REQUIRED_SCOPE: Dict[str, str] = {
     "grant_guest_access":     _SCOPE_CRITICAL,
 }
 
-# ── control_device action→cl 정본 (apply_optimistic_state 와 동일 출처, D5) ─────
-# LLM 은 cl 을 모름 — action(Matter 명령)만 전달, 라우터가 cl 해소 + 기기 cl 실재 검증.
-_ACTION_CL: Dict[str, int] = {
-    "on": 6, "off": 6, "toggle": 6,                         # OnOff
-    "moveToLevel": 8,                                       # LevelControl
-    "moveToColorTemperature": 768,                          # ColorControl
-    "lock": 257, "unlock": 257,                             # DoorLock
-    "open": 129, "close": 129,                              # Valve
-    "upOrOpen": 259, "downOrClose": 259, "stop": 259,       # WindowCovering
-}
+# control_device action→cl 정본은 control_cl.ACTION_CL(상단 import) — fast_path 와 단일 출처 공유(D25 §25.5-c).
 
 
 # ── query_sensor_history 폐쇄형 어휘 (db-schema §4.4 sensor_view 정본) ──────────
@@ -1687,9 +1708,9 @@ class AgentCore:
         core = _get_global_agent_core()
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
-        cl = _ACTION_CL.get(action)
+        cl = ACTION_CL.get(action)
         if cl is None:
-            return f"에러: 알 수 없는 명령 '{action}'. 지원 명령: {', '.join(sorted(_ACTION_CL))}"
+            return f"에러: 알 수 없는 명령 '{action}'. 지원 명령: {', '.join(sorted(ACTION_CL))}"
         if not isinstance(targets, list) or not targets:
             return "에러: targets 는 최소 1개의 {node_id, ep} 항목을 가진 배열이어야 합니다."
 
@@ -2204,28 +2225,17 @@ class AgentCore:
             return f"에러: {e}"
 
 
-def _infer_device_label(clusters: Dict[int, Any]) -> str:
-    """클러스터 구성으로 기기 타입 추론 — label 미할당 시 폴백용"""
-    s = set(clusters.keys())
-    if 257 in s:                    return "도어락 (추정)"
-    if 259 in s:                    return "블라인드/커튼 (추정)"
-    if 129 in s:                    return "급수 밸브 (추정)"
-    if 768 in s:                    return "스마트 조명 색상형 (추정)"
-    if 8 in s:                      return "스마트 조명 (추정)"
-    if 6 in s and 144 in s:         return "스마트 플러그 (추정)"
-    if 6 in s:                      return "스마트 스위치 (추정)"
-    if 513 in s:                    return "온도조절기 (추정)"
-    if 96 in s:                     return "가전기기 (추정)"
-    if 1280 in s:                   return "보안 센서 (추정)"
-    if 681 in s or 682 in s:        return "공기질 센서 (추정)"
-    if 1026 in s and 1029 in s:     return "온습도 센서 (추정)"
-    if 1026 in s:                   return "온도 센서 (추정)"
-    if 1029 in s:                   return "습도 센서 (추정)"
-    if 1024 in s:                   return "재실 감지 센서 (추정)"
-    if 1030 in s:                   return "조도 센서 (추정)"
-    if 1067 in s:                   return "CO2 센서 (추정)"
-    if 91 in s:                     return "배터리 기기 (추정)"
-    return "스마트 기기 (추정)"
+def _device_type_label(device_type: int) -> str:
+    """label 미할당 시 폴백 표시명 — device_type canon(§25.4 ko) 기반.
+
+    cluster-set 추론 금지(§25.1): 능력(cluster)이 아니라 Matter Device Type ID로 결정.
+    ko 미번역 시 en 폴백, canon-miss 는 일반 라벨로 graceful degrade."""
+    en, ko = device_type_names(device_type)
+    if ko:
+        return f"{ko} (이름 미지정)"
+    if en:
+        return f"{en} (이름 미지정)"
+    return "스마트 기기 (이름 미지정)"
 
 
 def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]) -> None:
@@ -2238,8 +2248,10 @@ def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]
         status = "온라인"
     else:
         status = "오프라인"
-    label = dev["label"] or _infer_device_label(dev.get("clusters", {}))
-    lines.append(f"• {label} (상태: {status}, ID: node={node_id} ep={ep})")
+    label = dev["label"] or _device_type_label(dev.get("device_type", 0))
+    type_en, _ = device_type_names(dev.get("device_type", 0))  # canon en → LLM 타입 추론(§25.3)
+    type_hint = f" [유형: {type_en}]" if type_en else ""
+    lines.append(f"• {label}{type_hint} (상태: {status}, ID: node={node_id} ep={ep})")
     if not online and not sleeping:
         lines.append("  - (오프라인 — 조작 불가, 상태 정보 신뢰 불가)")
     else:
@@ -2266,9 +2278,9 @@ def apply_optimistic_state(dev: Dict[str, Any], cl: int, command: str, value: An
         clusters.setdefault(257, {})["lockState"] = "1" if command == "lock" else "2"
     elif cl == 129:
         clusters.setdefault(129, {})["valveState"] = "1" if command == "open" else "0"
-    elif cl == 259:
+    elif cl == 258:
         pct = "100" if command == "upOrOpen" else "0"
-        clusters.setdefault(259, {})["currentPositionLiftPercentage"] = pct
+        clusters.setdefault(258, {})["currentPositionLiftPercentage"] = pct
 
 
 # Global Agent Core Singleton reference for Tools static call
