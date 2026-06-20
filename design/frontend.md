@@ -13,7 +13,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 |---|---|---|---|
 | **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 자동로그인(대표거주자 autoGrant) + **chat 시 사용자 PIN 위임**(`auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
 | **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
-| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(⬜ G2 미결 — incumbent: 홈 WiFi SSID+TTL, 지오펜스 iOS wake 보조) | 개인 제어 · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
+| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(⬜ G2 미결 — incumbent: 홈 WiFi SSID+TTL, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
 
 ```
 각 클라이언트 → Tyk API Gateway (Port 8080)
@@ -168,7 +168,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 * **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis 기기 상태 변경을 감지하면 연결된 클라이언트 WebSocket 채널로 `device_state` 이벤트를 즉각 브로드캐스트하여 0.1초 만에 화면 UI를 동화한다.
 * **기술 스택 확정 (확정)**: **Vite + React + Vanilla CSS** · 3종 독립 코드베이스 + 공유 `@omnihub/ui`(§1). 모바일은 Capacitor 네이티브 래핑.
-*   **Passkey 등록 UI 흐름 (미결)**: aib-auth WebAuthn 연동 규격 구체화 필요.
+*   **Passkey 등록 UI 흐름 (미결)**: aib-auth WebAuthn 연동 규격 구체화 필요. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12) + setup 마법사(M1, §11-9 항목4).
 *   **모바일 앱 = Capacitor 네이티브 (확정)**: 단일 SPA의 반응형 리플로우/PWA 오프라인 방식은 폐기하고, 개인 모바일은 별도 Capacitor 앱(§12)으로 구현한다(네이티브 생체·Matter SDK·presence 백그라운드 wake 의존).
 
 ---
@@ -354,7 +354,7 @@ stateDiagram-v2
 *   **전역 critical 승격 인터셉터 (2026-06-20 확정)**: critical 작업(공간/기기 삭제 M3·M4, 확장 remove M9, 게스트 PIN M11)이 여러 라우트에 흩어져 있으므로, 승격 플로우를 **API 클라이언트 계층 단일 인터셉터로 중앙화**한다. 어떤 액션이든 백엔드가 `403 critical-required`(또는 승격 토큰 만료)를 반환하면 → 인터셉터가 **승격 모달**(PASSWORD/MFA/PASSKEY)을 자동으로 띄우고, 성공 시 **원래 요청을 자동 재개**한다. 각 페이지는 승격을 따로 구현하지 않고 호출만 한다. 셸 헤더에 승격 활성 시 **5분 카운트다운 배지**(잔여 시간 가시화·만료 임박 경고)를 표시한다. (PIN 승격 불가 — v0.11.0.)
 
 ### 2) 기능 범위
-*   **사용자(거주자)**: 기기 보기/제어 · **Agent Chat 콘솔**(아래 6)) · 자동화 조회/편집 · 본인 프로필(profileData) · 메신저 ID self-assert · 날씨 등 대시보드.
+*   **사용자(거주자)**: 기기 보기/제어 · **Agent Chat 콘솔**(아래 6)) · 자동화 조회/편집 · 본인 프로필(profileData) · 메신저 ID self-assert · **본인 계정·보안(비밀번호·MFA·Passkey·PIN 등록/수정 — aib-auth 위임, 아래 6-b)** · 날씨 등 대시보드.
 *   **관리자(OmniHub 도메인)**: household 설정(주소/타임존) · 공간 CRUD · 기기 할당(label+space) · 자동화 규칙 관리 · 구성원 프로필 관리 · job-proxy 리포트 · **확장 서비스 설정**(아래 5)).
 *   **first-run setup 마법사**(D5/D19): `AuthSetupClient`로 최초 관리자 생성 + household/공간 초기 구성. first-run 감지는 Gateway `GET /api/setup/status`.
 
@@ -404,9 +404,15 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
 ```
 *   **레이아웃 기본값**: chat 좌측(주, ~58%)·기기 패널 우측(~42%), 사용자 드래그 리사이즈, 패널 접기 가능. chat이 중심 스파인이라 좌·더 넓게(보조 chat을 우측에 두는 Copilot/Linear과 반대).
 *   **상태 소유 모델 = 전역 스토어 + 위젯 controlled (A, 확정)**. 같은 기기가 인라인 카드·패널 카드·스크롤백 등 N곳에 동시 렌더되므로, §8 상태머신·값을 **단일 전역 스토어**가 `node_id:ep:attribute` 복합키로 소유한다. 각 키 = `confirmed`(마지막 `device_state` §3)·`optimistic`(조작 직후 선반영)·`prevValue`(롤백 타깃) + 상태(IDLE/PENDING/ROLLBACK)·타임아웃 핸들. **키는 attribute 단위, 카드는 device/endpoint 단위** — 디밍 조명 카드 1개 = `onOff`+`level` 두 키를 집약 렌더(pending도 attribute별). **§8 위젯은 상태를 직접 소유하지 않고**(controlled) 스토어 상태를 받아 그리며 조작은 의도(intent)만 방출 → 같은 키를 보는 모든 카드가 동시에 PENDING/롤백을 표시한다.
-*   **항목 3 연쇄(의식적 확정)**: 위 controlled 모델에 따라 **스토어는 웹 앱이 소유**하고, `@omnihub/ui`의 §8 위젯은 **dumb/controlled 컴포넌트(state in / intent out)**로 export한다(위젯 내장 싱글톤 스토어 안(B) 폐기). 항목 3 패키지 경계 설계는 이 결정을 전제로 한다.
+*   **항목 3 연쇄(의식적 확정)**: 위 controlled 모델에 따라 **스토어 인스턴스는 웹 앱이 소유**하고, `@omnihub/ui`의 §8 위젯은 **dumb/controlled 컴포넌트(state in / intent out)**로 export한다(위젯 내장 싱글톤 스토어 안(B) 폐기). **단 §8 상태머신 로직 자체(낙관·롤백·타임아웃)는 `@omnihub/ui`의 headless 스토어 팩토리로 공유**하고 각 앱이 인스턴스화해 자기 WS·셸에 배선한다(항목3 R1 — *로직 공유 / 인스턴스 앱 소유*, 재구현 아님). 항목 3 패키지 경계 설계는 이 결정을 전제로 한다.
 *   **② 두 동기 경로 명시 (확정)**. "양방향 동기"는 단일 메커니즘이 아니라 두 경로다. **(가) 직접 조작**(패널 카드 클릭·인라인 카드 토글) = 클라 optimistic 순간 있음 → §8 PENDING(선반영)→타임아웃/롤백 가동. **(나) 자연어 명령**("거실 불 꺼줘") = 클라가 의도 파싱 안 하므로 **optimistic 순간 없음** → 카드 `IDLE` 유지, 진행 표시는 **chat 스트리밍 인디케이터("에이전트 작업 중…")**에 귀속, 실제 값 변경은 agent 실행 후 `device_state`(§3) 도착 시 `confirmed` 갱신으로 eventual 반영. 분해는 두 경로를 별개로 다룬다(§8 머신은 (가)에만 적용).
 *   **③ 스크롤백 인라인 카드 = live-bound (확정)**. 인라인 카드도 동일 controlled 위젯이라 같은 스토어 키를 구독한다 → 과거 발화의 카드도 이후 `device_state`로 갱신된다("같은 기기는 어디서 보든 같은 상태"를 스크롤백까지 보장). 불변 텍스트 히스토리 안에서 액션 카드만 live 상태를 반영(frozen snapshot 안 폐기). A(단일 스토어)의 일관된 귀결.
+
+### 6-b) 본인 계정·보안 self-service (`/profile`, U12 — 2026-06-20 확정)
+거주자 본인의 계정 자격(비밀번호·MFA·Passkey·PIN)을 `/profile`의 **계정·보안 섹션**에서 self-service로 관리한다. §11-3 "계정 라이프사이클=aib-auth 도메인" 원칙을 지켜 **웹은 진입 UI만 제공하고 로직은 aib-auth에 위임**한다(M6/7 프로필 위임과 동일 패턴):
+*   **비밀번호 변경·MFA(TOTP)·Passkey 등록** → aib-auth Browser SDK 계정관리 흐름 위임. Passkey 등록 UI 흐름은 §6 미결과 합류(항목4).
+*   **PIN 등록/수정** → PIN은 **월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제**에 쓰이며 aib-auth가 검증(`IssuePinToken`). ⚠️ **PIN-set 메커니즘 forward-spec** — aib-auth Browser SDK가 PIN 설정을 지원하는지 확인 필요, 미지원 시 Gateway 경유 PIN-set 엔드포인트 신설. **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도.
+*   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
 ### 7) 라우팅·셸 골격 (2026-06-20 확정)
 chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 정한다 — 홈이 이미 좌우 2-pane이라 좌측 사이드바를 더하면 3열이 되어 chat·패널이 모두 비좁아지기 때문이다.
@@ -421,7 +427,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 (인증 셸 — omnihub:resident 필수, 결여 세션은 진입 자체 403 §2-1단계)
   /                        ★ chat 홈 = 2-pane (chat 스파인 + 상시 기기 패널)  [U1~U3·U11]
   /automation              자동화 규칙 전체 보기·편집 (단건은 chat, 전체 관리는 라우트)  [U4·U5]
-  /profile                 본인 프로필·민감정보(§9-B Revealed)·메신저 ID self-assert  [U6·U7]
+  /profile                 본인 프로필·민감정보(§9-B Revealed)·메신저 ID self-assert·계정·보안(비밀번호·MFA·Passkey·PIN, aib-auth 위임)  [U6·U7·U12]
 
   (관리 — admin:* 게이트, 표/폼 중심)
   /admin/household         주소·타임존  [M2]
@@ -455,8 +461,8 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 웹(3종 #2)의 **기능 범위·라우팅·셸 골격·부가결정·범위/디자인**은 §11-1~8로 확정(✅). 코드 착수 전 남은 설계:
 *   ✅ **홈 2-pane 컴포넌트 분해** (2026-06-20 확정 — §11-6 "홈 2-pane 컴포넌트 분해" 블록). 컴포넌트 트리·레이아웃 기본값·상태 소유 모델(A: 전역 스토어+controlled 위젯)·두 동기 경로(②)·live-bound 인라인 카드(③) 확정.
 *   ✅ **`/admin/*` 개별 화면 사양** (항목 2 — 2026-06-20 확정, §11-10). 공통 패턴 + M2 household·M3 spaces·M4 devices·M9 extensions·M6/M7 members·`/admin/system`(M8 흡수)·셸 헬스 pill 전부 설계. **M10 reports만 post-MVP 이연**(백엔드 Phase-2 동일). 백엔드 forward-spec ledger 적재(§11-10 말미).
-*   ⬜ **`@omnihub/ui` 공유 패키지 경계** — 3종이 공유할 컴포넌트/토큰/WS 클라이언트의 정확한 export 표면(기기 카드·ICD 롤백 위젯 §8·제안 카드 §2-1·디자인 토큰·⌘K 팔레트·WS 레인 중 무엇을 공유로 승격할지).
-*   ⬜ **`/setup` first-run 마법사 화면 흐름**(M1) — 최초 관리자 생성 + **household 초기 설정(home_name·address·timezone·locale)** + **공간 초기 등록** + **초기 세대원 등록**(household·공간·세대원 모두 bootstrap 초기 구성→admin 수정, §11-10 M3·M6/7) + owner 프로필(선택). · **Passkey 등록 UI 흐름**(§6 미결 재참조).
+*   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
+*   ⬜ **`/setup` first-run 마법사 화면 흐름**(M1) — 최초 관리자 생성 + **household 초기 설정(home_name·address·timezone·locale)** + **공간 초기 등록** + **초기 세대원 등록**(household·공간·세대원 모두 bootstrap 초기 구성→admin 수정, §11-10 M3·M6/7) + owner 프로필(선택) + **PIN 등록 유도**(월패드 chat·민감해제 전제, §11-6-b). · **Passkey 등록 UI 흐름**(§6 미결 — `/profile` 계정·보안 §11-6-b와 합류).
 *   ⬜ **평면도(floor-plan) 공간 배치 표현 — post-MVP 옵션 보기**(2026-06-20, B 결정 §11-6). MVP는 카드 그리드. 채택 시: 공간 기하 데이터 모델(방 폴리곤·기기 x/y, §5 확장)·`/admin/spaces` 배치 오서링(이미지 업로드+핀 드래그)·미니맵 내비/방 상세/전체화면 오버레이 분리 설계.
 > 재개 지점: 위 ⬜ 중 하나를 지정("홈 컴포넌트 분해부터" 등)하면 해당 항목부터 설계 재개. 정본=본 §11.
 
@@ -525,8 +531,35 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   ⬜ **bootstrap(M1 setup) 초기화 범위(M2·M3·M6/7)**: household 확장 필드 + **공간 초기 등록(`POST /api/spaces`)** + **초기 세대원 등록**(aib-auth 등록 + 거주자 멤버십 할당) — household·공간·세대원 동격으로 bootstrap이 초기 구성, 이후 admin에서 수정.
 *   ⬜ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰 A 확정)**: ① **카탈로그 파일 규격 정의** — §8.5 엔트리(`image_url`·`env_schema`·`volume_spec`·자원한도·manifest tools/context/events)를 **배포 가능한 단일 파일(YAML/JSON)+버전 필드**로 직렬화. ② **`AddCatalogEntry` REST 엔드포인트** — URL fetch·파싱·정적검증(이미지 allowlist+image pull+필수 env+manifest+자원) 후 Supervisor 적재. 프리뷰는 같은 파싱 결과 사용. (외부 공개 카탈로그 사이트는 별도 향후 개발 — discovery UI 전용, OmniHub와 비결합. 벤더 서명=현재 생략.)
 *   ⬜ **member-profiles/온보딩 REST(M6·M7, B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:* caregiver, 본인=self) — **Gateway가 aib-auth admin API proxy**(현재 S2S 미러 read 경로만, write·전원 read REST 미정의). + 거주자 role/group 멤버십 추가/제거 엣지 엔드포인트. 본인 프로필 편집은 aib-auth Browser SDK 직사용(엔드포인트 불요).
+*   ⬜ **본인 PIN-set 메커니즘(U12, §11-6-b)**: aib-auth Browser SDK가 PIN 등록/수정을 지원하는지 확인 → 미지원 시 **Gateway 경유 PIN-set 엔드포인트** 신설(본인 PIN 설정, aib-auth 저장). 비밀번호·MFA·Passkey는 aib-auth Browser SDK 흐름 위임(엔드포인트 불요).
 
 > 이 ledger는 frontend 설계가 *발견·요구*한 백엔드 계약이다. 실제 구현/계약 확정은 백엔드 설계 트랙에서 처리하며, 확정 시 본 항목을 DESIGN.md 해당 D-항목으로 이관한다.
+
+### 11) `@omnihub/ui` 공유 패키지 경계 (항목 3 — ✅ 2026-06-20 확정)
+
+3종 독립 코드베이스(§1)가 공유하는 `@omnihub/ui`의 **export 표면·경계 규칙**. 항목 1·2에서 굳은 controlled 위젯·스토어 전제 위에 확정(컴포넌트 내부는 재오픈 안 함).
+
+**경계 규칙:**
+*   **R1 — 스토어: 로직 공유 / 인스턴스 앱 소유**. §8 상태머신(낙관·롤백·타임아웃) **로직**은 headless 스토어 팩토리(`createDeviceStore`)로 공유, **인스턴스**는 각 앱이 생성·소유(자기 WS·셸 배선). *재구현 아님, 싱글톤 아님*(§11-6 항목3 연쇄 R1).
+*   **R2 — 공유층 masking-agnostic**. 공유 컴포넌트(기기 카드·WS·프로필 뷰)는 **정책 해소된 데이터 수신 또는 raw 렌더만**, §9 마스킹 정책을 **내장하지 않는다**. 마스킹은 각 앱의 render/context 층에서 적용(월패드 A / 웹·모바일 B) → 단말별 분기 보존.
+
+**패키징(C 확정)**: **단일 `@omnihub/ui` + 서브패스 export**(`/tokens`·`/devices`·`/ws`·`/chat`·`/palette`), 트리셰이킹으로 미사용분 제거. §1과 정합, 다중 패키지 안 폐기(단일 모노레포 3앱엔 릴리스 오버헤드 과함).
+
+**export 표면 × 소비 주체:**
+| export (서브패스) | 월패드 | 웹 | 모바일 |
+|---|---|---|---|
+| 디자인 토큰(`/tokens` — 색·타이포·간격·모션, §11-8) | ✓ | ✓ | ✓ |
+| 기기 제어 위젯(`/devices` — §8 controlled UI) | ✓ | ✓ | ✓ |
+| 기기 스토어 팩토리(`/devices` — §8 로직, R1·결정 A) | ✓ | ✓ | ✓ |
+| canon/역할 헬퍼(`/devices` — §5 device_type→ko·cluster→role) | ✓ | ✓ | ✓ |
+| WS 프로토콜 클라이언트(`/ws` — connect·핸드셰이크·~15m OTT·타입 파싱) | ✓ | ✓ | ✓(native push 미도입 §12-4) |
+| 제안 카드(`/devices` 또는 `/chat` — §2-1 자동화 수락/거절) | ✓ | ✓ | ✓ |
+| chat 프리미티브(`/chat` — stream·bubble·inline slot·input, 결정 B) | ✓ | ✓ | ✓ |
+| ⌘K 팔레트(`/palette` — 셸+레지스트리+퍼지, §11-7) | 선택 | ✓ | 선택 |
+
+**공유 안 함(앱 전용)**: 셸/레이아웃(월패드 그리드·웹 2-pane+상단내비·모바일 Capacitor) · 라우팅 · `/admin/*`(웹) · **§9 마스킹·device-context 판정**(앱별 빌드) · 토스트 레인 UI(셸 §11-7) · 팔레트 **명령 정의**(앱별 라우트) · presence·커미셔닝 설정(모바일 §12).
+
+**핵심 결정(2026-06-20)**: A=기기 스토어 **로직 공유**(headless 팩토리 + 앱 인스턴스, R1) · B=chat **프리미티브 공유 — 3종 확정**(웹·모바일·월패드; 모바일=개인 세션 chat·1급 개인비서, 월패드=PIN 위임 chat; 셸/인증/WS 앱 전용) · C=**단일 패키지 + 서브패스**.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
