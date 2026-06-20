@@ -1,6 +1,6 @@
 # 단계별 구현 로드맵 및 변동성 유연화 전략 (Implementation Plan)
 
-> 기술 스택: Go · Python · Node.js · gRPC UDS · Redis UDS  
+> 기술 스택: Go · Python · Node.js · gRPC(TCP) · Redis(TCP)  
 > 관련 문서: [DESIGN.md](../DESIGN.md), [flow-scheduling.md](flow-scheduling.md), [flow-device-event.md](flow-device-event.md), [automation-engine.md](automation-engine.md)
 
 ---
@@ -22,8 +22,8 @@ OmniHub 스마트홈 시스템은 다국어 마이크로서비스 격리 아키�
 ```mermaid
 graph TD
     subgraph Phase 1: Core Spine (통신 뼈대 구축)
-        p1_1["① UDS gRPC Proto 인터페이스 정의"] --> p1_2["② Mock-Device Matter 서비스 & Redis 구성"]
-        p1_2 --> p1_3["③ Gateway & Agent gRPC UDS 파이프라인"]
+        p1_1["① gRPC Proto 인터페이스 정의"] --> p1_2["② Mock-Device Matter 서비스 & Redis 구성"]
+        p1_2 --> p1_3["③ Gateway & Agent gRPC(TCP) 파이프라인"]
     end
 
     subgraph Phase 2: Scheduling & Sync (자동화 및 동기화)
@@ -44,10 +44,10 @@ graph TD
 ## 3. 세부 페이즈별 요건 및 마일스톤
 
 ### Phase 1: 통신 뼈대 및 Mock 제어망 구성 (최우선 순위)
-*   **목적**: 외부망 변동에 차단된 독자적인 내부 UDS gRPC 및 Redis 통신 척추를 세웁니다.
+*   **목적**: 외부망 변동에 차단된 독자적인 내부 gRPC(TCP) 및 Redis(TCP) 통신 척추를 세웁니다.
 *   **주요 마일스톤**:
-    1.  `packages/proto/`를 기반으로 `Gateway(Go) ↔ Agent(Python) ↔ Matter(Node.js)` 간의 UDS 소켓 바인딩 및 gRPC API 뼈대 컴파일 완료.
-    2.  Matter Service에 실제 기기가 아닌 **Mock 가상 기기**를 얹어, 기기 제어 요청 수신 시 ACK 성공 응답을 주며 Redis UDS에 `attribute_changed` 이벤트를 퍼블리시하는 시뮬레이터 구축.
+    1.  `packages/proto/`를 기반으로 `Gateway(Go) ↔ Agent(Python) ↔ Matter(Node.js)` 간의 TCP service-name:port gRPC API 뼈대 컴파일 완료.
+    2.  Matter Service에 실제 기기가 아닌 **Mock 가상 기기**를 얹어, 기기 제어 요청 수신 시 ACK 성공 응답을 주며 제어망 Redis(`omnihub-redis:6379`)에 `attribute_changed` 이벤트를 퍼블리시하는 시뮬레이터 구축.
     3.  **개발용 우회 모드 (`MOCK_AUTH=true`) 탑재**:
         *   Gateway(Go) 기동 시 환경변수 `MOCK_AUTH=true`를 읽으면, 외부 `auth-server` 백채널 검증을 스킵하고 고정된 `X-User-Id`, `X-User-Role: "SYSTEM_ADMIN"` 헤더를 강제 주입하여 내부 Agent로 흘려보냅니다.
         *   이를 통해 외부 인증 서버가 꺼져 있거나 개발 중인 상황에서도 독자적으로 내부 제어 동작을 완전히 테스트할 수 있습니다.

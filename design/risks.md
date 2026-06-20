@@ -1,6 +1,6 @@
 # 개발 위험 요소 및 주의사항
 
-> 기준 아키텍처: Redis UDS + gRPC over UDS (v3.0)
+> 기준 아키텍처: Redis(TCP) + gRPC(TCP `service-name:port`) — 전면 컨테이너화, 격리=네트워크 세그멘테이션 (v3.0)
 
 ---
 
@@ -42,7 +42,7 @@
 | R21 | Gateway `req_id` 맵 메모리 누수 방지용 Single-Worker 제약 | 🔴 즉시 | ✅ 해결 |
 | R22 | LangGraph `SqliteSaver` 체크포인트 스키마 관리 방안 부재 | 🟠 초기 스프린트 | ✅ 해결 |
 | R23 | 소켓 바인딩 미세 오차 및 Slow Joiner 타이밍 예외 | 🟠 초기 스프린트 | ✅ 해결 |
-| R24 | gRPC UDS Broken Pipe 및 커넥션 유실 위험 | 🟠 초기 스프린트 | ✅ 해결 |
+| R24 | gRPC 커넥션 유실·재기동 시 Broken Pipe 위험 (TCP) | 🟠 초기 스프린트 | ✅ 해결 |
 | R25 | Redis 공유 메모리 SPOF 및 systemd 생명주기 의존성 | 🟠 초기 스프린트 | ✅ 해결 |
 | R26 | ICD(배터리 슬리핑) 기기 — matter.js check-in 미구현으로 신뢰 제어 불가 | 🟡 구현 중 | ⛔ 미지원으로 정리(upstream 대기) |
 
@@ -205,11 +205,11 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ---
 
-## R24 — gRPC UDS Broken Pipe 및 커넥션 유실 위험 🟠
+## R24 — gRPC 커넥션 유실·재기동 시 Broken Pipe 위험 (TCP) 🟠
 
-**문제:** 마이크로서비스 재기동 시 UDS 소켓 파일이 재생성되면서 기존 gRPC Client 측에서 Broken Pipe 오류 발생.
+**문제:** 마이크로서비스(컨테이너) 재기동 시 TCP 커넥션이 끊겨 기존 gRPC Client 측에서 Broken Pipe·`UNAVAILABLE` 오류 발생(컨테이너 재시작·재스케줄로 대상 주소가 일시 소실).
 
-**결정:** gRPC Client 초기화 시 재연결 백오프 및 자동 복구 정책(gRPC retry policy `serviceConfig`)을 채널 매개변수로 명시 주입. 소켓 재생성 시 Stub 레벨에서 투명하게 자가 복구.
+**결정:** gRPC Client 초기화 시 재연결 백오프 및 자동 복구 정책(gRPC retry policy `serviceConfig`)을 채널 매개변수로 명시 주입. 대상 재기동 시 Stub 레벨에서 투명하게 자가 복구(service-name DNS 재해석 포함).
 
 ---
 
@@ -220,7 +220,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 2. 인증망 침해 시 동일 Redis 인스턴스를 통한 제어망 침투 위험.
 
 **결정:**
-1. **이중 Redis 물리 격리:** 인증망 Redis(TCP 6379, localhost)와 제어망 Redis(UDS, `/var/run/omnihub/redis.sock`, 770 perm)를 완전히 분리된 2개 독립 프로세스로 이중화.
+1. **이중 Redis 격리:** 인증망 Redis(`auth-redis:6379`, auth 네트워크)와 제어망 Redis(`omnihub-redis:6379`, `core-net`)를 **별도 인스턴스 + 별도 네트워크**로 분리 — 인증망은 `core-net`에 라우트가 없어 제어망 Redis 도달 불가(격리=네트워크 세그멘테이션, UDS 폐기 — `auth.md §4`).
 2. **systemd 의존성 밀착:** `omnihub-redis.service` 유닛 구성. 모든 코어 마이크로서비스 systemd unit에 `Requires=omnihub-redis.service` 및 `After=omnihub-redis.service` 엄격 주입.
 3. **유실 후 복구 (D23-6 X2):** 제어망 Redis는 의도적 비영속(X1)이라 재시작=전 키 유실 — 각 서비스의 **Redis reconnect 핸들러**가 정본(SQLite/DuckDB/aib-auth)에서 재미러(소유자 `HSET→PUBLISH` / 소비자 `SUBSCRIBE→HGETALL`)하여 자가 복구한다. 정본 없는 critical 알림 Stream의 무손실 범위는 N5·X1 한정. 상세 `redis-keys.md §11.6`.
 

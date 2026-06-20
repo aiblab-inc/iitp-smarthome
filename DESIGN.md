@@ -1,6 +1,6 @@
 # OmniHub 스마트홈 LLM Agent 설계 문서 (v3.0)
 
-> 상태: Redis UDS + gRPC over UDS 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)  
+> 상태: Redis(TCP) + gRPC(TCP `service-name:port`) 하이브리드 아키텍처 개편 완료 (D1–D12, DM1–DM6 ✅)  
 > **Redis 키 계약(단일 출처)**: [`design/redis-keys.md`](design/redis-keys.md) — 모든 키/채널의 명명·구조·소비 규약. 키 불일치는 이 문서 기준.
 
 ---
@@ -42,7 +42,7 @@
 ## 프로젝트 개요
 
 아파트 한 세대를 위한 스마트홈 LLM Agent 시스템.  
-**Redis UDS (Unix Domain Socket)** 비동기 메시지/공유 캐시와 **gRPC over UDS** 동기식 RPC를 결합한 고신뢰성 다국어 마이크로서비스 아키텍처로 구성.
+**Redis (TCP)** 비동기 메시지/공유 캐시와 **gRPC (TCP `service-name:port`)** 동기식 RPC를 결합한 고신뢰성 다국어 마이크로서비스 아키텍처로 구성.
 
 - **사용자:** 가족 (owner + 가족 구성원)
 - **배포 환경:** Linux 서버, GPU 탑재 단일 미니 PC 통합형 (i5/Ryzen 5급 CPU, RTX 3060/4060급 GPU, 32GB RAM, 1TB NVMe SSD 권장)
@@ -81,16 +81,16 @@ graph TD
 
     %% 공유 데이터베이스 및 캐시
     subgraph Data Stores
-        Redis[(Redis Server UDS)]
+        Redis[(Redis Server TCP)]
         DB_GW[(gateway.db SQLite)]
         DB_AG[(agent.db SQLite)]
         DB_DDB[(agent.duckdb)]
     end
 
-    %% 통신 채널 연결 (gRPC over UDS)
-    GW <-.->|gRPC UDS| AG
-    AG <-.->|gRPC UDS| MAT
-    AG <-.->|gRPC UDS| EXT
+    %% 통신 채널 연결 (gRPC over TCP service-name:port)
+    GW <-.->|gRPC| AG
+    AG <-.->|gRPC| MAT
+    AG <-.->|gRPC| EXT
     AG -.->|gRPC client| GW
     SCH -.->|gRPC client| AG
     MSG -.->|gRPC client| AG
@@ -126,7 +126,7 @@ graph TD
 프로젝트의 기능과 아키텍처 이해도를 높이기 위해, `design/` 하위에 위치한 상세 설계 파일들을 성격과 계층에 따라 분류하여 아래와 같이 인덱싱을 매핑합니다.
 
 ### 1. 코어 인프라 및 핵심 규약 (Core Infrastructure)
-*   **[ipc-contracts.md](design/ipc-contracts.md)**: gRPC over UDS 인터페이스 및 프로토콜 버퍼 직렬화 규약 정의
+*   **[ipc-contracts.md](design/ipc-contracts.md)**: gRPC(TCP `service-name:port`) 인터페이스 및 프로토콜 버퍼 직렬화 규약 정의
 *   **[db-schema.md](design/db-schema.md)**: Gateway/Agent의 SQLite 및 DuckDB 스키마, 데이터 소유권 분리 원칙
 *   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
 *   **[extension-lifecycle.md](design/extension-lifecycle.md)** (D20): 확장 서비스 생명주기 — Supervisor·relay 코어, 컨테이너 패키징, enable/disable 인가, 데이터 격리
@@ -155,7 +155,7 @@ graph TD
 ```
 omnihub/
 ├── services/
-│   ├── gateway/        # Go (Golang) · UDS gRPC 프록시 및 WebSocket 고동시성 브로드캐스터
+│   ├── gateway/        # Go (Golang) · gRPC(TCP) 프록시 및 WebSocket 고동시성 브로드캐스터
 │   ├── matter/         # Node.js · matter.js · 기기 제어 (gRPC Matter Server, Redis Pub)
 │   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
 │   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
@@ -172,7 +172,7 @@ omnihub/
 ```
 
 - 패키지 관리: Python → uv, Node.js → npm, Go → go.mod
-- 통신 인프라: 로컬 `redis-server` 필수화 (UDS 고정)
+- 통신 인프라: `redis-server` 필수화 (제어망 `omnihub-redis:6379` TCP)
 
 ---
 
@@ -180,11 +180,11 @@ omnihub/
 
 | 항목 | 결정 |
 |---|---|
-| **통신 인프라** | **gRPC** (동기식 RPC) + **Redis** (비동기 이벤트 및 공유 캐시). gRPC 전송은 '트랜스포트' 행 참조(컨테이너 운영=내부망 TCP). Redis는 UDS 기준(컨테이너 전송은 후속 검토) |
-| **UDS 경로 규칙** (비컨테이너 동일호스트·Redis) | gRPC: `/var/run/omnihub/{service}-grpc.sock` / Redis: `/var/run/omnihub/redis.sock` |
-| **gRPC 트랜스포트** | **컨테이너 운영(기본): 격리된 내부 네트워크 TCP** (service-name DNS, 외부 미바인딩 — D9 외부노출 차단 의도 충족, 신뢰경계=내부망 격리+Supervisor 네트워크 정책). **비컨테이너 동일호스트: UDS** (`/var/run/omnihub/{service}-grpc.sock`). **개발: 루프백 TCP**. manifest `sockets.grpc` 자기서술(`host:port`=TCP / 절대경로=UDS). 상세 `design/ipc-contracts.md §9.1` |
+| **통신 인프라** | **gRPC** (동기식 RPC) + **Redis** (비동기 이벤트 및 공유 캐시). 둘 다 **TCP `service-name:port`** (전면 컨테이너화 — UDS 폐기). Redis = `omnihub-redis:6379` |
+| **gRPC 주소** | `gateway:50051`·`agent:50052`·`matter:50053`·`ext-tools:50054`·`relay:50055` (컨테이너 네트워크 DNS). 확장은 `{name}:{OMNIHUB_LISTEN_PORT}`. manifest `sockets.grpc` 자기서술(`host:port`). Scheduler는 gRPC 서버 없음. 상세 `design/ipc-contracts.md §9` |
+| **gRPC 트랜스포트** | **TCP `service-name:port` 단일 모델** (격리된 내부 네트워크, service-name DNS, 외부 미바인딩 — D9 외부노출 차단 충족). **격리 = 네트워크 세그멘테이션**(`core-net`/`ext-net`, 신뢰경계=내부망 격리+Supervisor 네트워크 정책) — UDS 파일권한 폐기. 상세 `design/ipc-contracts.md §9` |
 | **영속 DB 경로 규칙** | 기본: `/var/lib/omnihub/{db_name}` / 로컬 개발 폴백: `~/.omnihub/{db_name}` (FHS 영구 보존 규격) |
-| **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + UNIX 권한 격리 |
+| **보안 경계** | Tyk API Gateway 최전방 배치 (RS256 서명 검증 및 헤더 주입) + 네트워크 세그멘테이션 격리(`core-net`/`ext-net`, `auth.md §4`) |
 | **인증 플랫폼** | **AIBLab Zero-Trust Auth Platform (`aib-auth`)** 수동 S2S 프로토콜 규격 연동 (ETag 60s 캐시 포함) |
 | **채팅 스트리밍** | gRPC **Server Streaming** (`Chat` RPC) 사용 → 연결 내에서 즉시 해결되어 req_id 관리 복잡도와 누수 전면 제거 |
 | **상태 공유/일관성** | **Redis Shared Memory 캐시 (Hash 구조)**에 실시간 기기 속성 및 공간 정보 저장 → 동기화 복구/자가 치유 용이 |
@@ -205,7 +205,7 @@ omnihub/
 
 ## D1 — Redis & gRPC IPC 하이브리드 네트워크 설계 ✅
 
-물리 제어 보안 격리 및 분산 상태의 자가 치유를 위해, **gRPC UDS**와 **이중 Redis 격리(TCP/UDS)망**을 결합한 하이브리드 1:N 허브-스포크 토폴로지를 수립합니다.
+물리 제어 보안 격리 및 분산 상태의 자가 치유를 위해, **gRPC(TCP `service-name:port`)**와 **이중 Redis 격리(별도 인스턴스·별도 네트워크)망**을 결합한 하이브리드 1:N 허브-스포크 토폴로지를 수립합니다. 전 서비스 컨테이너화로 UDS는 사용하지 않으며 격리는 **네트워크 세그멘테이션**(`core-net`/`ext-net`)이 담당합니다(`auth.md §4`).
 
 ```
                       [ 외부망 (클라이언트) ]
@@ -223,35 +223,36 @@ omnihub/
  ┌────────────────────────────────────────────────────┘
  │
  │                    ┌──────────────────────────────┐
- │                    │  제어망 Redis (UDS 770)      │
- │                    │  /var/run/omnihub/redis.sock │
+ │                    │  제어망 Redis (TCP, core-net)│
+ │                    │  omnihub-redis:6379          │
  │                    └──────────────┬───────────────┘
- │                                   │ UDS (1:N)
+ │                                   │ TCP (1:N)
  │     ┌─────────────────────────────┼──────────────────────────────┐
  │     │ (Real-time Pub/Sub & Cache) │                              │
  ▼     ▼                             ▼                              ▼
 Gateway                       Agent                         Matter
  gRPC Server/Client            gRPC Server/Client            gRPC Server
    │                             │                              ▲
-   │                             └─────────── gRPC over UDS ────┘
-   │                                     /var/run/omnihub/matter-grpc.sock
-   └───────────────── gRPC over UDS ────────────────────────────┘
-             /var/run/omnihub/agent-grpc.sock
+   │                             └─────────── gRPC(TCP) ────────┘
+   │                                          matter:50053
+   └───────────────── gRPC(TCP) ─────────────────────────────────┘
+                      agent:50052
 ```
 
 ### IPC 소켓 구성 사양
 
-#### 1. gRPC Server 소켓 맵
-모든 RPC(원격 프로시저 호출)는 OS 단일 머신 내 전용 Unix Domain Socket(UDS) 파일을 바인딩하여 1:1로 엄격하게 통신합니다.
+#### 1. gRPC Server 주소 맵
+모든 RPC(원격 프로시저 호출)는 **TCP `service-name:port`**(컨테이너 네트워크 DNS)로 통신합니다 — UDS 미사용.
 
-*   `GatewayService`: `/var/run/omnihub/gateway-grpc.sock` (Agent 기동 시 Profile 획득 등)
-*   `AgentService`: `/var/run/omnihub/agent-grpc.sock` (Gateway의 채팅 요청 수신 등)
-*   `MatterService`: `/var/run/omnihub/matter-grpc.sock` (Agent의 기기 제어 명령 수신 등)
-*   `ExtToolsService`: `/var/run/omnihub/ext-tools-grpc.sock` (Agent의 외부 툴 호출 수신 등)
+*   `GatewayService`: `gateway:50051` (Agent 기동 시 Profile 획득 등)
+*   `AgentService`: `agent:50052` (Gateway의 채팅 요청 수신 등)
+*   `MatterService`: `matter:50053` (Agent의 기기 제어 명령 수신 등)
+*   `ExtToolsService`: `ext-tools:50054` (Agent의 외부 툴 호출 수신 등)
+*   `RelayService`: `relay:50055` (확장 데이터 평면 — `extension-lifecycle.md §5`)
 
-#### 2. 이중 Redis 물리 격리 맵
-*   **제어망 Redis (UDS)**: `unix:///var/run/omnihub/redis.sock` (OmniHub 마이크로서비스 간 비동기 이벤트 Pub/Sub 및 HomeContext 공유 캐시 전용. 외부 접근 및 TCP 바인딩 100% 불허)
-*   **인증망 Redis (TCP)**: `localhost:6379` (Tyk Gateway 세션, Rate limiting 및 auth-core 토큰 세션 저장소 전용. 로컬 루프백 한정 TCP 바인딩)
+#### 2. 이중 Redis 격리 맵 (별도 인스턴스 + 별도 네트워크)
+*   **제어망 Redis (TCP, `core-net`)**: `omnihub-redis:6379` (OmniHub 마이크로서비스 간 비동기 이벤트 Pub/Sub 및 HomeContext 공유 캐시 전용. `core-net` 멤버만 도달 — 외부·인증망·확장에서 라우트 없음)
+*   **인증망 Redis (TCP, auth 네트워크)**: `auth-redis:6379` (Tyk Gateway 세션, Rate limiting 및 auth-core 토큰 세션 저장소 전용. 인증 네트워크 한정 — `core-net` 미합류)
 
 ---
 
@@ -283,9 +284,9 @@ Gateway ──────────────┼── gRPC Chat(Request) �
                       │                           │                           │
 ```
 
-1.  Gateway가 `agent-grpc.sock`을 통해 `AgentService.Chat(ChatRequest)`을 호출합니다.
+1.  Gateway가 `agent:50052`(TCP)를 통해 `AgentService.Chat(ChatRequest)`을 호출합니다.
 2.  gRPC Server Streaming 채널이 유지되는 상태에서, Agent가 LangGraph 추론 토큰을 수신하는 즉시 `ChatStreamResponse.token`으로 실시간 릴레이합니다.
-3.  추론 중 기기 제어(`control_device`)가 감지되면, Agent가 `matter-grpc.sock`을 통해 `MatterService.InvokeCommand()`를 호출하여 동기식 제어를 수행합니다.
+3.  추론 중 기기 제어(`control_device`)가 감지되면, Agent가 `matter:50053`(TCP)을 통해 `MatterService.InvokeCommand()`를 호출하여 동기식 제어를 수행합니다.
 4.  추론 및 제어가 모두 완료되면, Agent가 스트리밍 채널에 `done = true` 메시지를 반환하고 연결을 정상 종료(Close)합니다.
 
 ### 플로우 2 — 기기 이벤트 → Redis 공유 캐시 → 자동화
@@ -507,7 +508,7 @@ LangGraph 내부 `checkpoints` 테이블에 타임스탬프가 없으므로 Chat
   └── (2) Redis PUBLISH omnihub:event:sys:service_manifest [service_name] 발행
                                   │
                                   ▼
-Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Client(`sockets.grpc` — TCP/UDS) 생성 및 툴 동적 갱신
+Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Client(`sockets.grpc` — TCP `host:port`) 생성 및 툴 동적 갱신
 ```
 
 > **확장(D20)의 등록 경로**: 확장은 `omnihub:sys:services`에 직접 쓰지 못한다(Redis 미접근). **manifest 전체(능력 필드 tools·context·events + 주소 필드 `sockets.grpc`)는 `Supervisor`가 통째 HSET** + `service:manifest` 발행 → Supervisor가 `sys:services` 단일 writer. 레코드 형태는 코어와 동일하여 위 Agent 소비 로직은 무변경. 상세 `design/extension-lifecycle.md §5·§7.3`.
@@ -516,7 +517,7 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
     - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 실시간 상태 캐시 키(`redis_cache_key`), 자연어 포맷(`format_template`)을 선언합니다.
     - **가드레일 및 최적화 (Fail-Safe & High Performance)**:
-      1. **100% 인메모리 조립**: 매 LLM 요청 시 Redis UDS 아웃바운드 쿼리 병목을 피하고자 백그라운드 이벤트로 동기화된 인메모리 캐시(`self.extensions`)만 독취하여 동적 조립을 초고속(O(1))으로 실행합니다.
+      1. **100% 인메모리 조립**: 매 LLM 요청 시 제어망 Redis 아웃바운드 쿼리 병목을 피하고자 백그라운드 이벤트로 동기화된 인메모리 캐시(`self.extensions`)만 독취하여 동적 조립을 초고속(O(1))으로 실행합니다.
       2. **KeyError 방어 (`SafeFormatter`)**: JSON 속성이 일시 누락되어도 Agent가 크래시되지 않도록 `{N/A: key 누락}`으로 우회하는 커스텀 Formatter를 적용합니다.
       3. **Prompt Overflow 방어**: 단일 서비스 렌더링 글자 수 한도를 **최대 1,000자**로 제한하여 비정상적인 덤프 데이터 주입 시 강제 자르기(Truncate)로 시스템을 철저히 방어합니다.
 
@@ -534,10 +535,10 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
 | Gateway → Redis (HSET+PUBLISH, MULTI/EXEC 원자) | 2초 | Redis ConnectionError | DB 롤백 후 HTTP 500 에러 처리 (부분적용 없음 — G8) |
 
 *   **Redis 연결 유실 복구 정책**: 모든 마이크로서비스 내 Redis 클라이언트는 최대 30초 동안 **지수 백오프 재시도**를 수행하며 연결 자동 복구를 시도합니다.
-*   **gRPC UDS 연결 유실 및 크래시 복구 정책 (ServiceConfig Retry)**:
-    *   UDS 소켓 채널은 마이크로서비스 재기동이나 프로세스 크래시 시 일시적인 연결 끊김(`UNAVAILABLE`, `Broken Pipe` 등)이 발생할 수 있습니다.
+*   **gRPC(TCP) 연결 유실 및 크래시 복구 정책 (ServiceConfig Retry)**:
+    *   TCP 채널은 마이크로서비스(컨테이너) 재기동이나 프로세스 크래시 시 일시적인 연결 끊김(`UNAVAILABLE`, `Broken Pipe` 등)이 발생할 수 있습니다.
     *   이를 코드 단의 번거로운 예외 래핑 없이 투명하고 무중단으로 복구하기 위해, **Go 및 Python gRPC 클라이언트 다이얼 시 네이티브 `ServiceConfig` 재시도 정책(Retry Policy JSON)**을 강제 바인딩합니다.
-    *   *재시도 설정*: 최대 5회 시도, `UNAVAILABLE` 및 `ABORTED` 에러 코드 대상, 지수 백오프(초기 100ms, 최대 1.5s, 곱하기 2.0). 이를 통해 선언적이고 완벽한 UDS IPC 탄력성(Resilience)을 확보합니다.
+    *   *재시도 설정*: 최대 5회 시도, `UNAVAILABLE` 및 `ABORTED` 에러 코드 대상, 지수 백오프(초기 100ms, 최대 1.5s, 곱하기 2.0). 이를 통해 선언적이고 완벽한 gRPC IPC 탄력성(Resilience)을 확보합니다(service-name DNS 재해석 포함).
 
 ---
 
@@ -574,33 +575,32 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
 ### 3. 이중 Redis 인스턴스 물리적 격리 체계 구축
 Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) 위험을 원천 방어하기 위해, Redis 프로세스를 두 종류로 완벽 격리합니다.
 
-*   **인증망 Redis (TCP)**: 
-    *   Tyk 및 auth-core 전용 세션 보관소로, 로컬 루프백 TCP `127.0.0.1:6379`에 바인딩합니다.
-    *   Tyk 침해 시에도 해당 격리 인스턴스만 오염되며, 제어망 소켓 권한이 없으므로 스마트홈 제어망으로의 침투가 물리적으로 완벽히 차단됩니다.
-*   **제어망 Redis (UDS)**: 
-    *   스마트홈 물리 제어 및 이벤트 전파 전용으로, 오직 UDS 파일 `/var/run/omnihub/redis.sock`에 바인딩하며 TCP 포트를 100% 차단(`port 0`)합니다.
-    *   전용 Unix 그룹 `omnihub` 및 setgid 권한(`chmod 2770`)을 걸어 신뢰된 내부 마이크로서비스만 접근할 수 있게 그룹 보안 빗장을 겁니다.
+*   **인증망 Redis (TCP, auth 네트워크)**: 
+    *   Tyk 및 auth-core 전용 세션 보관소로, `auth-redis:6379`에 바인딩합니다(인증 네트워크 한정).
+    *   Tyk 침해 시에도 해당 격리 인스턴스만 오염되며, **`core-net`에 합류하지 않아** 스마트홈 제어망으로의 침투가 차단됩니다(라우트 부재).
+*   **제어망 Redis (TCP, `core-net`)**: 
+    *   스마트홈 물리 제어 및 이벤트 전파 전용으로, `omnihub-redis:6379`에 바인딩하며 **`core-net` 전용**(외부·인증망·확장 미합류)으로 격리합니다.
+    *   **네트워크 멤버십**이 실제 접근 경계다 — `core-net` 비합류 시 라우트 부재. `protected-mode`는 비인증 외부 연결 거부의 보조 수단일 뿐(인터페이스 바인딩 후엔 멤버십이 정본).
 
-### 4. UDS 파일 수준의 OS 보안 신뢰 경계 구축
-내부 gRPC 및 Redis UDS 파일은 OS 파일 권한으로 철저하게 격리됩니다.
+### 4. 네트워크 세그멘테이션 신뢰 경계 구축
+전 서비스 컨테이너화로 **UDS 파일권한 격리를 폐기**하고, 내부 gRPC·Redis 통신 경계를 **컨테이너 네트워크 멤버십**으로 강제합니다(`auth.md §4` 정본).
 
 ```
-/var/run/omnihub/
-├── redis.sock           (srwxrwx--- root:omnihub)
-├── gateway-grpc.sock    (srwxrwx--- omnihub:omnihub)
-├── agent-grpc.sock      (srwxrwx--- omnihub:omnihub)
-└── matter-grpc.sock     (srwxrwx--- omnihub:omnihub)
+auth 네트워크   : Tyk · auth-core · auth-redis            (인증 도메인 폐쇄)
+core-net        : gateway·agent·matter·scheduler·
+                  ext-tools·relay·omnihub-redis           (제어망 데이터 평면)
+ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT  (확장 격리)
 ```
 
-*   **그룹 권한 격리**: 전용 Unix 그룹 `omnihub`을 생성하고 모든 서비스 프로세스를 이 그룹으로 구동합니다.
-*   **디렉토리 권한 설정**: `/var/run/omnihub/`에 **setgid** 권한(`chmod 2770`)을 지정해 생성되는 소켓 파일이 그룹 보안을 상속받도록 보장합니다.
+*   **경계 강제 = 멤버십**: 다른 네트워크 컨테이너끼리는 기본 라우트가 없다(방화벽/프록시 불요). 제어망 Redis·코어 gRPC는 `core-net` 전용이라 인증망·확장에서 도달 불가.
+*   **크로스 경계 호출**: 신뢰 경계를 넘는 gRPC(Gateway↔Supervisor 등)는 **S2S Bearer(aib-auth)**로 인증한다(`extension-lifecycle.md §8.4`).
 
 ---
 
 ## D10 — LLM 인프라 및 다중 백엔드 설계 ✅
 
 *   세부 드라이버 추상화 및 백엔드(Ollama, vLLM, SGLang RadixAttention) 설정 정책은 기존 규격과 동일합니다.
-*   **격리 경계 강화**: 외부 LLM 호환 엔진(HTTP/TCP)과의 통신은 오직 `AgentService` 내부 드라이버 내에서만 로컬 루프백(`127.0.0.1`)으로 제한되며, 타 서비스는 오직 격리된 gRPC UDS(`agent-grpc.sock`)를 통해서만 대화합니다.
+*   **격리 경계 강화**: 외부 LLM 호환 엔진(HTTP/TCP)과의 통신은 오직 `AgentService` 내부 드라이버 내에서만 로컬 루프백(`127.0.0.1`)으로 제한되며, 타 서비스는 오직 `core-net` 격리된 gRPC(TCP `agent:50052`)를 통해서만 대화합니다.
 *   **기본 LLM 모델 락인(Lock-in)**: 에이전트 서비스가 이용하는 기본 LLM 모델은 `gemma4:latest`로 고정하며, `LLM_MODEL` 환경 변수가 누락되었을 때의 Fallback 값으로 지정합니다.
 *   **최종 에이전트 아키텍처 확정 (단일 7B LLM + Fast-Path Bypass)**: 
     *   로컬 GPU 자원(VRAM 8GB~12GB) 보호 및 CCTV NVENC 인코딩 프로세스와의 안정적 공존을 위해 **단일 고성능 LLM(7B, gemma4:latest) 기반의 LangGraph 아키텍처(옵션 1)**를 최종 기둥으로 삼습니다. (상시 VRAM 점유 약 5.5GB 이하)
@@ -617,8 +617,8 @@ Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) �
 1.  **Redis 브로커 SPOF (R25)**
     *   **제약**: 단일 머신 구조에서 Redis 데몬 중단 시 이벤트 전파 및 공유 캐시 갱신이 전면 마비됩니다.
     *   **예방책**: systemd unit에 NATS 대비 풋프린트가 현격히 낮고 안정적인 Redis를 최우선 크리티컬 종속성으로 강제 결합합니다 (`Requires=redis-server.service`).
-2.  **gRPC UDS 클라이언트 채널 생명주기 관리**
-    *   **제약**: 서비스 크래시 및 재기동 시 gRPC UDS 채널이 일시 차단(Broken pipe)될 수 있습니다.
+2.  **gRPC(TCP) 클라이언트 채널 생명주기 관리**
+    *   **제약**: 서비스(컨테이너) 크래시 및 재기동 시 gRPC TCP 채널이 일시 차단(Broken pipe·`UNAVAILABLE`)될 수 있습니다.
     *   **예방책**: gRPC Client Stub에 커넥션 풀 및 자동 재시도 헬퍼(gRPC retry policy `serviceConfig`)를 바인딩하여 투명하게 복구합니다.
 
 ---
@@ -628,13 +628,12 @@ Tyk/인증망이 해킹당할 때의 물리 제어망 침투(Lateral Movement) �
 ### 이중 Redis 구동 및 redis.conf 최적화 설정
 
 #### 1. 제어망 Redis 설정 (`/etc/redis/redis-omnihub.conf`)
-스마트홈 물리 제어 및 이벤트망 전용 인스턴스는 로컬 포트 TCP를 완전히 끄고 UDS 소켓만 바인딩합니다.
+스마트홈 물리 제어 및 이벤트망 전용 인스턴스는 `core-net`에서 TCP로 바인딩하며, 네트워크 세그멘테이션으로 외부·인증망·확장 도달을 차단합니다.
 
 ```ini
 # /etc/redis/redis-omnihub.conf
-port 0                               # TCP 바인딩 전면 비활성화 (보안 극대화)
-unixsocket /var/run/omnihub/redis.sock
-unixsocketperm 770                   # chown root:omnihub 과 결합되어 그룹내 서비스만 접근 허용
+port 6379                            # core-net 전용 TCP 바인딩 (omnihub-redis:6379)
+protected-mode yes                   # 보조(비인증 외부 연결 거부). 실제 경계=core-net 멤버십
 appendonly no                        # 의도적 ephemeral (D23-6 X1) — 정본=SQLite/DuckDB, Redis=캐시·전송.
 save ""                              #   device-attr 고빈도 churn은 이미 DuckDB(device_state_log)에 적재되므로
                                      #   전체 AOF는 플래시 마모만 가중. Redis 유실=캐시는 정본서 재구축(X2),
@@ -644,13 +643,12 @@ save ""                              #   device-attr 고빈도 churn은 이미 D
 > **Redis 영속성 정책 (D23-6 X1):** 제어망 Redis는 **의도적으로 비영속**이다. `redis-keys.md §1.2`의 "영속" 열은 *정본(authoritative copy)이 DB에 존재함*을 뜻하지 *Redis가 AOF로 디스크 보존함*을 뜻하지 않는다(두 개념을 분리). 따라서 `state`·`cache`는 SQLite/DuckDB 정본에서 재구축 가능(X2), 정본 없는 **critical 알림 Stream의 무손실 보장은 "Redis 생존(소비자/메신저 재시작 한정)"까지로 범위가 한정**된다(N5). Redis 자체 유실은 **카타스트로피 등급**(이벤트 파이프라인 전면 다운 — 다운 중엔 신규 critical도 생성 안 됨; 복구 시 matter Active Scan 재독으로 **진행 중 비상은 재발화**, 창 내 일시 critical만 손실 수용). 감사·dead-letter는 Redis가 아니라 **DB sink가 정본**(아래 N5).
 
 #### 2. 인증망 Redis 설정 (`/etc/redis/redis-auth.conf`)
-인증 플랫폼(Tyk Gateway + auth-core)용 인스턴스는 외부 포트를 차단하고 오직 로컬 루프백에만 바인딩합니다.
+인증 플랫폼(Tyk Gateway + auth-core)용 인스턴스는 `auth-redis:6379`로 바인딩하며, **auth 네트워크 한정**(`core-net`·외부 미합류)으로 격리합니다.
 
 ```ini
 # /etc/redis/redis-auth.conf
-port 6379
-bind 127.0.0.1                       # 외부 네트워크 노출 차단 (루프백 한정)
-protected-mode yes
+port 6379                            # auth 네트워크 전용 (auth-redis:6379)
+protected-mode yes                   # 보조(비인증 외부 연결 거부). 실제 경계=auth 네트워크 멤버십
 ```
 
 ### systemd unit 구성
@@ -905,7 +903,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 *   **상세 설계 및 아키텍처 다이어그램**: [implementation-plan.md](design/implementation-plan.md)
 
 ### 1. Phase 1: 통신 뼈대 및 Mock 제어망 구성 (최우선 순위)
-*   UDS gRPC 및 Redis UDS 이벤트 버스 등 서비스 간 핵심 IPC 통신 뼈대부터 확보합니다.
+*   gRPC(TCP) 및 Redis(TCP) 이벤트 버스 등 서비스 간 핵심 IPC 통신 뼈대부터 확보합니다.
 *   물리 기기 연동부에는 Mock 가상 기기를 탑재해 검증하며, 외부 인증 서버 장애에 영향받지 않도록 개발 단계용 **`MOCK_AUTH=true` 바이패스 모드**를 Gateway에 탑재하여 병렬 개발을 보장합니다.
 
 ### 2. Phase 2: 10초 주기 인메모리 틱 폴링 스케줄링 및 동기화 (2순위)
@@ -924,7 +922,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 ### 1. 물리적 배치 및 격리 (Agent 초입 탑재)
 *   **배치 위치**: Gateway의 단일 책임 격리성을 준수하고 데이터 소유권 일관성을 유지하기 위해, **Agent 서비스 gRPC Chat 진입로의 초입 레이어**에 파서를 탑재합니다.
-*   에이전트는 이미 `HomeContext` 캐시(spaces, devices)와 Matter UDS gRPC Stub을 인메모리에 완전히 보유하고 있으므로, O(1) 수준의 고속 파싱 및 direct 홉 제어 호출이 무중단 기동합니다.
+*   에이전트는 이미 `HomeContext` 캐시(spaces, devices)와 Matter gRPC(TCP) Stub을 인메모리에 완전히 보유하고 있으므로, O(1) 수준의 고속 파싱 및 direct 홉 제어 호출이 무중단 기동합니다.
 
 ### 2. 키워드 이원화 관리 및 무중단 Hot-Compile 캐싱 (Zero-Downtime)
 *   **동적 도메인 키워드**: 공간명(거실, 안방 등) 및 기기 라벨명(거실등 1 등)은 런타임 자가 치유(`self_heal`) 시점에 인메모리 `HomeContext` 프로필에서 **동적으로 실시간 스캔 및 추출**합니다.
@@ -959,7 +957,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 >
 > **확장 서비스 API 키 배치 확정 (2026-06-18):** KMA 등 **확장 서비스 API 키는 bootstrap 대상이 아니다** — 확장은 통합사업자 검증 + 사용자 프로비저닝·enable/disable(D20) 단위이므로, 키 입력은 **admin 웹의 확장 서비스 설정(provision/enable/config) 단계**에서 처리한다(`frontend.md §11-2` 확장 설정). bootstrap은 OmniHub **코어 구동 필수**(세대 주소·OmniHub 필수 키)와 가족 등록만 다룬다(확장 키 제외). **저장 = Supervisor `supervisor.db`의 env 값**(비밀/일반 구분 불가 → **일반으로 가정**: GetConfig로 재조회·편집, write-only·마스킹 없음 — API 키도 admin 웹에 재노출됨, 2026-06-20 개정) → 확장 컨테이너 기동 시 **env로 주입**(확장은 Redis·자격저장소 미접근, extension-lifecycle 모델 정합). 자격증명이 env에 섞일 수 있어 `supervisor.db` 백업 암호화 권장. 확장 config.yaml 평문 금지(D20 보안 §1016 유지 — 자격은 Supervisor env 경로만). 정본 `frontend.md §11-2` · `extension-lifecycle.md §7.1`.
 >
-> **완화 범위 확정 (2026-06-18, 확장 env 추가 2026-06-20):** 본 완화는 **자격증명-UI 격리 두 곳 — ① admin 웹 client 자격 관리 + ② 확장 env 재노출(§960 — 비밀/일반 구분 불가 → 일반 가정)** 에 한정된다. 그 외 보안 자세는 **전부 유지**된다 — 제어망/세션 **dual-Redis 격리**, scope 기반 **2계층 인가**(`omnihub:resident`/`omnihub:critical`, G1), 내부 IPC **UDS**, **공용 웰패드 자격·민감정보 비노출**(§9 마스킹), critical 승격 PIN 불가(v0.11.0). 완화는 위 두 곳의 자격-UI 격리 한정이며 보안 모델 전반의 완화가 아니다.
+> **완화 범위 확정 (2026-06-18, 확장 env 추가 2026-06-20):** 본 완화는 **자격증명-UI 격리 두 곳 — ① admin 웹 client 자격 관리 + ② 확장 env 재노출(§960 — 비밀/일반 구분 불가 → 일반 가정)** 에 한정된다. 그 외 보안 자세는 **전부 유지**된다 — 제어망/세션 **dual-Redis 격리**(별도 인스턴스·별도 네트워크), scope 기반 **2계층 인가**(`omnihub:resident`/`omnihub:critical`, G1), 내부 IPC **네트워크 세그멘테이션**(`core-net`/`ext-net`, `auth.md §4` — UDS 폐기), **공용 웰패드 자격·민감정보 비노출**(§9 마스킹), critical 승격 PIN 불가(v0.11.0). 완화는 위 두 곳의 자격-UI 격리 한정이며 보안 모델 전반의 완화가 아니다.
 
 ### 2. 주소 파생값의 도출 위치 (D2)
 
@@ -1141,7 +1139,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 |---|---|---|---|
 | 1 | proto 정렬 + 재생성 | `types.proto` User `{id,name,scopes[]}`(role 제거) · `agent.proto` UpdateAutomationRule RPC·Create 신필드·AutomationRuleMsg 9~15 · `events.proto` NotificationEvent severity → `generate.sh` 재생성. **컴파일 에러가 전 서비스 갭 목록이 됨**. **+D23**: events.proto `MatterEventMsg`(M2)·`QueuedCommandFailedEvent`(M3)·`AvailabilityChangedEvent`(M4)·`TraceContext`+`TriggerFiredEvent`/`NotificationEvent`에 `trace` 필드(X5)·`triggered_by` rrule 주석(S6) / matter.proto `GetNodeStateRequest` 선택 `ep`(M6)·`GrantGuestAccess`·`RevokeGuestAccess` RPC(M7)·`WriteAttributeRequest` `string_val`(oneof)+`transaction_id`(M8) / ext-tools.proto `call_webhook` 폐기→목적별 어댑터(E7). `ws_active_changed`는 JSON `{user_id,active}`(proto 선택, N6). **2026-06-15 완료** — 4개 proto(types·matter·agent·events) §3~8 정본 정렬, `UnassignedDeviceEvent` 제거(M5), trace 필드 활성+`TraceContext` 신설. ext-tools.proto는 E7가 proto 무변경(CallTool 단일 추상)이라 미변경. `generate.sh` 재생성 성공. 갭 표면 수집: gateway `main.go:1012`(Role)·agent `main.py:218·323`(user.role)·matter 런타임(M2~M8)·trigger_fired 채널(D24 §1275). 인벤토리: `.omc/plans/D22-1-gap-inventory.md` | ✅ |
 | 2 | DB 스키마 + sensor_view (`agent/db.py`) | automation_rules 신스키마(action_type CHECK 3클래스·notify 5컬럼·seed_key UNIQUE·trigger_events DSL·source enum) · execution result enum · sensor_view 정규화 재작성(db-schema.md §3.1·§4.4 정본). **이 재생성 스키마가 마이그레이션 v1 baseline으로 동결**(R14·G7). **+D23**: `execution_history` rule_id FK 제거+`rule_name` 스냅샷(S4) · `messenger_links` DROP(N1) · **dead-letter SQLite 테이블**(전달불가 critical 기록, X1) · guest_credential은 Redis(M7). **2026-06-15 착수 전 결정**: Q6 — `presence_devices`는 **Gateway SQLite로 이관**(G2 정본, agent/db.py 미생성 → step4 gateway 소관) · Q8 — `schema_migrations` v1 baseline **전면 재작성**(기존 히스토리 폐기, dev prod 데이터 0 전제). **2026-06-15 완료** — `agent/db.py` 재작성: SQLite v1 baseline(automation_rules 15컬럼·CHECK·seed_key UNIQUE / execution_history rule_id FK 제거+rule_name / pending_suggestions / thread_registry / `notification_dead_letter` X1) + dev pre-D22 리셋 가드 + 공유 로거 전환 · DuckDB sensor_view 정정 ID(co2=1037·pm25=1066·illuminance=1024·occupancy=1030)+정규화 재작성. dead-letter 스키마 정본 `db-schema.md §3.5` 신설. 단품 검증 통과(fresh·리셋·멱등). 다운스트림 갭: `main.py:604`(execution_history rule_name 누락=D22-6)·automation_rules INSERT 신필드 미설정(D22-5). | ✅ |
-| 3 | Matter 서비스 (Node, M1~M8) | DM3 클러스터 ID 표 정정(`cluster_meta` 추출, M1) · **Matter Event 전량 패스스루** 구독→`matter_event` 발행+DuckDB `evt:` 적재(M2) · **pending 큐**(노드별 {tx,caller,명령} wake 시 순차 전달)+`queued_result` **실패만** 발행(M3) · **availability 3-상태** 산출(`NodeStates`·브리지 cl57·ICD cl70)→`availability` 발행·HSET(M4) · RemoveNode **writer-owns 정리**+`node_removed`(M5) · `GetNodeState` **능동 read**+선택 `ep`(M6) · `GrantGuestAccess`/`RevokeGuestAccess`+credential 60s sweep(M7) · BLE 비활성 환경변수·attribute 표기 통일·`WriteAttributeRequest` transaction_id(M8). gRPC=`matter-grpc.sock`. Gateway·Agent·Engine이 의존하므로 선행. **2026-06-15 세부 실행계획 수립**(`.omc/plans/D22-3-execution-plan.md`, ~465 LoC·복잡도 HIGH·Phase A 전역 rename→B M3+M4→C M2·M5·M6·M7→D triggered_by). **착수 전 결정**: Q1 — 레지스트리 키 matter도 `sys:services`+`event:sys:service_manifest`로 rename(임시 split-brain, scheduler/gateway는 D22-7/4) · Q2 — FIFO 추적 큐+caller metadata+triggered_by 결합 D22-3 포함(M3 완전체, flow §3.1 전량) · Q3 — 브리지 cl57 코드 작성·직접노드만 단품검증 · Q4 — GetNodes는 M4 캐시 availability 재사용. **2026-06-15 Phase A 완료·커밋**(전역 rename `event:device:*`·`state:device:attr`+attr:index·`state:device:unassigned`·`cluster_meta`(M1)·`sys:services`/`sys:health`/`event:sys:*`(Q1)·`availability` 응답 필드·M8 value 분기·신규 lookupType. OrbStack 컨테이너 단품검증 전항 통과). **2026-06-15 D22-3 전체 완료**(커밋 4fa84b1·ae28b39·4b281b3·0c16273·b428394 — B1 M4 availability·B2 M3 pending+FIFO·C M5/M6/M2/M7·D triggered_by 선반영). 단품검증 통과: availability online/offline·attribute(FIFO caller→triggered_by)·cluster_meta·sys:·RemoveNode writer-owns·GetNodeState 능동read·matter_event(lockOperation payload). **실하드웨어/완전sim 이연**: M3 pending(ICD 부재)·M4 sleeping·M4 브리지 캐스케이드·M7 DoorLock 전체 시퀀스(sim 용량 0). 상세 `.omc/plans/D22-3-execution-plan.md`. | ✅ |
+| 3 | Matter 서비스 (Node, M1~M8) | DM3 클러스터 ID 표 정정(`cluster_meta` 추출, M1) · **Matter Event 전량 패스스루** 구독→`matter_event` 발행+DuckDB `evt:` 적재(M2) · **pending 큐**(노드별 {tx,caller,명령} wake 시 순차 전달)+`queued_result` **실패만** 발행(M3) · **availability 3-상태** 산출(`NodeStates`·브리지 cl57·ICD cl70)→`availability` 발행·HSET(M4) · RemoveNode **writer-owns 정리**+`node_removed`(M5) · `GetNodeState` **능동 read**+선택 `ep`(M6) · `GrantGuestAccess`/`RevokeGuestAccess`+credential 60s sweep(M7) · BLE 비활성 환경변수·attribute 표기 통일·`WriteAttributeRequest` transaction_id(M8). gRPC=`matter-grpc.sock`(당시 표기; 현행=`matter:50053` TCP — UDS 폐기, ipc-contracts §9). Gateway·Agent·Engine이 의존하므로 선행. **2026-06-15 세부 실행계획 수립**(`.omc/plans/D22-3-execution-plan.md`, ~465 LoC·복잡도 HIGH·Phase A 전역 rename→B M3+M4→C M2·M5·M6·M7→D triggered_by). **착수 전 결정**: Q1 — 레지스트리 키 matter도 `sys:services`+`event:sys:service_manifest`로 rename(임시 split-brain, scheduler/gateway는 D22-7/4) · Q2 — FIFO 추적 큐+caller metadata+triggered_by 결합 D22-3 포함(M3 완전체, flow §3.1 전량) · Q3 — 브리지 cl57 코드 작성·직접노드만 단품검증 · Q4 — GetNodes는 M4 캐시 availability 재사용. **2026-06-15 Phase A 완료·커밋**(전역 rename `event:device:*`·`state:device:attr`+attr:index·`state:device:unassigned`·`cluster_meta`(M1)·`sys:services`/`sys:health`/`event:sys:*`(Q1)·`availability` 응답 필드·M8 value 분기·신규 lookupType. OrbStack 컨테이너 단품검증 전항 통과). **2026-06-15 D22-3 전체 완료**(커밋 4fa84b1·ae28b39·4b281b3·0c16273·b428394 — B1 M4 availability·B2 M3 pending+FIFO·C M5/M6/M2/M7·D triggered_by 선반영). 단품검증 통과: availability online/offline·attribute(FIFO caller→triggered_by)·cluster_meta·sys:·RemoveNode writer-owns·GetNodeState 능동read·matter_event(lockOperation payload). **실하드웨어/완전sim 이연**: M3 pending(ICD 부재)·M4 sleeping·M4 브리지 캐스케이드·M7 DoorLock 전체 시퀀스(sim 용량 0). 상세 `.omc/plans/D22-3-execution-plan.md`. | ✅ |
 | 4 | Gateway 인가·라우트 | scopes 기반 `authorize()` **모델 A 2계층**(거주자=`omnihub:resident` / critical=게스트 PIN·DELETE 기기·공간·커미셔닝, auth.md §2.5·D9 §2 — G1) · 그룹 게이팅 미사용 · `POST /api/devices/control`(GW→Matter 직접, caller="user") · presence heartbeat/register+`presence_devices`·`state:home:presence`·`presence_updated`(G2) · revoke 라우트 제거 · Update 프록시. **+D23**: guest-access 라우트(M7) · `/api/health/services` 집계(G6) · HSET+PUBLISH `TxPipeline` 원자화·dev 포트 8081(G8) · WS hub 패턴+in-band OTT 핸드셰이크+verify 단일콜(G3·G4·G5) · `ws_active` 신호(refcount·TTL~30s·`ws_active_changed` 발행)+웹 notify 토스트 소비(normal SUBSCRIBE·critical XREAD tail)(N6) · `messenger_routing` 투영 작성(N1) · `household_updated` 발행(S2) · devices/control Matter↓ `UNAVAILABLE`→503(X3). **2026-06-15 완료** — Phase0(파손복구: scope체인·redis-keys 정렬·sys:health/services 횡단·string_val/node_removed)→P1(G1 2계층)·P2(control/X3/M7)·P3(presence)·P4(household/G8/포트)·P5(ws_active/토스트/messenger_routing)·P6(X2 재미러), 커밋 11건. 이연: in-band OTT(G4 보류)·guest PIN 완전시퀀스(sim capacity0)·notify E2E(Agent/Messenger 후속) | ✅ |
 | 5 | Agent 도구 표면 | `control_device(targets[])` · `query_sensor_history` · `create_control/notify/direct_rule` 3종 · `list/update/toggle/delete_automation_rule` · `send_notification` · `assign_device`(svc-agent.md 도구 명세 정본). **+D23**: `grant_guest_access` 도구(M7) · **health 폴링 맵에 ext-tools+확장 추가**(health-alive JOIN: `sys:health` 부재 시 도구 제외+`context_contributions` 드롭, X3·X4) · getUserScopes active만 사용(N8). **2026-06-16 완료** — services/agent/core.py·main.py 5-phase. P0(N8: `User.role` 제거로 깨진 `user.role`→`user.scopes` 복구·ChatState `current_user_scopes`·모델 A authz `_action_node`(grant=critical·변경/제어=resident·읽기/ext=무검사·automation 스킵)·X3·X4 health-alive JOIN: liveness deps 동적 확장+`_get_tools` ext JOIN+`build_dynamic_extension_context` 드롭, 커밋 5467f07) → P1(control_device targets[] best-effort·action→cl 라우터(`_ACTION_CL`=apply_optimistic_state 동일출처)·param 정본화 `level`(구 currentLevel 버그수정), ea90641) → P2(query_sensor_history: analyze_sensor 교체·집계내장 kwh 적분/duration_on/bucket·메트릭-집계 호환검증·실외=context_contributions 이전, 5a56653) → P3(create_control/notify/direct_rule 3클래스·trigger_events DSL 등록시점 검증·direct D5 전수검증·source='user'·rules_updated·scheduler 게이팅, 0b61602) → P4(list/update/toggle/delete·부분수정·폐쇄형·rowcount notfound, 0d638bb) → P5(send_notification 리터럴/root trace·assign_device GatewayService·grant_guest_access MatterService PIN, 3d853c8). 검증: 단위 85/85(P0~P5) + OrbStack 단품(agent+redis: 정상부팅·gRPC기동·liveness·health TTL) + **라이브 Chat E2E**(`User.scopes` RPC → user.role 에러 없이 그래프 진입 + gemma4 토큰 스트리밍 실동작). 상세 `.omc/plans/D22-5-agent-tool-surface-execution-plan.md` | ✅ |
 | 6 | AutomationEngine 3클래스 실행기 | 단계 1.5 분기(control/notify/direct_control) · notify 렌더(SafeFormatter)·dedup · direct_control 시퀀스·partial_failure · absence 5분 스캔 루프 + DuckDB lookback · event 트리거 평가기(automation-engine.md 정본). **+D23**: notify **severity transport 분기**(critical→`xadd` Stream/normal→`publish`, N5) · device 이벤트 구독·평가(`matter_event`→`evt:` 트리거·`queued_result` 처리·`availability` 격리, M2·M3·M4) · datetime **DELETE-게이트 원자 소비**(S4) · trace 계승(trigger_fired→notify, X5) · **2026-06-15 완료** — Phase0(fix-broken 채널·state로더·health, 커밋 2150b83)→P1(3클래스 분기 골격: process_rule_execution·이력 일원화 rule_name·set-before-await 게이트)→P2(notify N5 transport flat 5필드·dedup·X5 자기루트/계승, redis-keys §141 갱신)→P3a~d(Unified DSL source/entity/comparison·M2 evt: DuckDB source='device'·M4 availability 격리·home presence 갱신-먼저-집계·M3 queued_result 이력보정)→P4a~c(S4 DELETE-RETURNING·direct_control D5검증→Matter Invoke/Write·caller=rule:{id}·partial_failure·결과통지 단일행·absence 5분 lookback 에피소드억제). 검증: 각 단계 경계 단품(temp DB·라이브 redis/DuckDB·proto 역직렬화 라운드트립)·import smoke. **이연(decision B·풀스택 패스)**: 리슨루프 런타임 E2E(agent 부팅+라이브 이벤트 소비)·control LLM E2E(gemma4)·라이브 matter Invoke 귀속. 상세 `.omc/plans/D22-6-execution-plan.md` | ✅ |

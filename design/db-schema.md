@@ -16,7 +16,7 @@
 | `/var/lib/omnihub/messenger.db` | Messenger | 메신저 외부 ID 매핑, OTT 페어링 데이터 |
 | `/var/lib/omnihub/matter.db` | Matter | matter.js 기기/페어링 정보 |
 | `/var/lib/omnihub/supervisor.db` | Supervisor | 확장 카탈로그·사용자 config·**비밀**·라이프사이클 정본 (D20·§7) |
-| Redis Shared Cache UDS | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성 UDS) |
+| 제어망 Redis 공유 캐시(TCP) | Agent/Gateway 공동 | 공간·기기·상태 실시간 캐시 (파생, 휘발성) |
 
 **중복 소유 금지:** 같은 데이터를 두 곳에서 관리하지 않는다. Redis와 DuckDB `device_registrations_cache`는 Gateway SQLite 정본의 파생 캐시이며, Agent가 직접 쓰거나 수정하지 않는다.
 

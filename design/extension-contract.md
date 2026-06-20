@@ -21,7 +21,7 @@ manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백�
 
 등록의 **쓰기 경로는 역할별로 다르다**(확장은 Redis 미접근, D20). **소비(Agent 읽기)는 동일** — "모든 서비스 동급"은 소비 관점에서 유지된다.
 
-**(A) 코어 서비스** (matter·scheduler — `core-net`에서 Redis UDS 직접 접근):
+**(A) 코어 서비스** (matter·scheduler — `core-net`에서 Redis(TCP `omnihub-redis:6379`) 직접 접근):
 ```
 서비스 기동
   ① Redis HSET omnihub:sys:services [service_name] [manifest_json]
@@ -50,7 +50,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
   "version": "1.0.0",
 
   "sockets": {
-    "grpc": "/var/run/omnihub/{service-name}-grpc.sock"
+    "grpc": "{service-name}:{port}"
   },
 
   "tools": [
@@ -101,7 +101,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 |---|---|---|
 | `name` | ✅ | 서비스 고유 식별자 |
 | `version` | ✅ | 서비스 버전 |
-| `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **절대경로=UDS** (`/var/run/omnihub/{name}-grpc.sock`), **`host:port`=TCP** (개발환경 옵션). Agent는 광고된 값을 그대로 dial한다 |
+| `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **TCP `host:port`**(컨테이너 네트워크 DNS service-name:port). 확장은 `{name}:{OMNIHUB_LISTEN_PORT}`. Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
 | `tools[].dispatch` | 선택 | `"sync"`(기본) \| `"async"`. **async**=롱러닝 도구의 범용 디스패치 원시(특정 백엔드 비종속 — 도구 노출 서비스/확장 누구나) — CallTool이 결과 대신 즉시 `{job_id, status:"accepted"}` 반환, 결과는 비동기 통지 채널로 전달. Agent는 fire-and-notify로 처리하고 도구설명에 "완료 시 알림" 노출(D23-5 E4, `svc-ext-tools.md §10`). 드라이버 예: D13 job-proxy(운영 차기). 생략=동기 |
 | `events[]` | 조건부 | **Agent 가 구독·소비할** 이벤트 **객체** 목록(Agent 가 manifest 의 events[] 전부를 구독). 각 항목의 채널 = `omnihub:event:ext:{name}:{type}`. 서비스가 발행하더라도 Agent 가 아닌 다른 소비자(예: Gateway) 전용 이벤트는 포함하지 않는다. 발행 이벤트 전체 카탈로그는 `ipc-contracts.md §8.1` 참조. 없으면 빈 배열 |
@@ -185,7 +185,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 
 ### 3.3 공통 확장 도구 gRPC 프로토콜 (Common Tool Protocol - 확정)
 - 도구(`tools[]`)를 노출하여 gRPC 서버를 가동하는 모든 확장 서비스는 개별 `.proto` 인터페이스를 독립적으로 작성하지 않고 배제합니다.
-- 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 gRPC 소켓(운영 기본 UDS, 개발환경 TCP 옵션)에 그대로 상속 구현하여 제공**해야 합니다. 확장 서비스가 bind한 실제 target을 `sockets.grpc`에 광고하며, Agent는 절대경로=UDS / `host:port`=TCP 규약으로 해석한다.
+- 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 gRPC 서버(TCP `service-name:port`)에 그대로 상속 구현하여 제공**해야 합니다. 확장 서비스가 bind한 실제 target을 `sockets.grpc`에 광고하며(확장=`{name}:{OMNIHUB_LISTEN_PORT}`), Agent는 `host:port` TCP로 dial한다.
 - **이점**: Agent는 확장 서비스의 종류와 관계없이 동일한 범용 `ExtToolsServiceClient` Stub 단 하나만을 인메모리에 생성하여 모든 동적 외부 도구 실행 및 파라미터 전달을 완수하므로, 에이전트 내부의 통신 Stub 복잡성이 극단적으로 단순화 및 격리됩니다.
 
 ---
@@ -255,7 +255,7 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
   "name": "ext-tools",
   "version": "1.0.0",
   "sockets": {
-    "grpc": "/var/run/omnihub/ext-tools-grpc.sock"
+    "grpc": "ext-tools:50054"
   },
   "tools": [
     {
@@ -319,7 +319,7 @@ async def handle_manifest(service_name: str):
         await redis_subscriber.subscribe(topic)
 
 ### 5.2 Agent의 Agnostic Context Builder 프롬프트 조립 로직 (Fail-Safe & High Performance)
-Agent는 매 LLM 요청 시 Redis UDS 아웃바운드 쿼리 병목을 전면 회피하기 위해, 100% 인메모리 2단계 캐시(`self.extensions`)와 크래시 방지용 `SafeFormatter` 및 1000자 Prompt Overflow 가드레일을 결합하여 완벽한 실시간 동적 조립을 수행합니다.
+Agent는 매 LLM 요청 시 제어망 Redis 아웃바운드 쿼리 병목을 전면 회피하기 위해, 100% 인메모리 2단계 캐시(`self.extensions`)와 크래시 방지용 `SafeFormatter` 및 1000자 Prompt Overflow 가드레일을 결합하여 완벽한 실시간 동적 조립을 수행합니다.
 
 ```python
 import string
@@ -407,9 +407,56 @@ Agent가 먼저 기동되어 `HGETALL omnihub:sys:services`로 기존 manifest�
 
 ## 7. 아키텍처 제약
 
-- **소켓/주소 규칙:** 운영 기본은 UDS로 `/var/run/omnihub/{name}-grpc.sock` 형식을 따른다. 개발환경에서는 루프백 TCP(`host:port`)도 허용하며, 확장 서비스는 bind한 실제 target을 `sockets.grpc`에 광고한다 (절대경로=UDS / `host:port`=TCP).
+- **소켓/주소 규칙:** 전 서비스는 **TCP `service-name:port`**(컨테이너 네트워크 DNS)로 통신한다 — UDS 미사용(전면 컨테이너화, `ipc-contracts.md §9`). 서비스는 bind한 실제 target을 `sockets.grpc`에 광고한다(코어=`{name}:{고정포트}`, 확장=`{name}:{OMNIHUB_LISTEN_PORT}`).
 - **이벤트 토픽 규칙:** `omnihub:event:ext:{name}:{event_type}` 형식을 따르며, `ipc-contracts.md`의 events.proto에 정의된 토픽만 사용한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
 - **기동 및 Manifest 등록 엄격 시점 규칙**: 확장 서비스는 기동 시 gRPC 소켓 바인딩 및 Listening 상태가 **100% 완료된 직후**에 `HSET` 및 `PUBLISH`를 원자적으로 수행해야 합니다. (불완전 바인딩 상태에서의 Agent 연결 오류 차단)
-- **Gateway 데이터 격리 1홉 규칙**: Gateway는 확장 서비스 데이터를 획득하기 위해 Agent를 우회하거나 의존할 수 없으며, 외부 REST API 및 WebSocket 브로드캐스트용 모든 데이터는 Redis UDS 공유 캐시로부터 **다이렉트 1홉(Direct HGETALL)**으로 획득하여 성능 격리와 장애 전파 차단을 달성해야 합니다.
+- **Gateway 데이터 격리 1홉 규칙**: Gateway는 확장 서비스 데이터를 획득하기 위해 Agent를 우회하거나 의존할 수 없으며, 외부 REST API 및 WebSocket 브로드캐스트용 모든 데이터는 제어망 Redis 공유 캐시로부터 **다이렉트 1홉(Direct HGETALL)**으로 획득하여 성능 격리와 장애 전파 차단을 달성해야 합니다.
+
+---
+
+## 8. 확장 개발 계약 (개발자 통합 뷰 — 3축)
+
+확장 서비스 개발자가 알아야 할 인터페이스는 **딱 3축**이다. 확장은 **Redis도, 코어 서비스도 직접 모른다** — 아래 ②(relay)와 ③(공통 도구 proto)만 구현하고 ①(주입 env)만 읽으면 된다. (각 항목의 **정본**은 우측 출처 — 본 절은 흩어진 규칙의 개발자용 통합 뷰이며 와이어 세부는 정본을 따른다.)
+
+### 8.1 축 ① — 고정 환경변수 (런타임 입력, 읽기 전용)
+
+Supervisor가 컨테이너 생성 시 주입하는 **예약 env**(고정 변수명, 사용자·벤더 불가침). 확장은 기동 시 **읽기만** 한다. 정본 = `extension-lifecycle.md §7.3`.
+
+| 변수 | 의미 | 개발 규칙 |
+|---|---|---|
+| `OMNIHUB_EXT_TOKEN` | Supervisor 발급 신원 토큰(claim=canonical `service_name`) | relay 호출 metadata `x-ext-token`에 **그대로 첨부**(직접 파싱·검증 불요) |
+| `OMNIHUB_RELAY_GRPC` | relay gRPC 엔드포인트(예 `relay:50055`, ext-net service-name:port) | 축 ② relay 클라이언트 dial 타깃 |
+| `OMNIHUB_LISTEN_PORT` | Supervisor 할당 포트 | 축 ③ 자기 gRPC 서버 **바인딩 포트** |
+| (`env_schema` 선언 키) | 자기 운영 입력값(API 키 등, §7.1) | 카탈로그 `env_schema` 선언 키만 주입됨. 예약 변수명과 충돌 금지(`extension-lifecycle.md §8.5`) |
+
+### 8.2 축 ② — relay gRPC (아웃바운드 · 확장 = 클라이언트)
+
+Redis 직접 접근 대신 **`relay`의 좁은 API로만** 비동기 쓰기(D20·`extension-lifecycle.md §5`). 정본 = `packages/proto/relay.proto`(`RelayService`).
+
+- **호출**: `PublishState(slot, state)`(상태 Hash 전체 교체) · `EmitEvent(type, payload)`(휘발 사건, `Struct`) · `Heartbeat()`(liveness — 미호출 시 `sys:health:{name}` TTL 만료로 dead 판정).
+- **신원**: 모든 호출에 `OMNIHUB_EXT_TOKEN`을 metadata `x-ext-token`으로 첨부. **키 prefix(`{name}`)는 relay가 토큰에서 강제 도출** → 확장이 페이로드에 이름을 적어도 무시(범위 밖 키는 이름조차 못 댐, §5).
+- **가드**: 페이로드 ≤1000자(relay 설정 노브) · `slot`은 charset 검증 · **Redis 키 컨벤션 비의존**(relay가 흡수).
+
+### 8.3 축 ③ — 자기 명령 실행 gRPC (인바운드 · 확장 = 서버)
+
+도구를 노출하는 확장은 **개별 `.proto`를 만들지 않고** 공통 인터페이스를 상속 구현(§3.3 Common Tool Protocol). 정본 = `packages/proto/ext-tools.proto`(`ExtToolsService.CallTool`).
+
+- **구현**: `ExtToolsService.CallTool` 단일 RPC만 구현. 노출 도구·파라미터는 manifest `tools[]`로 선언(§3).
+- **바인딩(컨테이너 특수화)**: **`OMNIHUB_LISTEN_PORT`에 TCP 바인딩**. 컨테이너는 netns가 분리돼 UDS 공유 불가 → 확장은 §7(§410)의 "bind한 실제 target 광고" 규칙에 따라 **service-name:port TCP가 운영 norm**(전 서비스 TCP 단일 모델 — `ipc-contracts.md §9`, UDS 미사용). 주소(`sockets.grpc="{name}:{port}"`)는 **Supervisor가 광고**하므로 확장이 직접 `sys:services`에 쓰지 않는다.
+- **호출자**: **Agent가 직접 dial**(CallTool은 **relay 미경유** — 동기 핫패스, `extension-lifecycle.md §7`).
+- **기동 시점**: 소켓 바인딩·Listening 100% 완료 후에야 ready(§7 엄격 시점 규칙). Supervisor가 레코드 기록 → 확장 기동 → `heartbeat`로 readiness 표시.
+
+### 8.4 방향·격리 요약
+
+```
+                  ① env 읽기 (OMNIHUB_EXT_TOKEN·RELAY_GRPC·LISTEN_PORT + env_schema)
+                     │
+ [Agent] ─CallTool(직접 dial, relay 미경유)─▶ [확장] ─relay.{PublishState/EmitEvent/Heartbeat}(+x-ext-token)─▶ [relay] ─▶ Redis
+   인바운드 ③ (확장=서버, TCP :OMNIHUB_LISTEN_PORT)        아웃바운드 ② (확장=클라이언트, OMNIHUB_RELAY_GRPC)
+```
+
+- **③ = 동기 명령**(Agent→확장), **② = 비동기 상태/이벤트**(확장→Redis 중계) — 경로 완전 분리.
+- 확장이 **보는 것**: 주입 env(①) · relay(②) · 공통 도구 proto(③) **뿐**. **못 보는 것**: Redis·코어 서비스(라우트 자체 없음 §7.3) · 다른 확장의 키 영역(토큰 신원으로 차단).
+- **남은 와이어 미결**: 신원 토큰 형식·서명 알고리즘(JWT vs HMAC — `extension-lifecycle.md §337`). 그 외 3축은 계약 확정.
 

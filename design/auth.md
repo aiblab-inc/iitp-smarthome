@@ -74,7 +74,7 @@ Content-Type: application/json
 
 1. **Trace ID Relay**: 수신한 `X-Request-Id` 및 `X-Correlation-Id`를 비동기 컨텍스트(`context.Context`)에 보관하고, 아웃바운드 S2S 호출 시 두 헤더를 릴레이 주입한다. `X-Correlation-Id` 누락 시 `X-Request-Id` 값으로 폴백. (이는 **동기 경계** 부분 — trace 전파 전체 정본 계약[비동기 경계·루트 ID 생성·공유 logger]은 `ipc-contracts.md §8.5`, D23-6 X5.)
 2. **인메모리 ETag 캐시**: 단일 사용자 프로필 조회 API(`GET /api/internal/users/{id}/profile`) 호출 시 TTL 60초 + `If-None-Match` / `304 Not Modified` 조건부 캐싱을 Go Gateway에 Thread-safe하게 구현한다.
-3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profile_data`) 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 Redis UDS 캐시를 조회하여 사용자 프로필 상태를 획득한다.
+3. **Redis 프로필 캐시 미러링**: Gateway가 조회/갱신한 사용자의 동적 프로필(`profile_data`) 데이터를 제어망 Redis Hash `omnihub:state:home:profiles`에 `[user_id] -> JSON string` 형태로 즉각 미러링 적재한다. Agent 및 타 마이크로서비스는 오직 제어망 Redis 캐시를 조회하여 사용자 프로필 상태를 획득한다.
 
 #### WebSocket 핸드셰이크 흐름
 
@@ -268,31 +268,32 @@ v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` �
 
 **PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 
-Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 Redis 프로세스를 물리적으로 격리한다.
+Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 Redis를 **별도 인스턴스 + 별도 네트워크**로 격리한다.
 
-| 구분 | 바인딩 | 용도 |
-|---|---|---|
-| **인증망 Redis** | `127.0.0.1:6379` (TCP 루프백) | Tyk Gateway 세션, Rate Limiting, auth-core 토큰 |
-| **제어망 Redis** | `/var/run/omnihub/redis.sock` (UDS) | OmniHub 서비스 간 이벤트 Pub/Sub + 공유 캐시 |
+| 구분 | 바인딩 (TCP) | 네트워크 | 용도 |
+|---|---|---|---|
+| **인증망 Redis** | `auth-redis:6379` | auth 네트워크(Tyk·auth-core 전용) | Tyk Gateway 세션, Rate Limiting, auth-core 토큰 |
+| **제어망 Redis** | `omnihub-redis:6379` | `core-net`(OmniHub 백엔드 전용) | OmniHub 서비스 간 이벤트 Pub/Sub + 공유 캐시 |
 
-- **제어망 Redis**: `port 0`으로 TCP 바인딩 전면 비활성화. `omnihub` Unix 그룹 소유(`chmod 770`).
+- **격리 기제 = 네트워크 세그멘테이션**: 두 Redis는 **별도 인스턴스**이고 **서로 다른 네트워크**에 속한다 — Tyk/인증망 컴포넌트는 `core-net`에 합류하지 않아 제어망 Redis에 **라우트 자체가 없다**. 확장(`ext-net`)도 마찬가지로 도달 불가(`extension-lifecycle.md §7.3`).
 - 두 인스턴스를 별도 `redis-server` 프로세스로 운영한다 (`redis-omnihub.conf` / `redis-auth.conf`).
+- **방어심도 변경**: 전면 컨테이너화로 UDS(`port 0`·파일권한)를 폐기하고 격리를 네트워크 멤버십에 위임한다(전 서비스 공통 — `ipc-contracts.md §9`). 따라서 `core-net` 세그멘테이션 정확성이 보안 경계의 정본이다(런타임 능력 검증 = `extension-lifecycle.md §337` "core-net 우회 노출 점검").
 
 ---
 
-## 4. UDS 파일 수준 OS 보안 격리
+## 4. 네트워크 세그멘테이션 격리 (서비스 간 경계)
 
-```
-/var/run/omnihub/
-├── redis.sock           (srwxrwx--- root:omnihub)
-├── gateway-grpc.sock    (srwxrwx--- omnihub:omnihub)
-├── agent-grpc.sock      (srwxrwx--- omnihub:omnihub)
-├── matter-grpc.sock     (srwxrwx--- omnihub:omnihub)
-└── ext-tools-grpc.sock  (srwxrwx--- omnihub:omnihub)
-```
+전면 컨테이너화로 **UDS 파일권한 격리를 폐기**하고, 서비스 간 통신 경계를 **컨테이너 네트워크 멤버십**으로 강제한다(`ipc-contracts.md §9` TCP 단일 모델 · `extension-lifecycle.md §7.3` 토폴로지).
 
-- **전용 Unix 그룹 `omnihub`**: 모든 서비스 프로세스를 이 그룹으로 구동.
-- **setgid 권한**: `/var/run/omnihub/`에 `chmod 2770`을 설정하여 생성되는 소켓 파일이 그룹 보안을 상속.
+| 네트워크 | 멤버 | 격리 효과 |
+|---|---|---|
+| **auth 네트워크** | Tyk · auth-core · `auth-redis` | 인증 도메인 폐쇄 — `core-net`에 라우트 없음 |
+| **`core-net`** | `gateway`·`agent`·`matter`·`scheduler`·`ext-tools`·`relay`·`omnihub-redis` | 제어망 데이터 평면. 외부·인증망·확장에서 도달 불가 |
+| **`ext-net`** | 확장 컨테이너 + `relay`·`agent`(듀얼홈) + 인터넷 NAT | 확장 격리 — 코어 서비스(특히 Redis)에 라우트 없음 |
+
+- **경계 강제 = 멤버십**: 다른 네트워크 컨테이너끼리는 기본 라우트가 없다(방화벽/프록시 불요). 제어망 Redis·코어 gRPC는 `core-net` 전용이라 인증망·확장에서 **이름조차 못 댐**.
+- **크로스 경계 호출**: Gateway↔Supervisor 등 신뢰 경계를 넘는 gRPC는 **S2S Bearer(aib-auth)**로 인증(`extension-lifecycle.md §8.4`). 확장→Redis 쓰기는 relay 신원 토큰으로 게이팅(`extension-lifecycle.md §5`).
+- **검증 의존**: 이 격리는 `core-net`이 host-gateway 우회 등으로 확장·외부에 노출되지 않음을 전제한다 — 런타임 능력 스파이크에서 확인(`extension-lifecycle.md §337`).
 
 ---
 

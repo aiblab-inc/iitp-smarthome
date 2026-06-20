@@ -9,7 +9,7 @@
 
 ## 1. 아키텍처 개요
 
-메신저 서비스는 외부 메신저 API와 OmniHub 내부망(Redis UDS + gRPC)을 연결하는 어댑터 역할을 수행한다. 독립된 Python 서비스로 동작한다.
+메신저 서비스는 외부 메신저 API와 OmniHub 내부망(Redis(TCP) + gRPC)을 연결하는 어댑터 역할을 수행한다. 독립된 Python 서비스로 동작한다.
 
 ```
 [ Telegram API / Discord API ]
@@ -17,7 +17,7 @@
         ▼
 [ Messenger Service (Python) ]
         │
-        ├── 인바운드: AgentService.Chat gRPC → agent-grpc.sock
+        ├── 인바운드: AgentService.Chat gRPC → agent:50052
         └── 아웃바운드: Redis SUBSCRIBE omnihub:event:notify:dispatch
 ```
 
@@ -41,7 +41,7 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
   → 성공:  state:home:messenger_active[user_id] = {channel, ts} 갱신 (last-active, §6.2/N3)
            → S2S getUserScopes(user_id)로 요청 시점 scopes 획득 (§2.5)
            → ChatRequest{message, user: User{id, scopes}, session_id} 구성
-           → AgentService.Chat gRPC 호출 (agent-grpc.sock, Server Streaming, 60초 deadline)
+           → AgentService.Chat gRPC 호출 (agent:50052, Server Streaming, 60초 deadline)
            → 스트리밍 토큰 수신 → 메신저로 실시간 전달
            → Agent↓(gRPC UNAVAILABLE): "점검 중입니다" 정제 메시지로 회신 (raw 오류 노출 금지 — D23-6 X3 §8.4)
 ```

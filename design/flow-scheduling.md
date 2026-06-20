@@ -1,6 +1,6 @@
 # 예약 및 자동화 데이터 흐름 (Flow & Scheduling)
 
-> 기술 스택: Python · Redis Pub/Sub · gRPC over UDS · SQLite  
+> 기술 스택: Python · Redis Pub/Sub · gRPC(TCP) · SQLite  
 > 관련 문서: [db-schema.md](db-schema.md), [svc-scheduler.md](svc-scheduler.md), [svc-agent.md](svc-agent.md), [automation-predictive.md](automation-predictive.md)
 
 ---
@@ -39,8 +39,8 @@ graph TD
     end
 
     UI -->|REST/WS| GW
-    Chat -->|UDS gRPC| GW
-    GW -->|gRPC / UDS sock| AG
+    Chat -->|gRPC(TCP)| GW
+    GW -->|gRPC(TCP)| AG
     AG <--->|Read/Write| DB
     AG <--->|Read/Write| DDB
     
@@ -144,7 +144,7 @@ Scheduler에 의해 특정 시간이 도래하여 실제 자동화 동작이 실
 sequenceDiagram
     autonumber
     participant SCH as Scheduler Service
-    participant REDIS as Redis (UDS)
+    participant REDIS as Redis (TCP)
     participant AG as Agent (AutomationEngine)
     participant DB as SQLite (agent.db)
     participant MAT as Matter Service
@@ -176,7 +176,7 @@ sequenceDiagram
    * 60초 이내에 동일 규칙이 실행된 적이 없는지 Cooldown 검증을 수행합니다(스킵 시 `result='skipped_cooldown'` 기록).
    * **datetime(1회성) 원자 소비 게이트 (S4)**: datetime은 `DELETE FROM automation_rules WHERE id=? AND <datetime> RETURNING`으로 **원자 소비**한다. **1행=최초 소비→실행 진행, 0행=이미 소비(중복 trigger_fired)→무시**(at-most-once). 이 DELETE가 영속 idempotency 토큰이라 Scheduler 재시작 re-fire·중복 전달을 흡수한다(Scheduler `firedCache`는 intra-process best-effort일 뿐). 소비 후 `rules_updated` 발행 → Scheduler 맵에서 drop. (cron/rrule은 반복이라 소비 없음 — S3 no-catch-up이 중복 차단.)
 5. **실행 (LangGraph)**: 검증을 통과하면 `automation_graph`를 구동하여 최종 기기 제어 명령을 호출합니다.
-6. **기기 제어**: Matter Service 등에 gRPC UDS 채널을 통해 실제 디바이스 제어 명령(`control_device`)을 전송합니다.
+6. **기기 제어**: Matter Service(`matter:50053`) 등에 gRPC를 통해 실제 디바이스 제어 명령(`control_device`)을 전송합니다.
 7. **이력 기록**: 실행이 일어난 경우 **결과와 무관하게**(success·partial_failure·error) `execution_history`에 1행 영구 저장한다(`rule_name` 스냅샷 포함 — 소비된 datetime도 가독, FK 아님이라 규칙 삭제와 독립, S4). 소비 게이트 0행·Graceful Ignore는 행위가 없으므로 기록하지 않는다.
 
 ---

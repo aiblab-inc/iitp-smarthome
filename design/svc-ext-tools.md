@@ -24,7 +24,7 @@ Agent(LangGraph)가 외부 API를 직접 호출하면 두 가지 문제가 발�
 ```
 Agent (LangGraph)
   │  Tool Call: method="search_local_places", args={query, ...}
-  │  gRPC → ext-tools-grpc.sock
+  │  gRPC → ext-tools:50054
   ▼
 External Tools Service
   │  API Key 보유, 외부 HTTP 직접 실행
@@ -37,16 +37,16 @@ Agent는 자격증명을 알 필요 없이 `method` 이름과 `args`만 전달�
 
 ---
 
-## 2. gRPC over UDS 소켓 구성
+## 2. gRPC 소켓 구성
 
-소켓 경로: `/var/run/omnihub/ext-tools-grpc.sock`
+주소(TCP): `ext-tools:50054`
 
 Agent는 `ExtToolsService.CallTool` gRPC 단일 메서드로 모든 외부 도구를 호출한다. 어댑터 라우팅은 서비스 내부에서 처리한다.
 
 proto 정의는 [ipc-contracts.md §7](ipc-contracts.md) 참조.
 
 ```
-Agent gRPC Client → ext-tools-grpc.sock → ExtToolsService
+Agent gRPC Client → ext-tools:50054 → ExtToolsService
   CallToolRequest { method: "search_local_places", args: {...} }
   → CallToolResponse { ok, result, error }
 ```
@@ -62,7 +62,7 @@ Agent gRPC Client → ext-tools-grpc.sock → ExtToolsService
   "name": "ext-tools",
   "version": "1.0.0",
   "sockets": {
-    "grpc": "/var/run/omnihub/ext-tools-grpc.sock"
+    "grpc": "ext-tools:50054"
   },
   "tools": [
     {
@@ -165,7 +165,7 @@ services/external-tools/.env
   MCP_SERVER_TOKEN=...
 ```
 
-소켓 파일 접근 권한은 `/var/run/omnihub/` 디렉토리 Unix 그룹 정책을 따른다 (D9 §4).
+서비스 접근은 컨테이너 네트워크 세그멘테이션으로 격리한다 (D9 §4).
 
 ---
 
@@ -240,7 +240,7 @@ def _resolve_safe_ips(url: str) -> tuple[str, list[str]]:
 ```
 Ext-Tools 기동
   1. Redis 연결 수립 (실패 시 지수 백오프 1s → 2s → 4s → 최대 30s)
-  2. gRPC 서버 바인드 + Listening 완료: ext-tools-grpc.sock
+  2. gRPC 서버 바인드 + Listening 완료: ext-tools:50054 (TCP)
      (extension-contract §417 — 바인딩 100% 완료 직후에 등록, 불완전 바인딩 연결오류 차단)
   3. Redis HSET omnihub:sys:services "ext-tools" [manifest_json]
      + PUBLISH omnihub:event:sys:service_manifest "ext-tools"   (원자적, §417)

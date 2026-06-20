@@ -44,8 +44,8 @@ matter.js는 스펙 진화 속도가 빠르므로 업그레이드 시 다음을 
     1. 환경 변수 `OMNIHUB_VAR_DIR`이 주입되었다면 최우선으로 해당 디렉토리에 스토리지를 설정합니다.
     2. 환경 변수가 없을 때 기본 경로인 `/var/lib/omnihub`에 대해 쓰기 권한을 실제로 탐침(probe)합니다. 구체적으로는 디렉토리를 생성(`fs.mkdirSync`)한 뒤 임시 파일(`path.join(dir, '.write_test')`)을 `fs.writeFileSync`로 생성하고 즉시 `fs.unlinkSync`로 삭제하여 쓰기 가능 여부를 확인합니다.
     3. 만약 권한이 부족하여 쓰기가 실패할 경우(로컬 개발 등 일반 계정 구동 시), 자동으로 사용자 홈 디렉토리 하위의 `~/.omnihub`을 생성하여 폴백 사용함으로써 영구 보존성을 유지합니다.
-*   **휘발성 소켓 경로 격리**:
-    - UDS 통신 소켓 파일(`*.sock`)은 기존대로 시스템 런타임 휘발성 경로인 `/var/run/omnihub/`에 생성하여 관리하며 영구 데이터와 물리 격리합니다.
+*   **gRPC 통신 방식**:
+    - gRPC는 TCP service-name:port(컨테이너 네트워크)로 통신하며 UDS 미사용. 영구 데이터(`/var/lib/omnihub`)와 물리 격리된 컨테이너 네트워크로 서비스 간 격리합니다.
 
 ---
 
@@ -251,7 +251,7 @@ Matter Event 수신 (matter.js 콜백)
 
 ## DM5 — gRPC 서비스 메서드
 
-소켓 경로: `/var/run/omnihub/matter-grpc.sock`
+주소(TCP): `matter:50053`
 
 전체 proto 정의는 [ipc-contracts.md §4](ipc-contracts.md) 참조.
 
@@ -418,7 +418,7 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
   "name": "matter",
   "version": "1.0.0",
   "sockets": {
-    "grpc": "/var/run/omnihub/matter-grpc.sock"
+    "grpc": "matter:50053"
   },
   "tools": [],
   "events": [
@@ -435,11 +435,11 @@ Matter Service는 확장 서비스로서 기동 시 Manifest를 Redis에 등록�
 
 > **`events[]` 의미 (정본):** `events[]`는 **Agent가 manifest를 통해 동적 구독(SUBSCRIBE)하는 채널 집합**이다(`agent/main.py` — `ext_channels`). 서비스가 발행하는 전체 채널의 광고가 아니다. 따라서 `omnihub:event:device:commissioning_result`는 **events[]에서 제외**한다 — Agent가 구독하지 않고 Gateway만 WS 푸시용으로 하드코딩 구독하기 때문이다(matter는 commissioning_result를 계속 발행한다). 반면 `node_removed`는 Gateway뿐 아니라 Agent도 구독하므로 포함된다.
 
-## gRPC UDS 커넥션 복구 (R24)
+## gRPC 커넥션 복구 (R24)
 
 Matter Service 크래시 및 재기동 시 gRPC Client(Agent/Gateway) 측에서 Broken Pipe가 발생할 수 있다.
 
-**예방책:** gRPC Client 초기화 시 재연결 백오프 및 자동 복구 정책(`serviceConfig` retry policy)을 채널 매개변수로 주입한다. 소켓 재생성 시 Stub 레벨에서 투명하게 자가 복구한다.
+**예방책:** gRPC Client 초기화 시 재연결 백오프 및 자동 복구 정책(`serviceConfig` retry policy)을 채널 매개변수로 주입한다. 서비스 재기동 시 Stub 레벨에서 투명하게 자가 복구한다.
 
 ---
 

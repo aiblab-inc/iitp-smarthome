@@ -33,10 +33,10 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
         │ RS256 JWT 검증 + X-User-* 헤더 주입
         ▼
   Gateway Service (Go App - Port 8081, PORT 미설정 시 기본값 — 비컨테이너 동일호스트·dev에서 Tyk 8080과 분리; 컨테이너는 namespace 격리라 8080도 무방, G8)
-        │ gRPC / Redis UDS
-        ├──► Agent (agent-grpc.sock)
-        ├──► Matter (matter-grpc.sock)
-        └──► Redis (/var/run/omnihub/redis.sock)
+        │ gRPC(TCP) / Redis(TCP)
+        ├──► Agent (agent:50052)
+        ├──► Matter (matter:50053)
+        └──► Redis (omnihub-redis:6379)
 ```
 
 인증 및 Tyk 헤더 처리 상세는 [auth.md](auth.md)를 참조한다.
@@ -201,7 +201,7 @@ Gorilla WebSocket은 **연결당 동시 writer 1개만** 허용한다. 챗 토�
 
 ## gRPC Server — GatewayService
 
-소켓 경로: `/var/run/omnihub/gateway-grpc.sock`
+주소(TCP): `gateway:50051`
 
 Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓을 통해 응답한다.
 
@@ -240,7 +240,7 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 
 ### 확장 서비스 데이터 획득 격리 (Agnostic Direct-Load)
 *   **Agent 우회 배제**: Gateway는 날씨(Weather)나 공기질(Indoor-Air) 등의 확장 서비스 데이터를 획득하기 위해 Agent 서비스에 RPC를 위임하거나 의존하는 설계를 완전히 배제합니다.
-*   **다이렉트 1홉 획득**: 외부 대시보드 REST API나 WebSocket 브로드캐스트 전송을 위한 확장 서비스의 상태 정보는 제어망 Redis UDS 공유 캐시로부터 직접 `HGETALL`을 수행해 다이렉트 1홉으로 획득함으로써, LLM 추론 부하로부터 화면 반응성을 엄격하게 격리하고 장애 전파를 차단합니다.
+*   **다이렉트 1홉 획득**: 외부 대시보드 REST API나 WebSocket 브로드캐스트 전송을 위한 확장 서비스의 상태 정보는 제어망 Redis 공유 캐시(`omnihub-redis:6379`)로부터 직접 `HGETALL`을 수행해 다이렉트 1홉으로 획득함으로써, LLM 추론 부하로부터 화면 반응성을 엄격하게 격리하고 장애 전파를 차단합니다.
 
 ---
 

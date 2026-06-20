@@ -467,7 +467,7 @@ AutomationState = {
 
 ## gRPC Server — AgentService
 
-소켓 경로: `/var/run/omnihub/agent-grpc.sock`
+주소(TCP): `agent:50052`
 
 | RPC | 설명 |
 |---|---|
@@ -534,7 +534,7 @@ AutomationState = {
 ## LLM 인프라 (D10)
 
 - **백엔드:** Ollama / vLLM / SGLang RadixAttention 중 구성 선택
-- **격리 경계:** 외부 LLM 엔진(HTTP/TCP)과의 통신은 `AgentService` 내부에서만 로컬 루프백(`127.0.0.1`)으로 제한. 타 서비스는 `agent-grpc.sock`을 통해서만 접근.
+- **격리 경계:** 외부 LLM 엔진(HTTP/TCP)과의 통신은 `AgentService` 내부에서만 로컬 루프백(`127.0.0.1`)으로 제한. 타 서비스는 `agent:50052`(TCP)를 통해서만 접근.
 
 ---
 

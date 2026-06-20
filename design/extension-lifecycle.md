@@ -79,7 +79,7 @@
 
 ## 5. 데이터 격리 — Relay 중계 (D5)
 
-**확장 컨테이너는 Redis UDS를 받지 않는다.** 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다. **`sys:services` 레코드는 Supervisor가 통째(manifest+주소) 기록하는 단일 writer** — 확장 공통(§7.3). relay는 데이터 평면(publish_state·emit_event·heartbeat)만 담당하며 `sys:services`에 쓰지 않는다.
+**확장 컨테이너는 제어망 Redis에 접근하지 않는다**(`ext-net`이라 `core-net`의 `omnihub-redis`에 라우트 없음 — §7.3). 비특권 코어 서비스 **`relay`**의 좁은 API로만 비동기 쓰기를 수행한다. **`sys:services` 레코드는 Supervisor가 통째(manifest+주소) 기록하는 단일 writer** — 확장 공통(§7.3). relay는 데이터 평면(publish_state·emit_event·heartbeat)만 담당하며 `sys:services`에 쓰지 않는다.
 
 ```
 확장 → relay.publish_state(slot, state)   → relay가 omnihub:state:ext:{name}:{slot} 기록 (다중 슬롯 지원; {name}=토큰 권위, {slot}=확장 지정·charset 검증)
@@ -337,7 +337,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | 카탈로그 재seed·버전 업그레이드 | 이미 provision된 확장을 새 `version`(env_schema 키 추가/삭제)으로 재seed 시 **기존 `env_json` ↔ 새 schema 마이그레이션 미정의**(이번 버전 이연 — 카탈로그 서명·레지스트리와 동급 전제). 현 안전 규약: `Remove`(deprovision) 후 재seed(사용자 env 재입력)만 보장. 자동 마이그레이션은 신뢰모델/버전정책 구체화 시 |
 | relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **env 부트스트랩 변수·relay 포트 확정(§7.3)**: 예약 env 3종 고정 변수명 = `OMNIHUB_EXT_TOKEN`·`OMNIHUB_RELAY_GRPC`(=`relay:50055`, 정적 구성·ext-net service-name:port)·`OMNIHUB_LISTEN_PORT`; relay listen 포트=**50055**(`0.0.0.0` 바인딩, 듀얼홈 §145). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
-| Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |
+| Redis 전송(컨테이너) | **확정**: 제어망 Redis = 내부 TCP `omnihub-redis:6379`(`core-net` 전용, UDS 폐기 — `ipc-contracts.md §9`·`auth.md §4`). 격리=네트워크 세그멘테이션 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |
 | inter-service mTLS | 내부망 평문 TCP 방어심도 강화. **B안 CallTool 무인증 잔여 위험(피어 확장→확장 호출)을 폐색**(Agent를 유일 인증 호출자로) — §7.3 |
 | ~~코드 후속: Agent 확장 health-gating~~ → **설계 확정(D23-6 X4)·코드 D22** | **설계 확정**: Agent가 확장을 코어와 동형으로 `sys:health:{name}` 게이팅한다 — **health-alive JOIN**(`sys:services` manifest ⋈ `sys:health:{name}`, health 키 존재 엔트리만 도구 노출+`context_contributions` 주입 활성화). 하드 크래시(`service:down` 불발)는 health TTL 만료가 신호 → 도구 unregister + context 드롭(stale-as-live 금지). 게이팅이 health 기준이라 **manifest reap과 디커플**(stale manifest 무해). 정본 `ipc-contracts.md §8.3·§8.4` · `svc-agent.md §1·§3`. **코드는 D22**(`services/agent/main.py` health 폴링 맵에 확장 추가). 영구 제거된 확장 manifest 능동 reap(relay 위생)은 여전히 별도 후속 |

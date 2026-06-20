@@ -27,7 +27,7 @@ graph TD
 Node.js `matter.js` 물리 드라이버 결합, 21개 클러스터 속성 구독, 커미셔닝 60초 타임아웃, SQLite 영속 스토리지(`matter.db`) 입출력에만 100% 집중하여 단독 개발하고 검증하는 방안입니다.
 
 *   **gRPC 단독 검증 (Evans / grpcurl 활용)**:
-    - Agent를 가동시키지 않고, gRPC CLI 도구인 **Evans**를 활용해 Matter gRPC UDS 소켓 `/var/run/omnihub/matter-grpc.sock`에 직접 연결하여 메서드를 테스트합니다.
+    - Agent를 가동시키지 않고, gRPC CLI 도구인 **Evans**를 활용해 Matter gRPC 주소 `matter:50053`(TCP, 컨테이너 네트워크)에 직접 연결하여 메서드를 테스트합니다.
     - CLI 상에서 `call InvokeCommand` 또는 `call Commission`을 호출하여 가상/물리 기기 조작 및 `matter.db` 기록을 확인합니다.
 *   **Redis Pub/Sub 실시간 텔레메트리 모니터링**:
     - 물리 기기 센서 값 변경 시, `redis-cli`의 `SUBSCRIBE omnihub:event:device:attribute_changed` 명령을 띄워놓고 바이너리 패킷 이벤트가 실시간으로 안전하게 PUBLISH되는지 단독 검증합니다.
@@ -36,8 +36,8 @@ Node.js `matter.js` 물리 드라이버 결합, 21개 클러스터 속성 구독
 LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메모리 파싱 및 LLM Gemma4의 도구(Tool Call) 판정 신뢰도에만 집중 개발하는 방안입니다.
 
 *   **Dry-Run (Bypass) 모드 환경변수 (`MOCK_MATTER=true`) 탑재**:
-    - Agent 기동 시 `MOCK_MATTER=true` (또는 `DRY_RUN=true`) 환경변수가 주입되면, 실제 Matter UDS 소켓을 호출하지 않습니다.
-    - Agent 내부의 `control_device` 도구 실행 레이어에서, 해당 변수가 `true`일 경우 실제 Matter 서비스의 gRPC UDS 소켓을 찌르지 않고 **자신의 인메모리 HomeContext 상에서 기기 상태값만 낙관적으로 즉시 바꾸어 성공(ok=true) ACK를 자가 반환**합니다.
+    - Agent 기동 시 `MOCK_MATTER=true` (또는 `DRY_RUN=true`) 환경변수가 주입되면, 실제 Matter gRPC를 호출하지 않습니다.
+    - Agent 내부의 `control_device` 도구 실행 레이어에서, 해당 변수가 `true`일 경우 실제 Matter 서비스의 gRPC를 호출하지 않고 **자신의 인메모리 HomeContext 상에서 기기 상태값만 낙관적으로 즉시 바꾸어 성공(ok=true) ACK를 자가 반환**합니다.
     - 이를 통해 물리 Matter 스택 구동이 불가능하거나 지연되는 환경에서도, Agent의 자연어 이해, LangGraph 그래프 상태 전이, 툴 판정 정확도를 100% 독립적으로 개발 및 QA 완료합니다.
 
 ### 2.3 Frontend Web UI의 독립 개발 및 단품 검증 (백엔드 배제)
@@ -55,9 +55,9 @@ LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메�
 
 | 마이크로서비스 | 격리 스위치 | 격리 시 동작 방식 | 검증 대상 |
 | :--- | :--- | :--- | :--- |
-| **Matter Service** | *독립 기동* | Agent 없이 Evans gRPC 클라이언트를 UDS 소켓에 다이렉트 바인딩하여 쿼리 날림 | 물리 Matter.js 제어 및 `matter.db` 영속성 |
+| **Matter Service** | *독립 기동* | Agent 없이 Evans gRPC 클라이언트를 TCP 주소(`matter:50053`)에 다이렉트 연결하여 쿼리 날림 | 물리 Matter.js 제어 및 `matter.db` 영속성 |
 | **Agent Service** | `MOCK_MATTER=true` | Matter gRPC 호출을 생략하고, 인메모리 상태만 낙관적으로 즉시 갱신하여 성공 ACK 반환 | LangGraph 분기 신뢰도, 3대 가드레일, LLM 툴 판정 |
-| **Gateway Service** | `MOCK_AUTH=true` | 외부 aib-auth 서버 연동을 우회하고 `user-mock-001` 고정 세션을 생성하여 bypass | 내부 뼈대 UDS 파이프라인 및 웹소켓 릴레이 |
+| **Gateway Service** | `MOCK_AUTH=true` | 외부 aib-auth 서버 연동을 우회하고 `user-mock-001` 고정 세션을 생성하여 bypass | 내부 뼈대 gRPC 파이프라인 및 웹소켓 릴레이 |
 | **Frontend Web** | *MSW 활성화* | 백엔드 포트를 호출하지 않고 브라우저 서비스 워커단에서 가상 REST/WS JSON 패킷 모사 | CSS Aesthetics, 와이드 그리드 렌더링 성능 |
 
 ### 3.1 dev/test 레이턴시 분석 (임시 도구 — 상주 미포함)

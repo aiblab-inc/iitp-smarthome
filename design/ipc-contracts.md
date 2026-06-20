@@ -1,13 +1,13 @@
 # IPC 계약 명세 (Protobuf & gRPC & Redis Pub/Sub)
 
-> 아키텍처: Redis UDS (비동기 이벤트/공유 캐시) + gRPC over UDS (동기식 RPC)  
+> 아키텍처: Redis (TCP, 비동기 이벤트/공유 캐시) + gRPC (TCP service-name:port, 동기식 RPC)  
 > 관련 문서: [extension-contract.md](extension-contract.md), [db-schema.md](db-schema.md)
 
 ---
 
 ## 1. 설계 원칙
 
-1. **gRPC 네이티브 서비스 구현**: 모든 동기 요청-응답은 gRPC 서비스 인터페이스와 Unix Domain Socket(UDS)을 연동하여 타입 안정성을 보장한다.
+1. **gRPC 네이티브 서비스 구현**: 모든 동기 요청-응답은 gRPC 서비스 인터페이스(TCP `service-name:port`, 컨테이너 네트워크 DNS)를 통해 타입 안정성을 보장한다.
 2. **gRPC Server Streaming**: Gateway ↔ Agent 간 채팅 토큰 반환은 Server Streaming으로 처리하여 인메모리 req_id 맵 수명 주기 관리를 제거한다.
 3. **Redis Pub/Sub Envelope 배제**: Redis 토픽 구조(`omnihub:event:ext:{name}:{type}`)가 discriminator 역할을 수행하므로 별도 봉투 구조가 불필요하다.
 4. **엄격한 스키마 공유**: `.proto` 생성 파일은 Python과 Node.js 마이크로서비스 간에 완전히 공유되며, 컴파일 타임에 데이터 정합성을 강제한다.
@@ -88,7 +88,7 @@ message NodeInfo {
 
 ## 4. Matter 서비스 규격 (`matter.proto`)
 
-소켓 경로: `/var/run/omnihub/matter-grpc.sock`
+주소(TCP): `matter:50053`
 
 ```protobuf
 syntax = "proto3";
@@ -193,7 +193,7 @@ message OpenCommissioningWindowResponse {
 
 ## 5. Agent 서비스 규격 (`agent.proto`)
 
-소켓 경로: `/var/run/omnihub/agent-grpc.sock`
+주소(TCP): `agent:50052`
 
 ```protobuf
 syntax = "proto3";
@@ -366,7 +366,7 @@ message RecordDeadLetterResponse {
 
 ## 6. Gateway 서비스 규격 (`gateway.proto`)
 
-소켓 경로: `/var/run/omnihub/gateway-grpc.sock`
+주소(TCP): `gateway:50051`
 
 ```protobuf
 syntax = "proto3";
@@ -401,7 +401,7 @@ message AssignDeviceResponse { bool ok = 1; string error = 2; }
 
 ## 7. External Tools 서비스 규격 (`ext-tools.proto`)
 
-소켓 경로: `/var/run/omnihub/ext-tools-grpc.sock`
+주소(TCP): `ext-tools:50054`
 
 ```protobuf
 syntax = "proto3";
@@ -658,37 +658,40 @@ message WeatherForecast {
 
 ---
 
-## 9. gRPC 소켓 경로 요약
+## 9. gRPC 주소 요약 (TCP `service-name:port`)
 
-| 서비스 | 소켓 경로 |
+전 서비스는 컨테이너로 실행되며, 통신은 **TCP `service-name:port`**(컨테이너 네트워크 DNS)로 단일화한다. UDS는 사용하지 않는다 — 컨테이너 netns 분리로 소켓 파일 공유가 불가하고, 접근 격리는 **네트워크 세그멘테이션(`core-net`/`ext-net`)**이 담당한다(파일권한 격리 대체).
+
+| 서비스 | 주소 (TCP) |
 |---|---|
-| GatewayService | `/var/run/omnihub/gateway-grpc.sock` |
-| AgentService | `/var/run/omnihub/agent-grpc.sock` |
-| MatterService | `/var/run/omnihub/matter-grpc.sock` |
-| ExtToolsService | `/var/run/omnihub/ext-tools-grpc.sock` |
-| Redis (제어망) | `/var/run/omnihub/redis.sock` |
+| GatewayService | `gateway:50051` |
+| AgentService | `agent:50052` |
+| MatterService | `matter:50053` |
+| ExtToolsService | `ext-tools:50054` |
+| RelayService | `relay:50055` (확장 데이터 평면 — `extension-lifecycle.md §5·§7.3`) |
+| Redis (제어망) | `omnihub-redis:6379` (`REDIS_ADDR`/`REDIS_URL`) |
 
-### 9.1 gRPC 트랜스포트 전환 (UDS / TCP)
+### 9.1 gRPC 트랜스포트 (TCP 단일 모델)
 
-운영 기본은 UDS이나, 개발환경 편의를 위해 엔드포인트별 환경변수로 루프백 TCP를 선택할 수 있다(CLAUDE.md IPC 예외 규약). 서버(bind)와 클라이언트(dial)가 **동일 변수를 공유**한다.
+서버(bind)와 클라이언트(dial)가 **동일 환경변수를 공유**한다. 값 형식은 `host:port`(컨테이너 DNS service-name).
 
-| 환경변수 | bind 주체 | dial 주체 | 미설정 기본값 |
+| 환경변수 | bind 주체 | dial 주체 | 기본값 |
 |---|---|---|---|
-| `OMNIHUB_GATEWAY_GRPC` | Gateway | Agent | `unix:<runtime>/gateway-grpc.sock` |
-| `OMNIHUB_AGENT_GRPC` | Agent | Gateway, Scheduler | `unix:<runtime>/agent-grpc.sock` |
-| `OMNIHUB_MATTER_GRPC` | Matter | Gateway, Agent | `unix:<runtime>/matter-grpc.sock` |
+| `OMNIHUB_GATEWAY_GRPC` | Gateway | Agent | `gateway:50051` |
+| `OMNIHUB_AGENT_GRPC` | Agent | Gateway, Scheduler | `agent:50052` |
+| `OMNIHUB_MATTER_GRPC` | Matter | Gateway, Agent | `matter:50053` |
+| `OMNIHUB_EXT_TOOLS_GRPC` | Ext-Tools | Agent | `ext-tools:50054` |
 
-- 값 형식: `unix:/abs/path` → UDS, `host:port` → TCP (예: `127.0.0.1:50551`).
-- 미설정 시 기존 UDS 소켓 경로를 그대로 사용하여 운영 동작을 보존한다.
-- chmod 0770·잔존 소켓 정리 등 UDS 전용 처리는 UDS 모드에서만 수행한다.
-- 동적 Ext-Tool 소켓(`make_ext_tool`, manifest 주도)은 본 전환 대상이 아니며 UDS 유지 (후속 과제).
+- **Scheduler는 gRPC 서버를 노출하지 않는다**(이벤트 발행 전용 — `extension-contract.md §3.2`). dial 주체로만 등장.
+- **확장**의 자기 도구 gRPC는 Supervisor 할당 포트(`OMNIHUB_LISTEN_PORT`)에 TCP 바인딩하고 `sys:services`의 `sockets.grpc="{name}:{port}"`로 광고 — `extension-lifecycle.md §7.3`, `extension-contract.md §8.3`.
+- **예외(UDS 유지)**: 동적 Ext-Tool 소켓(`make_ext_tool`, manifest 주도)은 ext-tools 프로세스 내부 잡-프록시 경로로 UDS 유지(후속 과제) — 서비스 간 gRPC가 아님.
 
 ---
 
 ## 10. 사용 예시 — 채팅 스트리밍 (D2 플로우 1)
 
 ```
-① Gateway → agent-grpc.sock: AgentService.Chat(ChatRequest)
+① Gateway → agent:50052: AgentService.Chat(ChatRequest)
 
    ChatRequest {
      message    = "거실 불 꺼줘"
@@ -700,7 +703,7 @@ message WeatherForecast {
    ChatStreamResponse { req_id="req-123", token="거실등을" }
    ChatStreamResponse { req_id="req-123", token=" 오프합니다." }
 
-③ Agent → matter-grpc.sock: MatterService.InvokeCommand(...)
+③ Agent → matter:50053: MatterService.InvokeCommand(...)
    InvokeCommandRequest { node_id="node-0001", ep=1, cl=6, command="off" }
    InvokeCommandResponse { ok=true }
 
@@ -714,7 +717,7 @@ message WeatherForecast {
 
 | # | 항목 | 결정 | 이유 |
 |---|---|---|---|
-| 1 | 통신 하이브리드 개편 | Redis UDS + gRPC over UDS | 비동기 상태 복잡도 제거 |
+| 1 | 통신 하이브리드 개편 | Redis(TCP) + gRPC(TCP `service-name:port`) | 비동기 상태 복잡도 제거 · 전면 컨테이너화로 UDS 폐기(네트워크 세그멘테이션이 격리 담당) |
 | 2 | 채팅 스트리밍 | gRPC Server Streaming | req_id 맵 메모리 누수 구조적 제거 |
 | 3 | Redis 공유 상태 | Redis Hash 캐시 연동 | 자가 치유(Self-Healing) 용이성 |
 | 4 | Pub/Sub Envelope 제거 | 토픽명 Discriminator 활용 | 이중 직렬화 오버헤드 제거 |
