@@ -5,6 +5,7 @@
     "note": "자체 제작 스키매틱(분양 평면도 복제 아님). 백엔드 무관 — 선택 시 PUT /api/floorplan + POST /api/spaces + PUT geometry 재사용."
   },
   "templates": [
-    { "id": "84-3bay-flat", "label": "84㎡ 3bay 판상형", "area_m2": 84, "bay": 3, "type": "flat" }
+    { "id": "84-3bay-flat", "label": "84㎡ 3bay 판상형", "area_m2": 84, "bay": 3, "type": "flat" },
+    { "id": "59-2bay-flat", "label": "59㎡ 2bay 판상형", "area_m2": 59, "bay": 2, "type": "flat" }
   ]
 }
