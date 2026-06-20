@@ -200,7 +200,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 ### 8.3 enable 흐름 (2단계 — provision→검증→enable, 상세 §8.4)
 
 ```
-세대주: [카탈로그 선택 → env_schema 기반 입력 → 설정·비밀 입력(provision)]
+세대주: [외부 카탈로그 서비스 목록에서 선택 → env_schema 기반 입력 → env 값 입력(provision)]
   → Gateway(인증 resident, relay): Supervisor.Provision(name, env)  (in-band gRPC, Redis 미경유)
   → Supervisor: 정적 검증 → 저장(자체 저장소) → sys:extensions 발행 validated|validation_failed
   → 세대주: 대시보드(Gateway 1-hop)에서 validated 확인 → [enable]
@@ -216,11 +216,11 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 확장은 컨테이너 기반이므로 **Supervisor가 확장의 정본 소유자**다 — 카탈로그(run-spec+manifest)·사용자 입력 env·desired·actual·라이프사이클을 모두 **Supervisor가 durable 저장·관리**한다(`db-schema.md §8`). (volume은 카탈로그 `volume_spec`가 선언하고 Supervisor가 관리 — 사용자 입력 없음, §8.5.) Gateway는 **유일 웹 엣지**(인증 — 거주자; remove만 critical)로 입력을 받아 **Supervisor narrow gRPC API로 relay**할 뿐 확장 입력을 소유하지 않으며, Supervisor는 **브라우저 비노출**(root-인접 특권 격리, §3). 이는 §3·§59의 "narrow API: Gateway가 인증 후 호출" 의도와 정합한다.
 
-**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 배포 시 Supervisor 저장소에 적재(논리 단위 검증 전제 — §9). `env_schema`가 **사용자 입력 화면을 구동**(어떤 env를 입력받을지·표시명·설명). `volume_spec`은 Supervisor 관리 볼륨 선언(사용자 입력 없음). **env는 `env_schema` 선언 키만** 채움(자유 키 입력 불가 — 샌드박스 §6·§7.3). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1). 엔트리 전체 규격은 §8.5.
+**카탈로그 = run-spec + manifest**: 통합사업자가 검증·제공한 카탈로그 항목은 컨테이너 실행 정보(`image_url`·서비스 `description`·`env_schema`(키·필수/선택·표시명·설명)·`volume_spec`(필요 볼륨)·자원한도)와 확장 정적 manifest(tools·context·events)를 담는다. 세대주가 외부 카탈로그 서비스 목록에서 선택 시 Supervisor 저장소에 적재(§8.5, 논리 단위 검증 전제 — §9). `env_schema`가 **사용자 입력 화면을 구동**(어떤 env를 입력받을지·표시명·설명). `volume_spec`은 Supervisor 관리 볼륨 선언(사용자 입력 없음). **env는 `env_schema` 선언 키만** 채움(자유 키 입력 불가 — 샌드박스 §6·§7.3). **secret 플래그 없음** — Supervisor가 값 의미(비밀/일반)를 구분하지 않고 전부 일반 env로 취급(§7.1). 엔트리 전체 규격은 §8.5.
 
 **흐름 (2단계 — provision→검증→enable)**:
 ```
-세대주: [카탈로그 선택 → env_schema 기반 입력 화면 → env 값 입력(전체 셋)]
+세대주: [외부 카탈로그 서비스 목록에서 선택 → env_schema 기반 입력 화면 → env 값 입력(전체 셋)]
   → Gateway(인증 resident): Supervisor.Provision(name, env) gRPC relay (in-band, Redis 미경유)
   → Supervisor: 정적 검증(image pull 가능·필수 env 충족·manifest 파싱·자원 적합)
        → 저장(Supervisor 저장소: catalog+env+volume, config_version++)
@@ -277,7 +277,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 ### 8.5 카탈로그 엔트리 규격 (Supervisor 적재 — run-spec + manifest)
 
-통합사업자가 제공·검증한 카탈로그는 **엔트리 배열**이고, 각 엔트리는 확장 1개의 **run-spec + 임베드 manifest**(자기완결 JSON)다. 배포 시점 **seed 파일(JSON)**로 Supervisor에 전달되어 기동 시 `supervisor.db`(`db-schema.md §8`) `extensions` 행으로 적재된다(`state='cataloged'`). aib-auth `SEED_FILE` 패턴(`DESIGN.md §945`)과 동형. 서명·레지스트리 검증은 §9 "논리 단위 검증 전제"(이번 버전 미구현).
+통합사업자가 제공·검증한 카탈로그는 **엔트리 배열**이고, 각 엔트리는 확장 1개의 **run-spec + 임베드 manifest**(자기완결 JSON)다. **전달 = 외부 확장 카탈로그 서비스(웹서비스, 향후 규격 확정 — §9)**: 세대주가 **관리 웹**에서 이 서비스가 제공하는 **설치 가능 목록**을 조회하고 설치할 확장을 **선택**하면, Supervisor가 그 엔트리(run-spec+manifest)를 가져와 `supervisor.db`(`db-schema.md §8`) `extensions` 행으로 적재한다(`state='cataloged'` → 이후 provision). **배포 시점 seed 파일이 아니다**(주문형 설치 — '벤더 사전 배치' 전제 폐기, §9). 따라서 supervisor.db 행은 **세대주가 선택·관리 중인 확장만**이고, **설치 가능 목록의 권위는 외부 카탈로그 서비스**다. 서명·레지스트리 검증은 §9 "논리 단위 검증 전제"(이번 버전 미구현). **카탈로그 서비스 자체의 규격(목록 API·조회·인증·엔트리 취득 경로)은 후속**(§9).
 
 ```jsonc
 {
@@ -332,6 +332,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | 항목 | 내용 |
 |---|---|
 | 카탈로그 등록·서명·레지스트리 | **이번 버전 전제(미결 아님)**: 카탈로그 등록·서명·벤더 검증 레지스트리는 **논리 단위로 검증되었다고 가정**한다 — 메커니즘(레지스트리 인증·서명검증 구현 절차)은 본 버전 범위 밖. 주문형 설치 시 Supervisor는 이 검증된 카탈로그/레지스트리에서 pull하고 **§3/§6 allowlist가 런타임 강제점**이다. (사용자 프로비저닝(D1)으로 설치가 주문형이 되어 Supervisor의 registry pull 능력이 필요 — "벤더 사전 배치" 전제 폐기.) 상세 메커니즘은 신뢰 모델 강화/마켓플레이스 전환 시 구체화 |
+| 확장 카탈로그 서비스 규격 | 세대주가 관리 웹에서 설치 가능 확장을 선택하는 기준인 **외부 확장 카탈로그 서비스(웹서비스)** — 목록 API·엔트리 취득·인증·검증 출처는 **향후 확정**(이번 버전 범위 밖). 현 전제: 검증된 카탈로그 한정(D1), 엔트리 포맷=§8.5. 선택 시 Supervisor가 엔트리를 `supervisor.db`에 `cataloged` 적재(주문형 설치 — 배포 seed·벤더 사전배치 전제 폐기) |
 | 카탈로그 재seed·버전 업그레이드 | 이미 provision된 확장을 새 `version`(env_schema 키 추가/삭제)으로 재seed 시 **기존 `env_json` ↔ 새 schema 마이그레이션 미정의**(이번 버전 이연 — 카탈로그 서명·레지스트리와 동급 전제). 현 안전 규약: `Remove`(deprovision) 후 재seed(사용자 env 재입력)만 보장. 자동 마이그레이션은 신뢰모델/버전정책 구체화 시 |
 | relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |

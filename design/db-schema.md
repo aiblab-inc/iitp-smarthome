@@ -404,7 +404,7 @@ duckdb /var/lib/omnihub/agent.duckdb  "VACUUM INTO '/backup/agent-YYYYMMDD.duckd
 ```sql
 CREATE TABLE extensions (
   name            TEXT PRIMARY KEY,    -- canonical name (= sys:services/sys:extensions {ext} 키)
-  -- 카탈로그(통합사업자 검증·제공, 배포 시 seed — env_schema가 입력 화면 구동)
+  -- 카탈로그(통합사업자 검증·제공 — 세대주가 외부 카탈로그 서비스 목록에서 선택 시 적재, §8.5. env_schema가 입력 화면 구동)
   version         TEXT NOT NULL,
   image_url       TEXT NOT NULL,       -- 벤더 검증 레지스트리 이미지 ref(인덱스 digest 권장·태그 허용 — §8.5)
   description     TEXT,                -- 서비스 설명(카탈로그, 사용자 표시)
@@ -423,7 +423,7 @@ CREATE TABLE extensions (
 );
 ```
 
-- **행 생성 = 카탈로그 seed**: 통합사업자 카탈로그를 배포 시 적재(카탈로그 컬럼 채움, `state='cataloged'`·`desired='disabled'`). 설정 전에도 `GET /api/extensions`(sys:extensions 미러) 목록에 노출.
+- **행 생성 = 사용자 선택 시**: 세대주가 외부 확장 카탈로그 서비스(`extension-lifecycle.md §8.5`) 목록에서 설치할 확장을 선택하면 그 엔트리(카탈로그 컬럼)를 적재(`state='cataloged'`·`desired='disabled'`). **설치 가능 목록은 외부 서비스 권위**, supervisor.db 행 = **선택·관리 중인 확장만**. provision 전에도 `GET /api/extensions`(sys:extensions 미러)에 cataloged로 노출.
 - `Provision(name,env)`: **env 전체 셋** 제출 → 정적 검증 → `env_json` 저장 + `config_version`++ → `state=validated|validation_failed`. **재-Provision은 컨테이너 중지 상태에서만**(실행 중이면 `FAILED_PRECONDITION` — `extension-lifecycle.md §8.4`). **항목 빈값=미적용(기존 유지)**, **clear 없음**(키 집합 카탈로그 고정, 값은 회전만). **env는 카탈로그 `env_schema` 선언 키로 제한**(자유 키 입력·Supervisor 예약 env 덮어쓰기 불가 — 샌드박스 `extension-lifecycle.md §6`). volume은 사용자 입력 아님(카탈로그 `volume_spec` — Supervisor 관리). `GetConfig`는 저장된 env 값을 **그대로 반환**(일반 가정 — write-only 아님). ⚠️ **`env_json` 평문 at-rest**(자격증명 포함 가능, 이번 버전 암호화 미강제) — 파일 권한 + 백업 암호화 권장(구현 시).
 - `Enable(name)`(resident): `desired='enabled'` → 컨테이너 생성(저장된 env 주입 + `volume_spec` 관리볼륨 마운트, 최신 `config_version` 라벨) → `state` enabled→running. 별도 critical 승격·consent 없음(§4).
 - `Remove(name)`(critical): 행 삭제(deprovision — env·관리볼륨 영구 제거) → `state=cataloged` 복귀(카탈로그 재seed 시).
