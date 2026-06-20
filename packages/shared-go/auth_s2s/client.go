@@ -55,8 +55,7 @@ func (e *S2sError) Error() string {
 
 // AsS2sError unwraps err to an *S2sError, reporting whether it matched.
 func AsS2sError(err error) (*S2sError, bool) {
-	var se *S2sError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*S2sError](err); ok {
 		return se, true
 	}
 	return nil, false

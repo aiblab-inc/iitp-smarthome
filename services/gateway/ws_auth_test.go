@@ -203,7 +203,7 @@ func TestWSAuth_SlowClientBackpressure(t *testing.T) {
 
 	// 클라이언트가 읽지 않는 동안 서버가 다량 푸시 → TCP·send 버퍼 포화 → 해당 연결만 drop.
 	payload := []byte(strings.Repeat("x", 4096))
-	for i := 0; i < 500; i++ {
+	for range 500 {
 		broadcastToAll(payload)
 	}
 	// drop 전 버퍼된 메시지를 먼저 받을 수 있으므로, 메시지를 드레인하며 close까지 읽는다.

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,7 +70,7 @@ func init() {
 }
 
 // pendingAuthWSConns counts upgraded-but-not-yet-authenticated sockets (atomic).
-var pendingAuthWSConns int64
+var pendingAuthWSConns atomic.Int64
 
 // closeWS sends a Close control frame (so the client re-auths instead of blind-reconnecting,
 // the post-hijack analog of §277 "403 후 종료") then closes the socket.
@@ -95,15 +96,15 @@ const grpcRetryConfig = `{
 
 // WSRequest represents incoming payload from client
 type WSRequest struct {
-	Type      string                 `json:"type"`            // "auth" | "sync" | "control" | "chat"
-	Token     string                 `json:"token,omitempty"` // type:auth — in-band OTT (auth.md §2.1 ③⑤)
-	Message   string                 `json:"message"`
-	SessionID string                 `json:"session_id"`
-	NodeID    string                 `json:"node_id"`
-	EP        int32                  `json:"ep"`
-	CL        int32                  `json:"cl"`
-	Command   string                 `json:"command"`
-	Value     map[string]interface{} `json:"value"`
+	Type      string         `json:"type"`            // "auth" | "sync" | "control" | "chat"
+	Token     string         `json:"token,omitempty"` // type:auth — in-band OTT (auth.md §2.1 ③⑤)
+	Message   string         `json:"message"`
+	SessionID string         `json:"session_id"`
+	NodeID    string         `json:"node_id"`
+	EP        int32          `json:"ep"`
+	CL        int32          `json:"cl"`
+	Command   string         `json:"command"`
+	Value     map[string]any `json:"value"`
 }
 
 // wsHub tracks all active WebSocket connections — broadcast set + per-user index
@@ -718,16 +719,11 @@ func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, requir
 }
 
 func containsString(slice []string, s string) bool {
-	for _, v := range slice {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slice, s)
 }
 
 // jsonResponse helper to respond with JSON structured payloods
-func jsonResponse(w http.ResponseWriter, statusCode int, data interface{}) {
+func jsonResponse(w http.ResponseWriter, statusCode int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(data)
@@ -1070,12 +1066,12 @@ func (s *GatewayServer) handleControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		NodeID        string                 `json:"node_id"`
-		EP            int32                  `json:"ep"`
-		CL            int32                  `json:"cl"`
-		Command       string                 `json:"command"`
-		Value         map[string]interface{} `json:"value"`
-		TransactionID string                 `json:"transaction_id"`
+		NodeID        string         `json:"node_id"`
+		EP            int32          `json:"ep"`
+		CL            int32          `json:"cl"`
+		Command       string         `json:"command"`
+		Value         map[string]any `json:"value"`
+		TransactionID string         `json:"transaction_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" || body.Command == "" {
 		http.Error(w, "Bad Request: node_id and command are required", http.StatusBadRequest)
@@ -1368,8 +1364,8 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		_ = wsConn.SetReadDeadline(time.Time{}) // dev: 재인증 데드라인 없음
 	} else {
 		// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
-		if n := atomic.AddInt64(&pendingAuthWSConns, 1); n > wsMaxUnauthConns.Load() {
-			atomic.AddInt64(&pendingAuthWSConns, -1)
+		if n := pendingAuthWSConns.Add(1); n > wsMaxUnauthConns.Load() {
+			pendingAuthWSConns.Add(-1)
 			connLog.Warn("WebSocket rejected — too many unauthenticated connections", "pending", n)
 			closeWS(ws, websocket.ClosePolicyViolation, "too many unauthenticated connections")
 			return
@@ -1378,7 +1374,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		releasePending := func() {
 			if !pendingReleased {
 				pendingReleased = true
-				atomic.AddInt64(&pendingAuthWSConns, -1)
+				pendingAuthWSConns.Add(-1)
 			}
 		}
 		defer releasePending() // close-before-auth 백스톱
@@ -1517,12 +1513,12 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			ctrlCtx = metadata.NewOutgoingContext(ctrlCtx, md)
 			resp, err := s.matterClient.InvokeCommand(ctrlCtx, ctrlReq)
 			ctrlCancel()
-			var result map[string]interface{}
+			var result map[string]any
 			if err != nil {
 				connLog.Error("Matter InvokeCommand failed", "err", err)
-				result = map[string]interface{}{"ok": false, "error": err.Error()}
+				result = map[string]any{"ok": false, "error": err.Error()}
 			} else {
-				result = map[string]interface{}{"ok": resp.Ok, "error": resp.Error}
+				result = map[string]any{"ok": resp.Ok, "error": resp.Error}
 			}
 			b, _ := json.Marshal(result)
 			_ = ws.WriteMessage(websocket.TextMessage, b)
