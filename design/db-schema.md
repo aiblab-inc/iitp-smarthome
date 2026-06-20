@@ -406,7 +406,7 @@ CREATE TABLE extensions (
   name            TEXT PRIMARY KEY,    -- canonical name (= sys:services/sys:extensions {ext} 키)
   -- 카탈로그(통합사업자 검증·제공, 배포 시 seed — env_schema가 입력 화면 구동)
   version         TEXT NOT NULL,
-  image_url       TEXT NOT NULL,       -- 벤더 검증 레지스트리 이미지 ref
+  image_url       TEXT NOT NULL,       -- 벤더 검증 레지스트리 이미지 ref(인덱스 digest 권장·태그 허용 — §8.5)
   description     TEXT,                -- 서비스 설명(카탈로그, 사용자 표시)
   env_schema      TEXT NOT NULL,       -- JSON: 입력 env 정의(키·필수/선택·표시명·설명) — secret 플래그 없음(일반 취급)
   volume_spec     TEXT,                -- JSON: 필요 볼륨 선언(Supervisor 관리 named volume — 사용자 입력 없음, §8.5)

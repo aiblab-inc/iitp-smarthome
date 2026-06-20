@@ -284,7 +284,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
   "name": "kma",                       // canonical name = PK = sys:services {name}. [a-z0-9_]
   "version": "1.2.0",                  // 카탈로그 엔트리 버전(semver)
   "description": "기상청 날씨·공기질 확장",  // 사용자 표시
-  "image": "registry.io/omnihub/kma@sha256:abc…",  // ★digest 핀(불변 — 태그 금지)
+  "image": "registry.io/omnihub/kma@sha256:abc…",  // 인덱스 digest(불변·권장) 또는 태그(:1.2.3, 가변) — §8.5
   "resource_limits": {                 // 생략 가능 → Supervisor 기본값 강제(항상 bounded, §6)
     "cpus":   0.5,                     // CPU 코어 수(소수 — 런타임 --cpus)
     "mem_mb": 256,                     // 메모리 상한 MB(--memory)
@@ -315,7 +315,9 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 
 **필드 규칙 (Supervisor 정적 검증 — `validated`/`validation_failed`)**:
 - **`name`**: `[a-z0-9_]`, **PK·고정**(사용자·Supervisor 변경 불가 — §7.3 service-name 권위). 엔트리 간 유일 + **예약 코어 서비스명(`agent`·`matter`·`scheduler`·`gateway`·`ext-tools`)과 충돌 금지**(공유 `sys:services` HSET 충돌 방지). 충돌 시 **seed/검증 거부**(disambiguate 아님 — 포트만 Supervisor 할당, §7.3).
-- **`image`**: **digest 핀**(`@sha256:…`) 필수 — 태그 ref 거부(검증 시점=실행 시점 이미지 동일성, D1 "불변 카탈로그").
+- **`image`**: **digest** 또는 **태그** 둘 다 허용.
+  - **digest**(`@sha256:…`, 권장): **멀티아치 이미지 인덱스(manifest list) digest**를 가리킨다 — 런타임이 host 아키텍처(amd64/arm64)에 맞는 per-arch manifest를 인덱스 아래에서 선택(단일 digest가 아키텍처 무관). content-addressed라 **불변·재현**(검증 시점=실행 시점 동일성, D1 "불변 카탈로그"). per-arch manifest digest 직접 핀은 타 아키텍처에서 pull 실패 → image-pull 정적 검증에서 `validation_failed`.
+  - **태그**(`:1.2.3`): **가변** — 벤더가 같은 태그를 재push하면 내용이 바뀔 수 있어 **동일성 미보장**(D1 벤더 신뢰 하 수용). 편의·롤링 업데이트용. (재현·불변이 필요하면 digest 사용.)
 - **`resource_limits`**: 생략 시 Supervisor 기본값(`cpus=0.5`·`mem_mb=256`·`pids=128`) 강제 → **무제한 컨테이너 불가**(§6 자원한도 강제). 카탈로그는 예외만 선언.
 - **`env_schema[]`**: `key`는 `[A-Z0-9_]`·**Supervisor 예약 env(신원토큰·relay 엔드포인트·listen 포트, §7.3) 충돌 금지**. `required` 미충족·`type`/`values` 위반 시 `validation_failed`. `type`은 UI·검증용(env는 컨테이너에 문자열로 주입). 사용자 입력은 **선언 키만**(자유 키 거부 — §6 env 격리). `default`는 **저장값이 없을 때(최초 provision)만 시드** — 이후 빈값=기존 유지(default 재적용 안 함).
 - **`volume_spec[]`**: Supervisor가 enable 시 **관리 named volume**(`omnihub-ext-{name}-{vol.name}`)을 `container_path`에 마운트. **host bind·사용자 입력 없음**(§6 볼륨 격리). 데이터는 재시작·재생성에 유지, `Remove` 시 삭제.
