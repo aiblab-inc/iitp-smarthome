@@ -28,7 +28,7 @@ manifest를 등록하는 서비스(matter·scheduler·ext-tools 등 코어 백�
   ② Redis PUBLISH omnihub:event:sys:service_manifest [service_name]
 ```
 
-**(B) 확장 서비스** (kma 포함 모든 확장 — Redis 미접근, Supervisor가 단일 writer, `extension-lifecycle.md §5·§7.3`):
+**(B) 확장 서비스** (kma 포함 모든 확장 — Redis 미접근, Supervisor가 단일 writer, `extension-lifecycle.md §5·§7.3`; manifest는 **카탈로그 엔트리에 임베드**되어 `supervisor.db`에 seed되고 enable 시 HSET — `extension-lifecycle.md §8.5`):
 ```
 확장 배포/기동 (확장 공통)
   Supervisor가 manifest+주소(sockets.grpc)를 통째로 HSET omnihub:sys:services {name}

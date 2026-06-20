@@ -150,8 +150,8 @@ Supervisor 강제 수준:
 - 인바운드: **외부(인터넷·LAN) 0.** ext-net 내부에서 Agent(CallTool) 및 피어 확장이 도달 가능.
 
 **gRPC 주소 & 부트스트랩 (주소 소유권 = Supervisor)**:
-- 확장은 자기 주소를 self-claim하지 않는다. **Supervisor가 신원에서 canonical `service-name`+포트를 할당**(충돌 시 disambiguate)하고, 배포 시 정적 manifest(tools·context·events)에 **`sockets.grpc="{name}:{port}"`를 더해 `sys:services`의 `{name}` 필드에 통째로 HSET**한다(Supervisor 단독 writer — §5). 동시에 **각 `context_contributions[].slot`에서 `redis_cache_key="omnihub:state:ext:{name}:{slot}"`를 도출해 기입**한다(코어 서비스가 자기 키를 직접 명명하는 것과 동형으로 채워, Agent가 `redis_cache_key`를 자료형 무관하게 직독). 상태 Hash 자체의 쓰기는 relay(`publish_state`)가 담당하며, prefix `{name}`는 relay가 토큰 신원에서 강제(Supervisor가 같은 `{name}`을 할당·토큰 발급하므로 양측 키가 일치). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial·소비 로직 무변경**(D7).
-- **부트스트랩(컨테이너 생성 시 env 주입)**: ① 신원 토큰(claim=canonical `service_name`, relay 인증용) ② relay gRPC 엔드포인트 ③ 자기 listen 포트(소켓 바인딩용) ④ 운영 비밀(§7.1).
+- 확장은 자기 주소를 self-claim하지 않는다. **`service-name`은 카탈로그 `name`(PK·고정 — §8.5)**이고 **Supervisor가 포트를 할당**(포트 충돌 시 disambiguate; **name 충돌(엔트리 간·예약 코어명)은 seed 거부** — disambiguate 아님)하며, 배포 시 정적 manifest(tools·context·events)에 **`sockets.grpc="{name}:{port}"`를 더해 `sys:services`의 `{name}` 필드에 통째로 HSET**한다(Supervisor 단독 writer — §5). 동시에 **각 `context_contributions[].slot`에서 `redis_cache_key="omnihub:state:ext:{name}:{slot}"`를 도출해 기입**한다(코어 서비스가 자기 키를 직접 명명하는 것과 동형으로 채워, Agent가 `redis_cache_key`를 자료형 무관하게 직독). 상태 Hash 자체의 쓰기는 relay(`publish_state`)가 담당하며, prefix `{name}`는 relay가 토큰 신원에서 강제(Supervisor가 같은 `{name}`을 할당·토큰 발급하므로 양측 키가 일치). → 확장 레코드가 코어 레코드와 동일 형태라 **Agent dial·소비 로직 무변경**(D7).
+- **부트스트랩(컨테이너 생성 시 env 주입)**: ① 신원 토큰(claim=canonical `service_name`, relay 인증용) ② relay gRPC 엔드포인트 ③ 자기 listen 포트(소켓 바인딩용) ④ 사용자 입력 env(§7.1).
 - **순서(안전)**: Supervisor가 컨테이너 생성 시 레코드(manifest+주소)를 기록한 뒤 확장을 기동한다. Agent는 `service:manifest` PUBLISH에 트리거 → 그때 레코드 완비. 확장 readiness는 health(heartbeat)로 표시(미생존이면 dial 안 함).
 - **teardown 소유권**: stop/remove(및 reconcile 크래시 감지) 시 **Supervisor가 `sys:services`의 `{name}` 필드를 HDEL + `sys:health:{name}` DEL + `service:down` 발행** — 모든 확장 공통(Supervisor 단독 소유). 크래시(graceful 불발) 시 **health TTL이 backstop**. 상세 `extension-contract.md §5.2`.
 - Agent는 컨테이너 DNS service-name으로 직접 dial(기존 `host:port`→TCP 로직 무변경).
@@ -314,10 +314,10 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 ```
 
 **필드 규칙 (Supervisor 정적 검증 — `validated`/`validation_failed`)**:
-- **`name`**: `[a-z0-9_]`, 엔트리 간 유일. `sys:services`/`sys:extensions` 키와 동일.
+- **`name`**: `[a-z0-9_]`, **PK·고정**(사용자·Supervisor 변경 불가 — §7.3 service-name 권위). 엔트리 간 유일 + **예약 코어 서비스명(`agent`·`matter`·`scheduler`·`gateway`·`ext-tools`)과 충돌 금지**(공유 `sys:services` HSET 충돌 방지). 충돌 시 **seed/검증 거부**(disambiguate 아님 — 포트만 Supervisor 할당, §7.3).
 - **`image`**: **digest 핀**(`@sha256:…`) 필수 — 태그 ref 거부(검증 시점=실행 시점 이미지 동일성, D1 "불변 카탈로그").
 - **`resource_limits`**: 생략 시 Supervisor 기본값(`cpus=0.5`·`mem_mb=256`·`pids=128`) 강제 → **무제한 컨테이너 불가**(§6 자원한도 강제). 카탈로그는 예외만 선언.
-- **`env_schema[]`**: `key`는 `[A-Z0-9_]`·**Supervisor 예약 env(신원토큰·relay 엔드포인트·listen 포트, §7.3) 충돌 금지**. `required` 미충족·`type`/`values` 위반 시 `validation_failed`. `type`은 UI·검증용(env는 컨테이너에 문자열로 주입). 사용자 입력은 **선언 키만**(자유 키 거부 — §6 env 격리).
+- **`env_schema[]`**: `key`는 `[A-Z0-9_]`·**Supervisor 예약 env(신원토큰·relay 엔드포인트·listen 포트, §7.3) 충돌 금지**. `required` 미충족·`type`/`values` 위반 시 `validation_failed`. `type`은 UI·검증용(env는 컨테이너에 문자열로 주입). 사용자 입력은 **선언 키만**(자유 키 거부 — §6 env 격리). `default`는 **저장값이 없을 때(최초 provision)만 시드** — 이후 빈값=기존 유지(default 재적용 안 함).
 - **`volume_spec[]`**: Supervisor가 enable 시 **관리 named volume**(`omnihub-ext-{name}-{vol.name}`)을 `container_path`에 마운트. **host bind·사용자 입력 없음**(§6 볼륨 격리). 데이터는 재시작·재생성에 유지, `Remove` 시 삭제.
 - **`manifest`**: `extension-contract.md §3` 스키마(tools·context_contributions·events) 그대로. 확장은 `slot`만 선언하면 Supervisor가 `redis_cache_key`를 도출(§7.3·`extension-contract.md §3.1`).
 
@@ -330,7 +330,8 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | 항목 | 내용 |
 |---|---|
 | 카탈로그 등록·서명·레지스트리 | **이번 버전 전제(미결 아님)**: 카탈로그 등록·서명·벤더 검증 레지스트리는 **논리 단위로 검증되었다고 가정**한다 — 메커니즘(레지스트리 인증·서명검증 구현 절차)은 본 버전 범위 밖. 주문형 설치 시 Supervisor는 이 검증된 카탈로그/레지스트리에서 pull하고 **§3/§6 allowlist가 런타임 강제점**이다. (사용자 프로비저닝(D1)으로 설치가 주문형이 되어 Supervisor의 registry pull 능력이 필요 — "벤더 사전 배치" 전제 폐기.) 상세 메커니즘은 신뢰 모델 강화/마켓플레이스 전환 시 구체화 |
-| relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(§8.5). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
+| 카탈로그 재seed·버전 업그레이드 | 이미 provision된 확장을 새 `version`(env_schema 키 추가/삭제)으로 재seed 시 **기존 `env_json` ↔ 새 schema 마이그레이션 미정의**(이번 버전 이연 — 카탈로그 서명·레지스트리와 동급 전제). 현 안전 규약: `Remove`(deprovision) 후 재seed(사용자 env 재입력)만 보장. 자동 마이그레이션은 신뢰모델/버전정책 구체화 시 |
+| relay 프로토콜 API 스펙 | **와이어 확정·proto 초안 완료** → `packages/proto/relay.proto`(`RelayService`: `PublishState/EmitEvent/Heartbeat`, gRPC 표준 status code, `Struct` 페이로드, 신원=gRPC metadata `x-ext-token`). 결정 반영: state 슬롯=**Hash**(JSON_PER_FIELD, `MULTI{DEL;HSET}` 전체교체), payload 가드=relay 설정 노브, ext 이벤트 trace 미부착(X5 — trace 부착=trigger_fired·notify:dispatch 2개 한정). **잔여(와이어 무관, relay/Supervisor 구현 시 확정)**: ① 신원 토큰 형식·서명 알고리즘(JWT vs HMAC·claims·서명/검증) ② env 부트스트랩 변수(토큰·relay 엔드포인트·listen 포트) 구체 규격 |
 | Supervisor 런타임 능력·하드닝 | 런타임 능력 요건(**core-net/ext-net 세그멘테이션**·service-name DNS·cgroups) 확정 + 타깃 가전 스파이크 검증(rootless 네트워크 가능 여부, **core-net이 host-gateway 우회로 확장에 노출되지 않는지 포함**). 컨테이너 하드닝 셋(userns-remap·cap-drop·seccomp) 확정. 제품 선택(Podman/Docker)은 검증 후. (인터넷 egress FQDN 강제는 제거 — §6, 스파이크 범위 축소) |
 | Redis 전송(컨테이너) | 전면 컨테이너화 시 제어망 Redis 전송(UDS 공유볼륨 vs 내부TCP) — D12 `port 0` 정책과 함께 별도 결정 |
 | Redis ACL 승격 | relay 채택으로 필요성 대폭 감소. 3rd-party 신뢰 약화·민감 확장 시 재검토 |
