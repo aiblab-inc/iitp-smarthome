@@ -606,10 +606,36 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 ### 2) 재실 presence (D23-2 G2)
 *   ⬜ **재실 판정 메커니즘은 미결**(G2 2026-06-18 재개, `design/presence.md` 옵션 1/2/3). **incumbent(잠정)** = **홈 WiFi SSID 접속 중 주기 하트비트**(`/api/presence/heartbeat`, `X-Presence-Token`) + 외출=하트비트 침묵 TTL(기본 30분) 추론, 지오펜스는 iOS wake 보조(~100m). 옵션 2(서버 스캐너) 채택 시 앱 역할이 IP-브릿지 바인딩 중심으로 바뀜(presence.md §7.3). (incumbent 스펙: `svc-gateway.md` 재실 §.)
 *   등록 시 Gateway 발급 **장수명 기기 presence 토큰**으로 백그라운드 무재로그인 보고.
+*   **권한·등록 흐름 상태머신 (2026-06-21 확정, 프로필 탭)**:
+    ```
+    [OFF] "재실 자동 감지" 토글 OFF (★기본 — 프라이버시)
+      │ 사용자 ON →[EXPLAIN] 왜 필요한지 안내(재실 자동화·백그라운드 위치)
+      →[PERMISSION] 위치 권한(foreground→background/Always; iOS 2단계·Android 백그라운드+foreground service)
+         거부→[DEGRADED]
+      →[REGISTER] POST /api/presence/device/register(인증)→presence 토큰(X-Presence-Token) 발급·네이티브 저장
+      →[ACTIVE] 네이티브 백그라운드 하트비트(§12-2·§12-6) — 프로필 탭에 재실/외출·last-seen 표시
+         토글 OFF / 권한 회수 →[OFF]/[DEGRADED]
+    ```
+    *   **A. 기본 OFF·명시적 opt-in(확정)**: 백그라운드 위치=프라이버시 민감 → **기본 비활성**, 프로필 탭에서 켤 때만. presence는 보조 자동화라 꺼도 시스템 동작.
+    *   **B. 권한 거부/회수 → DEGRADED(확정)**: "재실 자동 감지 비활성 — 위치 권한 필요" + 재요청 CTA. 강제 안 함.
+    *   **C. G2 의존성(명시)**: 메커니즘 미결(옵션 1 SSID는 iOS SSID 읽기에 위치권한 / 2 서버스캐너는 앱 권한 최소 / 3 하이브리드)에 따라 **요청 권한 셋이 달라짐**. 본 UI 흐름은 메커니즘-agnostic, 구체 권한은 G2 확정 시 바인딩.
 
 ### 3) Matter 커미셔닝 네트워크 설정
 *   앱이 **신규 Matter 기기의 네트워크 설정(WiFi 자격 전달 등)을 단말에서 수행**한 뒤, Gateway를 통해 Matter 커미셔닝을 요청한다(2026-06-18 확정). 커미셔닝 결과는 WebSocket `commissioning_result`로 수신(§10-B).
 *   네이티브 Matter SDK 연동은 Capacitor 플러그인 경로(`DESIGN.md` 프론트엔드 스택).
+*   **커미셔닝 UI 상태머신 (2026-06-21 확정, 제어 탭 `[+ 기기 추가]`)**:
+    ```
+    [IDLE]→[ELEVATE] Passkey 생체→critical (취소/실패→IDLE)
+      →[NATIVE_PROVISION] OS 커미셔닝 시트(BLE 탐색·QR 스캔·Wi-Fi/Thread 자격, 플랫폼 UI 주도)
+         실패/취소→에러 / 성공→commissioning window 개방·pairing code
+      →[BACKEND_COMMISSION] POST /api/devices/commission{pairing_code}→matter.js IP 세컨드어드민(202)
+      →[WAITING] WS commissioning_result 대기(matter.js 60s 타임아웃 DM2)
+         ├[SUCCESS] 토스트+기기목록 refetch → ★즉시 배정 프롬프트
+         └[FAILURE] 에러+재시도 (TIMEOUT/DELIVERY_FAILED)
+    ```
+    *   **두 페이즈·두 실패원 분리**: 네이티브 프로비저닝(BLE/네트워크 — OS 시트 처리·표시) vs 백엔드 커미셔닝(matter.js IP — "OmniHub 등록 중…" 60s). 사용자 표시=`스캔→프로비저닝(OS)→등록 중→완료`.
+    *   **A. 성공 직후 즉시 배정 프롬프트(확정)**: 커미셔닝된 기기는 미할당 → **바로 label+space 배정 폼**(M4 `PUT /api/devices/{node}/{ep}`, 모바일이 방금 추가했으니 자연). skip 시 미할당 잔존(나중 배정).
+    *   **B. 재시도 = 백엔드부터(확정)**: 60s `TIMEOUT`/`DELIVERY_FAILED` → **pairing code 유효 시 `BACKEND_COMMISSION`부터 재시도**, 만료 시 `NATIVE_PROVISION`부터 재스캔. 네이티브 실패(BLE/네트워크)는 OS 시트 자체 재시도.
 
 ### 4) 알림 전달 — 네이티브 푸시 미도입 (2026-06-18 확정)
 *   **FCM/APNs 네이티브 푸시는 도입하지 않는다.** 근거:
