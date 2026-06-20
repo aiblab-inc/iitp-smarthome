@@ -77,12 +77,22 @@ func main() {
 		}
 	})
 
-	// 5. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
+	// 5. 컨테이너 런타임(Docker-compat Engine API). 구성은 데몬 없이도 성공(버전 협상은 첫 호출 시).
+	rt, err := NewDockerRuntime()
+	if err != nil {
+		log.Error("failed to init container runtime", "err", err)
+		os.Exit(1)
+	}
+	defer rt.Close()
+	log.Info("container runtime initialized (docker-compat)")
+
+	// 6. self-heartbeat(sys:health:supervisor, 5s SET EX 15s — ipc-contracts §8.3).
 	hbStop := health.StartHeartbeat(ctx, rdb, "supervisor", log)
 	defer hbStop()
 
-	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr) + S2S 검증 인터셉터(auth.go).
-	// TODO(step②): Runtime(Docker-compat) 와이어 + (step④) reconcile 루프·sys:services/sys:extensions 발행.
+	// TODO(step③): SupervisorService gRPC 서버(cfg.ListenAddr) + S2S 검증 인터셉터(auth.go) — store·rt·signer 주입.
+	// TODO(step④): reconcile 루프(desired↔actual=rt.List) · sys:services 등록 · sys:extensions 발행.
+	_ = rt
 
 	log.Info("supervisor bootstrap complete", "signing_kid", signer.Kid())
 
