@@ -51,7 +51,8 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
     *   텍스트 스트리밍 토큰이 실시간으로 흐르며, 에이전트가 자동화 제안을 생성 시 대화 영역 바로 하단에 **[수락/거절] 인터랙티브 피드백 카드**가 토스트 팝업으로 밀려옵니다.
 *   **중앙 2열 (Home Control Panel)**:
     *   가장 넓은 면적을 차지하는 실시간 기기 조작 패널입니다.
-    *   상단의 공간 탭(거실, 안방, 주방)을 선택하면, 해당 공간에 등록된 매터 기기 카드들이 **동적 메타데이터(cl:6, cl:8 등)**에 의해 동적으로 구성(Compose)되어 나열됩니다.
+    *   상단의 공간 탭(거실, 안방, 주방)을 선택하면, 해당 공간에 등록된 매터 기기 카드들이 나열됩니다. 카드의 **타입 표시명은 `device_type`(Matter Device Type ID) → canon ko**(§5 명명·역할 모델, D25)로 정하고, **어떤 제어 위젯을 그릴지는 그 기기의 실제 cluster set**(능력의 진실)으로 구성(Compose)한다 — 타입(분류)과 능력(cluster)을 분리한다(`DESIGN.md` D25 §25.1, cluster-set으로 타입을 추측하지 않음).
+    *   **역할(role)별 렌더링**(§5): `infra`(RootNode·Aggregator)는 **카드 미표시**, `controller`(무선버튼·디머스위치)는 제어 토글 대신 **자동화 트리거 소스**로, `sensor`는 상태 표시(+트리거), `target`(조명·블라인드·도어락 등)만 제어 위젯을 노출한다.
     *   토글, 밝기 슬라이더 등이 동작하며 조작 시 0.0초 만에 UI에 선반영(Optimistic UI)됩니다.
 *   **우측 3열 (Family & System State)**:
     *   세대원 목록 및 각 세대원의 권한 상태(`omnihub:resident` / `omnihub:critical` 승격 여부)를 시각화합니다.
@@ -111,7 +112,13 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 수신 (기기 상태 실시간 변경 푸시):
   { "type": "device_state", "node_id": "node-0001", "ep": 1, "attribute": "onOff", "value": 0 }
+
+수신 (확장 라이프사이클 상태 변경 푸시 — 대시보드, §11-5):
+  { "type": "extensions_changed", "name": "kma", "extension": { /* sys:extensions[name] 스냅샷: catalog/desired/actual/status/config_version */ } }
+  { "type": "extensions_changed", "name": "kma", "removed": true }   // Remove(deprovision) 시
 ```
+
+> Gateway→대시보드 WS 푸시 전체: `chat`·`automation_suggestion`·`device_state`·`unassigned_changed`(§10-A)·`commissioning_result`(§10-B)·`extensions_changed`(§11-5).
 
 ---
 
@@ -138,6 +145,22 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 | 기기 수동 제어 | `POST /api/devices/control` | `omnihub:resident` |
 | 자동화 규칙 목록 | `GET /api/automation/rules` | `omnihub:resident` |
 | 자동화 제안 목록 | `GET /api/automation/suggestions` | `omnihub:resident` |
+| 기기 타입 canon | `packages/device-canon/device-types.json`(정적 공유 파일, 빌드 번들/공개 에셋) | — |
+
+### 기기 명명·역할 모델 (D25, 2026-06-20 반영)
+
+`DESIGN.md` D25 §25.1~25.4 정합. 프론트는 기기를 **식별자(고정)·표현(지역화)·역할(파생)** 3축으로 다룬다.
+
+*   **타입 표현 = canon 친화명.** `GET /api/devices`의 각 기기(assigned reg·unassigned 카탈로그 모두)는 **`device_type`(숫자, Matter Device Type ID)**를 담는다. 프론트는 정적 canon `device-types.json`(`device_type_id → {en, ko}`)을 로드해 **ko를 사용자 표시명**으로 쓴다(`257→밝기조절 조명`, `514→블라인드`). 키는 **device_type_id 공간**이며 **cluster_id가 아니다**(예: 514=블라인드 device_type ≠ cluster 258). canon-miss/미번역은 en 폴백 → 일반 라벨로 graceful degrade. 인스턴스 사용자 라벨(`label`)이 있으면 그것이 우선, 없을 때 canon ko 폴백.
+*   **표시 우선순위**: ① 사용자 `label`(있으면) → ② canon ko(`device_type`) → ③ en → ④ 일반 라벨. **cluster-set으로 타입명을 추측하지 않는다**(§25.1 — 구 추론 폐기).
+*   **역할(role) = cluster set 파생**(표시 힌트는 device_type, 능력 진실은 cluster). 카드 렌더링·필터 정책:
+    | 역할 | 판별 | 프론트 처리 |
+    |---|---|---|
+    | `target`(제어 대상) | OnOff·LevelControl·WindowCovering(258)·DoorLock(257)·Valve·Thermostat 등 제어 server cluster | 제어 위젯 노출 + chat 제어 |
+    | `controller`(입력) | Switch(59)/이벤트 방출 | **제어 토글 없음** — 자동화 트리거 소스로 표시(아래) |
+    | `sensor`(관측) | 측정 cluster만 | 상태 표시(+트리거 소스) |
+    | `infra`(은닉) | 제어/측정 cluster 없음(RootNode·Aggregator) | **카드 미표시** |
+*   **controller = 자동화 트리거(Matter 바인딩 미채택, §25.2).** "이 버튼으로 저 기기 켜기"는 **기기 직결 바인딩이 아니라 자동화 룰**(트리거=버튼 Switch 이벤트, 액션=대상)로 만든다. 자동화 규칙 편집 UI(§11-2)는 controller 기기를 **트리거 소스 후보**로 노출하며, 액션 대상 범위는 Matter 기기에 국한되지 않는다(자동화 액션 공간 = `control`·`direct_control`·`notify` 등). 별도 바인딩 UI는 두지 않는다.
 
 ---
 
@@ -159,7 +182,11 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 *   **`GET /api/spaces` (공간 목록)**
     *   반환값: `[ { "id": "space-living", "name": "거실" }, { "id": "space-bedroom", "name": "안방" } ]`
 *   **`GET /api/devices` (기기 목록)**
-    *   반환값: 조명(cl:6, OnOff), 도어락(cl:101, Lock), 온습도센서, 블라인드(cl:8)를 가상으로 배치한 `assigned` 기기 리스트 반환.
+    *   반환값: `assigned` 기기 리스트. 각 기기는 **`device_type`(canon 키, §5 명명·역할 모델) + `clusters`(능력)**를 함께 담아 canon ko 해소·역할 분기·제어 위젯 구성을 모두 테스트 가능케 한다. cluster ID는 Matter 표준을 정확히 사용한다(혼동 주의: device_type ≠ cluster_id):
+        *   조명 — `device_type: 256`(OnOffLight→"조명"), clusters `{6: OnOff}` (디밍형이면 `device_type: 257`·clusters `{6, 8(LevelControl)}`)
+        *   도어락 — `device_type: 10`(DoorLock→"도어락"), clusters `{257: DoorLock}` *(구 mock `cl:101` 은 오류 — DoorLock cluster = **257**)*
+        *   온습도센서 — `device_type: 770`(TemperatureSensor→"온도 센서"), clusters `{1026: TemperatureMeasurement, 1029: RelativeHumidityMeasurement}`
+        *   블라인드 — `device_type: 514`(WindowCovering→"블라인드"), clusters `{258: WindowCovering}` *(구 mock `cl:8` 은 오류 — cl:8=LevelControl/밝기, WindowCovering cluster = **258**)*
 *   **`GET /api/automation/rules` (자동화 규칙 목록)**
     *   반환값: 가상의 자동화 규칙 객체 배열.
 *   **`POST /api/automation/rules` / `PATCH /api/automation/rules/:id`**
@@ -346,6 +373,7 @@ S2S client **등록은 `SEED_FILE` 전담**이며 UI로 등록하지 않는다. 
 *   **enable/disable/provision/config**: 거주자(resident) 권한. **remove만 critical**(deprovision, D20 — `extension-lifecycle.md §4`). enable 화면은 권한 매니페스트 비-게이팅 표시(critical 승격·consent 없음). 확장=OCI 컨테이너, Supervisor가 런타임 제어.
 *   **확장 env 입력**(KMA_API_KEY 등 포함; volume은 카탈로그 관리·사용자 입력 없음): admin이 입력 → `Supervisor`가 **env 값으로 저장**(비밀/일반 구분 불가 → **일반으로 가정**: 재조회·편집 가능, write-only·마스킹 없음 — `extension-lifecycle.md §7.1`·`DESIGN §960`) → 확장 컨테이너 기동 시 **env로 주입**. 전체 셋 제출·**빈값=미적용**(clear 없음). 확장은 Redis·자격저장소 직접 접근 없음. ⚠️ env에 자격증명이 섞일 수 있어 `supervisor.db` 백업 암호화 권장(확장 config.yaml 평문 저장은 여전히 금지 — 자격은 Supervisor env 주입 경로만).
 *   **공용 월패드 비노출**은 유지 — 확장 키 입력은 강인증 admin 웹 전용.
+*   **실시간 상태 갱신 = WS `extensions_changed`**(§3). enable/disable/provision/remove 등 라이프사이클 변경 시 Supervisor 발행 → Gateway가 `sys:extensions[name]` 1-hop 스냅샷을 동봉해 전 대시보드로 푸시(`extension-lifecycle.md §8.4`, `services/gateway/extensions.go`). 확장 설정 화면은 이 이벤트를 구독해 목록·상태(actual running/stopped·`config_version`)를 라운드트립 없이 동기화한다(`removed:true` → 항목 제거).
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
