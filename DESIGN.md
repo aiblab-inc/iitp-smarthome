@@ -957,9 +957,9 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 > **자격증명 격리 제한 — 우선 완화 (2026-06-18):** 위 "운영 비밀 = 배포시점 env·웰패드 비노출" 보안 제한을 **우선 폐기(완화)**한다. **S2S client는 `SEED_FILE` 등록 전담**이되, **admin 웹(운영자 강인증)에서 등록 client 목록 조회·확인 + 웰패드용 client secret 회전**을 허용한다(내부 백엔드 S2S(Gateway 등)는 UI 비관리, seed/env). 공용 웰패드 비노출은 별개로 유지. 정본 `frontend.md §11-4`. 재검토 예정(보안 재강화 시 본 완화 철회).
 >
-> **확장 서비스 API 키 배치 확정 (2026-06-18):** KMA 등 **확장 서비스 API 키는 bootstrap 대상이 아니다** — 확장은 통합사업자 검증 + 사용자 프로비저닝·enable/disable(D20) 단위이므로, 키 입력은 **admin 웹의 확장 서비스 설정(provision/enable/config) 단계**에서 처리한다(`frontend.md §11-2` 확장 설정). bootstrap은 OmniHub **코어 구동 필수**(세대 주소·OmniHub 필수 키)와 가족 등록만 다룬다(확장 키 제외). **저장 = write-only 비밀**(UI 재노출 없음, secret 회전식) → `Supervisor`가 확장 컨테이너 기동 시 **env로 주입**(확장은 Redis·자격저장소 미접근, extension-lifecycle 모델 정합). config.yaml 평문 금지(D20 보안 §1016 유지). 정본 `frontend.md §11-2` · `extension-lifecycle.md`.
+> **확장 서비스 API 키 배치 확정 (2026-06-18):** KMA 등 **확장 서비스 API 키는 bootstrap 대상이 아니다** — 확장은 통합사업자 검증 + 사용자 프로비저닝·enable/disable(D20) 단위이므로, 키 입력은 **admin 웹의 확장 서비스 설정(provision/enable/config) 단계**에서 처리한다(`frontend.md §11-2` 확장 설정). bootstrap은 OmniHub **코어 구동 필수**(세대 주소·OmniHub 필수 키)와 가족 등록만 다룬다(확장 키 제외). **저장 = Supervisor `supervisor.db`의 env 값**(비밀/일반 구분 불가 → **일반으로 가정**: GetConfig로 재조회·편집, write-only·마스킹 없음 — API 키도 admin 웹에 재노출됨, 2026-06-20 개정) → 확장 컨테이너 기동 시 **env로 주입**(확장은 Redis·자격저장소 미접근, extension-lifecycle 모델 정합). 자격증명이 env에 섞일 수 있어 `supervisor.db` 백업 암호화 권장. 확장 config.yaml 평문 금지(D20 보안 §1016 유지 — 자격은 Supervisor env 경로만). 정본 `frontend.md §11-2` · `extension-lifecycle.md §7.1`.
 >
-> **완화 범위 확정 (2026-06-18):** 본 완화는 **"자격증명을 UI로 관리/노출하지 않는다"는 한 가지 제한(admin 웹 client 자격 관리)에만** 적용된다. 그 외 보안 자세는 **전부 유지**된다 — 제어망/세션 **dual-Redis 격리**, scope 기반 **2계층 인가**(`omnihub:resident`/`omnihub:critical`, G1), 내부 IPC **UDS**, **공용 웰패드 자격·민감정보 비노출**(§9 마스킹), critical 승격 PIN 불가(v0.11.0). 완화는 자격증명-UI 격리 한정이며 보안 모델 전반의 완화가 아니다.
+> **완화 범위 확정 (2026-06-18, 확장 env 추가 2026-06-20):** 본 완화는 **자격증명-UI 격리 두 곳 — ① admin 웹 client 자격 관리 + ② 확장 env 재노출(§960 — 비밀/일반 구분 불가 → 일반 가정)** 에 한정된다. 그 외 보안 자세는 **전부 유지**된다 — 제어망/세션 **dual-Redis 격리**, scope 기반 **2계층 인가**(`omnihub:resident`/`omnihub:critical`, G1), 내부 IPC **UDS**, **공용 웰패드 자격·민감정보 비노출**(§9 마스킹), critical 승격 PIN 불가(v0.11.0). 완화는 위 두 곳의 자격-UI 격리 한정이며 보안 모델 전반의 완화가 아니다.
 
 ### 2. 주소 파생값의 도출 위치 (D2)
 
@@ -1042,7 +1042,7 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 | D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
 | D4 | 인가 | **provision·enable·disable·config=거주자**(코드 신뢰=카탈로그 단계 벤더 검증, enable=운영·새 권한부여 아님), **remove=critical**(deprovision·파괴적). 권한 매니페스트=enable 화면 비-게이팅 표시. consent-once 비트 없음 |
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
-| D6 | 자격증명 | **사용자가 admin 웹에서 입력**(write-only 비밀·회전식, §960) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입**(비밀과 별개) |
+| D6 | 자격증명 | **사용자가 admin 웹에서 env·volume 입력**(일반 가정 — 재조회·편집, write-only 아님, §960·`extension-lifecycle §7.1`) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입** |
 | — | 인바운드 | 확장 각자 처리 = **아웃바운드 주도**(폴링/구독, LAN 기기 포함). 외부 인바운드 포트 금지(Agent gRPC CallTool 내부 경로만, LAN 예외 없음) |
 | — | gRPC 주소 | Supervisor가 canonical service-name+포트 할당 → **manifest 전체(능력+주소)를 Supervisor가 `omnihub:sys:services` 해시에 통째 HSET**. 확장 self-claim 없음. teardown 시 Supervisor가 키 DEL. Agent 내부TCP 직접 dial(무변경) |
 

@@ -95,13 +95,13 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 ### 확장 서비스 프로비저닝 (Extensions — D20·`extension-lifecycle.md §8.4`)
 
-**Gateway = 웹 엣지·relay**(확장 config 미소유). 정본 소유자는 **Supervisor**(카탈로그·config·비밀·라이프사이클, 자체 저장소). Gateway는 인증(거주자; **remove만 critical**) 후 **Supervisor narrow gRPC**(`Provision/Enable/Disable/Remove/GetConfig`)로 relay하며, **비밀은 그 gRPC in-band**(Redis 미경유). 표시는 `sys:extensions` 1-hop 직독. 비밀 값은 **UI 재노출 없음**(write-only).
+**Gateway = 웹 엣지·relay**(확장 입력 미소유). 정본 소유자는 **Supervisor**(카탈로그·env·volume·라이프사이클, 자체 저장소). Gateway는 인증(거주자; **remove만 critical**) 후 **Supervisor narrow gRPC**(`Provision/Enable/Disable/Remove/GetConfig`)로 relay하며, **env·volume은 그 gRPC in-band**(Redis 미경유). 표시는 `sys:extensions` 1-hop 직독. env 값은 **일반으로 가정**해 재조회·편집(비밀/일반 미구분 — write-only 아님, `extension-lifecycle.md §7.1`).
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
 | `GET` | `/api/extensions` | `omnihub:resident` (거주자) | 라이프사이클 상태 목록(`HGETALL sys:extensions` 1-hop 직독) |
-| `GET` | `/api/extensions/{name}` | `omnihub:resident` (거주자) | 상세·수정 화면 prefill → `Supervisor.GetConfig` relay(비민감 config + 비밀 set/unset, **비밀 값 미반환**) |
-| `PUT` | `/api/extensions/{name}/config` | `omnihub:resident` (거주자) | 설정·비밀 입력/회전 → `Supervisor.Provision`(재검증 + `config_version`++). 비밀 in-band gRPC·UI 재노출 없음 |
+| `GET` | `/api/extensions/{name}` | `omnihub:resident` (거주자) | 상세·수정 화면 prefill → `Supervisor.GetConfig` relay(저장된 env·volume 값 + 카탈로그 설명·스키마, **값 그대로 반환** — 일반 가정) |
+| `PUT` | `/api/extensions/{name}/config` | `omnihub:resident` (거주자) | env·volume **전체 셋** 입력/회전 → `Supervisor.Provision`(재검증 + `config_version`++). in-band gRPC·**빈값=미적용**(clear 없음) |
 | `POST` | `/api/extensions/{name}/enable` | `omnihub:resident` (거주자) | `Supervisor.Enable` (start). 권한 매니페스트 **비-게이팅 표시**(§4) — critical 승격·consent 없음 |
 | `POST` | `/api/extensions/{name}/disable` | `omnihub:resident` (거주자) | `Supervisor.Disable` (능력 축소·안전) |
 | `DELETE` | `/api/extensions/{name}` | `omnihub:critical` (critical) | `Supervisor.Remove`(teardown + Supervisor 저장소 비밀 영구 삭제·deprovision) |
