@@ -33,6 +33,7 @@ import (
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
 	pbEvents "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/events"
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
+	pbSupervisor "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/supervisor"
 	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
@@ -279,12 +280,13 @@ func computeETag(data []byte) string {
 }
 
 type GatewayServer struct {
-	db           *sql.DB
-	agentClient  pbAgent.AgentServiceClient
-	matterClient pbMatter.MatterServiceClient
-	spacesCache  responseCache
-	devicesCache responseCache
-	s2sClient    *AuthS2SClient
+	db               *sql.DB
+	agentClient      pbAgent.AgentServiceClient
+	matterClient     pbMatter.MatterServiceClient
+	supervisorClient pbSupervisor.SupervisorServiceClient
+	spacesCache      responseCache
+	devicesCache     responseCache
+	s2sClient        *AuthS2SClient
 }
 
 func main() {
@@ -340,6 +342,21 @@ func main() {
 	defer matterConn.Close()
 	matterClient := pbMatter.NewMatterServiceClient(matterConn)
 
+	// 5b. Dial Supervisor (확장 제어 평면 — 네트워크 격리 단독, option 2: insecure·토큰 없음).
+	supervisorTarget := transport.Resolve(GlobalConfig.SupervisorGRPC).DialTarget()
+	log.Info("Connecting to Supervisor Service", "target", supervisorTarget)
+	supervisorConn, err := grpc.NewClient(
+		supervisorTarget,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(grpcRetryConfig),
+	)
+	if err != nil {
+		// 확장 관리 외 코어 흐름은 Supervisor 무관 → 경고만(확장 미설치 환경 허용).
+		log.Warn("Could not dial Supervisor Service (extension routes degraded)", "err", err)
+	}
+	defer supervisorConn.Close()
+	supervisorClient := pbSupervisor.NewSupervisorServiceClient(supervisorConn)
+
 	// 6. Start UDS gRPC Server (grpc_server.go)
 	grpcServer, err := StartGRPCServer(ctx, db)
 	if err != nil {
@@ -371,10 +388,11 @@ func main() {
 	}
 
 	server := &GatewayServer{
-		db:           db,
-		agentClient:  agentClient,
-		matterClient: matterClient,
-		s2sClient:    s2sClient,
+		db:               db,
+		agentClient:      agentClient,
+		matterClient:     matterClient,
+		supervisorClient: supervisorClient,
+		s2sClient:        s2sClient,
 	}
 
 	// 7. Register REST / WS API Handlers
@@ -442,6 +460,8 @@ func main() {
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
+	http.HandleFunc("/api/extensions", loggingMiddleware(cors(server.handleExtensions)))      // GET 목록(sys:extensions 1-hop)
+	http.HandleFunc("/api/extensions/", loggingMiddleware(cors(server.handleExtensionItem))) // GET/PUT config/POST enable·disable/DELETE → Supervisor gRPC
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))

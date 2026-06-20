@@ -14,9 +14,10 @@ type Config struct {
 	RedisSocket string
 	// gRPC 엔드포인트 target 문자열. "unix:/path"=UDS, "host:port"=TCP.
 	// 미설정 시 runtimeDir 하위 UDS 소켓을 기본값으로 사용한다.
-	GatewayGRPC string // 본 서비스가 listen 하는 주소
-	AgentGRPC   string // Agent 서비스 dial 주소
-	MatterGRPC  string // Matter 서비스 dial 주소
+	GatewayGRPC    string // 본 서비스가 listen 하는 주소
+	AgentGRPC      string // Agent 서비스 dial 주소
+	MatterGRPC     string // Matter 서비스 dial 주소
+	SupervisorGRPC string // Supervisor dial 주소(확장 제어 평면 — 네트워크 격리 단독, option 2)
 }
 
 // GlobalConfig is the global configuration instance
@@ -71,14 +72,21 @@ func LoadConfig() {
 		matterGRPC = "unix:" + filepath.Join(runtimeDir, "matter-grpc.sock")
 	}
 
+	// Supervisor 는 TCP 단일 모델(컨테이너화 — UDS 없음). 미설정 시 canonical supervisor:50056.
+	supervisorGRPC := os.Getenv("OMNIHUB_SUPERVISOR_GRPC")
+	if supervisorGRPC == "" {
+		supervisorGRPC = "supervisor:50056"
+	}
+
 	GlobalConfig = &Config{
-		Port:        port,
-		MockAuth:    mockAuth,
-		DBPath:      dbPath,
-		RedisSocket: redisSocket,
-		GatewayGRPC: gatewayGRPC,
-		AgentGRPC:   agentGRPC,
-		MatterGRPC:  matterGRPC,
+		Port:           port,
+		MockAuth:       mockAuth,
+		DBPath:         dbPath,
+		RedisSocket:    redisSocket,
+		GatewayGRPC:    gatewayGRPC,
+		AgentGRPC:      agentGRPC,
+		MatterGRPC:     matterGRPC,
+		SupervisorGRPC: supervisorGRPC,
 	}
 
 	log.Info("Configurations loaded",
@@ -89,6 +97,7 @@ func LoadConfig() {
 		"gateway_grpc", GlobalConfig.GatewayGRPC,
 		"agent_grpc", GlobalConfig.AgentGRPC,
 		"matter_grpc", GlobalConfig.MatterGRPC,
+		"supervisor_grpc", GlobalConfig.SupervisorGRPC,
 	)
 }
 
