@@ -460,7 +460,7 @@ func main() {
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
-	http.HandleFunc("/api/extensions", loggingMiddleware(cors(server.handleExtensions)))      // GET 목록(sys:extensions 1-hop)
+	http.HandleFunc("/api/extensions", loggingMiddleware(cors(server.handleExtensions)))     // GET 목록(sys:extensions 1-hop)
 	http.HandleFunc("/api/extensions/", loggingMiddleware(cors(server.handleExtensionItem))) // GET/PUT config/POST enable·disable/DELETE → Supervisor gRPC
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -604,6 +604,9 @@ func main() {
 
 	// 8.5 X2: Redis reconnect 재미러(콜드스타트 + 재시작) — gateway.db 소유키 재HSET→PUBLISH
 	server.startReMirror()
+
+	// 8.6 확장 라이프사이클 상태 변경 → 대시보드 WS 푸시(sys:extensions 1-hop 직독, extension-lifecycle §8.4)
+	startExtensionsChangedConsumer(ctx)
 
 	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)

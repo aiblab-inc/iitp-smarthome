@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -16,6 +17,9 @@ import (
 // 확장 라이프사이클 라우트(svc-gateway §102-107) — Gateway 는 웹 엣지·relay(확장 입력 미소유):
 // 표시는 sys:extensions 1-hop 직독, 변경은 Supervisor narrow gRPC 중개. 인가=거주자(remove만 critical).
 const sysExtensionsKey = "omnihub:sys:extensions"
+
+// extChangedChannel — Supervisor 가 확장 라이프사이클 상태 변경 시 확장명을 발행(redis-keys §8·ipc-contracts §8.1).
+const extChangedChannel = "omnihub:event:sys:extensions_changed"
 
 const extGRPCTimeout = 10 * time.Second
 
@@ -42,11 +46,12 @@ func (s *GatewayServer) handleExtensions(w http.ResponseWriter, r *http.Request)
 }
 
 // handleExtensionItem — /api/extensions/{name}[/config|/enable|/disable]:
-//   GET {name}            → Supervisor.GetConfig (resident)
-//   PUT {name}/config     → Supervisor.Provision (resident, env 전체 셋)
-//   POST {name}/enable    → Supervisor.Enable (resident)
-//   POST {name}/disable   → Supervisor.Disable (resident)
-//   DELETE {name}         → Supervisor.Remove (critical — deprovision)
+//
+//	GET {name}            → Supervisor.GetConfig (resident)
+//	PUT {name}/config     → Supervisor.Provision (resident, env 전체 셋)
+//	POST {name}/enable    → Supervisor.Enable (resident)
+//	POST {name}/disable   → Supervisor.Disable (resident)
+//	DELETE {name}         → Supervisor.Remove (critical — deprovision)
 func (s *GatewayServer) handleExtensionItem(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/extensions/"), "/")
 	if rest == "" {
@@ -169,4 +174,50 @@ func extGRPCError(w http.ResponseWriter, err error) {
 	default:
 		http.Error(w, "500 Internal: "+msg, http.StatusInternalServerError)
 	}
+}
+
+// ExtensionsChangedMsg 는 확장 라이프사이클 상태 변경 시 대시보드 WS 로 푸시하는 페이로드(type 디스크리미네이터 flat JSON).
+// Supervisor 가 확장명만 발행 → Gateway 가 sys:extensions[name] 1-hop 직독해 스냅샷을 동봉(대시보드 라운드트립 불요).
+type ExtensionsChangedMsg struct {
+	Type      string          `json:"type"`                // "extensions_changed"
+	Name      string          `json:"name"`                // 변경된 확장명
+	Removed   bool            `json:"removed,omitempty"`   // sys:extensions 에서 사라짐(Remove)
+	Extension json.RawMessage `json:"extension,omitempty"` // 현재 스냅샷(catalog/desired/actual/status/config_version)
+}
+
+// startExtensionsChangedConsumer 는 event:sys:extensions_changed(Supervisor 발행)를 구독해
+// 변경된 확장의 sys:extensions 스냅샷을 전 WS 클라이언트에 푸시한다(대시보드 실시간 — extension-lifecycle §8.4).
+// go-redis PubSub 은 reconnect 시 자동 재구독하므로 X2 별도 처리 불요.
+func startExtensionsChangedConsumer(ctx context.Context) {
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, extChangedChannel)
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				name := msg.Payload // Supervisor 는 확장명(문자열)만 발행
+				out := ExtensionsChangedMsg{Type: "extensions_changed", Name: name}
+				cctx, ccancel := context.WithTimeout(ctx, 2*time.Second)
+				snap, err := GlobalRedis.client.HGet(cctx, sysExtensionsKey, name).Result()
+				ccancel()
+				switch {
+				case err == redis.Nil:
+					out.Removed = true // Remove → 필드 삭제됨(스냅샷 없음)
+				case err != nil:
+					log.Warn("HGET sys:extensions failed during extensions_changed push", "name", name, "err", err)
+					continue
+				default:
+					out.Extension = json.RawMessage(snap)
+				}
+				b, _ := json.Marshal(out)
+				broadcastToAll(b)
+			}
+		}
+	}()
 }
