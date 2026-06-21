@@ -65,16 +65,12 @@ func missingSet(body map[string]any) map[string]bool {
 }
 
 // TestSetupStatus_AllMissing: not bootstrapped, no household, no spaces → all three missing.
-// NOTE: InitDatabase seeds a default apartment template (10 spaces), so to exercise the
-// spaces-missing branch the seed must be cleared first.
+// (2-(B): the default-space seed is removed, so a fresh DB starts with zero spaces.)
 func TestSetupStatus_AllMissing(t *testing.T) {
 	auth := setupStatusAuthServer(t, false)
 	defer auth.Close()
 	server, done := newSetupStatusServer(t, auth.URL)
 	defer done()
-	if _, err := server.db.Exec("DELETE FROM spaces"); err != nil {
-		t.Fatalf("clear seeded spaces: %v", err)
-	}
 
 	code, body := getSetupStatus(t, server)
 	if code != http.StatusOK {

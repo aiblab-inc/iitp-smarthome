@@ -137,6 +137,21 @@ func applyMigrations(db *sql.DB) error {
 				ALTER TABLE device_registrations ADD COLUMN device_type INTEGER NOT NULL DEFAULT 0;
 			`,
 		},
+		{
+			// 2-(B), D19 §4 ④: 기본 아파트 템플릿 시드(Version 3) 제거 — 공간은 first-run 마법사가
+			// 생성한다(POST /api/spaces). 빈 spaces로 출발해야 #7 setup/status의 `spaces>0` 신호가
+			// 유의미해진다(시드가 항상 채우면 vacuous). 불변 마이그레이션 유지를 위해 Version 3은
+			// 그대로 두고 여기서 정리한다 — fresh DB는 seed→delete 순삭, 기존 dev DB는 정리.
+			// space_id는 FK가 아니라 string이므로 device_registrations 참조는 끊기지 않는다(dangling 무해).
+			Version: 8,
+			Query: `
+				DELETE FROM spaces WHERE id IN (
+					'space-living','space-balcony-front','space-room-main','space-room-sub1',
+					'space-room-sub2','space-bath-public','space-bath-main','space-utility',
+					'space-pantry','space-alpha','space-kitchen'
+				);
+			`,
+		},
 	}
 
 	for _, m := range migrations {
