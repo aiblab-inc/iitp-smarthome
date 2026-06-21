@@ -1369,3 +1369,37 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 - **canon 런타임 배포**: agent Dockerfile이 `packages/device-canon` 를 COPY해야 함(미포함 시 `_load_device_canon` 가 silently `{}` → en/ko 소비 무력화). 반영 완료.
 - **"UI 소비" 경계 = 데이터 가용으로 마감(사용자 확정).** device_type 이 `/api/devices` payload(HomeProfile reg)로 흐르고 canon JSON 이 공유 경로에 존재 → 어떤 UI도 로드·조회 가능. 단 현 `debug.html` 은 raw 디버그 콘솔(친화명 렌더링 surface 부재, 프론트=최하위 우선순위) → 친화명 렌더링 배선은 실 UI 구축 시점으로 이연.
 
+---
+
+## D26 — 웹·월패드 백엔드 구현 델타 (Web/Wallpad Backend Implementation Delta) 🚧
+
+> 출처: 2026-06-21 — 웹·월패드 인증 설계가 Gateway-중심으로 확정된 뒤(신원-매핑·B3·member-roster·home-seed), **설계 정본 ↔ 코드 현재 상태**를 3영역(`services/gateway/*.go` · `packages/shared-go/auth_s2s` · `starter-kit`·`tools`) 병렬 대조해 떴다. **"설계는 확정, 구현만 미완"인 항목만** ledger로 고정한다(추가 설계 결정 불요 — 잔여 미확정 흐름이던 #4 OTT 민팅은 2026-06-21 `auth.md §2.9` Option A로 확정·소스검증). aib-auth 측 신규 능력 **B3는 v0.13.0에 구현 완료**(`PUT /internal/users/{id}/profile`).
+
+> **변경 불요(이미 정합, 검증됨):** seed(`starter-kit/config/omnihub-seed.json` — scopes·role(auto_grant)·group·gateway-s2s(`impersonation_ceiling`)·wallpad-s2s(bare SERVICE)·snake_case 전부 정상) · Tyk 라우팅(`deploy/tyk-apps` — `/api/auth`·`/api/setup`·`/api/admin`·catch-all·`/ws`·`/debug` 존재; ⚠️ `starter-kit/tyk/apps`는 setup/admin 누락 구버전 → 독립 구동 시 sync 권장) · MOCK_AUTH 분기 전 위치(`config.go:35`·`main.go:672/1360/1461`·`remirror.go:58`) · auth_s2s 대부분(`SearchUsers`·`IssuePinToken`·`GetUserProfile`·`VerifyOneTimeToken`·`GetUserScopes`·`InvalidateUser` 구현; batch/peers/roles/groups는 소비자 없어 의도적 생략).
+
+### 26.1 구현 델타 — 10건 (설계 정본 → 현재 상태 → 작업)
+
+| # | 영역 | 항목 | 설계 정본 | 현재 상태(근거) | 작업 |
+|---|---|---|---|---|---|
+| 1 | SDK | `auth_s2s.UpdateUserProfile` (B3 caller) | `handoff-aib-auth-B3-profile-write.md` · `auth.md §2.9 B3` · svc-gateway 구성원프로필 | ❌ 미구현 — `endpoints.go`에 write 메서드 없음 | `PUT /internal/users/{id}/profile` 메서드(body `{profile_data}` merge), 성공 후 `InvalidateUser(id)`, `S2sUserProfile` 재사용 + 머지/null삭제/보존 테스트 |
+| 2 | Gateway | REST `authenticate()` 월패드 SERVICE 신원-매핑 | `auth.md §2.1` | ⚠️ 부분(USER 경로만) — `main.go:671-699`, `X-User-Role=SERVICE`+wallpad client_id 판정 없음 | SERVICE+월패드 client_id 감지 시 `omnihub:resident` 세션(user=null) 주입 분기 추가 |
+| 3 | Gateway | WS `[B]` client-토큰 로컬 검증·매핑 | `auth.md §2.1` W1 ④[B] | ❌ 미구현(OTT `[A]`만) — `main.go:1326-1416`, JWT parse/JWKS/SERVICE 체크 전무 | aib-auth pubkey 로컬 JWT 검증 → role=SERVICE+client_id → resident 매핑 분기. **선결: aib-auth 공개키(JWKS) 획득 경로** |
+| 4 | Gateway | `POST /api/wallpad/chat-auth` (PIN 위임) | `auth.md §2.9` ①~⑥ (Option A, 2026-06-21 확정·소스검증) | ❌ 미구현 — 라우트 등록부(`main.go:449-470`) 부재 | SERVICE 게이트 → ③`IssuePinToken`(gateway-s2s S2S) → ④`/auth/ott/issue`(③의 PIN UserAccessToken을 user Bearer, scope `tmp:auth:ws:execute`) → OTT 반환. **user-token HTTP 헬퍼 1개 신규**(auth_s2s 밖). WS는 ⑤[A] 무변경 |
+| 5 | Gateway | `GET /api/wallpad/members` (로스터) | svc-gateway 인증관련 · `frontend.md §2` | ❌ 미구현 — 라우트 부재(SDK `SearchUsers`✅) | resident 게이트 → `SearchUsers`(무필터=전체 거주자, take≤50) → `{id,name}`만 투영(PII 차단) |
+| 6 | Gateway | `GET·PUT /api/member-profiles/{id}` | D19 §5(본문 §5 표) · `auth.md §2.9 B3` | ❌ 라우트 미구현(SDK GET만) | admin:*/self 게이트 → GET=`GetUserProfile`(✅) · PUT=#1 호출 + `state:home:profiles` write-through 미러 |
+| 7 | Gateway | `GET /api/setup/status` (집계) | D19 §5(§3 first-run·§5 표) | ❌ 미구현 — `setup_state` 테이블만(db.go:125) | keyless → aib-auth `/setup/status`(admin 존재) + 자체 household/spaces 복합 → `{configured, missing[]}` |
+| 8 | 배선 | gateway-s2s 자격 정렬 | `auth.md §2.9` · seed | ⚠️ 불일치 — `main.go:374` env `S2S_CLIENT_ID` 기본 `test-client-cc` ≠ seed `gateway-s2s` | 배포 env를 seed `gateway-s2s` client_id/secret로 정렬(env 키 이름 통일). **#4 선결** — 미정렬 시 `IssuePinToken` `403 insufficient_permissions`(ceiling 부재), MOCK 단위검증에선 미포착 |
+| 9 | 인프라 | `tools/home-seed` 부트스트랩 툴 | `test-bootstrap-tool.md` (B 하이브리드) | ❌ 미구현 — `tools/`에 ext-seed·matter-sim만 | Go init 컨테이너(ext-seed 레이아웃 참조) · P0~P8 멱등 오케스트레이션(D19 §4 ①~⑤ 헤드리스 재실행 + 테스트 fixture) · `docker-compose.full.yml` `profiles:[seed]` 통합. Tyk setup/admin 선결 충족. 부수: starter-kit/tyk/apps에 auth-setup/auth-admin sync |
+| 10 | 테스트(선택) | MOCK_AUTH 세션 `admin:*` | `test-bootstrap-tool.md` (B 하이브리드) | ⚠️ resident+critical만 — `main.go:672-680` | (선택) admin 라우트 단위테스트 필요 시 mock 세션에 `admin:*` 추가 |
+
+### 26.2 착수 순서 (의존성)
+
+```
+[8 자격배선] ─┐
+[1 SDK PUT] ─┼─→ [4 chat-auth]      [6 member-profiles PUT]
+aib-auth pubkey ─→ [3 WS [B]]
+독립: [2 REST 매핑] · [5 members] · [7 setup/status] · [9 home-seed(Tyk✅)] · [10 선택]
+```
+
+권장: **(1)** #8+#1(선결·소작업) → **(2)** 월패드 baseline 핵심 #2→#3→#5→#4 → **(3)** #6·#7 → **(4)** #9 home-seed(병행 가능). **잔여 미확정 설계 없음** — 전건 추가 결정 없이 구현 대기.
+
