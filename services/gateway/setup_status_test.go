@@ -179,12 +179,13 @@ func TestSetupStatus_IncludesCoreHealth(t *testing.T) {
 	if !ok {
 		t.Fatalf("core field missing/malformed: %v", body["core"])
 	}
-	services, _ := core["services"].(map[string]any)
-	if services["gateway"] != true {
-		t.Errorf("gateway should be self-alive, got %v", services["gateway"])
-	}
+	// keyless path: coarse overall only (no required core heartbeats → down).
 	if core["overall"] != "down" {
 		t.Errorf("expected core.overall=down (no service heartbeats), got %v", core["overall"])
+	}
+	// SECURITY: keyless setup/status must NOT enumerate per-service/extension names/states.
+	if _, leaked := core["services"]; leaked {
+		t.Errorf("keyless setup/status leaked per-service enumeration: %v", core)
 	}
 }
 

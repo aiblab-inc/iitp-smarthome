@@ -919,14 +919,17 @@ func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request
 	// 비게이팅 코어 health 요약(동봉) — first-run 클라이언트(keyless·토큰 전)가 1콜로
 	// "설정됐나(configured) + 서비스 떴나(core)"를 안다. configured는 health에 영향받지 않는다
 	// (온보딩 완료는 런타임 가동과 별개; 온보딩 자체는 코어서비스 불요). best-effort·bounded.
+	// ⚠️ keyless 경로이므로 **coarse `overall` 롤업만** 노출한다(per-service/확장 이름 열거 금지 —
+	// 무인증 정보노출 방지, 보안리뷰 2026-06-21). 상세 `{services}`는 resident-gated
+	// `/api/health/services`에 유지(sibling-path gate parity).
 	hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
-	core := s.coreHealthSummary(hctx)
+	overall, _ := s.coreHealthSummary(hctx)["overall"].(string)
 	hcancel()
 
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"configured": len(missing) == 0,
 		"missing":    missing,
-		"core":       core,
+		"core":       map[string]any{"overall": overall},
 	})
 }
 
