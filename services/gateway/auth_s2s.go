@@ -76,8 +76,14 @@ func (c *AuthS2SClient) UpdateUserProfile(ctx context.Context, userID string, pr
 	return profileBytes, nil
 }
 
-// mirrorToRedis serializes profile data and pushes to control network Redis cache
+// mirrorToRedis serializes profile data and pushes to control network Redis cache.
+// Runs both async (read path) and sync (write-through); guards against an unconfigured
+// Redis so a nil client degrades to skip-and-log instead of crashing the goroutine.
 func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
+	if GlobalRedis == nil || GlobalRedis.client == nil {
+		log.Warn("Redis mirror skipped — control-net Redis not configured", "userID", userID)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -250,6 +256,18 @@ func (c *AuthS2SClient) issueWSOTT(ctx context.Context, userBearer string) (stri
 		return "", fmt.Errorf("OTT issue returned empty token")
 	}
 	return out.Token, nil
+}
+
+// ListMemberProfiles returns every household member's FULL profile for the admin caregiver
+// list (svc-gateway.md 프로필 — 전 세대원, D26 #6). 단일 세대 전제라 무필터 SearchUsers =
+// 전원(take≤50). admin:* 게이트는 호출 라우트의 책임(여기선 coarse). 멤버 로스터(#5)와 달리
+// 이건 admin 전용이라 profile_data 포함 전체를 반환한다.
+func (c *AuthS2SClient) ListMemberProfiles(ctx context.Context) ([]auth_s2s.S2sUserProfile, error) {
+	res, err := c.sdkClient.SearchUsers(ctx, auth_s2s.SearchParams{Take: 50})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list member profiles via Go S2S SDK: %w", err)
+	}
+	return res.Data, nil
 }
 
 // VerifyServiceToken locally verifies an inbound service (client_credentials) token per

@@ -462,7 +462,9 @@ func main() {
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
 	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))     // GET 로스터(월패드 이름 선택, resident)
-	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth))) // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
+	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth)))   // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
+	http.HandleFunc("/api/member-profiles", loggingMiddleware(cors(server.handleMemberProfiles)))      // GET 목록(admin:*)
+	http.HandleFunc("/api/member-profiles/", loggingMiddleware(cors(server.handleMemberProfiles)))     // GET·PUT /{user_id|me} (admin:*/self)
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
@@ -859,6 +861,102 @@ func (s *GatewayServer) handleWallpadChatAuth(w http.ResponseWriter, r *http.Req
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]any{"token": ott, "scope": wsOTTScope})
+}
+
+// handleMemberProfiles serves the household member-profile routes (D26 #6 · svc-gateway.md 프로필):
+//
+//	GET     /api/member-profiles            admin:*           전 세대원 프로필 목록(caregiver B)
+//	GET·PUT /api/member-profiles/{user_id}  admin:* OR self   단일 세대원 프로필 조회·편집
+//	GET·PUT /api/member-profiles/me         self (=self id)   본인 프로필 self-service
+//
+// 정본=aib-auth. Gateway는 scope 게이트(admin:*/self) 통과 후에만 자체 S2S로
+// /internal/users/{id}/profile GET/PUT(B3)을 호출하고 state:home:profiles에 write-through 미러한다
+// (/admin/* 아님 — service 토큰 거부, auth.md §2.9 B3). 월패드 기기 세션은 admin:*·self 어느 쪽도
+// 아니라 구조적 제외(§9-A 마스킹).
+func (s *GatewayServer) handleMemberProfiles(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/member-profiles"), "/")
+
+	// 목록: GET /api/member-profiles — admin:* 전용.
+	if rest == "" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, ok := s.authorize(w, r, "admin:*"); !ok {
+			return
+		}
+		profiles, err := s.s2sClient.ListMemberProfiles(r.Context())
+		if err != nil {
+			log.Error("Failed to list member profiles", "err", err)
+			http.Error(w, "500 Internal Server Error: member profiles unavailable", http.StatusInternalServerError)
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"profiles": profiles})
+		return
+	}
+
+	// 단일: GET·PUT /api/member-profiles/{user_id|me} — admin:* OR self.
+	session, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, "401 Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	targetID := rest
+	if targetID == "me" {
+		targetID = session.ID // 월패드 기기 세션은 ID="" → self 불성립 → 아래 게이트에서 403
+	}
+	isAdmin := containsString(session.Scopes, "admin:*")
+	isSelf := session.ID != "" && session.ID == targetID
+	if !isAdmin && !isSelf {
+		log.Warn("member-profile access denied", "caller", session.ID, "target", targetID)
+		http.Error(w, "403 Forbidden: admin:* or self required", http.StatusForbidden)
+		return
+	}
+	if targetID == "" {
+		http.Error(w, "400 Bad Request: user_id required", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		raw, err := s.s2sClient.GetUserProfile(r.Context(), targetID)
+		if err != nil {
+			s.writeProfileError(w, "fetch", targetID, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	case http.MethodPut:
+		var body struct {
+			ProfileData map[string]any `json:"profile_data"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ProfileData == nil {
+			http.Error(w, "400 Bad Request: profile_data is required", http.StatusBadRequest)
+			return
+		}
+		// B3 coarse merge(키 제공=덮어쓰기, nil 값=삭제, 미지정=유지) + state:home:profiles write-through(#1).
+		raw, err := s.s2sClient.UpdateUserProfile(r.Context(), targetID, body.ProfileData)
+		if err != nil {
+			s.writeProfileError(w, "update", targetID, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+	default:
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// writeProfileError maps an aib-auth S2S upstream error to a faithful HTTP response (e.g.
+// user_not_found → 404), else a 502. Domain codes are preserved so the caller can branch.
+func (s *GatewayServer) writeProfileError(w http.ResponseWriter, op, target string, err error) {
+	if se, ok := auth_s2s.AsS2sError(err); ok {
+		log.Warn("member-profile "+op+" upstream error", "target", target, "code", se.Code, "status", se.StatusCode)
+		jsonResponse(w, se.StatusCode, map[string]any{"error": se.Code, "message": se.Message})
+		return
+	}
+	log.Error("member-profile "+op+" failed", "target", target, "err", err)
+	http.Error(w, "502 Bad Gateway: profile "+op+" failed", http.StatusBadGateway)
 }
 
 // handleSpaces processes CRUD requests for home spaces (spaces)
