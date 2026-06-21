@@ -174,6 +174,14 @@ func (c *AuthS2SClient) ListMembers(ctx context.Context) ([]Member, error) {
 	return members, nil
 }
 
+// VerifyServiceToken locally verifies an inbound service (client_credentials) token per
+// s2s_manual_integration_guide §5 and returns its identity claims (auth.md §2.1 ④[B]).
+// keyless WS는 Tyk 우회 경로(헤더 주입 없음)라 Gateway가 in-band client 토큰을 스스로 무상태
+// 검증한다 — JWKS·alg pin·sig·iss·aud·exp·typ·role 전부 SDK가 fail-closed로 처리한다.
+func (c *AuthS2SClient) VerifyServiceToken(ctx context.Context, token string) (*auth_s2s.ServiceTokenClaims, error) {
+	return c.sdkClient.VerifyServiceToken(ctx, token)
+}
+
 // BootstrapProfiles scans auth-server users list and populates Redis profiles cache at boot time
 func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 	res, err := c.sdkClient.SearchUsers(ctx, auth_s2s.SearchParams{Take: 50})

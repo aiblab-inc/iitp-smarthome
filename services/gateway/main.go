@@ -744,6 +744,43 @@ func containsString(slice []string, s string) bool {
 	return slices.Contains(slice, s)
 }
 
+// looksLikeJWT discriminates an in-band WS auth token: a compact JWS (월패드 client 토큰, ④[B])
+// has exactly two dots, whereas an OTT (token_type:"UUID", ④[A]) has none. auth.md §2.1.
+func looksLikeJWT(token string) bool {
+	return strings.Count(token, ".") == 2
+}
+
+// wsSession is the resolved identity of an in-band WS auth token.
+type wsSession struct {
+	id        string
+	name      string
+	scopes    []string
+	isWallpad bool // 월패드 baseline 기기 세션(user=null, scope 합성). chat 불가(PIN 위임 필요).
+}
+
+// resolveWSToken resolves an in-band WS auth token to a session (auth.md §2.1 ④). keyless WS는
+// Tyk 우회 경로(헤더 주입 없음)라 두 종류를 Gateway가 직접 판별·검증한다:
+//   - [A] OTT(UUID, 0 dots) → S2S VerifyOneTimeToken → 실사용자 세션.
+//   - [B] client JWT(2 dots) → 로컬 VerifyServiceToken(§5 fail-closed) + client_id==월패드 확인
+//     → omnihub:resident 기기 세션(user=null). service 토큰엔 scope 클레임이 없어 scope는 합성 상수.
+func (s *GatewayServer) resolveWSToken(ctx context.Context, token string) (*wsSession, error) {
+	if looksLikeJWT(token) {
+		claims, err := s.s2sClient.VerifyServiceToken(ctx, token)
+		if err != nil {
+			return nil, fmt.Errorf("service token verification failed: %w", err)
+		}
+		if claims.ClientID != GlobalConfig.WallpadS2SClientID {
+			return nil, fmt.Errorf("non-wallpad service token on WS (client_id=%q)", claims.ClientID)
+		}
+		return &wsSession{id: claims.ClientID, scopes: []string{"omnihub:resident"}, isWallpad: true}, nil
+	}
+	id, name, scopes, err := s.s2sClient.VerifyOneTimeToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	return &wsSession{id: id, name: name, scopes: scopes}, nil
+}
+
 // jsonResponse helper to respond with JSON structured payloods
 func jsonResponse(w http.ResponseWriter, statusCode int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1399,6 +1436,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 
 	var userID, userName string
 	var userScopes []string
+	var isWallpad bool // 월패드 baseline 기기 세션 여부 ([B]) — chat 게이트에 사용
 
 	if GlobalConfig.MockAuth {
 		userID = "user-mock-001"
@@ -1439,23 +1477,26 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		// upgrade 이후엔 r.Context() 사용 금지(hijack됨) — trace를 새 background ctx에 실어 S2S relay 보존.
 		vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
 		vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
-		id, name, scopes, verr := s.s2sClient.VerifyOneTimeToken(vctx, authReq.Token)
+		sess, verr := s.resolveWSToken(vctx, authReq.Token)
 		vcancel()
 		if verr != nil {
-			connLog.Warn("WebSocket OTT verification failed", "err", verr)
-			closeWS(ws, websocket.ClosePolicyViolation, "invalid or expired OTT")
+			connLog.Warn("WebSocket token verification failed", "err", verr)
+			closeWS(ws, websocket.ClosePolicyViolation, "invalid or expired token")
 			return
 		}
-		userID, userName, userScopes = id, name, scopes
+		userID, userName, userScopes, isWallpad = sess.id, sess.name, sess.scopes, sess.isWallpad
 		releasePending()                                                                   // 인증 완료 — 미인증 카운트 해제
 		_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load()))) // ⑤ 재인증 창
 
-		// Proactively trigger profile caching for this user
-		go func() {
-			if s.s2sClient != nil {
-				_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
-			}
-		}()
+		// Proactively trigger profile caching — 실사용자만. 월패드 기기 세션(id=client_id)은
+		// aib-auth 프로필이 없으므로 prefetch를 건너뛴다([B]).
+		if !isWallpad {
+			go func() {
+				if s.s2sClient != nil {
+					_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
+				}
+			}()
+		}
 	}
 
 	ws.userID = userID
@@ -1506,19 +1547,22 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			}
 			vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
 			vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
-			id, name, scopes, verr := s.s2sClient.VerifyOneTimeToken(vctx, req.Token)
+			sess, verr := s.resolveWSToken(vctx, req.Token)
 			vcancel()
 			if verr != nil {
 				connLog.Warn("WebSocket re-auth verification failed", "err", verr)
 				closeWS(ws, websocket.ClosePolicyViolation, "re-auth failed")
 				return
 			}
-			if id != userID { // 동일 세션 보장 — 신원 교체는 거부 (ws_active refcount 정합)
-				connLog.Warn("WebSocket re-auth user_id mismatch", "bound", userID, "got", id)
+			// 동일 세션 보장 — 신원 교체는 거부 (ws_active refcount 정합). 월패드 baseline→PIN-chat
+			// 승급(기기 세션→실사용자, §2.1 ⑤)은 id가 바뀌므로 여기서 close된다 → 월패드는 새 OTT로
+			// 재연결한다. 전환(transition) 대신 재연결로 처리(승급 흐름의 OTT 출처 #4 미구현 — seam).
+			if sess.id != userID {
+				connLog.Warn("WebSocket re-auth user_id mismatch", "bound", userID, "got", sess.id)
 				closeWS(ws, websocket.ClosePolicyViolation, "re-auth identity mismatch")
 				return
 			}
-			userName, userScopes = name, scopes
+			userName, userScopes, isWallpad = sess.name, sess.scopes, sess.isWallpad
 			user = &pbTypes.User{Id: userID, Name: userName, Scopes: userScopes}
 			_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load())))
 			connLog.Info("WebSocket re-authenticated", "user_id", userID)
@@ -1565,6 +1609,14 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			}
 			b, _ := json.Marshal(result)
 			_ = ws.WriteMessage(websocket.TextMessage, b)
+			continue
+		}
+
+		// 월패드 baseline 기기 세션은 보기(sync)·제어(control)만 허용하고 chat은 거부한다([B]).
+		// chat은 사용자 PIN 위임(§2.9)으로 실사용자 신원을 바인딩해야 한다(§2.1) — 기기 신원으로
+		// LLM 도구를 호출하면 PIN 없는 resident 권한 우회가 된다. PIN 승급(OTT 재인증) 전까지 차단.
+		if isWallpad {
+			s.sendWSError(ws, "pin_required", "채팅은 사용자 PIN 인증이 필요합니다 (월패드 기기 세션)")
 			continue
 		}
 
