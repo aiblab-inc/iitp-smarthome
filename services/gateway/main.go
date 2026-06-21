@@ -36,6 +36,7 @@ import (
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
 	pbSupervisor "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/supervisor"
 	pbTypes "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/types"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/health"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/transport"
@@ -460,7 +461,8 @@ func main() {
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
-	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers))) // GET 로스터(월패드 이름 선택, resident)
+	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))     // GET 로스터(월패드 이름 선택, resident)
+	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth))) // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
@@ -811,6 +813,52 @@ func (s *GatewayServer) handleWallpadMembers(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"members": members})
+}
+
+// handleWallpadChatAuth performs the wallpad PIN delegation → WS OTT exchange (auth.md §2.9
+// Option A, D26 #4). POST /api/wallpad/chat-auth {user_id, pin}. 월패드 기기 전용(SERVICE 신원).
+// Gateway가 gateway-s2s 자격으로 ③ PIN 검증·사용자 토큰 발급 → ④ 그 토큰으로 OTT 발급을 중개하고,
+// 월패드엔 OTT만 반환한다(사용자 토큰 미반환·미캐시). 월패드는 그 OTT로 WS를 ⑤ 재인증해 chat 승급.
+func (s *GatewayServer) handleWallpadChatAuth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	session, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, "401 Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !session.IsWallpad { // chat-auth는 월패드 기기 전용 (PIN 위임 중개) — 일반 사용자 거부
+		log.Warn("chat-auth denied: not a wallpad device session", "user", session.ID)
+		http.Error(w, "403 Forbidden: wallpad device only", http.StatusForbidden)
+		return
+	}
+
+	var body struct {
+		UserID string `json:"user_id"`
+		PIN    string `json:"pin"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.UserID == "" || body.PIN == "" {
+		http.Error(w, "400 Bad Request: user_id and pin are required", http.StatusBadRequest)
+		return
+	}
+
+	// ③④ PIN 위임 → OTT (PIN 토큰은 래퍼 내부에서 폐기, OTT만 escape).
+	ott, err := s.s2sClient.IssueChatAuthOTT(r.Context(), body.UserID, body.PIN)
+	if err != nil {
+		// PIN 도메인 에러(invalid_pin·pin_locked·pin_not_set 등)는 코드·상태 그대로 전파(재시도 금지 — lockout 보호).
+		if se, ok := auth_s2s.AsS2sError(err); ok {
+			log.Warn("wallpad chat-auth PIN delegation rejected", "user", body.UserID, "code", se.Code, "status", se.StatusCode)
+			jsonResponse(w, se.StatusCode, map[string]any{"error": se.Code, "message": se.Message})
+			return
+		}
+		log.Error("wallpad chat-auth exchange failed", "user", body.UserID, "err", err)
+		http.Error(w, "502 Bad Gateway: chat-auth exchange failed", http.StatusBadGateway)
+		return
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]any{"token": ott, "scope": wsOTTScope})
 }
 
 // handleSpaces processes CRUD requests for home spaces (spaces)

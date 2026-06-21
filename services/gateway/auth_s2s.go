@@ -1,24 +1,35 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
 
 // AuthS2SClient handles secure backchannel S2S requests to auth-server.
 // 모든 토큰 캐시·ETag 조건부 캐시·트레이스 릴레이는 공통 Go S2S SDK(auth_s2s)에 일임한다.
 type AuthS2SClient struct {
 	sdkClient *auth_s2s.AuthS2sClient
+	// authServerURL + userHTTP 는 사용자 토큰 대리 호출(④ /auth/ott/issue)용 — S2S가 아니라
+	// 사용자 Bearer로 부르는 경로라 SDK(S2S 전용) 밖에서 직접 처리한다(auth.md §2.9).
+	authServerURL string
+	userHTTP      *http.Client
 }
 
 // NewAuthS2SClient initializes a new secure server-to-server client based on the aib-auth Go S2S SDK.
 func NewAuthS2SClient(authServerURL, clientID, clientSecret string) *AuthS2SClient {
 	return &AuthS2SClient{
-		sdkClient: auth_s2s.NewClient(authServerURL, clientID, clientSecret),
+		sdkClient:     auth_s2s.NewClient(authServerURL, clientID, clientSecret),
+		authServerURL: strings.TrimRight(authServerURL, "/"),
+		userHTTP:      &http.Client{Timeout: 5 * time.Second},
 	}
 }
 
@@ -172,6 +183,73 @@ func (c *AuthS2SClient) ListMembers(ctx context.Context) ([]Member, error) {
 		members = append(members, Member{ID: u.ID, Name: u.Name})
 	}
 	return members, nil
+}
+
+// wsOTTScope is the one-time-token scope for in-band WebSocket authentication (auth.md §2.1/§2.9).
+const wsOTTScope = "tmp:auth:ws:execute"
+
+// IssueChatAuthOTT runs the wallpad PIN delegation → WS OTT exchange (auth.md §2.9 ③④, D26 #4):
+//   ③ IssuePinToken(gateway-s2s S2S) mints a short-lived UserAccessToken in the TARGET user's
+//      name (PIN server-verified, no retry — lockout 보호).
+//   ④ that PIN token (as a user Bearer) issues a tmp:auth:ws:execute OTT.
+//
+// The PIN token never leaves this method — it is used only to mint the OTT and discarded here
+// (never returned to the wallpad, never cached, §2.9 ephemeral PIN-identity). Only the OTT escapes.
+// PIN-domain failures (invalid_pin / pin_locked / pin_not_set / …) surface as *auth_s2s.S2sError
+// so the caller can propagate the stable code; the wallpad must NOT retry.
+func (c *AuthS2SClient) IssueChatAuthOTT(ctx context.Context, userID, pin string) (string, error) {
+	pinResp, err := c.sdkClient.IssuePinToken(ctx, userID, pin)
+	if err != nil {
+		return "", err // *S2sError on PIN-domain errors — caller maps Code/StatusCode
+	}
+	return c.issueWSOTT(ctx, pinResp.AccessToken)
+}
+
+// issueWSOTT mints a WS OTT (scope tmp:auth:ws:execute, UUID, 60s) by calling auth-server's
+// user-authenticated POST /auth/ott/issue with the supplied user Bearer (auth.md §2.9 ④). This
+// is NOT an S2S call — it acts AS the user via their token — so it lives outside the S2S SDK.
+func (c *AuthS2SClient) issueWSOTT(ctx context.Context, userBearer string) (string, error) {
+	body, _ := json.Marshal(map[string]any{
+		"scope":       wsOTTScope,
+		"token_type":  "UUID",
+		"ttl_seconds": 60,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authServerURL+"/auth/ott/issue", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+userBearer)
+	// trace relay (auth.md §2.1 — X-Correlation-Id 누락 시 X-Request-Id 폴백).
+	if tc, ok := logger.TraceFromContext(ctx); ok && tc.RequestID != "" {
+		req.Header.Set("X-Request-Id", tc.RequestID)
+		corr := tc.CorrelationID
+		if corr == "" {
+			corr = tc.RequestID
+		}
+		req.Header.Set("X-Correlation-Id", corr)
+	}
+
+	resp, err := c.userHTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("OTT issue request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("OTT issue failed: status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("failed to decode OTT issue response: %w", err)
+	}
+	if out.Token == "" {
+		return "", fmt.Errorf("OTT issue returned empty token")
+	}
+	return out.Token, nil
 }
 
 // VerifyServiceToken locally verifies an inbound service (client_credentials) token per
