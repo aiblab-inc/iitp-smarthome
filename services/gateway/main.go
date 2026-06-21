@@ -463,6 +463,7 @@ func main() {
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
 	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))     // GET 로스터(월패드 이름 선택, resident)
 	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth)))   // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
+	http.HandleFunc("/api/setup/status", loggingMiddleware(cors(server.handleSetupStatus)))            // GET first-run 감지(keyless 집계, D19 §4)
 	http.HandleFunc("/api/member-profiles", loggingMiddleware(cors(server.handleMemberProfiles)))      // GET 목록(admin:*)
 	http.HandleFunc("/api/member-profiles/", loggingMiddleware(cors(server.handleMemberProfiles)))     // GET·PUT /{user_id|me} (admin:*/self)
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
@@ -861,6 +862,64 @@ func (s *GatewayServer) handleWallpadChatAuth(w http.ResponseWriter, r *http.Req
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]any{"token": ott, "scope": wsOTTScope})
+}
+
+// handleSetupStatus aggregates the first-run readiness signals into a resumable status
+// (D19 §4 · svc-gateway.md §56, D26 #7). KEYLESS (토큰 전 단계 — 마법사 진입 감지):
+//
+//	GET /api/setup/status → {configured, missing:[admin|address|spaces]}
+//	configured = bootstrapped(aib-auth) ∧ address(household) ∧ spaces>0
+//
+// 웰패드/마법사는 1콜로 재개 지점을 안다. 로직은 Gateway에 두고 프론트는 얇게 유지한다.
+// MockAuth(dev)에선 실 aib-auth가 없으므로 admin은 bootstrapped로 가정하고 로컬 신호만 본다.
+func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx := r.Context()
+
+	bootstrapped := true
+	if !GlobalConfig.MockAuth {
+		b, err := s.s2sClient.IsBootstrapped(ctx)
+		if err != nil {
+			log.Error("setup/status: aib-auth bootstrap check failed", "err", err)
+			http.Error(w, "503 Service Unavailable: cannot determine bootstrap status", http.StatusServiceUnavailable)
+			return
+		}
+		bootstrapped = b
+	}
+
+	hh, err := GetHouseholdSnapshot(ctx, s)
+	if err != nil {
+		log.Error("setup/status: household read failed", "err", err)
+		http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	hasAddress := hh["address"] != ""
+
+	var spaceCount int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM spaces").Scan(&spaceCount); err != nil {
+		log.Error("setup/status: spaces count failed", "err", err)
+		http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	// missing[]는 비어도 []로 직렬화되도록 non-nil 초기화.
+	missing := []string{}
+	if !bootstrapped {
+		missing = append(missing, "admin")
+	}
+	if !hasAddress {
+		missing = append(missing, "address")
+	}
+	if spaceCount == 0 {
+		missing = append(missing, "spaces")
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"configured": len(missing) == 0,
+		"missing":    missing,
+	})
 }
 
 // handleMemberProfiles serves the household member-profile routes (D26 #6 · svc-gateway.md 프로필):

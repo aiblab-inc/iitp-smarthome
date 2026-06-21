@@ -227,15 +227,7 @@ func (c *AuthS2SClient) issueWSOTT(ctx context.Context, userBearer string) (stri
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+userBearer)
-	// trace relay (auth.md §2.1 — X-Correlation-Id 누락 시 X-Request-Id 폴백).
-	if tc, ok := logger.TraceFromContext(ctx); ok && tc.RequestID != "" {
-		req.Header.Set("X-Request-Id", tc.RequestID)
-		corr := tc.CorrelationID
-		if corr == "" {
-			corr = tc.RequestID
-		}
-		req.Header.Set("X-Correlation-Id", corr)
-	}
+	injectTrace(ctx, req)
 
 	resp, err := c.userHTTP.Do(req)
 	if err != nil {
@@ -268,6 +260,49 @@ func (c *AuthS2SClient) ListMemberProfiles(ctx context.Context) ([]auth_s2s.S2sU
 		return nil, fmt.Errorf("failed to list member profiles via Go S2S SDK: %w", err)
 	}
 	return res.Data, nil
+}
+
+// injectTrace relays the dual trace IDs from the canonical logger context onto a non-S2S
+// outbound request (auth.md §2.1 — X-Correlation-Id 누락 시 X-Request-Id 폴백). The S2S SDK
+// does this for backchannel calls; these are the gateway's own user-token / keyless calls.
+func injectTrace(ctx context.Context, req *http.Request) {
+	tc, ok := logger.TraceFromContext(ctx)
+	if !ok || tc.RequestID == "" {
+		return
+	}
+	req.Header.Set("X-Request-Id", tc.RequestID)
+	corr := tc.CorrelationID
+	if corr == "" {
+		corr = tc.RequestID
+	}
+	req.Header.Set("X-Correlation-Id", corr)
+}
+
+// IsBootstrapped queries aib-auth's keyless GET /setup/status → {bootstrapped} (D19 §4 admin
+// signal, D26 #7). No S2S token — this is the public setup probe (admin role member exists).
+func (c *AuthS2SClient) IsBootstrapped(ctx context.Context) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.authServerURL+"/setup/status", nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	injectTrace(ctx, req)
+
+	resp, err := c.userHTTP.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("setup status request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("setup status returned %d", resp.StatusCode)
+	}
+	var out struct {
+		Bootstrapped bool `json:"bootstrapped"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return false, fmt.Errorf("failed to decode setup status: %w", err)
+	}
+	return out.Bootstrapped, nil
 }
 
 // VerifyServiceToken locally verifies an inbound service (client_credentials) token per
