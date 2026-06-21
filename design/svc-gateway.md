@@ -170,6 +170,8 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
+> **월패드 이름-선택 로스터 (name-picker 공급원, 2026-06-21 확정)**: `GET /api/wallpad/members` — **`omnihub:resident`**(월패드 익명 baseline 세션이 신원-매핑으로 보유, picker는 PIN 이전에 표시). chat 드로어의 "이름 선택"(frontend.md §2 `[💬 대화]`) 목록을 공급한다. Gateway가 `gateway-s2s` 자격으로 aib-auth `GET /internal/users/search`(**무필터 = 단일세대 전체 거주자**, `SearchS2sUsers`, `take≤50`)를 호출해 응답을 **`{id, name}`만 투영**한다 — `email`·`profile_data` 등 PII는 공용 패널에 미노출. 선택된 `id`로 PIN 위임(`POST /api/wallpad/chat-auth` → §2.9 (B), aib-auth `POST /internal/token/pin {user_id, pin}`)을 태우면 scope=(대상 user autoGrant baseline ∩ `gateway-s2s` ceiling)=**`omnihub:resident`만**·`is_elevated=false`·refresh 없음·`expires_in=600`인 **단기 기명 토큰**(sub=user)이 발급되고, 만료 시 익명 baseline로 복귀한다(critical은 천장 밖 — 별도 Elevation). 개인 단말(웹·모바일)은 개인 세션이라 picker 불요.
+
 ---
 
 ## WebSocket — 채팅 스트리밍 릴레이
