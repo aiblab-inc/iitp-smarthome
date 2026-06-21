@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MicahParks/keyfunc/v3"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
 
@@ -75,6 +76,13 @@ type AuthS2sClient struct {
 
 	cacheMu      sync.RWMutex
 	profileCache map[string]*cacheEntry
+
+	// JWKS verifier for inbound service-token local verification (verify.go,
+	// s2s_manual_integration_guide §5). Lazily initialized once; the keyfunc owns a
+	// process-lifetime JWKS refresh goroutine.
+	jwksOnce    sync.Once
+	jwksKeyfunc keyfunc.Keyfunc
+	jwksErr     error
 }
 
 type cacheEntry struct {
