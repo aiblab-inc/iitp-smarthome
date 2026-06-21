@@ -334,7 +334,8 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
       "present": true,
       "location": "space-living",
       "health": ["고혈압"],
-      "preferred_temp": {"min": 21.0, "max": 24.0},
+      "preferred_temp_min": 21.0,
+      "preferred_temp_max": 24.0,
       "wake_time": "06:30",
       "sleep_time": "23:00"
     },
@@ -349,7 +350,8 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
       "health": ["관절염", "고혈압"],
       "mobility": "limited",
       "dependency_level": "assisted",
-      "preferred_temp": {"min": 23.0, "max": 26.0}
+      "preferred_temp_min": 23.0,
+      "preferred_temp_max": 26.0
     }
   ]
 }
