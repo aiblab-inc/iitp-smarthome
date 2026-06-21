@@ -135,7 +135,8 @@ Content-Type: application/json
 >
 > **구현(완료 2026-06-21, D26 #3) = §5③ 권장 라이브러리**(Go: `golang-jwt/jwt/v5` + `MicahParks/keyfunc/v3`(JWKS)). §5는 "서명·JWKS·키회전·동시성을 직접 구현하면 보안 결함이 생기기 쉽다"며 **hand-roll을 명시 금지** — `auth_s2s/verify.go` `VerifyServiceToken`이 §5①~⑥을 fail-closed로 처리한다.
 >   - **WS 배선**(`gateway/main.go`): 공유 헬퍼 `resolveWSToken`(first-auth·재인증 ⑤ 양쪽 호출)이 in-band 토큰을 판별한다 — `looksLikeJWT`(2 dots=client JWT / 0=OTT UUID) → [B]면 `VerifyServiceToken` + `client_id==WALLPAD_S2S_CLIENT_ID` → `omnihub:resident` 기기 세션(`id=client_id`, user=null), 아니면 [A] `VerifyOneTimeToken`. 비-월패드 SERVICE·위조·만료는 close.
->   - **chat 게이트(불변식)**: 월패드 baseline 기기 세션은 **보기(sync)·제어(control)만** 허용하고 **chat은 `pin_required`로 거부**한다 — chat은 `user`(scopes)를 Agent로 넘겨 도구를 호출하므로, 기기 신원(합성 resident)으로 통과시키면 PIN 없는 권한 우회가 된다. 실사용자 바인딩은 PIN 위임(§2.9) 후에만(승급 = OTT 재인증). prefetch도 실사용자만(기기엔 aib-auth 프로필 없음).
+>   - **chat 게이트(불변식)**: 월패드 baseline 기기 세션은 **보기(sync)·제어(control)만** 허용하고 **chat은 `pin_required`로 거부**한다 — chat은 `user`(scopes)를 Agent로 넘겨 도구를 호출하므로, 기기 신원(합성 resident)으로 통과시키면 PIN 없는 권한 우회가 된다. 실사용자 바인딩은 PIN 위임(§2.9) 후에만(승급 = OTT 재인증). prefetch도 실사용자만(기기엔 aib-auth 프로필 없음). 일반 control(`InvokeCommand`)은 REST `handleControl`와 동일하게 **resident 레벨**이라 기기 세션 허용이 정상(승격 아님).
+>   - **§9 critical 제외가 성립하는 근거(load-bearing)**: 월패드 critical 제외는 (a) 신원-매핑에 `omnihub:critical` 미포함 + (b) **WS 메시지 타입에 critical-op이 부재**(커미셔닝·guest-access·삭제는 전부 critical-게이트된 REST 전용 라우트, WS 루프는 auth·sync·control·chat뿐)에 의존한다. ⚠️ **향후 WS에 commission/guest-access/delete류 메시지 타입을 추가하면 반드시 해당 경로를 `omnihub:critical`로 scope-gate**해야 이 불변식이 유지된다.
 >   - **승급 seam**: baseline→PIN-chat 승급(⑤)은 재인증 시 `id`가 바뀌어 동일-세션 가드로 close된다 → 월패드는 새 OTT로 **재연결**(transition 아님). OTT 출처 `/api/wallpad/chat-auth`(#4) 구현 후 실연결되는 흐름이며, 미완 의존을 당겨 구현하지 않는다(CLAUDE.md "미완료 항목 미구현").
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
