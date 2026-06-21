@@ -916,9 +916,17 @@ func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request
 	if spaceCount == 0 {
 		missing = append(missing, "spaces")
 	}
+	// 비게이팅 코어 health 요약(동봉) — first-run 클라이언트(keyless·토큰 전)가 1콜로
+	// "설정됐나(configured) + 서비스 떴나(core)"를 안다. configured는 health에 영향받지 않는다
+	// (온보딩 완료는 런타임 가동과 별개; 온보딩 자체는 코어서비스 불요). best-effort·bounded.
+	hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
+	core := s.coreHealthSummary(hctx)
+	hcancel()
+
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"configured": len(missing) == 0,
 		"missing":    missing,
+		"core":       core,
 	})
 }
 
@@ -1488,7 +1496,21 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 
-	// 고정 코어(필수 3종) ∪ 등록 확장(sys:services HKEYS) — gateway는 self up으로 별도 보강
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.coreHealthSummary(ctx))
+}
+
+// coreHealthSummary aggregates self-heartbeat liveness for the core services (∪ 등록 확장)
+// into a display rollup (svc-gateway §8.3): {services:{name:bool}, overall}. gateway=self
+// (응답 가능=생존). required core = agent·matter·scheduler(down 1+ → overall "down"), 확장만
+// 죽으면 "degraded". Best-effort·nil-safe: Redis 미구성/nil이면 services={gateway:true},
+// overall="unknown"을 반환해 호출자(특히 keyless setup/status)가 실패하지 않게 한다.
+func (s *GatewayServer) coreHealthSummary(ctx context.Context) map[string]any {
+	statuses := map[string]bool{"gateway": true} // self: 응답 가능 = 생존
+	if GlobalRedis == nil || GlobalRedis.client == nil {
+		return map[string]any{"services": statuses, "overall": "unknown"}
+	}
+
 	svcs := []string{"agent", "matter", "scheduler"}
 	seen := map[string]bool{"agent": true, "matter": true, "scheduler": true, "gateway": true}
 	if extKeys, err := GlobalRedis.client.HKeys(ctx, "omnihub:sys:services").Result(); err == nil {
@@ -1499,13 +1521,13 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-
-	statuses := health.Statuses(ctx, GlobalRedis.client, svcs)
-	statuses["gateway"] = true // self: 응답 가능 = 생존
+	for k, v := range health.Statuses(ctx, GlobalRedis.client, svcs) {
+		statuses[k] = v
+	}
+	statuses["gateway"] = true
 
 	// overall 롤업 (§8.3)
 	required := map[string]bool{"agent": true, "matter": true, "scheduler": true}
-	overall := "healthy"
 	down, degraded := false, false
 	for name, alive := range statuses {
 		if alive {
@@ -1517,17 +1539,13 @@ func (s *GatewayServer) handleHealthServices(w http.ResponseWriter, r *http.Requ
 			degraded = true
 		}
 	}
+	overall := "healthy"
 	if down {
 		overall = "down"
 	} else if degraded {
 		overall = "degraded"
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"services": statuses,
-		"overall":  overall,
-	})
+	return map[string]any{"services": statuses, "overall": overall}
 }
 
 // -----------------------------------------------------------------------------

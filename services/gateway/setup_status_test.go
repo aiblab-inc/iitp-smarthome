@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 // setupStatusAuthServer serves aib-auth's keyless GET /setup/status with a fixed flag.
@@ -33,6 +36,7 @@ func newSetupStatusServer(t *testing.T, authURL string) (*GatewayServer, func())
 		t.Fatalf("tempdir: %v", err)
 	}
 	GlobalConfig = &Config{DBPath: filepath.Join(tempDir, "gw.db"), MockAuth: false}
+	GlobalRedis = &RedisService{client: nil} // 결정론: core health = unknown(best-effort, nil-safe)
 	db, err := InitDatabase()
 	if err != nil {
 		t.Fatalf("db: %v", err)
@@ -137,6 +141,50 @@ func TestSetupStatus_AuthDownReturns503(t *testing.T) {
 	code, _ := getSetupStatus(t, server)
 	if code != http.StatusServiceUnavailable {
 		t.Errorf("expected 503 when auth unreachable, got %d", code)
+	}
+}
+
+// TestSetupStatus_IncludesCoreHealth verifies the non-gating core health summary: configured
+// reflects ONLY onboarding (stays true with address+spaces) while core.overall reports the
+// runtime liveness independently (down here — no service heartbeats seeded), gateway=self-alive.
+func TestSetupStatus_IncludesCoreHealth(t *testing.T) {
+	auth := setupStatusAuthServer(t, true)
+	defer auth.Close()
+	server, done := newSetupStatusServer(t, auth.URL)
+	defer done()
+	if _, err := server.db.Exec("INSERT INTO household (k,v) VALUES ('address','서울시')"); err != nil {
+		t.Fatalf("seed household: %v", err)
+	}
+	if _, err := server.db.Exec("INSERT INTO spaces (id,name) VALUES ('s1','거실')"); err != nil {
+		t.Fatalf("seed spaces: %v", err)
+	}
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis: %v", err)
+	}
+	defer mr.Close()
+	prev := GlobalRedis
+	GlobalRedis = &RedisService{client: redis.NewClient(&redis.Options{Addr: mr.Addr()})}
+	defer func() { GlobalRedis = prev }()
+
+	code, body := getSetupStatus(t, server)
+	if code != http.StatusOK {
+		t.Fatalf("got %d", code)
+	}
+	// onboarding done → configured=true regardless of core health (non-gating).
+	if body["configured"] != true {
+		t.Errorf("configured must stay true (onboarding done) even when core is down, missing=%v", body["missing"])
+	}
+	core, ok := body["core"].(map[string]any)
+	if !ok {
+		t.Fatalf("core field missing/malformed: %v", body["core"])
+	}
+	services, _ := core["services"].(map[string]any)
+	if services["gateway"] != true {
+		t.Errorf("gateway should be self-alive, got %v", services["gateway"])
+	}
+	if core["overall"] != "down" {
+		t.Errorf("expected core.overall=down (no service heartbeats), got %v", core["overall"])
 	}
 }
 

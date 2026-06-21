@@ -53,7 +53,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces]}`(resumable, D19 §4) |
+| `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces], core}`(resumable, D19 §4). **비게이팅 `core` health 동봉**: `{services:{name:bool}, overall}`(`coreHealthSummary` — `/api/health/services`와 공유, best-effort·nil-safe `unknown`). first-run 클라이언트가 1콜로 설정+가동 동시 파악. `configured`는 health에 미영향(온보딩 ≠ 가동) |
 | `GET` | `/api/household` | `omnihub:resident` (거주자) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드 + 파생 lat/lon 반환 (D19 §5) |
 | `PUT` | `/api/household` | `omnihub:resident` (거주자) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용). HSET `state:home:household` + `household_updated` 발행(아래 §) |
 
