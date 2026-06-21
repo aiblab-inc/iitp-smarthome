@@ -210,6 +210,123 @@ func TestAuthSpace_ResidentDeniedOnCritical(t *testing.T) {
 	}
 }
 
+// TestAuthWallpad_BaselineMapsToResident verifies the 월패드 baseline 신원-매핑 (auth.md §2.1,
+// D26 #2): a SERVICE token whose client_id matches WALLPAD_S2S_CLIENT_ID is mapped to an
+// omnihub:resident device session (scopes synthesized, user=null) and passes resident reads.
+func TestAuthWallpad_BaselineMapsToResident(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	GlobalConfig = &Config{
+		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
+		MockAuth:           false,
+		WallpadS2SClientID: "wallpad-s2s",
+	}
+
+	db, err := InitDatabase()
+	if err != nil {
+		t.Fatalf("failed to init database: %v", err)
+	}
+	defer db.Close()
+
+	server := &GatewayServer{db: db}
+	_, _ = db.Exec("INSERT INTO spaces (id, name) VALUES ('space-01', '거실')")
+
+	// 월패드 client 토큰: role=SERVICE(단수), client_id=wallpad-s2s, scope 헤더 없음.
+	req := httptest.NewRequest(http.MethodGet, "/api/spaces", nil)
+	req.Header.Set("X-User-Role", "SERVICE")
+	req.Header.Set("X-Client-Id", "wallpad-s2s")
+
+	rec := httptest.NewRecorder()
+	server.handleSpaces(rec, req)
+
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("expected 200 OK for wallpad baseline (resident mapping), got %d", res.StatusCode)
+	}
+}
+
+// TestAuthWallpad_NonWallpadServiceRejected verifies fail-closed: a SERVICE token from any
+// client other than the wallpad has no public-path identity and is rejected (401).
+func TestAuthWallpad_NonWallpadServiceRejected(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	GlobalConfig = &Config{
+		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
+		MockAuth:           false,
+		WallpadS2SClientID: "wallpad-s2s",
+	}
+
+	db, err := InitDatabase()
+	if err != nil {
+		t.Fatalf("failed to init database: %v", err)
+	}
+	defer db.Close()
+
+	server := &GatewayServer{db: db}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/spaces", nil)
+	req.Header.Set("X-User-Role", "SERVICE")
+	req.Header.Set("X-Client-Id", "gateway-s2s") // 비-월패드 service 클라이언트
+
+	rec := httptest.NewRecorder()
+	server.handleSpaces(rec, req)
+
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401 for non-wallpad SERVICE token, got %d", res.StatusCode)
+	}
+}
+
+// TestAuthWallpad_DeniedOnCritical verifies the 공용 월패드 구조적 제외 불변식 (§9): the wallpad
+// baseline maps to omnihub:resident ONLY, so a critical route (DELETE space) is denied (403).
+func TestAuthWallpad_DeniedOnCritical(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "omnihub_auth_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	GlobalConfig = &Config{
+		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
+		MockAuth:           false,
+		WallpadS2SClientID: "wallpad-s2s",
+	}
+
+	db, err := InitDatabase()
+	if err != nil {
+		t.Fatalf("failed to init database: %v", err)
+	}
+	defer db.Close()
+
+	server := &GatewayServer{db: db}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/spaces/space-01", nil)
+	req.Header.Set("X-User-Role", "SERVICE")
+	req.Header.Set("X-Client-Id", "wallpad-s2s")
+
+	rec := httptest.NewRecorder()
+	server.handleSpaces(rec, req)
+
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("expected 403 for wallpad on critical route, got %d", res.StatusCode)
+	}
+}
+
 // TestProjectMessengerRouting verifies the N1 non-sensitive messenger_routing projection.
 func TestProjectMessengerRouting(t *testing.T) {
 	cases := []struct {

@@ -18,6 +18,9 @@ type Config struct {
 	AgentGRPC      string // Agent 서비스 dial 주소
 	MatterGRPC     string // Matter 서비스 dial 주소
 	SupervisorGRPC string // Supervisor dial 주소(확장 제어 평면 — 네트워크 격리 단독, option 2)
+	// WallpadS2SClientID 는 월패드가 보유한 client_credentials 토큰의 client_id (공개 식별자, 비밀 아님).
+	// authenticate()가 Tyk 주입 X-Client-Id 와 대조해 월패드 SERVICE 신원→omnihub:resident 매핑을 게이트한다(auth.md §2.1, D26 #2).
+	WallpadS2SClientID string
 }
 
 // GlobalConfig is the global configuration instance
@@ -78,15 +81,22 @@ func LoadConfig() {
 		supervisorGRPC = "supervisor:50056"
 	}
 
+	// 월패드 client_id (공개 식별자). 미설정 시 seed 정본값 wallpad-s2s.
+	wallpadClientID := os.Getenv("WALLPAD_S2S_CLIENT_ID")
+	if wallpadClientID == "" {
+		wallpadClientID = "wallpad-s2s"
+	}
+
 	GlobalConfig = &Config{
 		Port:           port,
 		MockAuth:       mockAuth,
 		DBPath:         dbPath,
 		RedisSocket:    redisSocket,
-		GatewayGRPC:    gatewayGRPC,
-		AgentGRPC:      agentGRPC,
-		MatterGRPC:     matterGRPC,
-		SupervisorGRPC: supervisorGRPC,
+		GatewayGRPC:        gatewayGRPC,
+		AgentGRPC:          agentGRPC,
+		MatterGRPC:         matterGRPC,
+		SupervisorGRPC:     supervisorGRPC,
+		WallpadS2SClientID: wallpadClientID,
 	}
 
 	log.Info("Configurations loaded",
@@ -98,6 +108,7 @@ func LoadConfig() {
 		"agent_grpc", GlobalConfig.AgentGRPC,
 		"matter_grpc", GlobalConfig.MatterGRPC,
 		"supervisor_grpc", GlobalConfig.SupervisorGRPC,
+		"wallpad_s2s_client_id", GlobalConfig.WallpadS2SClientID,
 	)
 }
 

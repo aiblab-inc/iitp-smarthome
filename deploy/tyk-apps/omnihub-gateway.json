@@ -23,6 +23,7 @@
           "X-User-Role": "$tyk_context.jwt_claims_role",
           "X-User-Groups": "$tyk_context.jwt_claims_groups",
           "X-User-Scopes": "$tyk_context.jwt_claims_scopes",
+          "X-Client-Id": "$tyk_context.jwt_claims_client_id",
           "X-Request-Id": "$tyk_context.request_id"
         },
         "global_headers_remove": [
@@ -31,6 +32,7 @@
           "X-User-Role",
           "X-User-Groups",
           "X-User-Scopes",
+          "X-Client-Id",
           "X-Request-Id"
         ]
       }

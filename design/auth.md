@@ -79,7 +79,10 @@ Content-Type: application/json
 
 > **per-client scope·audience 분리(구 D-1)는 폐기(2026-06-21)**: aib-auth에 표준 per-client scope를 (재)도입하는 대신, **Gateway 신원-매핑**으로 동일 효과를 달성한다 — aib-auth 표면을 늘리지 않고(외부 의존 무변경), 복잡도를 통제 쉬운 우리 코드(Gateway)에 둔다. 월패드 토큰은 scope·audience 분리 불요.
 
-> **Tyk 정합(검증 2026-06-21)**: `omnihub-gateway.json`은 `X-User-Role ← jwt_claims_role`(client 토큰=`SERVICE`)·`X-User-Id ← jwt_claims_sub`·`jwt_policy_field_name=policy`(client_credentials 토큰도 `policy` 클레임 보유)·aud 미강제. → 월패드 client 토큰이 기존 파이프라인을 통과하고 Gateway가 `X-User-Role=SERVICE`로 식별 가능. **forward-spec 가정**: 배포 시 Tyk가 client 토큰을 `/api`에서 통과시키는지 실측 확인.
+> **Tyk·Gateway 신원-매핑 배선(확정 2026-06-21, D26 #2 구현)**: 월패드 client 토큰과 사용자 토큰은 **둘 다 동일 RS256 키 서명 JWT**라 단일 `omnihub-gateway.json`(`/`)이 양쪽을 검증한다 — 별도 Tyk 앱 불요(공유 경로는 토큰 종류로 이중 라우팅 불가하므로 분리 자체가 불가). 차이는 클레임뿐이며 **1차 소스로 확정**: client 토큰은 `role`(단수)=`SERVICE`(`auth-server-go token.go:248`)·사용자 토큰은 `roles`(복수)이고 `role` 단수는 **없음**(`token.go:509`). 따라서 Tyk `X-User-Role ← jwt_claims_role`(단수) 주입은 **사용자=빈 값·월패드=`SERVICE`** → 그 자체로 service 토큰 판별자다.
+>   - **Tyk 변경 = `X-Client-Id ← jwt_claims_client_id` 주입 1줄 + `global_headers_remove`에 동일 추가**(안티-스푸핑). `X-User-Role`·기타 헤더는 무변경. aud 미강제(user 토큰은 `role≠SERVICE`로 Gateway가 거부, `gateway-s2s`는 Tyk ingress 미도달 → 정책지점은 Gateway 단일; aud 강제는 #8식 config drift 위험만 더함).
+>   - **Gateway 분기**(`authenticate()`, AND 결합): `X-User-Role=="SERVICE" && X-Client-Id==WALLPAD_S2S_CLIENT_ID` → `omnihub:resident` 기기 세션 합성(`user=null`, `IsWallpad=true`). `SERVICE`이지만 비-월패드 client_id는 공개 경로 신원 없음 → **401 fail-closed**. scope는 코드 합성(service 토큰엔 scope 클레임 없음, coarse)이라 critical·admin 미포함 → 공용 월패드 구조적 제외(§9) 자동.
+>   - **`WALLPAD_S2S_CLIENT_ID`** = 공개 식별자(비밀 아님), 평문 config, 기본 `wallpad-s2s`(seed 정본값). **배포 검증**: 신규 client_id 주입이 작동하려면 client 토큰의 `policy` 클레임이 `omnihub-gateway-api`에 바인딩된 유효 Tyk 정책에 매핑돼야 함(아니면 Gateway 도달 전 401) — 배포 시 실측.
 
 #### Gateway S2S 구현 요구사항
 

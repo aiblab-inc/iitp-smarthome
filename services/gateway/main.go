@@ -650,11 +650,12 @@ func main() {
 // -----------------------------------------------------------------------------
 
 type UserSession struct {
-	ID     string
-	Name   string
-	Email  string
-	Groups []string // aib-auth JWT "groups" claim (파싱만 — 인가 미사용)
-	Scopes []string // aib-auth JWT "scopes" claim — 인가 단일근거 (auth.md §2.5)
+	ID        string
+	Name      string
+	Email     string
+	Groups    []string // aib-auth JWT "groups" claim (파싱만 — 인가 미사용)
+	Scopes    []string // aib-auth JWT "scopes" claim — 인가 단일근거 (auth.md §2.5)
+	IsWallpad bool     // 월패드 기기 신원-매핑 세션 (user=null, scopes 합성). auth.md §2.1, D26 #2
 }
 
 // parseJSONStringArray decodes a Tyk-injected JSON array header value (e.g. `["omnihub-residents"]`).
@@ -681,12 +682,30 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 		}, nil
 	}
 
+	// 월패드 baseline 신원-매핑 (auth.md §2.1, D26 #2):
+	// service 토큰만 role(단수) 클레임을 가지며 그 값은 SERVICE다(사용자 토큰은 roles 복수 →
+	// X-User-Role 빈 값, token.go:248 vs :509). 따라서 X-User-Role=="SERVICE"는 service 토큰
+	// 판별자이고, 그 중 client_id가 월패드일 때만 omnihub:resident 기기 세션으로 매핑한다(user=null).
+	// service 토큰엔 scope 클레임이 없으므로 scope는 코드가 합성(coarse). critical·admin은 미포함
+	// → 공용 월패드 구조적 제외 불변식(§9) 자동 충족.
+	if r.Header.Get("X-User-Role") == "SERVICE" {
+		clientID := r.Header.Get("X-Client-Id")
+		if clientID == GlobalConfig.WallpadS2SClientID {
+			return &UserSession{
+				Scopes:    []string{"omnihub:resident"},
+				IsWallpad: true,
+			}, nil
+		}
+		// SERVICE이지만 월패드가 아닌 토큰(타 service 클라이언트)은 공개 경로 신원이 없다 → 거부(fail-closed).
+		return nil, fmt.Errorf("unauthorized: non-wallpad SERVICE token on public path (client_id=%q)", clientID)
+	}
+
 	userID := r.Header.Get("X-User-Id")
 	userEmail := r.Header.Get("X-User-Email")
 	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
 
 	// Tyk-injected identity headers (mandatory path — non-MockAuth requests must pass through Tyk).
-	// 인가는 X-User-Scopes 단일근거이므로 role 헤더는 신원 판정에 쓰지 않는다.
+	// 인가는 X-User-Scopes 단일근거이므로 role 헤더는 신원 판정에 쓰지 않는다(사용자 경로).
 	if userID != "" {
 		return &UserSession{
 			ID:     userID,
