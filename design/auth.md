@@ -121,11 +121,16 @@ Content-Type: application/json
                   → 신원→omnihub:resident 매핑 → 기기 세션 바인딩(scopes=[omnihub:resident], user=null) — S2S verify 불요
    → 이후 chat·device_state는 바인딩 scope로 인가(Agent 도구). 실패 시 연결 종료
 
-⑤ 주기 재인증·승급 (in-band, ~15분 창): 앱/월패드가 새 토큰(OTT/client) 재전송 → ③ 동일 메시지
-   → Gateway 재바인딩 → name·scopes·신선도 갱신 (연결 유지, 끊김 없음)
-   • 월패드 baseline→PIN-chat 승급: 기기 세션 중 사용자 PIN 입력 → OTT 재전송 → 실사용자 세션으로 전환(§2.9)
+⑤ 주기 재인증 (in-band, ~15분 창) = **같은 신원 토큰 갱신만**: 앱/월패드가 같은 신원의 새 토큰
+   (OTT/client) 재전송 → ③ 동일 메시지 → Gateway 재바인딩(name·scopes·신선도 갱신, **연결 유지·끊김 없음**).
+   동일-세션 가드(`id==기존 userID`)로 신원 교체는 거부 → **신원 전환은 ⑤이 아니라 재연결**이다(아래).
    • 세션 무효(로그아웃/만료/기기 비활성화) 시 재인증 누락 → 창 만료 시 Gateway close
 ```
+
+> **신원 전환 = 재연결(끊김 없음 아님), single-use OTT 강제 (확정 2026-06-21).** OTT는 verify 시 **원자적 1회 소비**(`ott.go` VerifyInternal)이므로 *기존 소켓에 OTT를 ⑤ 재전송*하면 OTT가 소비된 뒤 id-불일치로 close되어 **그 OTT로 재연결도 불가**하다. 따라서 신원 전환(월패드 baseline↔PIN-chat, frontend 재로그인)은 전부 **새 WS 연결 + first-auth(③④)** 로 한다 — 단일 WS는 한 신원만 건다.
+>   - **월패드 baseline→PIN-chat 승급**: §2.9로 OTT 획득 → **새 user WS** first-auth. 기존 device WS에 재전송 금지.
+>   - **PIN-chat→baseline 강등**: PIN 사용자 토큰은 600s·refresh 없음이라 신선도 만료 시 user WS가 close된다 → 월패드는 상시 보유한 client 토큰으로 baseline 복귀(client 토큰은 PIN 세션과 독립·불멸).
+>   - **권장 월패드 클라이언트 패턴 = baseline device WS 상시 + PIN-chat user WS 임시 오버레이**: 같은 `/ws` endpoint에 두 연결을 운용한다(둘 다 `wsClients` 등록·`broadcastToAll` 수신·id별 `ws_active` refcount 분리). chat 만료 시 **user WS만 닫히고 device WS는 무중단** → device_state·baseline 화면이 깜빡임 없이 유지되고 chat 패널만 "PIN 재입력"으로 복귀한다. (단일-소켓 재연결도 동작하나 잠깐 끊김 — 오버레이가 우월.) **endpoint 분리 아님**: 연결 수는 클라이언트 선택이고 Gateway는 무변경으로 지원한다.
 
 > **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18):** `{ active, user:{id, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. **월패드 2모드 (W1, 2026-06-21 정정)**: baseline 보기/제어·실시간 `device_state`는 **Gateway가 월패드 client 신원→`omnihub:resident` 세션 scope로 매핑**해 동작한다(REST=Tyk 경유 식별·WS=in-band client 토큰 Gateway 로컬 검증, ④[B]) — **사용자 없음(기기 신원)·aib-auth scope 무관**. **chat은 사용자 PIN 위임(Gateway 중개, §2.9 (B))**으로 실사용자 신원을 바인딩한다. ⚠️ 과거 "device login 시 `auto_grant`로 대표거주자 `omnihub:resident` 주입(Verify)" 서술은 **aib-auth 미실재 동작이라 폐기**(2026-06-21 1차소스 검증): ① client-credentials 토큰엔 `scopes` 클레임 자체가 없고(`token.go` issueClientToken), ② `IssueOTT`는 `authenticateUser`로 **USER 토큰 전용**(S2S 거부)이며 요청 구조체에 `auto_grant` 필드가 없고 OTT는 항상 호출 USER에 바인딩(`ott.go`·`helpers.go`), ③ `auto_grant`는 RoleScope→USER 속성이지 client 주입 기능이 아니다. 표준 OAuth **per-client scope(D-1)**로 대체.
 
@@ -137,7 +142,7 @@ Content-Type: application/json
 >   - **WS 배선**(`gateway/main.go`): 공유 헬퍼 `resolveWSToken`(first-auth·재인증 ⑤ 양쪽 호출)이 in-band 토큰을 판별한다 — `looksLikeJWT`(2 dots=client JWT / 0=OTT UUID) → [B]면 `VerifyServiceToken` + `client_id==WALLPAD_S2S_CLIENT_ID` → `omnihub:resident` 기기 세션(`id=client_id`, user=null), 아니면 [A] `VerifyOneTimeToken`. 비-월패드 SERVICE·위조·만료는 close.
 >   - **chat 게이트(불변식)**: 월패드 baseline 기기 세션은 **보기(sync)·제어(control)만** 허용하고 **chat은 `pin_required`로 거부**한다 — chat은 `user`(scopes)를 Agent로 넘겨 도구를 호출하므로, 기기 신원(합성 resident)으로 통과시키면 PIN 없는 권한 우회가 된다. 실사용자 바인딩은 PIN 위임(§2.9) 후에만(승급 = OTT 재인증). prefetch도 실사용자만(기기엔 aib-auth 프로필 없음). 일반 control(`InvokeCommand`)은 REST `handleControl`와 동일하게 **resident 레벨**이라 기기 세션 허용이 정상(승격 아님).
 >   - **§9 critical 제외가 성립하는 근거(load-bearing)**: 월패드 critical 제외는 (a) 신원-매핑에 `omnihub:critical` 미포함 + (b) **WS 메시지 타입에 critical-op이 부재**(커미셔닝·guest-access·삭제는 전부 critical-게이트된 REST 전용 라우트, WS 루프는 auth·sync·control·chat뿐)에 의존한다. ⚠️ **향후 WS에 commission/guest-access/delete류 메시지 타입을 추가하면 반드시 해당 경로를 `omnihub:critical`로 scope-gate**해야 이 불변식이 유지된다.
->   - **승급 seam**: baseline→PIN-chat 승급(⑤)은 재인증 시 `id`가 바뀌어 동일-세션 가드로 close된다 → 월패드는 새 OTT로 **재연결**(transition 아님). OTT 출처 `/api/wallpad/chat-auth`(#4) 구현 후 실연결되는 흐름이며, 미완 의존을 당겨 구현하지 않는다(CLAUDE.md "미완료 항목 미구현").
+>   - **승급 = 재연결(transition 아님)**: baseline→PIN-chat 승급은 재인증 ⑤이 아니라 **새 WS first-auth**로 한다(위 "신원 전환 = 재연결" 참조). 동일-세션 가드는 같은 소켓의 신원 교체를 거부해 이를 강제한다. OTT 출처 = `/api/wallpad/chat-auth`(#4, 구현 완료). 권장 클라이언트 = baseline device WS 상시 + chat user WS 오버레이.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
 
@@ -286,14 +291,16 @@ v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` �
    → 사용자 명의 UserAccessToken(sub=user, baseline∩천장, 600s, refresh 없음)
 ④ Gateway → aib-auth: POST /auth/ott/issue (Bearer=사용자 토큰, scope "tmp:auth:ws:execute") → OTT
    → Gateway가 OTT만 월패드에 반환(사용자 토큰은 Gateway가 즉시 폐기, 미반환)
-⑤ 월패드 → WS in-band { type:"auth", token:OTT } (기존 baseline WS를 ⑤ 재인증으로 승급, §2.1 W1)
+⑤ 월패드 → **새 WS 연결** + first-auth { type:"auth", token:OTT } (§2.1 W1 ②③; 권장: 기존 device WS는
+   유지한 채 user WS를 오버레이로 추가). ⚠️ OTT는 single-use라 **기존 device WS에 ⑤ 재전송 금지**(소비+close).
 ⑥ Gateway WS verify(OTT) → 실제 사용자 신원·user_scopes 바인딩 → chat 동작
+   (PIN 사용자 토큰 600s·refresh 없음 → 신선도 만료 시 user WS close → client 토큰으로 baseline 복귀)
 ```
 ③④의 사용자 토큰·OTT는 **Gateway가 캐시 금지**(대상 사용자 자격증명; `IssuePinToken` 안전제약 — 세션 종료 시 폐기, §2 ephemeral PIN-identity). 사용자 토큰은 OTT 발급 즉시 폐기하고 월패드엔 **OTT만 반환**. PIN 오류(`401 invalid_pin`·`403 pin_locked` 등)는 `AsS2sError` 코드로 그대로 월패드에 전파(재시도 금지 — lockout 카운터 보호).
 
 **구현**: Gateway가 **`POST /api/wallpad/chat-auth` 라우트 제공**(월패드 client 신원 게이트) → ③ `IssuePinToken`은 **`gateway-s2s` S2S 자격**으로(`packages/shared-go/auth_s2s`), ④ `/auth/ott/issue`는 **③이 발급한 PIN UserAccessToken을 user `Bearer`로** 호출한다(④는 S2S가 아니라 사용자 토큰 대리 호출이라 `auth_s2s` 밖 — Gateway에 user-token HTTP 헬퍼 1개 신규). **`SEED_FILE`의 `gateway-s2s` serviceClient에 `impersonation_ceiling: ["omnihub:resident"]` 정의**(런타임 admin 호출 아님 — SEED_FILE 사전 프로비저닝, D19; 정본 seed = `starter-kit/config/omnihub-seed.json`). `IssuePinToken` Go S2S 클라이언트(`packages/shared-go/auth_s2s`, 안전제약 내장)는 Gateway가 사용. 기기 기본 보기/제어는 Gateway 신원-매핑(`omnihub:resident`)·REST resident 게이팅으로 동작한다(§2.1·§2.5). **월패드는 `/internal`에 일절 닿지 않는다.**
 
-**소스 검증 + 강등 (2026-06-21 확정 · Option A).** 위 흐름의 aib-auth 프리미티브를 1차 소스로 전수 검증: ③ PIN 토큰은 `typ=UserAccessToken`·`aud`=일반 user audience(`token.go` `IssuePinToken`)라 ④ `IssueOTT`의 `authenticateUser`(=`VerifyAccessToken`, typ∈{Access,UserAccess}) 게이트를 통과하며, `tmp:auth:ws:execute`는 유효 OTT scope(`ott.go`)다 → A는 **현 설계 그대로 성립**(앱 WS 경로와 동일 OTT→`VerifyOneTimeToken`, WS 코드 분기 추가 없음). **강등(기명→익명 baseline)은 클라이언트 구동**: 드로어 닫힘·무활동·세션 종료 시 월패드가 client 토큰을 ⑤ 재전송해 baseline 세션으로 복귀한다(별도 서버 강등 타이머 불요). **핵심 — 기명 세션 scope = baseline `omnihub:resident`로 동일**(차이는 attribution·개인화뿐, 권한 상승 아님)이라, 강등이 누락돼도 잔존 위험은 권한이 아니라 귀속에 국한된다(공용 단말 critical은 §2.9 말미 경계대로 애초에 부재).
+**소스 검증 + 강등 (2026-06-21 확정 · Option A).** 위 흐름의 aib-auth 프리미티브를 1차 소스로 전수 검증: ③ PIN 토큰은 `typ=UserAccessToken`·`aud`=일반 user audience(`token.go` `IssuePinToken`)라 ④ `IssueOTT`의 `authenticateUser`(=`VerifyAccessToken`, typ∈{Access,UserAccess}) 게이트를 통과하며, `tmp:auth:ws:execute`는 유효 OTT scope(`ott.go`)다 → A는 **현 설계 그대로 성립**(앱 WS 경로와 동일 OTT→`VerifyOneTimeToken`, WS 코드 분기 추가 없음). **강등(기명→익명 baseline)은 클라이언트 구동·재연결**: 드로어 닫힘·무활동·PIN 토큰(600s) 신선도 만료 시 월패드가 client 토큰으로 baseline에 복귀한다 — 권장 오버레이 모델에선 user WS만 닫고 상시 device WS가 baseline을 무중단 유지(§2.1 W1 ⑤), 단일-소켓 모델에선 client 토큰으로 새 WS 재연결(별도 서버 강등 타이머 불요). **핵심 — 기명 세션 scope = baseline `omnihub:resident`로 동일**(차이는 attribution·개인화뿐, 권한 상승 아님)이라, 강등이 누락돼도 잔존 위험은 권한이 아니라 귀속에 국한된다(공용 단말 critical은 §2.9 말미 경계대로 애초에 부재).
 
 **PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 
