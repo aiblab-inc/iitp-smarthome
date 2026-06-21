@@ -1392,14 +1392,23 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 | 9 | 인프라 | `tools/home-seed` 부트스트랩 툴 | `test-bootstrap-tool.md` (B 하이브리드) | ❌ 미구현 — `tools/`에 ext-seed·matter-sim만 | Go init 컨테이너(ext-seed 레이아웃 참조) · P0~P8 멱등 오케스트레이션(D19 §4 ①~⑤ 헤드리스 재실행 + 테스트 fixture) · `docker-compose.full.yml` `profiles:[seed]` 통합. Tyk setup/admin 선결 충족. 부수: starter-kit/tyk/apps에 auth-setup/auth-admin sync |
 | 10 | 테스트(선택) | MOCK_AUTH 세션 `admin:*` | `test-bootstrap-tool.md` (B 하이브리드) | ⚠️ resident+critical만 — `main.go:672-680` | (선택) admin 라우트 단위테스트 필요 시 mock 세션에 `admin:*` 추가 |
 
-### 26.2 착수 순서 (의존성)
+### 26.2 현황·재개 (2026-06-21 세션 종료 시점)
 
-```
-[8 자격배선] ─┐
-[1 SDK PUT] ─┼─→ [4 chat-auth]      [6 member-profiles PUT]
-aib-auth pubkey ─→ [3 WS [B]]
-독립: [2 REST 매핑] · [5 members] · [7 setup/status] · [9 home-seed(Tyk✅)] · [10 선택]
-```
+**✅ 완료(코드+테스트+커밋): #1·#2·#3·#4·#5·#6·#7·#8** — 월패드 인증/chat·member-profiles·setup/status·신원매핑 전부. 부수 완료: household `locale`+tz 기본값(set-if-missing), spaces 기본 템플릿 시드 제거(2-B), setup/status에 비게이팅 coarse `core.overall` 동봉(보안리뷰로 per-service 열거는 resident-gated `/api/health/services`에만).
 
-권장: **(1)** #8+#1(선결·소작업) → **(2)** 월패드 baseline 핵심 #2→#3→#5→#4 → **(3)** #6·#7 → **(4)** #9 home-seed(병행 가능). **잔여 미확정 설계 없음** — 전건 추가 결정 없이 구현 대기.
+**⬜ 잔여 작업 (다음 재개 시작점):**
+
+1. **setup 마법사 gateway API 갭 2건**(전수점검서 발견, D19 §5 명시·미구현 — **권장 첫 착수**):
+   - **갭A `GET /api/household` 신설** — 현 `handleHousehold`는 PUT 전용(GET→405). 폼 prefill용(`GetHouseholdSnapshot` wrap + 파생 lat/lon, resident). 정본 svc-gateway §57.
+   - **갭B `POST /api/spaces` 서버-id 전환** — 현재 `{id,name}` 둘 다 필수(client-id 강제). D19 §5는 **`{name}`만 받고 서버가 불투명 uuid 생성·`{id}` 반환**. ⚠️ home-seed(#9) P4도 `{name}` 전제라 양쪽을 막음. `space_id`는 FK 아닌 string이라 전환 안전.
+2. **#9 `tools/home-seed`** — 테스트/E2E 부트스트랩 툴(프로덕션 비크리티컬, 통합/E2E 가동의 선결). 정본 `test-bootstrap-tool.md`. 갭B 선결.
+3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.
+
+**⚠️ 배포/이연:**
+- **#7 Tyk overlap 우선순위 실측** — `omnihub-setup-status.json`(`/api/setup/status`)이 `auth-setup.json`(`/api/setup/`)보다 우선하는지 라이브 Tyk v5.8.14로 확인. 실패 시 폴백=비충돌 경로(1-B, 예 `/api/onboarding/status`).
+- **평면도(§13) post-MVP** — 스텝④ 템플릿은 MVP=**방 이름만 동결**. 평면도(zone+이미지) ship 시 `PUT /api/floorplan`·`PUT /api/spaces/{id}/geometry`+gateway.db v2 스키마 신설(설계 §13 확정·**코드 미구현**, 별도 트랙). 사용자 결정(MVP 동결 유지 vs 지금 구현) 대기.
+
+**미해소 질문(사용자):** `/api/household` 엔드포인트 "위치" 우려 — 구체 지점 미확정(경로네이밍/그룹핑/소유/인증계층 중 무엇인지 질문 상태). 현 canon=`/api/household`(resident, GET신설+PUT).
+
+**기준 커밋:** `af8224c`(보안 fix) ← `4377bd6`(core health) ← `615b60d`(#7 1A+2B) ← … `cae7719`(#2). 빌드·vet·전체 테스트 통과 상태.
 
