@@ -158,6 +158,40 @@ func TestMemberProfiles_SelfPut(t *testing.T) {
 	}
 }
 
+// TestMemberProfiles_AdminPutsOther verifies the core M6 caregiver action: admin:* edits
+// ANOTHER member's profile (B3 merge forwarded to that member's /internal path).
+func TestMemberProfiles_AdminPutsOther(t *testing.T) {
+	m := newMemberProfileMock(t)
+	defer m.srv.Close()
+	server := memberProfileServer(t, m)
+
+	rec := httptest.NewRecorder()
+	server.handleMemberProfiles(rec, adminReq(http.MethodPut, "/api/member-profiles/u-2", `{"profile_data":{"meds":"insulin"}}`))
+	if rec.Result().StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for admin editing another member, got %d", rec.Result().StatusCode)
+	}
+	if !strings.Contains(m.putBody, "insulin") {
+		t.Errorf("admin PUT body not forwarded: %q", m.putBody)
+	}
+	if m.putUserPath != "/internal/users/u-2/profile" {
+		t.Errorf("admin PUT targeted wrong user: %q", m.putUserPath)
+	}
+}
+
+// TestMemberProfiles_RejectsPathTraversal verifies a user_id containing '/' is rejected (400)
+// before any S2S call (no upstream URL pollution).
+func TestMemberProfiles_RejectsPathTraversal(t *testing.T) {
+	m := newMemberProfileMock(t)
+	defer m.srv.Close()
+	server := memberProfileServer(t, m)
+
+	rec := httptest.NewRecorder()
+	server.handleMemberProfiles(rec, adminReq(http.MethodGet, "/api/member-profiles/u-1/extra", ""))
+	if rec.Result().StatusCode != http.StatusBadRequest {
+		t.Errorf("expected 400 for path with extra segment, got %d", rec.Result().StatusCode)
+	}
+}
+
 // TestMemberProfiles_MeAlias verifies /me resolves to the caller's own id.
 func TestMemberProfiles_MeAlias(t *testing.T) {
 	m := newMemberProfileMock(t)

@@ -905,6 +905,11 @@ func (s *GatewayServer) handleMemberProfiles(w http.ResponseWriter, r *http.Requ
 	if targetID == "me" {
 		targetID = session.ID // 월패드 기기 세션은 ID="" → self 불성립 → 아래 게이트에서 403
 	}
+	// 경로 끝 세그먼트만 user_id로 받는다 — 추가 `/`(예: /{id}/extra·traversal)는 S2S URL을 오염시키므로 거부.
+	if strings.Contains(targetID, "/") {
+		http.Error(w, "400 Bad Request: invalid user_id", http.StatusBadRequest)
+		return
+	}
 	isAdmin := containsString(session.Scopes, "admin:*")
 	isSelf := session.ID != "" && session.ID == targetID
 	if !isAdmin && !isSelf {
