@@ -43,6 +43,28 @@ func (c *AuthS2SClient) GetUserProfile(ctx context.Context, userID string) (json
 	return profileBytes, nil
 }
 
+// UpdateUserProfile merges profile_data for a target user over S2S (aib-auth B3 — the
+// write pair of GetUserProfile) and write-through mirrors the updated profile into the
+// control-net Redis cache before returning. profileData is a partial map: a provided key
+// overwrites, a nil value deletes, unspecified keys persist (merge runs server-side).
+// Authz (admin:*/self) is the caller route's job — this is a coarse S2S write.
+func (c *AuthS2SClient) UpdateUserProfile(ctx context.Context, userID string, profileData map[string]any) (json.RawMessage, error) {
+	updated, err := c.sdkClient.UpdateUserProfile(ctx, userID, profileData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update profile via Go S2S SDK: %w", err)
+	}
+
+	profileBytes, err := json.Marshal(updated)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal updated S2S profile: %w", err)
+	}
+
+	// Write-through: reflect the new profile into Redis synchronously so the mirror is
+	// consistent with the write before the caller responds (unlike the read path's async mirror).
+	c.mirrorToRedis(userID, profileBytes)
+	return profileBytes, nil
+}
+
 // mirrorToRedis serializes profile data and pushes to control network Redis cache
 func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

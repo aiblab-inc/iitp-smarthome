@@ -371,13 +371,15 @@ func main() {
 		log.Error("CRITICAL: AUTH_SERVER_URL environment variable is required")
 		os.Exit(1)
 	}
+	// S2S 자격(gateway-s2s 클라이언트)은 비-mock에서 필수다. 과거의 silent 기본값
+	// (test-client-cc)은 env 누락을 조용히 통과시켜, seed의 gateway-s2s와 불일치한 채
+	// 토큰 발급/PIN 위임이 런타임 403으로 깨지고 MOCK 단위검증에선 미포착됐다
+	// (gateway-code-review-2026-06-03 §S2S). AUTH_SERVER_URL 가드와 동형으로 fail-fast.
 	s2sClientID := os.Getenv("S2S_CLIENT_ID")
-	if s2sClientID == "" {
-		s2sClientID = "test-client-cc"
-	}
 	s2sClientSecret := os.Getenv("S2S_CLIENT_SECRET")
-	if s2sClientSecret == "" {
-		s2sClientSecret = "test-secret-cc"
+	if !GlobalConfig.MockAuth && (s2sClientID == "" || s2sClientSecret == "") {
+		log.Error("CRITICAL: S2S_CLIENT_ID and S2S_CLIENT_SECRET are required when MOCK_AUTH is false (gateway-s2s client)")
+		os.Exit(1)
 	}
 	s2sClient := NewAuthS2SClient(authServerURL, s2sClientID, s2sClientSecret)
 

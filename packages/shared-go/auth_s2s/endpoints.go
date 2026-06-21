@@ -88,8 +88,8 @@ type PinTokenResponse struct {
 // ─── Endpoint methods ───────────────────────────────────────────────────────────
 //
 // Implemented surface = the methods OmniHub consumes plus the OTT/PIN core:
-// GetUserProfile, VerifyOneTimeToken, GetUserScopes, SearchUsers, IssuePinToken,
-// InvalidateUser. The guide (backend_s2s_sdk_guide §6) also defines six pure-lookup
+// GetUserProfile, UpdateUserProfile (B3 write), VerifyOneTimeToken, GetUserScopes,
+// SearchUsers, IssuePinToken, InvalidateUser. The guide (backend_s2s_sdk_guide §6) also defines six pure-lookup
 // methods — batchGetUsers, getPeers, getRole, getRoleMembers, getGroup,
 // getGroupMembers — deliberately omitted here: they have no consumer, and CLAUDE.md
 // mandates the simplest design. Add them (paginated `{data,total,total_pages,...}`
@@ -169,6 +169,33 @@ func (c *AuthS2sClient) doProfile(ctx context.Context, id, etag string) (*http.R
 		return nil, fmt.Errorf("profile request failed: %w", err)
 	}
 	return resp, nil
+}
+
+// UpdateUserProfile merges profile_data into a target user's profile over S2S
+// (PUT /internal/users/{id}/profile — the write pair of GetUserProfile, aib-auth B3).
+// The map is a PARTIAL update mirroring the user's own UpdateMe: a provided key
+// overwrites, a key whose value is nil is DELETED, and unspecified keys are preserved
+// (the merge runs server-side). Authz is coarse — a valid service token is the only
+// gate; the caller (Gateway) enforces admin:*/self at its own route.
+//
+// On success the user's cached profile is dropped so the next GetUserProfile
+// revalidates against the new ETag. Retries once on 401 (service-token expiry only):
+// the merge is idempotent and B3 has no PIN-style domain 401 to mask, so a retry is safe.
+func (c *AuthS2sClient) UpdateUserProfile(ctx context.Context, id string, profileData map[string]any) (*S2sUserProfile, error) {
+	body, err := json.Marshal(map[string]any{"profile_data": profileData})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode profile_data: %w", err)
+	}
+	resp, err := c.do(ctx, http.MethodPut, "/internal/users/"+id+"/profile", body, requestOptions{retryOn401: true})
+	if err != nil {
+		return nil, err
+	}
+	var out S2sUserProfile
+	if err := readJSON(ctx, resp, &out); err != nil {
+		return nil, err
+	}
+	c.InvalidateUser(id) // drop the now-stale cached profile after a successful write
+	return &out, nil
 }
 
 // VerifyOneTimeToken verifies and atomically consumes a one-time token (guide §4④,

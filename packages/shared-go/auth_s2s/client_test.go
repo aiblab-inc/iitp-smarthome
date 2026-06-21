@@ -87,6 +87,101 @@ func TestWireContractSnakeCase(t *testing.T) {
 	}
 }
 
+// TestUpdateUserProfileWriteThrough is the load-bearing test for the B3 write: it pins
+// the snake_case request body (profile_data), the null=delete contract surviving marshal,
+// and — the whole point of the call — that a successful write InvalidateUser(id)s so the
+// next GetUserProfile re-fetches instead of serving the pre-write cache.
+func TestUpdateUserProfileWriteThrough(t *testing.T) {
+	var getCalls, putCalls int32
+	var putBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/auth/token":
+			writeJSON(w, 200, tokenBody)
+		case r.URL.Path == "/internal/users/u1/profile" && r.Method == http.MethodGet:
+			atomic.AddInt32(&getCalls, 1)
+			w.Header().Set("ETag", `"v1"`)
+			writeJSON(w, 200, `{"id":"u1","name":"테스터","profile_data":{"old":"x"}}`)
+		case r.URL.Path == "/internal/users/u1/profile" && r.Method == http.MethodPut:
+			atomic.AddInt32(&putCalls, 1)
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &putBody)
+			w.Header().Set("ETag", `"v2"`)
+			writeJSON(w, 200, `{"id":"u1","name":"테스터","profile_data":{"mobility":"wheelchair"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "cid", "secret")
+	ctx := context.Background()
+
+	// Seed the cache with a pre-write GET.
+	if _, err := c.GetUserProfile(ctx, "u1"); err != nil {
+		t.Fatalf("seed GetUserProfile: %v", err)
+	}
+
+	// Write: overwrite one key, delete another (nil → null).
+	updated, err := c.UpdateUserProfile(ctx, "u1", map[string]any{"mobility": "wheelchair", "old": nil})
+	if err != nil {
+		t.Fatalf("UpdateUserProfile: %v", err)
+	}
+	if updated.ProfileData["mobility"] != "wheelchair" {
+		t.Errorf("response decode failed: %+v", updated.ProfileData)
+	}
+
+	// Request body must be snake_case profile_data, with the null-delete key preserved.
+	pd, ok := putBody["profile_data"].(map[string]any)
+	if !ok {
+		t.Fatalf("request body missing snake_case profile_data: %v", putBody)
+	}
+	if pd["mobility"] != "wheelchair" {
+		t.Errorf("profile_data.mobility not sent: %v", pd)
+	}
+	if v, present := pd["old"]; !present || v != nil {
+		t.Errorf("null-delete key must marshal as present-and-null (old:null), got present=%v val=%v", present, v)
+	}
+
+	// The write must have invalidated the cache → next GET re-fetches (getCalls 1 → 2).
+	if _, err := c.GetUserProfile(ctx, "u1"); err != nil {
+		t.Fatalf("post-write GetUserProfile: %v", err)
+	}
+	if getCalls != 2 {
+		t.Errorf("write must InvalidateUser → expected 2 GETs (pre + post-write re-fetch), got %d", getCalls)
+	}
+	if putCalls != 1 {
+		t.Errorf("expected exactly 1 PUT, got %d", putCalls)
+	}
+}
+
+// TestUpdateUserProfile401RetryOnce asserts the B3 write refreshes the service token and
+// retries once on 401 (token expiry) — correct here because the merge is idempotent and
+// has no PIN-domain 401 to mask (unlike IssuePinToken).
+func TestUpdateUserProfile401RetryOnce(t *testing.T) {
+	var putCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/token" {
+			writeJSON(w, 200, tokenBody)
+			return
+		}
+		if atomic.AddInt32(&putCalls, 1) == 1 {
+			writeJSON(w, 401, `{"error":"token_expired","message":"expired"}`)
+			return
+		}
+		writeJSON(w, 200, `{"id":"u1","name":"테스터","profile_data":{"k":"v"}}`)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "cid", "secret")
+	if _, err := c.UpdateUserProfile(context.Background(), "u1", map[string]any{"k": "v"}); err != nil {
+		t.Fatalf("expected 401 retry to succeed, got %v", err)
+	}
+	if putCalls != 2 {
+		t.Errorf("expected exactly 2 PUTs (1 fail + 1 retry), got %d", putCalls)
+	}
+}
+
 // TestTraceRelayFromLoggerContext asserts dual trace IDs are relayed from the
 // canonical logger.TraceContext, with correlation falling back to request ID.
 func TestTraceRelayFromLoggerContext(t *testing.T) {
