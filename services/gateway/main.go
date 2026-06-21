@@ -460,6 +460,7 @@ func main() {
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
+	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers))) // GET 로스터(월패드 이름 선택, resident)
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
@@ -753,6 +754,27 @@ func jsonResponse(w http.ResponseWriter, statusCode int, data any) {
 // -----------------------------------------------------------------------------
 // REST API Handlers
 // -----------------------------------------------------------------------------
+
+// handleWallpadMembers serves the household member roster for the wallpad name picker
+// (GET /api/wallpad/members, D26 #5 · auth.md §2.9). resident-gated: 주 소비자는 월패드
+// baseline 세션(omnihub:resident 신원-매핑)이며, 사용자가 PIN-chat 승급 전 이름을 고르는
+// 용도다. {id,name}만 투영(PII 차단). 단일 세대라 무필터 = 전체 거주자(take≤50).
+func (s *GatewayServer) handleWallpadMembers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		return
+	}
+	members, err := s.s2sClient.ListMembers(r.Context())
+	if err != nil {
+		log.Error("Failed to list household members", "err", err)
+		http.Error(w, "500 Internal Server Error: member roster unavailable", http.StatusInternalServerError)
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"members": members})
+}
 
 // handleSpaces processes CRUD requests for home spaces (spaces)
 func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {

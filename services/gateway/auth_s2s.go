@@ -152,6 +152,28 @@ func (c *AuthS2SClient) VerifyOneTimeToken(ctx context.Context, ticket string) (
 	return res.User.ID, res.User.Name, res.UserScopes, nil
 }
 
+// Member is the minimal household-roster projection exposed to the wallpad name picker
+// (D26 #5): id + name ONLY. Email·roles·groups·profile_data 등 PII는 투영하지 않는다.
+type Member struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListMembers returns the household member roster ({id,name}만) for the wallpad name picker
+// (auth.md §2.9, D26 #5). 단일 세대 전제(project_aib_auth_single_household)이므로 무필터
+// SearchUsers = 전체 거주자이며 take 상한은 50이다. PII(email·profile_data)는 절대 투영하지 않는다.
+func (c *AuthS2SClient) ListMembers(ctx context.Context) ([]Member, error) {
+	res, err := c.sdkClient.SearchUsers(ctx, auth_s2s.SearchParams{Take: 50})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list household members via Go S2S SDK: %w", err)
+	}
+	members := make([]Member, 0, len(res.Data))
+	for _, u := range res.Data {
+		members = append(members, Member{ID: u.ID, Name: u.Name})
+	}
+	return members, nil
+}
+
 // BootstrapProfiles scans auth-server users list and populates Redis profiles cache at boot time
 func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 	res, err := c.sdkClient.SearchUsers(ctx, auth_s2s.SearchParams{Take: 50})
