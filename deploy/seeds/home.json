@@ -1,0 +1,64 @@
+{
+  "household": {
+    "household_name": "테스트 세대",
+    "address": "서울특별시 강남구 테헤란로 123",
+    "timezone": "Asia/Seoul",
+    "locale": "ko"
+  },
+  "spaces": [
+    { "name": "거실", "sim_space": "living" },
+    { "name": "안방", "sim_space": "bedroom" },
+    { "name": "주방", "sim_space": "kitchen" },
+    { "name": "현관", "sim_space": "entrance" },
+    { "name": "욕실", "sim_space": "bathroom" }
+  ],
+  "admin": {
+    "email": "admin@omnihub.test",
+    "password": "Passw0rd!",
+    "name": "관리자(대표거주자)"
+  },
+  "residents": [
+    {
+      "email": "mom@omnihub.test",
+      "password": "Passw0rd!",
+      "name": "엄마",
+      "pin": "1234",
+      "profile_data": {
+        "birthdate": "1985-03-01",
+        "gender": "female",
+        "role_in_family": "parent",
+        "age_group": "adult",
+        "preferred_temp_min": 21,
+        "preferred_temp_max": 24,
+        "wake_time": "06:30",
+        "sleep_time": "23:00",
+        "accounts": { "telegram": "111111111" }
+      },
+      "presence_device": {
+        "device_id": "mom-phone",
+        "home_bssids": ["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"]
+      }
+    },
+    {
+      "email": "dad@omnihub.test",
+      "password": "Passw0rd!",
+      "name": "아빠",
+      "pin": "5678",
+      "profile_data": {
+        "birthdate": "1983-07-15",
+        "gender": "male",
+        "role_in_family": "parent",
+        "age_group": "adult",
+        "preferred_temp_min": 20,
+        "preferred_temp_max": 23,
+        "wake_time": "07:00",
+        "sleep_time": "23:30",
+        "accounts": { "telegram": "222222222" }
+      },
+      "presence_device": {
+        "device_id": "dad-phone",
+        "home_bssids": ["aa:bb:cc:dd:ee:ff"]
+      }
+    }
+  ]
+}

@@ -545,6 +545,11 @@ func main() {
 					continue
 				}
 				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason)
+				// 커미셔닝 성공 시 미할당 기기 목록이 바뀌므로 devicesCache 무효화 — 60s TTL 동안
+				// GET /api/devices 가 stale(신규 노드 미반영)을 서빙하는 것을 막는다(node_removed 8.2와 대칭).
+				if evt.Success {
+					server.devicesCache.invalidate()
+				}
 				b, _ := json.Marshal(CommissioningResultMsg{
 					Type:    "commissioning_result",
 					Success: evt.Success,

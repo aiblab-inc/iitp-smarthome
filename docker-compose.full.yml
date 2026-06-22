@@ -264,11 +264,30 @@ services:
   matter-sim:
     build: { context: tools/matter-sim, dockerfile: Dockerfile }
     environment:
-      MATTER_SIM_SPACES: "living"
+      MATTER_SIM_SPACES: "living,bedroom,kitchen,entrance,bathroom"   # home-seed home.json sim_space 합집합 정렬(#9)
       DATA_DIR: "/data"
     ports: ["5600:5600"]
     volumes: ["sim-data:/data"]
     networks: [core-net]
+
+  # 통합/E2E 부트스트랩 시드(#9) — 1회성. setup 마법사(D19 §4)의 헤드리스 쌍둥이 + 테스트 fixture
+  # (전원 PIN·presence·매터 기기 커미셔닝→공간 할당). 순수 외부 REST 클라이언트(Tyk + sim).
+  # 기본 up 제외(profiles) — `docker compose --profile seed run --rm home-seed`. 정본 design/test-bootstrap-tool.md.
+  home-seed:
+    profiles: [seed]
+    build: { context: ., dockerfile: tools/home-seed/Dockerfile }
+    environment:
+      SEED_FILE: "/seeds/home.json"
+      TYK_URL: "http://tyk:8080"                        # auth-net 도달(/idp/* + /api/*)
+      SIM_URL: "http://matter-sim:5600"                 # core-net 도달
+    volumes: ["./deploy/seeds:/seeds:ro"]
+    depends_on:                                          # 기동 순서만 — 실 readiness는 P0 health-wait 폴링
+      tyk: { condition: service_started }
+      auth-server: { condition: service_healthy }
+      gateway: { condition: service_started }            # gateway엔 healthcheck 없음 → started + P0 폴링
+      matter: { condition: service_started }
+      matter-sim: { condition: service_started }
+    networks: [auth-net, core-net]                       # Tyk(auth-net) + matter-sim(core-net) 브리지(gateway 동형)
 
 volumes:
   dev-auth-db:

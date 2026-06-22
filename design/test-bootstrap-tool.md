@@ -101,12 +101,13 @@ P6 PINs  [테스트 fixture]: resident별 login → PUT /idp/auth/me/pin {curren
                        ※ 마법사 스텝5(본인·선택)를 넘어 **전원 PIN** 강제(월패드 PIN-chat 테스트 전제)
 P7 presence[테스트 fixture]: presence_device resident → POST /api/presence/device/register {device_id, home_bssids} (user Bearer, 갭C)
                        ※ 멱등: presence_token 캐시 보유 시 X-Presence-Token 동봉 재등록 → home_bssids in-place 갱신(토큰 재발급 없음)
-P8 matter[fixture]    : sim /devices(SIM_URL:5600) 읽어 {space,label,pairing_code}. **기기별 직렬 처리**(상관·멱등):
-                       라벨이 이미 assigned면 skip
+P8 matter[fixture]    : sim /devices(SIM_URL:5600) 읽어 [{id,label,space,type,pairing_code}]. **기기별 직렬 처리**(상관·멱등):
+                       라벨이 이미 assigned(GET /api/devices)면 skip
                        : else POST /api/devices/commission {pairing_code} (admin resident Bearer, 갭D) → 202
-                       : commissioning_result(node_id) 대기 → 카탈로그 ep 조회
-                       : PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)} (resident)
+                       : GET /api/devices 폴링 — 새 미할당 노드 등장까지(직렬이라 1개) → 그 노드 = 해당 sim 기기
+                       : 카탈로그 endpoints[].ep 추출 → ep별 PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)} (resident)
                        ※ map: sim.space ⟶ spaces[].sim_space 일치 공간의 space_id (§12). 미매칭 sim.space=미할당+로그
+                       ※ 순수 REST 폴링 상관(Redis/WS 미구독 — 외부 클라이언트 원칙). 직렬이라 미할당 diff=1개로 명확
 P9 (범위 밖)          : 확장(ext-seed) → §6
 ```
 
@@ -231,13 +232,15 @@ home-seed:
 - 미할당 카탈로그(`state:device:unassigned`)는 **matter 소유**(`index.js:880`, 커미셔닝 시점 기록) — **device_type·클러스터만 담고 sim의 space/label 힌트 없음**. → 공간 매핑은 **커미셔닝 시점에 상관**해야 한다(post-hoc 복원 불가).
 - sim `/devices`(`:5600`)는 기기별 **`{id, label, space, type, pairing_code}`** 반환(15종, 5 space=`living/bedroom/kitchen/entrance/bathroom`, 라벨 전부 고유). `MATTER_SIM_SPACES` env로 spawn 필터.
 
-### 12-2. 흐름 (P8 — 기기별 직렬)
-sim `/devices` 순회, **기기별로 commission→할당을 원자적으로** 처리(상관 보존·크래시 시 깨끗한 prefix):
-1. 라벨이 이미 assigned(`GET /api/devices`) → **skip**(멱등 키 = 고유 라벨).
+### 12-2. 흐름 (P8 — 기기별 직렬, 순수 REST 폴링)
+sim `/devices`(= `[{id,label,space,type,port,pairing_code}]`) 순회, **기기별로 commission→할당을 원자적으로** 처리(상관 보존·크래시 시 깨끗한 prefix). **Redis/WS 미구독** — 외부 클라이언트 원칙대로 `GET /api/devices` 폴링으로 상관:
+1. 라벨이 이미 assigned(`GET /api/devices` 의 `assigned[].label`) → **skip**(멱등 키 = 고유 라벨).
 2. `POST /api/devices/commission {pairing_code}`(admin **resident** Bearer — 갭D) → 202.
-3. `commissioning_result` 이벤트(node_id) 대기 → 카탈로그에서 그 노드의 ep(s) 조회.
-4. ep별 `PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)}`(resident).
+3. **`GET /api/devices` 폴링**(타임아웃·간격) — `unassigned` 집합이 직전 대비 새 `node_id` 1개 등장할 때까지(직렬이라 정확히 1개) → 그 노드 = 방금 커미셔닝한 sim 기기.
+4. 그 노드의 카탈로그(`unassigned[].metadata.endpoints[].ep`) 추출 → ep별 `PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)}`(resident).
    - **map (방식 (i))**: `sim.space` == 시드 `spaces[].sim_space`인 공간의 `space_id`. 미매칭 → 미할당 + 로그(안전 degrade).
+
+**응답 형태(구현 참조)**: `GET /api/devices` → `{assigned:[{node_id,ep,label,space_id,device_type}], unassigned:[{node_id, metadata:{node_id,info,availability,endpoints:[{ep,device_type,clusters:[{cl,...}]}]}}]}`. sim `/devices` → `[{id,label,space,type,port,pairing_code}]`. commission → `202`. assign(PUT) → `200`.
 
 ### 12-3. 선결 — 갭D: commission 게이트 `critical→resident` ✅ 완료(2026-06-22)
 **변경**: `services/gateway/main.go` `handleCommission` 의 `authorize(w, r, "omnihub:critical")` → `"omnihub:resident"`. 테스트 3(resident충분=503 matter-nil로 authz 통과·비-resident 403·405, `commission_test.go`) + 빌드·vet·전체 회귀 통과.
@@ -249,6 +252,16 @@ sim `/devices` 순회, **기기별로 commission→할당을 원자적으로** �
 ### 12-5. 한계
 - 커미셔닝은 자연 멱등 아님(고정 페어링 코드 재커미셔닝 시 matter 충돌 가능) → §5의 라벨-skip로 회피. 크래시 orphan(commissioned-but-unassigned)은 좁은 창의 알려진 한계 → 볼륨 리셋으로 복구(테스트 툴 허용).
 - ICD/슬리핑 기기 커미셔닝 타이밍은 sim 특성에 의존 — 직렬 + 결과 대기로 흡수(commission-all.sh의 delay 선례).
+
+### 12-6. 게이트웨이 의존 — `devicesCache` 무효화 (P8 폴링 전제, 선재 버그 수정 2026-06-22)
+P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지한다. 그런데 `handleDevices` GET은 **`devicesCache`(60s TTL)** 로 서빙되고, 커미셔닝 결과 구독자(`main.go` 8.1 commissioning_result)는 **무효화하지 않았다** → 커미셔닝 후 최대 60s간 stale(신규 노드 미반영) 서빙 → P8 폴링이 타임아웃·오상관. **수정**: 8.1 구독자가 `evt.Success` 시 `devicesCache.invalidate()`(node_removed 8.2와 대칭). 이는 home-seed뿐 아니라 **웹/모바일 커미셔닝 UI의 즉시 반영**에도 옳은 수정. (home-seed는 Redis 미구독 — 게이트웨이가 무효화 책임.)
+
+### 12-7. 구현 현황 (2026-06-22)
+- **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
+- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠, 전원 PIN) · 5 공간(sim 5종 매핑) · presence 2 · profile_data(18필드 규칙 준수).
+- **`docker-compose.full.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
+- **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
+- 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.
 
 ---
 

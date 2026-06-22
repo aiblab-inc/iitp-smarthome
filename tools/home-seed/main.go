@@ -1,0 +1,475 @@
+// home-seed — 통합/E2E 부트스트랩 툴. setup 마법사(D19 §4 ①~⑤)의 UI 없는 쌍둥이 +
+// 테스트 fixture(전원 PIN·presence·매터 기기 시드). 순수 외부 REST 클라이언트(Tyk `:8080` 단일 진입,
+// sim `:5600` 직접) — Redis/gRPC/WS 미사용. 멱등(재실행 안전). 정본: design/test-bootstrap-tool.md.
+// 선례: tools/ext-seed. 작성 2026-06-22.
+//
+// 사용: SEED_FILE=<json> TYK_URL=http://tyk:8080 SIM_URL=http://matter-sim:5600 home-seed
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
+)
+
+var log = logger.New("home-seed")
+
+func fatal(msg string, args ...any) {
+	log.Error(msg, args...)
+	os.Exit(1)
+}
+
+// ─────────────────────────── 설정(env) ───────────────────────────
+
+type config struct {
+	seedFile      string
+	tykURL        string // /idp/* + /api/* 단일 진입
+	simURL        string // matter-sim /devices
+	healthTimeout time.Duration
+}
+
+func loadConfig() config {
+	c := config{
+		seedFile:      os.Getenv("SEED_FILE"),
+		tykURL:        envOr("TYK_URL", "http://tyk:8080"),
+		simURL:        envOr("SIM_URL", "http://matter-sim:5600"),
+		healthTimeout: 60 * time.Second,
+	}
+	if c.seedFile == "" {
+		fatal("SEED_FILE not set")
+	}
+	if d := os.Getenv("HEALTH_TIMEOUT"); d != "" {
+		if parsed, err := time.ParseDuration(d); err == nil {
+			c.healthTimeout = parsed
+		}
+	}
+	return c
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+// ─────────────────────────── 시드 스키마 ───────────────────────────
+
+type seed struct {
+	Household map[string]any `json:"household"`
+	Spaces    []seedSpace    `json:"spaces"`
+	Admin     account        `json:"admin"`
+	Residents []resident     `json:"residents"`
+}
+
+type seedSpace struct {
+	Name     string `json:"name"`
+	SimSpace string `json:"sim_space"` // 선택 — 매터 시드 P8 전용(sim.space 매칭)
+}
+
+type account struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Name     string `json:"name"`
+}
+
+type resident struct {
+	account
+	Pin            string          `json:"pin"`
+	ProfileData    map[string]any  `json:"profile_data"`
+	PresenceDevice *presenceDevice `json:"presence_device"`
+}
+
+type presenceDevice struct {
+	DeviceID   string   `json:"device_id"`
+	HomeBssids []string `json:"home_bssids"`
+}
+
+// ─────────────────────────── HTTP 클라이언트 ───────────────────────────
+
+var httpc = &http.Client{Timeout: 15 * time.Second}
+
+// raw 는 단일 HTTP 호출 — (status, body, err). 전송 실패만 err(폴링 루프가 재시도 판단).
+func raw(method, url, bearer string, body any) (int, []byte, error) {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, rdr)
+	if err != nil {
+		return 0, nil, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := httpc.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data, nil
+}
+
+// call 은 전송 실패 시 fatal, 2xx면 out 디코드, status 반환.
+func call(method, url, bearer string, body, out any) int {
+	status, data, err := raw(method, url, bearer, body)
+	if err != nil {
+		fatal("http call failed", "method", method, "url", url, "err", err)
+	}
+	if out != nil && status >= 200 && status < 300 && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			log.Warn("response decode failed", "url", url, "err", err)
+		}
+	}
+	if status >= 400 {
+		log.Warn("non-2xx response", "method", method, "url", url, "status", status, "body", string(data))
+	}
+	return status
+}
+
+// ─────────────────────────── 응답 형태 ───────────────────────────
+
+type setupStatus struct {
+	Bootstrapped bool `json:"bootstrapped"`
+}
+
+type loginResp struct {
+	AccessToken string `json:"access_token"`
+}
+
+type space struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type simDevice struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Space       string `json:"space"`
+	Type        string `json:"type"`
+	PairingCode string `json:"pairing_code"`
+}
+
+type devicesResp struct {
+	Assigned []struct {
+		NodeID  string `json:"node_id"`
+		Ep      int    `json:"ep"`
+		Label   string `json:"label"`
+		SpaceID string `json:"space_id"`
+	} `json:"assigned"`
+	Unassigned []struct {
+		NodeID   string `json:"node_id"`
+		Metadata struct {
+			Endpoints []struct {
+				Ep int `json:"ep"`
+			} `json:"endpoints"`
+		} `json:"metadata"`
+	} `json:"unassigned"`
+}
+
+// ─────────────────────────── 단계 ───────────────────────────
+
+func main() {
+	cfg := loadConfig()
+
+	raw0, err := os.ReadFile(cfg.seedFile)
+	if err != nil {
+		fatal("read seed file", "err", err)
+	}
+	var s seed
+	if err := json.Unmarshal(raw0, &s); err != nil {
+		fatal("parse seed file", "err", err)
+	}
+
+	idp := cfg.tykURL + "/idp"
+	api := cfg.tykURL + "/api"
+
+	// P0 — readiness 폴링(gateway 집계 + aib-auth). gateway엔 healthcheck 없어 본 폴링이 실 게이트.
+	p0HealthWait(api, idp, cfg.healthTimeout)
+
+	// P1 — bootstrap (D19 ①)
+	var st setupStatus
+	call(http.MethodGet, idp+"/setup/status", "", nil, &st)
+	if st.Bootstrapped {
+		log.Info("P1 bootstrap — already bootstrapped (skip)")
+	} else {
+		status := call(http.MethodPost, idp+"/setup/bootstrap", "",
+			map[string]any{"admin": s.Admin}, nil)
+		if status < 200 || status >= 300 {
+			fatal("P1 bootstrap failed", "status", status)
+		}
+		log.Info("P1 bootstrap — created admin", "email", s.Admin.Email)
+	}
+
+	// P2 — admin login (D19 ②). JWT에 omnihub:resident 포함(G1) → ③④ 게이트 통과.
+	adminToken := login(idp, s.Admin.Email, s.Admin.Password)
+	if adminToken == "" {
+		fatal("P2 admin login failed")
+	}
+	log.Info("P2 admin login OK")
+
+	// P3 — household (D19 ③, PUT upsert=멱등)
+	if len(s.Household) > 0 {
+		status := call(http.MethodPut, api+"/household", adminToken, s.Household, nil)
+		if status < 200 || status >= 300 {
+			fatal("P3 household failed", "status", status)
+		}
+		log.Info("P3 household upserted")
+	}
+
+	// P4 — spaces (D19 ④). 이름 기준 diff 후 누락분만 생성. name→id 맵 구성.
+	nameToID := p4Spaces(api, adminToken, s.Spaces)
+
+	// P5 — residents (D19 ⑤). email 존재(409)=skip.
+	for _, r := range s.Residents {
+		p5Resident(idp, adminToken, r)
+	}
+
+	// P6 — PINs [fixture]. 전원 PIN 강제(월패드 PIN-chat 전제). 토큰 캐시(P7 재사용).
+	tokens := map[string]string{}
+	for _, r := range s.Residents {
+		t := login(idp, r.Email, r.Password)
+		if t == "" {
+			log.Warn("P6 resident login failed", "email", r.Email)
+			continue
+		}
+		tokens[r.Email] = t
+		if r.Pin != "" {
+			status := call(http.MethodPut, idp+"/auth/me/pin", t,
+				map[string]any{"current_password": r.Password, "new_pin": r.Pin}, nil)
+			if status < 200 || status >= 300 {
+				log.Warn("P6 setPin failed", "email", r.Email, "status", status)
+			} else {
+				log.Info("P6 PIN set", "email", r.Email)
+			}
+		}
+	}
+
+	// P7 — presence [fixture]. one-shot이라 토큰 미영속 → 재실행 시 새 행(설계 §5 수용).
+	for _, r := range s.Residents {
+		if r.PresenceDevice == nil {
+			continue
+		}
+		t := tokens[r.Email]
+		if t == "" {
+			t = login(idp, r.Email, r.Password)
+		}
+		if t == "" {
+			log.Warn("P7 presence — no token", "email", r.Email)
+			continue
+		}
+		status := call(http.MethodPost, api+"/presence/device/register", t,
+			map[string]any{"device_id": r.PresenceDevice.DeviceID, "home_bssids": r.PresenceDevice.HomeBssids}, nil)
+		if status < 200 || status >= 300 {
+			log.Warn("P7 presence register failed", "email", r.Email, "status", status)
+		} else {
+			log.Info("P7 presence registered", "email", r.Email, "device", r.PresenceDevice.DeviceID)
+		}
+	}
+
+	// P8 — 매터 시드(커미셔닝 + 공간 할당). admin=resident라 commission 가능(갭D).
+	p8Matter(cfg.simURL, api, adminToken, s.Spaces, nameToID)
+
+	log.Info("home-seed done")
+}
+
+// p0HealthWait 는 gateway /api/setup/status(keyless) + aib-auth /idp/setup/status 가 200을 줄 때까지 폴링.
+func p0HealthWait(api, idp string, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	targets := []string{api + "/setup/status", idp + "/setup/status"}
+	for {
+		ready := true
+		for _, url := range targets {
+			status, _, err := raw(http.MethodGet, url, "", nil)
+			if err != nil || status < 200 || status >= 300 {
+				ready = false
+				break
+			}
+		}
+		if ready {
+			log.Info("P0 health-wait — stack ready")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			fatal("P0 health-wait timed out", "timeout", timeout.String())
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func login(idp, email, password string) string {
+	var lr loginResp
+	status := call(http.MethodPost, idp+"/auth/login", "",
+		map[string]any{"email": email, "password": password}, &lr)
+	if status < 200 || status >= 300 {
+		return ""
+	}
+	return lr.AccessToken
+}
+
+func p4Spaces(api, token string, want []seedSpace) map[string]string {
+	var existing []space
+	call(http.MethodGet, api+"/spaces", token, nil, &existing)
+	nameToID := map[string]string{}
+	for _, sp := range existing {
+		nameToID[sp.Name] = sp.ID
+	}
+	for _, w := range want {
+		if _, ok := nameToID[w.Name]; ok {
+			log.Info("P4 space exists (skip)", "name", w.Name)
+			continue
+		}
+		var created space
+		status := call(http.MethodPost, api+"/spaces", token, map[string]any{"name": w.Name}, &created)
+		if status < 200 || status >= 300 || created.ID == "" {
+			log.Warn("P4 space create failed", "name", w.Name, "status", status)
+			continue
+		}
+		nameToID[w.Name] = created.ID
+		log.Info("P4 space created", "name", w.Name, "id", created.ID)
+	}
+	return nameToID
+}
+
+func p5Resident(idp, token string, r resident) {
+	body := map[string]any{
+		"email":    r.Email,
+		"password": r.Password,
+		"name":     r.Name,
+		"status":   "ACTIVE",
+	}
+	if r.ProfileData != nil {
+		body["profile_data"] = r.ProfileData
+	}
+	status := call(http.MethodPost, idp+"/admin/users", token, body, nil)
+	switch {
+	case status >= 200 && status < 300:
+		log.Info("P5 resident created", "email", r.Email)
+	case status == http.StatusConflict:
+		log.Info("P5 resident exists (skip)", "email", r.Email)
+	default:
+		log.Warn("P5 resident create failed", "email", r.Email, "status", status)
+	}
+}
+
+// p8Matter — sim 기기를 기기별 직렬로 커미셔닝하고 시드 공간에 할당(순수 REST 폴링 상관).
+func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string]string) {
+	var sims []simDevice
+	status := call(http.MethodGet, simURL+"/devices", "", nil, &sims)
+	if status < 200 || status >= 300 {
+		log.Warn("P8 sim /devices unreachable — matter seed skipped", "status", status)
+		return
+	}
+
+	assignedLabels := assignedLabelSet(api, token)
+	for _, sd := range sims {
+		if assignedLabels[sd.Label] {
+			log.Info("P8 device already assigned (skip)", "label", sd.Label)
+			continue
+		}
+		spaceID := simSpaceToID(sd.Space, spaces, nameToID)
+
+		before := unassignedNodeSet(api, token)
+		st := call(http.MethodPost, api+"/devices/commission", token,
+			map[string]any{"pairing_code": sd.PairingCode}, nil)
+		if st != http.StatusAccepted {
+			log.Warn("P8 commission not accepted", "label", sd.Label, "status", st)
+			continue
+		}
+
+		node, eps := pollNewUnassigned(api, token, before, 30*time.Second)
+		if node == "" {
+			log.Warn("P8 commissioned node did not surface (timeout)", "label", sd.Label)
+			continue
+		}
+		if spaceID == "" {
+			log.Warn("P8 no sim_space mapping — leaving unassigned", "label", sd.Label, "sim_space", sd.Space, "node", node)
+			continue
+		}
+		for _, ep := range eps {
+			as := call(http.MethodPut, fmt.Sprintf("%s/devices/%s/%d", api, node, ep), token,
+				map[string]any{"label": sd.Label, "space_id": spaceID}, nil)
+			if as < 200 || as >= 300 {
+				log.Warn("P8 assign failed", "label", sd.Label, "node", node, "ep", ep, "status", as)
+				continue
+			}
+			log.Info("P8 device commissioned+assigned", "label", sd.Label, "node", node, "ep", ep, "space", spaceID)
+		}
+	}
+}
+
+func simSpaceToID(simSpace string, spaces []seedSpace, nameToID map[string]string) string {
+	for _, sp := range spaces {
+		if sp.SimSpace == simSpace {
+			return nameToID[sp.Name]
+		}
+	}
+	return ""
+}
+
+func assignedLabelSet(api, token string) map[string]bool {
+	var dr devicesResp
+	call(http.MethodGet, api+"/devices", token, nil, &dr)
+	set := map[string]bool{}
+	for _, a := range dr.Assigned {
+		if a.Label != "" {
+			set[a.Label] = true
+		}
+	}
+	return set
+}
+
+func unassignedNodeSet(api, token string) map[string]bool {
+	var dr devicesResp
+	call(http.MethodGet, api+"/devices", token, nil, &dr)
+	set := map[string]bool{}
+	for _, u := range dr.Unassigned {
+		set[u.NodeID] = true
+	}
+	return set
+}
+
+// pollNewUnassigned 는 before 에 없던 미할당 노드가 등장할 때까지 폴링 → (node_id, eps).
+func pollNewUnassigned(api, token string, before map[string]bool, timeout time.Duration) (string, []int) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for {
+		var dr devicesResp
+		call(http.MethodGet, api+"/devices", token, nil, &dr)
+		for _, u := range dr.Unassigned {
+			if before[u.NodeID] {
+				continue
+			}
+			eps := make([]int, 0, len(u.Metadata.Endpoints))
+			for _, e := range u.Metadata.Endpoints {
+				eps = append(eps, e.Ep)
+			}
+			if len(eps) == 0 {
+				eps = []int{1} // 카탈로그 ep 미노출 시 기본 ep=1
+			}
+			return u.NodeID, eps
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
