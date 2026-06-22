@@ -56,7 +56,7 @@ func (f *fakeSupervisorClient) GetConfig(_ context.Context, _ *pbSupervisor.Name
 }
 
 func extTestServer(fake *fakeSupervisorClient) *GatewayServer {
-	GlobalConfig = &Config{MockAuth: true} // resident+critical 세션
+	GlobalConfig = &Config{MockAuth: true} // mock 세션(기본 resident+critical+admin:*, #10 폴백)
 	return &GatewayServer{supervisorClient: fake}
 }
 
@@ -77,7 +77,7 @@ func TestExtItemRouting(t *testing.T) {
 		{http.MethodPost, "/api/extensions/kma/enable", "", http.StatusAccepted},
 		{http.MethodPost, "/api/extensions/kma/disable", "", http.StatusAccepted},
 		{http.MethodDelete, "/api/extensions/kma", "", http.StatusOK},
-		{http.MethodGet, "/api/extensions/", "", http.StatusBadRequest},       // name 없음
+		{http.MethodGet, "/api/extensions/", "", http.StatusBadRequest},          // name 없음
 		{http.MethodPost, "/api/extensions/kma/config", "", http.StatusNotFound}, // config 는 PUT 만
 		{http.MethodGet, "/api/extensions/kma/bogus", "", http.StatusNotFound},
 	}

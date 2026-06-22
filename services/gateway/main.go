@@ -676,6 +676,16 @@ func parseJSONStringArray(s string) []string {
 	return arr
 }
 
+// mockAuthScopes returns the synthesized scopes for a MOCK_AUTH session (#10).
+// GlobalConfig.MockAuthScopes 가 비어 있으면(수동 생성 Config — 일부 단위테스트) defaultMockAuthScopes
+// 로 폴백한다. 점-사용 폴백이라 LoadConfig 를 거치지 않은 Config 도 안전하다.
+func mockAuthScopes() []string {
+	if GlobalConfig != nil && len(GlobalConfig.MockAuthScopes) > 0 {
+		return GlobalConfig.MockAuthScopes
+	}
+	return defaultMockAuthScopes
+}
+
 // authenticate extracts and verifies authorization tokens/headers injected by Tyk Gateway (auth.md)
 func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	if GlobalConfig.MockAuth {
@@ -684,7 +694,7 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 			Name:   "Mock 아빠",
 			Email:  "system_admin@omnihub.local",
 			Groups: []string{"omnihub-residents"},
-			Scopes: []string{"omnihub:resident", "omnihub:critical"},
+			Scopes: mockAuthScopes(), // #10 — 기본 resident+critical+admin:* (MOCK_AUTH_SCOPES 재정의)
 		}, nil
 	}
 
@@ -1676,7 +1686,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	if GlobalConfig.MockAuth {
 		userID = "user-mock-001"
 		userName = "Mock 아빠"
-		userScopes = []string{"omnihub:resident", "omnihub:critical"}
+		userScopes = mockAuthScopes()           // #10 — REST 와 동일 소스(기본 admin:* 포함)
 		_ = wsConn.SetReadDeadline(time.Time{}) // dev: 재인증 데드라인 없음
 	} else {
 		// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
