@@ -1375,7 +1375,7 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 > 출처: 2026-06-21 — 웹·월패드 인증 설계가 Gateway-중심으로 확정된 뒤(신원-매핑·B3·member-roster·home-seed), **설계 정본 ↔ 코드 현재 상태**를 3영역(`services/gateway/*.go` · `packages/shared-go/auth_s2s` · `starter-kit`·`tools`) 병렬 대조해 떴다. **"설계는 확정, 구현만 미완"인 항목만** ledger로 고정한다(추가 설계 결정 불요 — 잔여 미확정 흐름이던 #4 OTT 민팅은 2026-06-21 `auth.md §2.9` Option A로 확정·소스검증). aib-auth 측 신규 능력 **B3는 v0.13.0에 구현 완료**(`PUT /internal/users/{id}/profile`).
 
-> **변경 불요(이미 정합, 검증됨):** seed(`starter-kit/config/omnihub-seed.json` — scopes·role(auto_grant)·group·gateway-s2s(`impersonation_ceiling`)·wallpad-s2s(bare SERVICE)·snake_case 전부 정상) · Tyk 라우팅(⚠️ **2026-06-22 ingress 재설계로 변경 예정** — `/idp/*` 단일 앱(구 `/api/auth|setup|admin` 3앱 대체)·gateway `/api/*`·`/` 프론트 디스패처. 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지", 구현 잔여는 §26.2 배포/이연) · MOCK_AUTH 분기 전 위치(`config.go:35`·`main.go:672/1360/1461`·`remirror.go:58`) · auth_s2s 대부분(`SearchUsers`·`IssuePinToken`·`GetUserProfile`·`VerifyOneTimeToken`·`GetUserScopes`·`InvalidateUser` 구현; batch/peers/roles/groups는 소비자 없어 의도적 생략).
+> **변경 불요(이미 정합, 검증됨):** seed(`starter-kit/config/omnihub-seed.json` — scopes·role(auto_grant)·group·gateway-s2s(`impersonation_ceiling`)·wallpad-s2s(bare SERVICE)·snake_case 전부 정상) · Tyk 라우팅(✅ **2026-06-22 ingress 재설계 구현+라이브 검증 완료** — `/idp/*` 단일 앱(구 `/api/auth|setup|admin` 3앱 대체)·gateway `/api/*`·`/` 프론트 디스패처. 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지", Phase 1~3 결과는 §26.2 배포/이연) · MOCK_AUTH 분기 전 위치(`config.go:35`·`main.go:672/1360/1461`·`remirror.go:58`) · auth_s2s 대부분(`SearchUsers`·`IssuePinToken`·`GetUserProfile`·`VerifyOneTimeToken`·`GetUserScopes`·`InvalidateUser` 구현; batch/peers/roles/groups는 소비자 없어 의도적 생략).
 
 ### 26.1 구현 델타 — 10건 (설계 정본 → 현재 상태 → 작업)
 
@@ -1405,8 +1405,13 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.
 
 **⚠️ 배포/이연:**
-- **Tyk ingress 라우팅 재설계(2026-06-22 확정 — `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지" 정본)**: aib-auth를 별도 top-level `/idp/*`로 분리(구 `/api/auth|admin|setup` 3앱 → `/idp` 단일 앱), gateway listen `/`→`/api/`, `/`는 프론트 정적 진입(디스패처)으로 분리. **구현 잔여**: Tyk 앱(deploy+starter) 재작성 + `web` 정적 컨테이너(nginx SPA fallback) + Browser SDK base URL `/idp/auth` + 라우팅 1회 실측. 문서 정합(DESIGN·auth·svc-gateway·frontend)은 반영 완료.
-- **~~#7 Tyk overlap 우선순위~~ → 위 재설계로 해소**: aib-auth가 `/idp/setup/`로 빠져 구 `/api/setup/status` vs `/api/setup/` zigzag 소멸. 남은 검증은 "구체 경로가 `/` catch-all을 이긴다"는 일반 토폴로지 1회 실측뿐(역전 zigzag 없는 안전 영역). 실패 시 `enable_strict_routes` 폴백.
+- **✅ Tyk ingress 라우팅 재설계 — 구현+라이브 검증 완료(2026-06-22, Phase 1~3. 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지")**: aib-auth를 별도 top-level `/idp/*` 단일 앱으로 분리(구 `/api/auth|admin|setup` 3앱 대체), gateway listen `/`→`/api/`, `/`는 프론트 정적 진입(web 컨테이너 디스패처).
+  - **Phase 1**: Tyk 앱 재구성(deploy+starter 동기). idp 타겟 **BASE_PATH=/api 정합**(`/idp/auth/*`→`auth-server:3000/api/auth/*`) — 구 auth-service도 같은 결함이라 *라우팅이 라이브 검증된 적 없었음* 확증.
+  - **Phase 2**: `web` 정적 컨테이너(nginx SPA fallback + `/wallpad/` + `/assets/`).
+  - **Phase 3 (docker-compose.full.yml 라이브 probe — 전부 통과)**: `/idp/auth/.well-known/jwks.json`→auth-server(200, JWKS) · `/api/setup/status`→gateway keyless(200, **coarse `core.overall`만 — 열거 누출 없음**) · `/api/spaces`→gateway JWT 게이트(400 missing-auth) · `/ws`→101 Switching Protocols · `/`·`/admin/users`→web(200, SPA 폴백). **longest-prefix 실증**: `/api/setup/status`(구체 keyless 앱)가 `/api/`(JWT 앱)를 이기고, `/admin/users`는 `/`(frontend)로 — **역전 없이 정확 분기 → `enable_strict_routes` 불요**. auth-server **v0.14.0** 현 env로 healthy.
+  - **⚠️ 배포 운영 주의**: 배포 gateway 이미지가 stale(예: 2026-06-15 빌드)이면 D26 신규 라우트(`/api/setup/status` 등)에서 **gateway가 404**(Tyk 라우팅은 정상·이미지가 핸들러 미보유) → **배포 시 gateway 재빌드 필수**.
+  - **잔여(이연)**: Browser SDK base URL `/idp/auth`(프론트 빌드 시)·실 web/wallpad 빌드·평면도 템플릿 자산(`/assets`).
+- **✅ #7 Tyk overlap 우선순위 — 완전 종결(2026-06-22 라이브 실측)**: aib-auth가 `/idp/setup/`로 빠져 구 `/api/setup/status` vs `/api/setup/` zigzag 소멸 + longest-prefix 라이브 확인(위 Phase 3). 폴백(`enable_strict_routes`) 불요로 확정.
 - **평면도(§13) post-MVP** — 스텝④ 템플릿은 MVP=**방 이름만 동결**. 평면도(zone+이미지) ship 시 `PUT /api/floorplan`·`PUT /api/spaces/{id}/geometry`+gateway.db v2 스키마 신설(설계 §13 확정·**코드 미구현**, 별도 트랙). 사용자 결정(MVP 동결 유지 vs 지금 구현) 대기.
 
 **미해소 질문(사용자):** `/api/household` 엔드포인트 "위치" 우려 — 구체 지점 미확정(경로네이밍/그룹핑/소유/인증계층 중 무엇인지 질문 상태). 현 canon=`/api/household`(resident, GET신설+PUT).
