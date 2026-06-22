@@ -37,14 +37,14 @@ func householdPUT(bodyJSON string) *http.Request {
 	req := httptest.NewRequest(http.MethodPut, "/api/household", strings.NewReader(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	return req
 }
 
 func householdGET() *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "/api/household", nil)
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	return req
 }
 
@@ -301,7 +301,7 @@ func TestHousehold_MethodNotAllowed(t *testing.T) {
 	defer done()
 	req := httptest.NewRequest(http.MethodPost, "/api/household", nil)
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	rec := httptest.NewRecorder()
 	server.handleHousehold(rec, req)
 	if rec.Result().StatusCode != http.StatusMethodNotAllowed {

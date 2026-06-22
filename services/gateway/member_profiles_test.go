@@ -55,7 +55,7 @@ func adminReq(method, path, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "admin-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident","admin:*"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident", "admin:*"))
 	return req
 }
 
@@ -63,7 +63,7 @@ func selfReq(method, userID, path, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", userID)
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	return req
 }
 

@@ -117,8 +117,8 @@ func TestAuthSpace_ResidentPassesAuthorization(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "user-uuid-resident-01")
 	req.Header.Set("X-User-Role", "USER")
-	req.Header.Set("X-User-Groups", `["omnihub-residents"]`)
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Groups", tykList("omnihub-residents"))
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -158,8 +158,8 @@ func TestAuthSpace_ResidentAllowsRead(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/spaces", nil)
 	req.Header.Set("X-User-Id", "user-uuid-resident-01")
 	req.Header.Set("X-User-Role", "USER")
-	req.Header.Set("X-User-Groups", `["omnihub-residents"]`)
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Groups", tykList("omnihub-residents"))
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)
@@ -197,7 +197,7 @@ func TestAuthSpace_ResidentDeniedOnCritical(t *testing.T) {
 	// resident scope만 보유 — critical 라우트(공간 삭제)는 거부되어야 함
 	req := httptest.NewRequest(http.MethodDelete, "/api/spaces/space-01", nil)
 	req.Header.Set("X-User-Id", "user-uuid-resident-01")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 
 	rec := httptest.NewRecorder()
 	server.handleSpaces(rec, req)

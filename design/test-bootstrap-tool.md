@@ -100,7 +100,12 @@ P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email
 P6 PINs  [테스트 fixture]: resident별 login → PUT /idp/auth/me/pin {current_password, new_pin}(4~6자리) (user Bearer, self·멱등)
                        ※ 마법사 스텝5(본인·선택)를 넘어 **전원 PIN** 강제(월패드 PIN-chat 테스트 전제)
 P7 presence[테스트 fixture]: presence_device resident → POST /api/presence/device/register {device_id, home_bssids} (user Bearer, 갭C)
-                       ※ 멱등: presence_token 캐시 보유 시 X-Presence-Token 동봉 재등록 → home_bssids in-place 갱신(토큰 재발급 없음)
+                       ※ 프로세스내 토큰캐시 보유 시 X-Presence-Token 동봉 → home_bssids in-place 갱신(토큰 재발급 없음).
+                       ⚠️ cross-run 비멱등(라이브 E2E 2026-06-23 실측): `--rm` 시드는 토큰 미보존 → 별도 실행 P7은
+                       무토큰 등록 → 신규 presence_devices 행(갭C `TestPresence_ReregisterWithoutTokenNewRow` 설계 의도).
+                       또한 선형 P7은 기기당 1회라 토큰캐시 in-place 경로는 단일실행 내에선 미발화. 누적 행은 동일
+                       owner/device/bssids라 presence 해석 무해(게이트웨이 버그 아님·갭C token-keyed 재설치 모델 귀결).
+                       클린 멱등 = `down -v` 리셋(매터 orphan과 동일 계약, §12).
 P8 matter[fixture]    : sim /devices(SIM_URL:5600) 읽어 [{id,label,space,type,pairing_code}]. **기기별 직렬 처리**(상관·멱등):
                        라벨이 이미 assigned(GET /api/devices)면 skip
                        : else POST /api/devices/commission {pairing_code} (admin resident Bearer, 갭D) → 202

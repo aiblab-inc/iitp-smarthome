@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -669,16 +670,37 @@ type UserSession struct {
 	IsWallpad bool     // 월패드 기기 신원-매핑 세션 (user=null, scopes 합성). auth.md §2.1, D26 #2
 }
 
-// parseJSONStringArray decodes a Tyk-injected JSON array header value (e.g. `["omnihub-residents"]`).
-func parseJSONStringArray(s string) []string {
+// parseTykHeaderList decodes a Tyk-injected identity-list header (X-User-Scopes,
+// X-User-Groups). Tyk renders a JWT array claim via `$tyk_context.jwt_claims_<name>`
+// as a COMMA-joined, URL-ENCODED string — NOT a JSON array. Captured live from
+// tykio/tyk-gateway:v5.8.14:
+//
+//	scopes ["admin:*","omnihub:resident"] -> "admin%3A%2A,omnihub%3Aresident"
+//	groups ["omnihub-residents"]          -> "omnihub-residents"
+//
+// Split on comma first, then URL-decode each token (decode-first would mis-split on
+// an encoded %2C). The current scope/group vocabulary contains no embedded commas.
+// This is the real auth wire contract (auth.md §2.5).
+func parseTykHeaderList(s string) []string {
 	if s == "" {
 		return nil
 	}
-	var arr []string
-	if err := json.Unmarshal([]byte(s), &arr); err != nil {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		decoded, err := url.QueryUnescape(p)
+		if err != nil {
+			continue // malformed % sequence — fail-closed, drop the token
+		}
+		decoded = strings.TrimSpace(decoded)
+		if decoded != "" {
+			out = append(out, decoded)
+		}
+	}
+	if len(out) == 0 {
 		return nil
 	}
-	return arr
+	return out
 }
 
 // mockAuthScopes returns the synthesized scopes for a MOCK_AUTH session (#10).
@@ -732,8 +754,8 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 			ID:     userID,
 			Name:   userName,
 			Email:  userEmail,
-			Groups: parseJSONStringArray(r.Header.Get("X-User-Groups")),
-			Scopes: parseJSONStringArray(r.Header.Get("X-User-Scopes")),
+			Groups: parseTykHeaderList(r.Header.Get("X-User-Groups")),
+			Scopes: parseTykHeaderList(r.Header.Get("X-User-Scopes")),
 		}, nil
 	}
 

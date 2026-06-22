@@ -32,11 +32,11 @@ func newCommissionServer(t *testing.T) (*GatewayServer, func()) {
 	return &GatewayServer{db: db}, func() { db.Close(); mr.Close(); os.RemoveAll(tempDir) }
 }
 
-func commissionReq(scopesJSON, bodyJSON string) *http.Request {
+func commissionReq(scopesHdr, bodyJSON string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/devices/commission", strings.NewReader(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", scopesJSON)
+	req.Header.Set("X-User-Scopes", scopesHdr) // Tyk wire format — build with tykList()
 	return req
 }
 
@@ -49,7 +49,7 @@ func TestCommission_ResidentSufficient(t *testing.T) {
 	defer done()
 
 	rec := httptest.NewRecorder()
-	server.handleCommission(rec, commissionReq(`["omnihub:resident"]`, `{"pairing_code":"MT:ABC123"}`))
+	server.handleCommission(rec, commissionReq(tykList("omnihub:resident"), `{"pairing_code":"MT:ABC123"}`))
 	got := rec.Result().StatusCode
 	if got == http.StatusForbidden {
 		t.Fatalf("resident must be sufficient for commission (GAP D), got 403")
@@ -65,7 +65,7 @@ func TestCommission_NonResidentForbidden(t *testing.T) {
 	defer done()
 
 	rec := httptest.NewRecorder()
-	server.handleCommission(rec, commissionReq(`[]`, `{"pairing_code":"MT:ABC123"}`))
+	server.handleCommission(rec, commissionReq(tykList(), `{"pairing_code":"MT:ABC123"}`))
 	if rec.Result().StatusCode != http.StatusForbidden {
 		t.Errorf("expected 403 for missing resident scope, got %d", rec.Result().StatusCode)
 	}
@@ -78,7 +78,7 @@ func TestCommission_WrongMethod(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/devices/commission", nil)
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	server.handleCommission(rec, req)
 	if rec.Result().StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("expected 405, got %d", rec.Result().StatusCode)

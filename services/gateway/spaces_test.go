@@ -37,7 +37,7 @@ func spacesPOST(bodyJSON string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/spaces", strings.NewReader(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", `["omnihub:resident"]`)
+	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
 	return req
 }
 
