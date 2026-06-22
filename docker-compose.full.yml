@@ -35,7 +35,7 @@ services:
       PORT: "3000"
       BASE_PATH: "/api"
       SIGNUP_MODE: "approval"                           # v0.10.0 — AUTH_EDITION(enterprise) 개명(approval)
-      PORTAL_URL: "http://www.aiblab.co.kr"             # v0.10.0 — ENTERPRISE_PORTAL_URL 개명
+      PORTAL_URL: "${PORTAL_URL:-http://www.aiblab.co.kr}"   # 변경가능 — 포털 URL(배포 의존)
       JWT_ACCESS_EXPIRY: "15m"
       JWT_REFRESH_EXPIRY: "7d"
       JWT_ISSUER: "urn:aiblab:auth"
@@ -47,14 +47,15 @@ services:
       REDIS_URL: "redis://auth-redis:6379/1"          # ← auth 전용 redis
       MFA_TOTP_ENABLED: "true"
       MFA_TOTP_REQUIRED: "false"
-      TOTP_ISSUER: "AIBLab"
       MFA_PASSKEY_ENABLED: "true"
-      PASSKEY_RP_ID: "localhost"
-      PASSKEY_ORIGIN: "http://localhost:8080"
-      SMTP_HOST: "mailpit"
-      SMTP_PORT: "1025"
-      SMTP_SECURE: "false"
-      SMTP_FROM: "no-reply@aiblab.com"
+      # ── 변경가능(.env 주입, 미설정 시 dev 기본) — 도메인·인프라·브랜딩 의존 ──
+      TOTP_ISSUER: "${TOTP_ISSUER:-AIBLab}"                       # authenticator 표시 브랜딩
+      PASSKEY_RP_ID: "${PASSKEY_RP_ID:-localhost}"               # WebAuthn RP ID = 서비스 도메인(prod 필수 교체)
+      PASSKEY_ORIGIN: "${PASSKEY_ORIGIN:-http://localhost:8080}" # WebAuthn origin = 전체 URL(prod HTTPS 도메인)
+      SMTP_HOST: "${SMTP_HOST:-mailpit}"                          # 메일 인프라(dev mailpit→prod 실서버)
+      SMTP_PORT: "${SMTP_PORT:-1025}"
+      SMTP_SECURE: "${SMTP_SECURE:-false}"
+      SMTP_FROM: "${SMTP_FROM:-no-reply@aiblab.com}"
       PROFILE_DEFINITIONS_PATH: "/app/config/profile-definitions.json"
       SEED_FILE: "/app/config/omnihub-seed.json"
       # seed(omnihub-seed.json) service_clients ${} 치환 소스 — 비밀은 .env 주입(미설정 시 dev 기본).
