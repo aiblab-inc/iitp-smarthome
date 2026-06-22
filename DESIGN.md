@@ -1400,8 +1400,8 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 **⬜ 잔여 작업 (다음 재개 시작점):**
 
 1. **setup 마법사 gateway API 갭 2건**(전수점검서 발견, D19 §5 명시·미구현 — **권장 첫 착수**):
-   - **갭A `GET /api/household` 신설** — 현 `handleHousehold`는 PUT 전용(GET→405). 폼 prefill용(`GetHouseholdSnapshot` wrap + 파생 lat/lon, resident). 정본 svc-gateway §57.
-   - **갭B `POST /api/spaces` 서버-id 전환** — 현재 `{id,name}` 둘 다 필수(client-id 강제). D19 §5는 **`{name}`만 받고 서버가 불투명 uuid 생성·`{id}` 반환**. ⚠️ home-seed(#9) P4도 `{name}` 전제라 양쪽을 막음. `space_id`는 FK 아닌 string이라 전환 안전.
+   - **갭A `GET /api/household` 신설** — 현 `handleHousehold`는 PUT 전용(GET→405). 폼 prefill용(`GetHouseholdSnapshot` wrap + 파생 lat/lon, resident). 정본 svc-gateway §57. **마법사 재진입 prefill의 선결**(스텝3 빈 폼 덮어쓰기 차단, frontend.md §11-12 재진입 멱등 계약).
+   - **갭B `POST /api/spaces` 서버-id 전환** — 현재 `{id,name}` 둘 다 필수(client-id 강제). D19 §5는 **`{name}`만 받고 서버가 불투명 uuid 생성·`{id}` 반환**. ⚠️ home-seed(#9) P4도 `{name}` 전제라 양쪽을 막음. `space_id`는 FK 아닌 string이라 전환 안전. ⚠️ **append-only 귀결 — 마법사 재진입 멱등 계약 동반**(`db.go:253` ON CONFLICT 없음): 스텝4는 GET→리스트→낱개 POST/DELETE, 맹목 재-POST 금지(중복 공간 차단). 스텝5(`createUser`)도 동형(GET→신규 이메일만). 정본 frontend.md §11-12.
 2. **#9 `tools/home-seed`** — 테스트/E2E 부트스트랩 툴(프로덕션 비크리티컬, 통합/E2E 가동의 선결). 정본 `test-bootstrap-tool.md`. 갭B 선결.
 3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.
 

@@ -552,7 +552,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 *   ✅ **household 모델 확장(M2)** → **DESIGN D19 §3·§5**: `lat`·`lon`·`locale` 추가(household_name·address·timezone 기존). §3 스키마·§7 "필드 스키마 확정" 해소.
 *   ✅ **`GET /api/household` 신설 + `PUT` 확장(M2)** → **DESIGN D19 §5 API 표**: GET(prefill, resident) 신설 + PUT에 household_name·locale 수용·address→lat/lon Kakao 서버 파생(§2).
-*   ✅ **`POST /api/spaces` 서버 id 생성(M3)** → **DESIGN D19 §5**: `{name}`만 받고 서버가 불투명 id 생성·반환.
+*   ✅ **`POST /api/spaces` 서버 id 생성(M3)** → **DESIGN D19 §5**: `{name}`만 받고 서버가 불투명 id 생성·반환. ⚠️ **마법사 재진입 멱등 계약 동반**(append-only이므로): 스텝4는 GET→리스트→낱개 POST/DELETE(§11-12). 스텝5(`createUser`)도 동형(GET→신규만).
 *   ✅ **bootstrap 초기화 범위(M1, M2·M3·M6/7)** → **DESIGN D19 §4 마법사**: household·공간·세대원(admin.createUser ⑤) 초기 등록.
 *   ✅ **확장 카탈로그 추가 메커니즘(M9, URL+프리뷰)** → **DESIGN D20**: 카탈로그 파일 규격 + `AddCatalogEntry` REST + 이미지 allowlist·정적검증(서명 생략).
 *   ✅ **member-profiles/온보딩 REST(M6·M7, B caregiver)** → **DESIGN D19 §5·§7**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /{user_id}`(admin caregiver) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출(`/admin/*` 아님 — service 토큰 거부). 세대원 등록=admin.createUser(Browser SDK 직접), 본인 자격=self-service.
@@ -614,6 +614,13 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 *   **스텝4 방식(확정)**: 관리자가 세대원 계정을 **직접 생성**(admin.createUser, 임시 비번)하고, 세대원은 이후 `/profile`(U12)에서 본인 비밀번호·PIN·Passkey를 설정. 단일세대=가족 물리 동석이라 임시 비번 핸드오프 현실적, 메일 인프라 불요. **M7 런타임 온보딩도 동일 메커니즘**(admin.createUser + 멤버십).
 *   **필수/skip**: 1·2 필수, 3 권장(≥1 공간), 4·5 skip 가능(나중에 `/admin/members`·`/profile`). 5(본인 PIN·Passkey)는 월패드 chat·강인증 전제라 **권장 프롬프트**.
+*   **재진입 멱등 계약 (2026-06-22 확정 — 뒤로·재개 중복/덮어쓰기 차단)**: 각 스텝은 진입 시(신규/재개/뒤로 무관) **서버 상태를 먼저 GET**하고, 쓰기는 **현재 서버 목록 대비 낱개 diff**로 한다 — **"다음" 시 전체 재제출(맹목 재-POST) 금지**. 근거: `POST /api/spaces`·`admin.createUser`는 **append-only**(spaces=`db.go:253` INSERT, ON CONFLICT 없음 → 서버-id 전환 시 재호출=중복 공간; createUser=중복 email 에러).
+    | 스텝 | 진입 시 GET | 쓰기 단위 | 재진입 시 |
+    |---|---|---|---|
+    | 3 세대(household) | `GET /api/household`(GAP A) → 폼 prefill | `PUT`(upsert·전체 치환) | prefill로 기존값 표시, 빈 폼 덮어쓰기 방지 |
+    | 4 공간(spaces) | `GET /api/spaces` → 칩/리스트 렌더 | 추가=`POST {name}`·삭제=`DELETE /{id}`(낱개) | 이미 만든 공간 표시, 추가분만 POST |
+    | 5 세대원(members) | `GET /api/member-profiles`(admin:*) → 리스트 | 추가=`admin.createUser`(신규 이메일만) | 이미 등록자 표시, 신규만 createUser |
+    이는 §11-12 진입 가드 "GET-우선" 전제의 구체 계약이며, GAP A(`GET /api/household`)·GAP B(`POST /api/spaces` 서버-id)가 이 계약의 **선결 조건**이다. (평시 M2·M3·M6 admin 화면은 본래 GET→리스트→낱개 쓰기 구조라 동일 계약을 이미 충족 — 마법사가 같은 패턴을 재사용하면 된다.)
 *   **스텝3 post-MVP 확장 — 평면도 템플릿/업로드 2경로(§13-7)**: 평면도 기능 ship 시 스텝3이 **① 템플릿 선택**(방 영역+기본 이름+이미지 일괄 구성, 이름·영역 수정) **② 자기 이미지 업로드+방 영역 직접 설정** **③ 이름만(현행 MVP)**로 확장. 템플릿=프론트 정적 자산, 백엔드 무변경(`PUT /api/floorplan`·`POST /api/spaces`·`PUT geometry` 재사용). MVP는 ③(이름만)으로 동결 유지.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
