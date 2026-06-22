@@ -151,7 +151,14 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 | 기기 수동 제어 | `POST /api/devices/control` | `omnihub:resident` |
 | 자동화 규칙 목록 | `GET /api/automation/rules` | `omnihub:resident` |
 | 자동화 제안 목록 | `GET /api/automation/suggestions` | `omnihub:resident` |
-| 기기 타입 canon | `packages/device-canon/device-types.json`(정적 공유 파일, 빌드 번들/공개 에셋) | — |
+| 기기 타입 canon | `packages/device-canon/device-types.json`(정적 공유 파일 — **빌드 번들**, 아래 에셋 배포 전략) | — |
+
+> **공유 정적 에셋 배포 전략 — 번들 vs 서빙(2026-06-22 확정).** 3종 클라이언트가 같은 정적 에셋을 쓰되, 성격에 따라 배포가 갈린다.
+>
+> - **장치 아이콘 = 빌드 번들**(`packages/device-canon` 소스 → 각 빌드에 동봉; canon JSON은 agent(Python)+UI 공통 로드, SVG는 `@omnihub/ui`). 근거: ① **모바일(Capacitor)은 오프라인 로컬 번들**이라 런타임 URL 의존 불가 — 이 제약이 전략을 결정, ② 모든 기기 카드·전 클라이언트·**상시** 쓰는 유비쿼터스 프리미티브라 서버 왕복·FOUC 회피, ③ 작고 안정적. `currentColor`라 같은 소스 = 동일 렌더(클라이언트별 테마만 분기).
+> - **평면도 템플릿 = 온디맨드 서빙**(§13-7) — `web` 정적 컨테이너 공유 경로(`/assets/floorplan-templates/…`)에서 오서링 시 fetch. 근거: ① **오서링 전용**(bootstrap/setup 1회)이라 메인 번들 인플레 불요, ② **무거움**(평면도 SVG+zones.json), ③ 주 소비=웹·월패드(setup), **모바일은 평면도 미오서링이라 미번들**. web·월패드 빌드가 **한 copy를 공유 fetch**(각 빌드 중복 동봉 회피 — 새 ingress의 web 컨테이너가 두 빌드+`/assets` 동시 호스팅).
+>
+> 즉 **아이콘=오프라인·유비쿼터스→번들 / 템플릿=오서링·무거움→서빙**. 렌더 합성(§13)은 *템플릿 기하(서빙) + 세대 device_placement(백엔드 `/api/…`) + 아이콘(번들 canon)* 3소스를 아이콘 canon 공유키(§13-6③)로 잇는다.
 
 ### 기기 명명·역할 모델 (D25, 2026-06-20 반영)
 
@@ -759,7 +766,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 > **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). zone·이미지 의존이라 **post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+zone +이미지 상위집합**.
 
 *   **목적**: bootstrap **공간 등록**(setup §11-12 스텝3)을 **2경로**로 — ① 템플릿 선택 ② 자기 이미지 업로드. 템플릿 = `{평면도 SVG, 방 영역 + 기본 이름}` 번들이라, 선택 시 공간·영역·이미지가 한 번에 구성되고 세대주는 이름·영역만 다듬는다.
-*   **라이브러리 = 프론트 정적 자산(파일 시스템 운영)**: 셋업 수행 클라이언트가 정적 번들로 동봉(웹 `/setup` 주력; 월패드도 셋업 시 동일 자산). 예 `public/floorplan-templates/{id}/{plan.svg, zones.json}`. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등).
+*   **라이브러리 = 프론트 정적 자산, `web` 컨테이너 온디맨드 서빙(2026-06-22 정련 — §5 배포 전략)**: 아이콘(빌드 번들)과 달리 템플릿은 **오서링 1회·무거움**이라 각 빌드에 동봉하지 않고 **web 정적 컨테이너 공유 경로에서 fetch**한다. 예 `/assets/floorplan-templates/{id}/{plan.svg, zones.json}` — 웹(`/setup`)·월패드 셋업이 **한 copy를 공유 fetch**(새 ingress의 web 컨테이너가 두 빌드+`/assets` 호스팅; **모바일은 평면도 미오서링이라 미참조**). 소스는 모노레포(예 `packages/floorplan-templates/`)에 두고 **배포 시 web 정적 디렉터리로 복사**. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등). gateway는 여전히 template-agnostic(백엔드 무변경).
     *   **`zones.json` 규격**: `{ "label": "84㎡ 3bay 판상형", "zones": [ {"x":0,"y":0,"w":0.4,"h":0.5,"default_name":"거실"}, … ] }` — 좌표 정규화 0~1, `default_name`=세대주 수정 가능한 방 기본 이름.
 *   **선택 흐름 = 기존 §13-6 라우트 재사용(신규 백엔드 0)**: 프론트가 선택 템플릿을 읽어 ① SVG → **`PUT /api/floorplan`**(→ gateway.db BLOB, 서버 sanitize=우리 자산이라 no-op·안전 기본값) ② zone별 `default_name` → **`POST /api/spaces`**(세대주 수정 가능) ③ zone bbox → **`PUT /api/spaces/{id}/geometry`**.
 *   **이미지 = BLOB 복사(업로드와 동일 취급)**: 선택 템플릿 이미지를 gateway.db BLOB로 복사 → 런타임 이미지 출처는 **항상 BLOB 하나**(`source`/`template_id` 판별자 불요, §13-6 `floorplan` 스키마 **무변경**).
