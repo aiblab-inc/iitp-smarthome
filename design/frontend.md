@@ -132,7 +132,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 *   **일반 브라우저/모바일 환경**: `aib-auth` Browser SDK를 통해 대화형 OAuth 2.0 로그인(ID/PW)을 수행하여 사용자 JWT 토큰을 취득합니다.
 *   **공용 월패드(Wallpad) 환경 (자동 로그인)**:
-    *   Vite 환경변수 또는 디바이스 판정이 `WALLPAD`인 경우, 사용자 직접 로그인 과정을 우회하고 월패드 자체 자격증명(Client Credentials)으로 백채널 `POST /api/auth/token`을 호출해 **자신을 식별하는 client 토큰 1개**(`sub=wallpad-s2s`, scope·audience 분리 없음)를 발급받는다. 이 토큰으로 **Tyk/Gateway 공개 경로만** 사용하고 aib-auth `/internal`엔 닿지 않는다(`auth.md §2.1`).
+    *   Vite 환경변수 또는 디바이스 판정이 `WALLPAD`인 경우, 사용자 직접 로그인 과정을 우회하고 월패드 자체 자격증명(Client Credentials)으로 백채널 `POST /idp/auth/token`을 호출해 **자신을 식별하는 client 토큰 1개**(`sub=wallpad-s2s`, scope·audience 분리 없음)를 발급받는다. 이 토큰으로 **Tyk/Gateway 공개 경로만** 사용하고 aib-auth `/internal`엔 닿지 않는다(`auth.md §2.1`).
     *   **baseline 보기/제어(무PIN)**: client 토큰을 Bearer로 `/api` REST 호출 → **Gateway가 월패드 신원(`X-User-Role=SERVICE` + wallpad client_id)→`omnihub:resident` 세션 매핑**(scope는 aib-auth가 아니라 Gateway가 부여). 실시간 `device_state`는 keyless WS + **in-band client 토큰** → Gateway 로컬 검증·동일 매핑 → 기기 세션(user 없음, `auth.md §2.1` ④[B]·W1). **OTT·auto_grant 미사용**(과거 `{auto_grant:true}` OTT 주입 서술은 aib-auth 미실재 동작 → 폐기).
     *   **단 이 Gateway 신원-매핑 baseline 경로는 기기 기본 보기/제어(및 `device_state` 실시간 푸시)용**이다. **chat은 발화자 식별을 위해 사용자 PIN 위임 경로**(가족 선택 + PIN → 월패드가 **Gateway `POST /api/wallpad/chat-auth` 호출**(client 토큰) → Gateway가 `gateway-s2s` 자격으로 aib-auth `IssuePinToken`·OTT 대행 → OTT → WS in-band 승급 ④[A]·⑤)를 거쳐 **실제 사용자 신원**으로 연결한다(정본 `auth.md §2.9` (B) Gateway 중개 — 월패드는 `/internal` 미접근).
 *   **공통 인가 게이팅**:
@@ -386,7 +386,7 @@ S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다
 
 ### 6) Agent Chat 콘솔 — 웹의 중심 IA (chat-centric, 2026-06-20 확정)
 데스크톱 사용자의 **자연어 제어 = 에이전트 시스템 핵심 가치**이므로, 웹은 chat을 곁다리 패널이 아니라 **정보구조의 중심 스파인**으로 둔다(GitHub Copilot Chat·Linear 어시스턴트 계열). 월패드의 "대시보드 우선 + 좌측 chat 열"(§2)과 달리, 웹 홈은 **대화 흐름 자체가 제어판**이다 — 답이 텍스트로만 오지 않고, 기기 카드·자동화 제안이 **대화에 인라인 액션 카드**로 박혀 즉시 재조작된다(공유 chat WS 프로토콜 §3 재사용).
-*   **인증 = 개인 OAuth 세션 신원 그대로**(월패드와의 결정적 차이). 월패드 chat은 공용 단말이라 **발화자 식별용 PIN 위임**(`auth.md §2.9`, §4)을 거치지만, **웹은 이미 aib-auth Browser SDK 개인 로그인 세션**이므로 PIN 위임이 불요하다 — 로그인 사용자 신원이 곧 발화자다. OTT 발급(`POST /api/auth/ott/issue`)도 autoGrant·PIN 경유 없이 **본인 세션 JWT**로 직접 수행한다.
+*   **인증 = 개인 OAuth 세션 신원 그대로**(월패드와의 결정적 차이). 월패드 chat은 공용 단말이라 **발화자 식별용 PIN 위임**(`auth.md §2.9`, §4)을 거치지만, **웹은 이미 aib-auth Browser SDK 개인 로그인 세션**이므로 PIN 위임이 불요하다 — 로그인 사용자 신원이 곧 발화자다. OTT 발급(`POST /idp/auth/ott/issue`)도 autoGrant·PIN 경유 없이 **본인 세션 JWT**로 직접 수행한다.
 *   **인라인 액션 카드 = 기존 설계 조각 재사용**. 대화 흐름 안에 들어가는 카드는 신규 컴포넌트가 아니라 `@omnihub/ui` 공유분이다: 기기 제어 위젯(§8 ICD 롤백 상태머신)·자동화 제안 수락/거절 카드(§2-1). chat 발 제어도 `device_state` 실시간 푸시(§3)로 동일 카드·관련 뷰와 양방향 동기화된다.
 *   **관리(M*)·표 중심 작업은 chat 스파인 밖**. 대량/설정성 작업(공간·기기 할당·확장·세대·리포트)은 대화로 풀기 부적합하므로 **별도 `/admin/*` 전용 라우팅**(§11-1)에 둔다 — 웹 IA = "chat 홈 + 관리 라우팅" 하이브리드.
 *   **홈 = 2-pane (chat 스파인 + 상시 기기 패널), 2026-06-20 확정**. 순수 대화형은 "조명 목록 좀 훑자" 같은 일상 동작에 발화를 강요해 피로하므로, 홈을 둘로 나눈다 — **한쪽 chat 스파인**(자연어 제어·인라인 액션 카드), **반대쪽 상시 기기/공간 패널**(공간 탭 + 기기 카드, 클릭으로 직접 제어). 두 pane은 **양방향 동기**: chat 발 제어가 패널 카드를 갱신하고(`device_state` §3), 패널 클릭 제어도 동일 §8 ICD 롤백 위젯을 거친다. "보고 클릭"과 "말하기"를 모두 1급으로 둔다. (**단말 성격별 분기** — 웹=2-pane chat 스파인+상시 기기 패널(개인 단말), 월패드(§2)=제어 풀 캔버스+chat 호출 드로어(공용·PIN 인증형); 가족/시스템 상태는 웹=셸 전역·`/admin`, 월패드=헤더·설정 모달로 분산.)
@@ -433,7 +433,9 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **반응형 범위 = 데스크톱 고정(≥1024px), 2026-06-20 확정**. 개인 모바일은 별도 Capacitor 앱(§12)이 전담하고 프론트는 최하위 우선순위(CLAUDE.md)이므로, 웹은 **가로 1024px 이상 데스크톱 전용**으로 둔다(2-pane 홈·상단 내비가 가로 폭 전제). 그 미만 해상도는 레이아웃 비보장 — 폰 사용자는 모바일 앱으로 유도한다(폰 리플로우는 §12 모바일 앱과 중복 투자라 배제). 단일 SPA 시절의 `@media` 리플로우 미적용은 월패드(§2-2)와 동일.
 
-**라우트 트리** (전용 라우팅, scope 게이팅):
+**진입·호스팅 (Tyk `/` 디스패처 — 2026-06-22 확정, 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지")**: Tyk `/`(keyless)는 `web` 정적 컨테이너로 가고, `web`는 **얇은 진입 디스패처**다(§1 "단말=3종 별도 빌드, 런타임 분기 아님" 캐논과 정합). 역할: **(a) 폰 브라우저 → "앱 설치/열기" 인터스티셜**(딥링크/스토어, 위 폰→모바일 유도), **(b) 그 외 → 본 웹 빌드**(아래 라우트 트리, `try_files $uri /index.html` 히스토리 폴백). **월패드(#1)는 별도 빌드라 `/wallpad/` 명시 진입**(UA 스니핑 아님 — 고정 키오스크 정체는 명시가 견고), web 컨테이너가 같이 호스팅. **모바일(#3)은 `/`를 셸로 로드 안 함**(Capacitor 로컬 번들, `/api/*`·`/idp/*`만 호출). 백엔드 경로는 `/api/*`(gateway)·`/idp/*`(aib-auth)로 disjoint라 본 클라 라우트(`/admin/*` 등)와 무충돌. 프론트 최하위 우선순위·빌드 미존재 → 현 단계는 진입 계약 + placeholder index만.
+
+**라우트 트리** (전용 라우팅, scope 게이팅 — 위 `/` 웹 빌드 하위):
 ```
 /login                     비인증 — aib-auth Browser SDK OAuth 로그인/리다이렉트
 /setup                     first-run 전용 — GET /api/setup/status 미구성 시만(M1)

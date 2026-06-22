@@ -20,7 +20,11 @@
 
 ### 1.1 RS256 JWT 서명 검증
 
-Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증한다.
+Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 검증한다.
+
+> **Tyk ingress 토폴로지(정본 = `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지").** aib-auth(IdP)는 별도 top-level 프리픽스 **`/idp/*`** 로 분리돼 gateway `/api/*`와 disjoint다(2026-06-22). 따라서 브라우저용 aib-auth 경로는 전부 `/idp/...`(`/idp/auth/login`·`/idp/auth/token`·`/idp/admin/users/...`·`/idp/auth/.well-known/jwks.json`)이며, gateway가 auth-server를 부르는 **S2S 백채널은 Tyk 미경유 직결**(`AUTH_SERVER_URL`+`/auth/*`·`/setup/status`·`/internal/*`, `/idp` 프리픽스 없음)이다.
+>
+> ⚠️ **JWKS 폴링 vs 정적 키 정합(2026-06-22 발견 — 미해소).** 위 "JWKS 실시간 폴링" 서술과 달리 현 배포 설정(`deploy/tyk-apps/omnihub-gateway.json`)의 `jwt_source`는 **정적 base64 PEM 공개키가 박혀 있다**(라이브 JWKS URL 아님). 키 회전 시 수동 갱신 필요 → 설계 문서와 배포 설정 불일치. 라이브 JWKS 전환 시 URL=`/idp/auth/.well-known/jwks.json`. **별도 정정 트랙으로 처리(이번 라우팅 재설계 범위 밖).**
 
 ### 1.2 위조 헤더 제거 및 신뢰 헤더 주입
 
@@ -60,7 +64,7 @@ OmniHub는 자체 JWT 발급 및 서명 관리를 배제하고, `aib-auth` 플�
 모든 S2S 백채널 호출은 `X-Service-Key` 마스터 키 방식이 **보안 청산되어 제거**됐다. 반드시 OAuth 2.0 Client Credentials Flow로 Bearer 토큰을 발급받아 사용해야 한다.
 
 ```
-POST /api/auth/token
+POST /idp/auth/token
 Content-Type: application/json
 
 { "grant_type": "client_credentials", "client_id": "<S2S_CLIENT_ID>", "client_secret": "<S2S_CLIENT_SECRET>" }
@@ -97,7 +101,7 @@ Content-Type: application/json
 ```
 [A] 사용자 세션 (웹/모바일, 또는 월패드 PIN-chat) — OTT 경로
 ① [Browser / Mobile / 월패드(PIN 위임 후)] → auth-server (직접)
-   POST /api/auth/ott/issue
+   POST /idp/auth/ott/issue
    Authorization: Bearer <사용자 JWT>        ← USER 토큰 전용 (IssueOTT=authenticateUser, S2S/기기 토큰 거부)
    { "scope":"tmp:auth:ws:execute", "token_type":"UUID", "ttl_seconds":60 }
    → 201: { "token": "<OTT>" }
@@ -155,7 +159,7 @@ Content-Type: application/json
 #### ① `tmp:auth:ws:execute` — WebSocket 연결 티켓
 
 ```
-발급: POST /api/auth/ott/issue
+발급: POST /idp/auth/ott/issue
       { "scope": "tmp:auth:ws:execute", "token_type": "UUID", "ttl_seconds": 60 }
 검증: POST /api/internal/ott/verify
       { "token": "<OTT>", "expected_scope": "tmp:auth:ws:execute" }
@@ -338,8 +342,8 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 ### 5.1 일반 에디션 가입 (`AUTH_EDITION=general`)
 
 ```
-사용자: POST /api/auth/register → auth-server → 이메일 OTP 발송
-사용자: POST /api/auth/verify-email { code } → PENDING → ACTIVE
+사용자: POST /idp/auth/register → auth-server → 이메일 OTP 발송
+사용자: POST /idp/auth/verify-email { code } → PENDING → ACTIVE
                                         │
                                         ▼ JWT(access_token + refresh_token) 발급
                                   Tyk Gateway (8080): JWT RS256 검증 + X-User-* 주입
@@ -350,10 +354,10 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 
 ### 5.2 기업 에디션 가입 (`AUTH_EDITION=enterprise`)
 
-이메일 인증 후 상태가 `PENDING_ADMIN`으로 전환되며, `SYSTEM_ADMIN`이 `/api/admin/users/:id/approve`로 승인해야 `ACTIVE`가 된다. OmniHub 신규 가족 구성원 추가 시 이 흐름을 따른다.
+이메일 인증 후 상태가 `PENDING_ADMIN`으로 전환되며, `SYSTEM_ADMIN`이 `/idp/admin/users/:id/approve`로 승인해야 `ACTIVE`가 된다. OmniHub 신규 가족 구성원 추가 시 이 흐름을 따른다.
 
 ### 5.3 MFA / 패스키
 
-`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfa_token`(3분 유효)이 반환되며, `/api/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
+`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfa_token`(3분 유효)이 반환되며, `/idp/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
 
 OmniHub는 자체 가입 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존한다.

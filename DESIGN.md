@@ -371,7 +371,7 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
 | 스코프 | 발급 방식 | 용도 |
 |---|---|---|
 | `omnihub:resident` | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함) | **거주자 baseline — 모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). ※ **aib-auth seed config 요구사항**: `omnihub:resident` scope를 전 거주자에게 부여. 역할 `resident`(소문자)는 표시용 레이블일 뿐 인가 미사용. 구 scope `omnihub:owner`·역할 `OMNIHUB_RESIDENT`에서 개명(D23-2 G1) |
-| `omnihub:critical` | `POST /api/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 remove(deprovision) |
+| `omnihub:critical` | `POST /idp/auth/token/elevate` PIN/MFA 승격 (5분 단기 토큰) | **고위험 승격** — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 remove(deprovision) |
 
 **인가 매트릭스 (2계층)**
 
@@ -551,8 +551,8 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
     *   **Debug UI API (`/debug`)**: `"use_keyless": true` 설정으로 무인증 개방하여 로컬/샌드박스 개발을 위한 Debug HTML 및 에셋 서빙을 보장합니다.
     *   **WebSocket API (`/ws`)**: `"use_keyless": true`. 연결은 keyless로 열고, **연결 후 in-band `{type:"auth", token:<OTT>}` 메시지**로 인증한다(URL에 토큰 비노출). Gateway가 OTT를 S2S verify로 검증·scope 바인딩(verify가 name+user_scopes 직접 반환 → getUserScopes 불요), ~15분 창 in-band 재인증(D23-2 G4·G5, auth.md §2.1). 미인증 데드라인 5초.
     *   **재실 하트비트 (`/api/presence/heartbeat`)**: `"use_keyless": true` (D23-2 G2). 백그라운드 보고가 단기 JWT에 의존하지 않도록, Gateway가 `X-Presence-Token`(기기 presence 토큰, SQLite `presence_devices` 해시 조회)을 직접 검증한다. `/ws` OTT와 동형 패턴. (발급 라우트 `/api/presence/device/register`는 일반 JWT 경로.)
-    *   **메인 Gateway API (`/`)**: `"use_keyless": false` 설정으로 완벽 통제하고, RS256 JWT 서명 검증을 의무화합니다.
-*   **RS256 JWT 서명 검증 및 식별 필드 매핑**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/api/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 완벽하게 검증합니다 (`enable_jwt: true`, `jwt_jwks_url` 바인딩). 특히, Tyk의 세션 및 클라이언트 정책 식별자가 JWT Header의 `kid`값으로 오인되어 캐시 룩업 에러(`key not found`)를 내는 것을 방지하기 위해, `"jwt_identity_base_field"`와 `"jwt_client_base_field"`를 모두 사용자 고유 UUID인 **`"sub"`**로 정확히 매핑하여 인가를 완성합니다.
+    *   **메인 Gateway API (`/api/*`)**: `"use_keyless": false` 설정으로 완벽 통제하고, RS256 JWT 서명 검증을 의무화합니다. (gateway listen이 구 catch-all `/`에서 `/api/`로 이동 — `/`는 프론트 정적 진입으로 분리. 전체 ingress 토폴로지·`/idp` 분리 정본 = `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지".)
+*   **RS256 JWT 서명 검증 및 식별 필드 매핑**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 완벽하게 검증합니다 (`enable_jwt: true`, `jwt_jwks_url` 바인딩). 특히, Tyk의 세션 및 클라이언트 정책 식별자가 JWT Header의 `kid`값으로 오인되어 캐시 룩업 에러(`key not found`)를 내는 것을 방지하기 위해, `"jwt_identity_base_field"`와 `"jwt_client_base_field"`를 모두 사용자 고유 UUID인 **`"sub"`**로 정확히 매핑하여 인가를 완성합니다.
 *   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고 (`global_headers_remove`), JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Role`, `X-User-Email`)를 `$tyk_context` 변수를 통해 안전하게 주입하여 내부망으로 릴레이합니다.
 *   **분산 트레이싱 헤더 (`X-Request-Id` & `X-Correlation-Id`) 안전 격리 및 전파**:
     *   **`X-Request-Id`**: 클라이언트로부터 유입되는 외부 트레이스 ID를 강제로 제거(`global_headers_remove`)하여 인젝션 및 변조 위협을 차단한 뒤, Tyk가 매 요청마다 고유하게 발급한 보안 고유 요청 UUID(`$tyk_context.request_id`)를 `X-Request-Id` 헤더로 주입해 다운스트림 gRPC 트레이싱 사슬에 전달합니다.
@@ -1375,7 +1375,7 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 > 출처: 2026-06-21 — 웹·월패드 인증 설계가 Gateway-중심으로 확정된 뒤(신원-매핑·B3·member-roster·home-seed), **설계 정본 ↔ 코드 현재 상태**를 3영역(`services/gateway/*.go` · `packages/shared-go/auth_s2s` · `starter-kit`·`tools`) 병렬 대조해 떴다. **"설계는 확정, 구현만 미완"인 항목만** ledger로 고정한다(추가 설계 결정 불요 — 잔여 미확정 흐름이던 #4 OTT 민팅은 2026-06-21 `auth.md §2.9` Option A로 확정·소스검증). aib-auth 측 신규 능력 **B3는 v0.13.0에 구현 완료**(`PUT /internal/users/{id}/profile`).
 
-> **변경 불요(이미 정합, 검증됨):** seed(`starter-kit/config/omnihub-seed.json` — scopes·role(auto_grant)·group·gateway-s2s(`impersonation_ceiling`)·wallpad-s2s(bare SERVICE)·snake_case 전부 정상) · Tyk 라우팅(`deploy/tyk-apps` — `/api/auth`·`/api/setup`·`/api/admin`·catch-all·`/ws`·`/debug` 존재; ⚠️ `starter-kit/tyk/apps`는 setup/admin 누락 구버전 → 독립 구동 시 sync 권장) · MOCK_AUTH 분기 전 위치(`config.go:35`·`main.go:672/1360/1461`·`remirror.go:58`) · auth_s2s 대부분(`SearchUsers`·`IssuePinToken`·`GetUserProfile`·`VerifyOneTimeToken`·`GetUserScopes`·`InvalidateUser` 구현; batch/peers/roles/groups는 소비자 없어 의도적 생략).
+> **변경 불요(이미 정합, 검증됨):** seed(`starter-kit/config/omnihub-seed.json` — scopes·role(auto_grant)·group·gateway-s2s(`impersonation_ceiling`)·wallpad-s2s(bare SERVICE)·snake_case 전부 정상) · Tyk 라우팅(⚠️ **2026-06-22 ingress 재설계로 변경 예정** — `/idp/*` 단일 앱(구 `/api/auth|setup|admin` 3앱 대체)·gateway `/api/*`·`/` 프론트 디스패처. 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지", 구현 잔여는 §26.2 배포/이연) · MOCK_AUTH 분기 전 위치(`config.go:35`·`main.go:672/1360/1461`·`remirror.go:58`) · auth_s2s 대부분(`SearchUsers`·`IssuePinToken`·`GetUserProfile`·`VerifyOneTimeToken`·`GetUserScopes`·`InvalidateUser` 구현; batch/peers/roles/groups는 소비자 없어 의도적 생략).
 
 ### 26.1 구현 델타 — 10건 (설계 정본 → 현재 상태 → 작업)
 
@@ -1405,7 +1405,8 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.
 
 **⚠️ 배포/이연:**
-- **#7 Tyk overlap 우선순위 실측** — `omnihub-setup-status.json`(`/api/setup/status`)이 `auth-setup.json`(`/api/setup/`)보다 우선하는지 라이브 Tyk v5.8.14로 확인. 실패 시 폴백=비충돌 경로(1-B, 예 `/api/onboarding/status`).
+- **Tyk ingress 라우팅 재설계(2026-06-22 확정 — `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지" 정본)**: aib-auth를 별도 top-level `/idp/*`로 분리(구 `/api/auth|admin|setup` 3앱 → `/idp` 단일 앱), gateway listen `/`→`/api/`, `/`는 프론트 정적 진입(디스패처)으로 분리. **구현 잔여**: Tyk 앱(deploy+starter) 재작성 + `web` 정적 컨테이너(nginx SPA fallback) + Browser SDK base URL `/idp/auth` + 라우팅 1회 실측. 문서 정합(DESIGN·auth·svc-gateway·frontend)은 반영 완료.
+- **~~#7 Tyk overlap 우선순위~~ → 위 재설계로 해소**: aib-auth가 `/idp/setup/`로 빠져 구 `/api/setup/status` vs `/api/setup/` zigzag 소멸. 남은 검증은 "구체 경로가 `/` catch-all을 이긴다"는 일반 토폴로지 1회 실측뿐(역전 zigzag 없는 안전 영역). 실패 시 `enable_strict_routes` 폴백.
 - **평면도(§13) post-MVP** — 스텝④ 템플릿은 MVP=**방 이름만 동결**. 평면도(zone+이미지) ship 시 `PUT /api/floorplan`·`PUT /api/spaces/{id}/geometry`+gateway.db v2 스키마 신설(설계 §13 확정·**코드 미구현**, 별도 트랙). 사용자 결정(MVP 동결 유지 vs 지금 구현) 대기.
 
 **미해소 질문(사용자):** `/api/household` 엔드포인트 "위치" 우려 — 구체 지점 미확정(경로네이밍/그룹핑/소유/인증계층 중 무엇인지 질문 상태). 현 canon=`/api/household`(resident, GET신설+PUT).

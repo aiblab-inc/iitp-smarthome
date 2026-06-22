@@ -43,9 +43,38 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 ---
 
+## Tyk Ingress 라우팅 토폴로지 (2026-06-22 확정 — 정본)
+
+모든 외부 진입은 Tyk를 거치며, **첫 세그먼트로 타겟이 결정되는 disjoint 네임스페이스**다. gateway와 aib-auth(외부 IdP)가 `/api/` 네임스페이스를 공유하던 구조(longest-prefix 의존·`/api/setup/status` zigzag)를 폐기하고, aib-auth를 별도 top-level 프리픽스 **`/idp`** 로 분리했다.
+
+| listen_path | → target | Tyk 인증 | strip | 비고 |
+|---|---|---|---|---|
+| `/idp/*` | `auth-server:3000/` | **keyless** | true | aib-auth(IdP) 전용 단일 앱. `/idp/auth/*`·`/idp/admin/*`·`/idp/setup/*` → auth-server `/auth/*`·`/admin/*`·`/setup/*`. 토큰 발급·검증자 자신이라 keyless(auth-server 내부가 Bearer 자체 강제). 구 `auth-service`·`auth-admin`·`auth-setup` 3앱 대체 |
+| `/api/*` | `gateway:8080` | **JWT (RS256)** | false | OmniHub 앱 API. gateway listen이 구 catch-all `/`에서 `/api/`로 이동(strip=false라 핸들러는 그대로 `/api/spaces` 수신). aib-auth 캐리어 carve-out이 사라져 `/api/*` 전체를 단독 소유 |
+| `/api/setup/status` | `gateway:8080` | **keyless** | false | first-run 감지(토큰 전). gateway `/api/*`(JWT)의 keyless carve-out — *같은 타겟, 인증모드만 다름*. aib-auth가 `/idp/setup/`로 빠져 **구 `/api/setup/` zigzag 소멸**(D26 #7 해소). 더-구체 경로라 longest-prefix 안전 영역(역전 없음) |
+| `/ws` | `gateway:8080` | keyless | false | WebSocket — in-band OTT/client 토큰 인증(§WebSocket, auth.md §2.1) |
+| `/debug` | `gateway:8080` | keyless | false | 점검용 정적(`debug.html`) |
+| `/` | `web`(정적) | keyless | — | **프론트 진입(디스패처)**. 아래 "프론트 진입·디스패치 계약" |
+
+**남는 longest-prefix 의존(전부 "구체 경로가 `/` catch-all을 이긴다"는 안전 영역, 역전 zigzag 없음)**: `/idp`·`/api`·`/ws`·`/debug`(구체) vs `/`(frontend). Tyk OSS v5.8.14는 longest-listen-path 우선을 기본 보장하지 않을 수 있으므로(tyk.conf `enable_strict_routes` 미설정) **배포 시 1회 실측 필수** — 실패 시 `enable_strict_routes` 또는 명시 우선순위로 폴백. 이 1회 검증이 구 D26 #7(setup/status 우선순위)을 함께 close한다.
+
+### 프론트 진입·디스패치 계약 (`/` — web 정적 컨테이너)
+
+`/`는 단일 SPA가 아니라 **얇은 진입 디스패처**다(frontend.md:282 "단말 = 3종 별도 빌드, 런타임 분기 아님" 캐논 준수). 3종 클라이언트는 `/`와의 관계가 제각각이라 분기한다:
+
+- **웹 #2(데스크톱 브라우저)**: `/`의 기본 서빙 대상 — 웹 빌드 로드(`/admin/*`·`/profile` 등 클라 라우트는 SPA 히스토리 폴백, nginx `try_files $uri /index.html`).
+- **월패드 #1(거치 키오스크)**: 별도 빌드. **명시적 진입**(`/wallpad/` 전용 URL을 키오스크에 설정 — UA 스니핑 금지, 고정 기기 정체는 추론보다 명시가 견고하고 월패드 신원은 client 토큰으로 이미 명시적). web 컨테이너가 `/wallpad/` 빌드 디렉터리도 호스팅.
+- **모바일 #3(Capacitor 네이티브)**: `/`를 셸로 로드하지 않음(앱 번들 로컬·스토어 설치, `/api/*`·`/idp/*`만 호출). 폰 *브라우저*가 `/`에 오면 **"앱 설치/열기" 인터스티셜**(딥링크/스토어)로 유도(frontend.md:434 "폰→모바일 앱 유도" 캐논).
+
+→ `/` 디스패처의 실질 역할 = **(a) 폰 브라우저 → 앱 인터스티셜, (b) 그 외 → 웹 빌드**(월패드는 `/wallpad/` 명시 진입으로 도달). 메커니즘=nginx `map $http_user_agent`(폰↔데스크톱 coarse 분기) + 빌드별 정적 경로, 또는 얇은 JS 부트스트랩 — 둘 다 web 컨테이너 하나로 수용. **프론트 최하위 우선순위·빌드 미존재**라 현 단계는 `/` 진입 + "다중 빌드/디스패처 수용" 계약 + placeholder index만 확보, 실제 판별·빌드별 서빙은 프론트 트랙에서 구현. 라우팅 토폴로지(`/idp`·`/api`·`/ws` carve-out)와 무충돌.
+
+---
+
 ## REST API 엔드포인트
 
-모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(JSON 배열)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다.
+모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(JSON 배열)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다. 모든 경로는 Tyk `/api/*` 앱(JWT)을 거쳐 gateway에 도달한다(예외: keyless carve-out `/api/setup/status`·`/api/presence/heartbeat` — 위 Tyk 토폴로지 표).
+
+> **가드레일 — gateway 관리자 엔드포인트는 path가 아니라 `admin:*` scope로 구분한다.** 관리자 전용 라우트(예: `GET /api/member-profiles`)도 경로상으론 평범한 `/api/*`이고 `admin:*`는 gateway 내부 `authorize()`가 강제한다. **`/api/admin/*` path-prefix를 gateway에 신설 금지** — aib-auth는 별도 `/idp/admin/*` 네임스페이스라 Tyk 충돌은 없으나, 관리자=scope 원칙을 흐리고 path에 인가 의미를 부여하지 않기 위함이다(member-profiles 패턴 유지).
 
 ### 세대 설정·부트스트랩 (Household / Setup — D19)
 
@@ -53,7 +82,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces], core}`(resumable, D19 §4). **비게이팅 `core` health 동봉**: keyless라 **coarse `{overall}`만**(`coreHealthSummary` 공유·best-effort·nil-safe `unknown`). first-run 클라이언트가 1콜로 설정+가동 동시 파악. `configured`는 health에 미영향(온보딩 ≠ 가동). ⚠️ per-service/확장 열거(상세 `{services}`)는 **resident-gated `/api/health/services`에만**(무인증 정보노출 차단, 보안리뷰 2026-06-21) |
+| `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/idp/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces], core}`(resumable, D19 §4). gateway `/api/*`(JWT)의 keyless carve-out. **aib-auth가 `/idp/setup/`로 분리돼 구 `/api/setup/` zigzag 소멸**(D26 #7 해소 — Tyk 토폴로지 표). **비게이팅 `core` health 동봉**: keyless라 **coarse `{overall}`만**(`coreHealthSummary` 공유·best-effort·nil-safe `unknown`). first-run 클라이언트가 1콜로 설정+가동 동시 파악. `configured`는 health에 미영향(온보딩 ≠ 가동). ⚠️ per-service/확장 열거(상세 `{services}`)는 **resident-gated `/api/health/services`에만**(무인증 정보노출 차단, 보안리뷰 2026-06-21) |
 | `GET` | `/api/household` | `omnihub:resident` (거주자) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드 + 파생 lat/lon 반환 (D19 §5) |
 | `PUT` | `/api/household` | `omnihub:resident` (거주자) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용). HSET `state:home:household` + `household_updated` 발행(아래 §) |
 
@@ -166,7 +195,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **세션 킬스위치 라우트 없음.** `/api/auth/revoke/{user_id}`는 aib-auth의 S2S revoke 백채널 부재에 따라 전면 삭제되었다(DESIGN.md D9 §3).
 
-> **OTT 발급은 Gateway가 담당하지 않는다.** WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /api/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. (메신저 페어링은 OTT를 쓰지 않는다 — 웹 프로필 self-assert, D23-4 N1·auth.md §2.2.) 상세는 [auth.md §2.1](auth.md) 참조.
+> **OTT 발급은 Gateway가 담당하지 않는다.** WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /idp/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. (메신저 페어링은 OTT를 쓰지 않는다 — 웹 프로필 self-assert, D23-4 N1·auth.md §2.2.) 상세는 [auth.md §2.1](auth.md) 참조.
 
 > **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
@@ -180,7 +209,7 @@ Gateway는 클라이언트와 WebSocket을 유지하면서 Agent gRPC Server Str
 
 ```
 WebSocket 연결 + in-band 핸드셰이크 (D23-2 G4·G5 / W1 2모드 — auth.md §2.1)
-  ① [사용자세션] 클라이언트: auth-server에 직접 OTT 발급 → { "token": "<OTT>" } (POST /api/auth/ott/issue — USER 토큰 전용, Gateway 미경유)
+  ① [사용자세션] 클라이언트: auth-server에 직접 OTT 발급 → { "token": "<OTT>" } (POST /idp/auth/ott/issue — USER 토큰 전용, Gateway 미경유)
      [월패드 baseline] OTT 없음 — 월패드는 ③에서 client 토큰(sub=wallpad-s2s 식별)을 제시(W1)
   ② 클라이언트: wss://gateway/ws 연결 (Tyk keyless, URL에 토큰 없음)
   ③ 클라이언트: 연결 직후 첫 in-band 메시지 { "type":"auth", "token":"<OTT | client 토큰>" }
