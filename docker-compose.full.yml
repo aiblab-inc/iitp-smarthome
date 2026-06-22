@@ -29,7 +29,7 @@ services:
     networks: [auth-net]
 
   auth-server:
-    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.10.0
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.14.0
     environment:
       DATABASE_URL: "file:/app/data/dev.db"
       PORT: "3000"

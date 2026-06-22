@@ -13,7 +13,7 @@
   },
   "proxy": {
     "listen_path": "/idp/",
-    "target_url": "http://auth-server:3000/",
+    "target_url": "http://auth-server:3000/api/",
     "strip_listen_path": true
   },
   "CORS": {
