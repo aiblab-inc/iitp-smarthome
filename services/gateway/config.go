@@ -21,6 +21,9 @@ type Config struct {
 	// WallpadS2SClientID 는 월패드가 보유한 client_credentials 토큰의 client_id (공개 식별자, 비밀 아님).
 	// authenticate()가 Tyk 주입 X-Client-Id 와 대조해 월패드 SERVICE 신원→omnihub:resident 매핑을 게이트한다(auth.md §2.1, D26 #2).
 	WallpadS2SClientID string
+	// KakaoRESTKey 는 household 주소→lat/lon 파생용 Kakao Local 주소검색 키(GAP A 선택지 A).
+	// 비밀이라 env 전용·미로깅. 미설정 시 lat/lon 파생을 생략한다(graceful degrade).
+	KakaoRESTKey string
 }
 
 // GlobalConfig is the global configuration instance
@@ -88,15 +91,17 @@ func LoadConfig() {
 	}
 
 	GlobalConfig = &Config{
-		Port:           port,
-		MockAuth:       mockAuth,
-		DBPath:         dbPath,
-		RedisSocket:    redisSocket,
+		Port:               port,
+		MockAuth:           mockAuth,
+		DBPath:             dbPath,
+		RedisSocket:        redisSocket,
 		GatewayGRPC:        gatewayGRPC,
 		AgentGRPC:          agentGRPC,
 		MatterGRPC:         matterGRPC,
 		SupervisorGRPC:     supervisorGRPC,
 		WallpadS2SClientID: wallpadClientID,
+		// 비밀 — 미로깅(아래 log.Info 에 미포함).
+		KakaoRESTKey: os.Getenv("KAKAO_REST_API_KEY"),
 	}
 
 	log.Info("Configurations loaded",

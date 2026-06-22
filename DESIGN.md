@@ -1395,12 +1395,13 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 ### 26.2 현황·재개 (2026-06-21 세션 종료 시점)
 
-**✅ 완료(코드+테스트+커밋): #1·#2·#3·#4·#5·#6·#7·#8** — 월패드 인증/chat·member-profiles·setup/status·신원매핑 전부. 부수 완료: household `locale`+tz 기본값(set-if-missing), spaces 기본 템플릿 시드 제거(2-B), setup/status에 비게이팅 coarse `core.overall` 동봉(보안리뷰로 per-service 열거는 resident-gated `/api/health/services`에만).
+**✅ 완료(코드+테스트+커밋): #1·#2·#3·#4·#5·#6·#7·#8 + 갭A** — 월패드 인증/chat·member-profiles·setup/status·신원매핑 전부. 부수 완료: household `locale`+tz 기본값(set-if-missing), spaces 기본 템플릿 시드 제거(2-B), setup/status에 비게이팅 coarse `core.overall` 동봉(보안리뷰로 per-service 열거는 resident-gated `/api/health/services`에만).
+
+**✅ 갭A `GET /api/household` + lat/lon 서버 파생 완료(2026-06-22, 선택지 A)**: `handleHousehold`를 GET/PUT 디스패처로 분리 — GET=`GetHouseholdSnapshot` wrap(확장 필드+파생 lat/lon, 빈 세대=`{}`, resident), PUT=`household_name` 수용 추가 + **주소 제공 시 Kakao 주소검색(`geocode.go`)으로 lat/lon 서버 파생**(best-effort, 키 부재·미매칭·네트워크 실패는 graceful degrade — 주소·tz·locale 저장 무영향). 파생값은 SQLite UPSERT + Redis 미러(presence 소비)에 동반. ⚠️ Kakao 관례 `x=경도/y=위도`라 `lat=y, lon=x`(뒤집힘 회귀 가드 테스트). `KAKAO_REST_API_KEY` env(비밀·미로깅, docker-compose.full gateway 패스스루). 라이브 실측(창업로 43→lat 37.4117815, lon 127.0964665, 2026-06-22). 테스트 11(geocode 2: x/y매핑·degrade / household 9: GET빈·GET prefill·lat/lon파생·키부재degrade·405 등). 정본 svc-gateway §86·§279.
 
 **⬜ 잔여 작업 (다음 재개 시작점):**
 
-1. **setup 마법사 gateway API 갭 2건**(전수점검서 발견, D19 §5 명시·미구현 — **권장 첫 착수**):
-   - **갭A `GET /api/household` 신설** — 현 `handleHousehold`는 PUT 전용(GET→405). 폼 prefill용(`GetHouseholdSnapshot` wrap + 파생 lat/lon, resident). 정본 svc-gateway §57. **마법사 재진입 prefill의 선결**(스텝3 빈 폼 덮어쓰기 차단, frontend.md §11-12 재진입 멱등 계약).
+1. **setup 마법사 gateway API 갭 — 갭B(갭A 완료)**:
    - **갭B `POST /api/spaces` 서버-id 전환** — 현재 `{id,name}` 둘 다 필수(client-id 강제). D19 §5는 **`{name}`만 받고 서버가 불투명 uuid 생성·`{id}` 반환**. ⚠️ home-seed(#9) P4도 `{name}` 전제라 양쪽을 막음. `space_id`는 FK 아닌 string이라 전환 안전. ⚠️ **append-only 귀결 — 마법사 재진입 멱등 계약 동반**(`db.go:253` ON CONFLICT 없음): 스텝4는 GET→리스트→낱개 POST/DELETE, 맹목 재-POST 금지(중복 공간 차단). 스텝5(`createUser`)도 동형(GET→신규 이메일만). 정본 frontend.md §11-12.
 2. **#9 `tools/home-seed`** — 테스트/E2E 부트스트랩 툴(프로덕션 비크리티컬, 통합/E2E 가동의 선결). 정본 `test-bootstrap-tool.md`. 갭B 선결.
 3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.

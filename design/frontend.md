@@ -511,7 +511,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
     | `lat`/`lon` | **파생·read-only** | 주소 저장 시 **백엔드가 Kakao로 파생·캐시**. 폼 입력 아님(표시만). 날씨·일출/일몰 자동화·presence가 소비. |
     | `timezone` | IANA select(기본 `Asia/Seoul`) | 스케줄러 자동화 시각 기준. |
     | `locale` | select `ko`/`en` | 세대 기본 언어 — UI·agent 응답·알림 템플릿(멤버별 override 추후). |
-*   **Read(prefill)**: ⚠️ **`GET /api/household` forward-spec 필요**(현재 PUT만; `GetHouseholdSnapshot` household.go:21 내부 함수 존재 → trivial wrapper, resident). 확장 필드 전체 반환(파생 lat/lon 포함).
+*   **Read(prefill)**: ✅ **`GET /api/household` 구현 완료(2026-06-22)** — `handleHouseholdGet`(resident), 확장 필드 전체+파생 lat/lon 반환(빈 세대=`{}`). 주소 PUT 시 Kakao 주소검색으로 lat/lon 서버 파생(선택지 A, best-effort·키부재 degrade). 정본 svc-gateway §86·§279·DESIGN §26.
 *   **Write**: `PUT /api/household`(resident, **not critical**) — `household_name·address·timezone·locale` 수용, **lat/lon은 서버 파생(클라 미수용)**. 백엔드 검증("최소 1개")은 확장 필드 기준으로 갱신. 성공 토스트 + refetch(②).
 *   **동시성**: `event:home:household_updated` 발행되나 WS 푸시 목록(§3) 미포함 → 단일 admin 편집 전제, refetch로 충분.
 

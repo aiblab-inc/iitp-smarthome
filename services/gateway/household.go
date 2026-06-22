@@ -40,30 +40,63 @@ func GetHouseholdSnapshot(ctx context.Context, s *GatewayServer) (map[string]str
 	return out, nil
 }
 
-// handleHousehold updates 세대 설정 (PUT /api/household, resident).
-// SQLite durable 기록 후 state:home:household HSET + household_updated PUBLISH를
-// 단일 Redis 트랜잭션(TxPipeline = MULTI/EXEC)으로 원자 적용한다(G8). Redis 실패 시 DB 롤백.
+// handleHousehold dispatches 세대 설정 조회(GET)·수정(PUT) — 둘 다 resident.
 func (s *GatewayServer) handleHousehold(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPut {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleHouseholdGet(w, r)
+	case http.MethodPut:
+		s.handleHouseholdPut(w, r)
+	default:
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleHouseholdGet returns the household 설정 snapshot for 폼 prefill
+// (GET /api/household, resident — GAP A). 확장 필드 전체(household_name·address·
+// timezone·locale) + 파생 lat/lon 반환. 미설정 키는 결과에서 부재(빈 세대=`{}`).
+func (s *GatewayServer) handleHouseholdGet(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
 	}
+	hh, err := GetHouseholdSnapshot(r.Context(), s)
+	if err != nil {
+		log.Error("household snapshot read failed", "err", err)
+		http.Error(w, "Failed to read household", http.StatusInternalServerError)
+		return
+	}
+	if hh == nil {
+		hh = map[string]string{}
+	}
+	jsonResponse(w, http.StatusOK, hh)
+}
+
+// handleHouseholdPut updates 세대 설정 (PUT /api/household, resident).
+// SQLite durable 기록 후 state:home:household HSET + household_updated PUBLISH를
+// 단일 Redis 트랜잭션(TxPipeline = MULTI/EXEC)으로 원자 적용한다(G8). Redis 실패 시 DB 롤백.
+// 주소 제공 시 lat/lon 을 Kakao 주소검색으로 서버 파생한다(GAP A 선택지 A, best-effort).
+func (s *GatewayServer) handleHouseholdPut(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
 	}
 
 	var body struct {
-		Address  string `json:"address"`
-		Timezone string `json:"timezone"`
-		Locale   string `json:"locale"`
+		HouseholdName string `json:"household_name"`
+		Address       string `json:"address"`
+		Timezone      string `json:"timezone"`
+		Locale        string `json:"locale"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Address == "" && body.Timezone == "" && body.Locale == "") {
-		http.Error(w, "Bad Request: at least one of address, timezone, locale is required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+		(body.HouseholdName == "" && body.Address == "" && body.Timezone == "" && body.Locale == "") {
+		http.Error(w, "Bad Request: at least one of household_name, address, timezone, locale is required", http.StatusBadRequest)
 		return
 	}
 
 	// 제공값 = 덮어쓰기(upsert).
 	fields := map[string]string{}
+	if body.HouseholdName != "" {
+		fields["household_name"] = body.HouseholdName
+	}
 	if body.Address != "" {
 		fields["address"] = body.Address
 	}
@@ -77,6 +110,19 @@ func (s *GatewayServer) handleHousehold(w http.ResponseWriter, r *http.Request) 
 	defaults := map[string]string{"timezone": householdDefaultTimezone, "locale": householdDefaultLocale}
 
 	ctx := r.Context()
+
+	// 주소 제공 시 lat/lon 서버 파생 (GAP A 선택지 A — Kakao 주소검색, best-effort).
+	// 클라는 lat/lon 을 보내지 않는다(서버 파생 read-only). 키 부재·미매칭·네트워크
+	// 실패는 graceful degrade(주소·tz·locale 저장엔 영향 없음). 주소 변경 시 갱신.
+	if body.Address != "" && GlobalConfig != nil && GlobalConfig.KakaoRESTKey != "" {
+		if lat, lon, ok := geocodeAddress(ctx, GlobalConfig.KakaoRESTKey, body.Address); ok {
+			fields["lat"] = lat
+			fields["lon"] = lon
+		} else {
+			log.Warn("household geocode 실패 — lat/lon 파생 생략(degrade)", "address_len", len(body.Address))
+		}
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		http.Error(w, "Internal error", http.StatusInternalServerError)

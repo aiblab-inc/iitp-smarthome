@@ -127,6 +127,7 @@ services:
       AUTH_SERVER_URL: "http://auth-server:3000/api"        # S2S 직접
       S2S_CLIENT_ID: "gateway-s2s"
       S2S_CLIENT_SECRET: "dev-gateway-secret-change-in-prod"
+      KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"         # household 주소→lat/lon 파생(GAP A); 부재 시 파생 생략
     volumes: ["gateway-data:/data"]
     depends_on:
       omnihub-redis: { condition: service_healthy }
