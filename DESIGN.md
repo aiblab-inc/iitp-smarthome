@@ -1410,7 +1410,11 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
   - **Phase 2**: `web` 정적 컨테이너(nginx SPA fallback + `/wallpad/` + `/assets/`).
   - **Phase 3 (docker-compose.full.yml 라이브 probe — 전부 통과)**: `/idp/auth/.well-known/jwks.json`→auth-server(200, JWKS) · `/api/setup/status`→gateway keyless(200, **coarse `core.overall`만 — 열거 누출 없음**) · `/api/spaces`→gateway JWT 게이트(400 missing-auth) · `/ws`→101 Switching Protocols · `/`·`/admin/users`→web(200, SPA 폴백). **longest-prefix 실증**: `/api/setup/status`(구체 keyless 앱)가 `/api/`(JWT 앱)를 이기고, `/admin/users`는 `/`(frontend)로 — **역전 없이 정확 분기 → `enable_strict_routes` 불요**. auth-server **v0.14.0** 현 env로 healthy.
   - **⚠️ 배포 운영 주의**: 배포 gateway 이미지가 stale(예: 2026-06-15 빌드)이면 D26 신규 라우트(`/api/setup/status` 등)에서 **gateway가 404**(Tyk 라우팅은 정상·이미지가 핸들러 미보유) → **배포 시 gateway 재빌드 필수**.
-  - **잔여(이연)**: Browser SDK base URL `/idp/auth`(프론트 빌드 시)·실 web/wallpad 빌드·평면도 템플릿 자산(`/assets`).
+  - **Phase 4 잔여 항목 (ingress 재설계 후속)**:
+    - **A. 액션 가능(지금)** — ① 🔴 **`/health` Tyk carve-out(회귀 수정)**: gateway가 `/api/`로 이동해 `localhost:8080/health`가 web(`/` catch-all)으로 가 index.html을 200 반환 → `dev.sh` gateway-liveness 거짓양성·ingress liveness 상실. 수정=keyless `omnihub-health.json`(`/health`→gateway:8080) deploy+starter(`/debug`는 자체 앱이라 무사). ② **배포 gateway 재빌드 규율**: stale 이미지=D26 라우트 404(위 운영주의) → CI/배포 파이프라인 반영.
+    - **B. 이연(프론트 빌드 의존)** — ③ Browser SDK base URL `/api/auth`→`/idp/auth`(SDK init·하드코딩 URL) ④ 실 web 빌드로 `deploy/web/html` placeholder 교체 ⑤ 월패드 빌드(`/wallpad/`, 별도 코드베이스) ⑥ starter frontend 타겟 `host.docker.internal:5173`(Vite 가정) 확정.
+    - **C. 이연(post-MVP·자산 제작)** — ⑦ 장치 아이콘 SVG 세트(`packages/device-canon/icons/*.svg`+`@omnihub/ui`, §13-6, 빌드 번들) ⑧ 평면도 템플릿 자산(`packages/floorplan-templates/…`→web `/assets/` 배포복사, §13-7, 온디맨드 서빙).
+    - **D. 확인 완료(불요)** — Tyk longest-prefix 실측 ✅(Phase 3)·v0.14.0 env 호환 ✅·멀티홈 gRPC 바인딩 ✅(transport `:port` 분리).
 - **✅ #7 Tyk overlap 우선순위 — 완전 종결(2026-06-22 라이브 실측)**: aib-auth가 `/idp/setup/`로 빠져 구 `/api/setup/status` vs `/api/setup/` zigzag 소멸 + longest-prefix 라이브 확인(위 Phase 3). 폴백(`enable_strict_routes`) 불요로 확정.
 - **평면도(§13) post-MVP** — 스텝④ 템플릿은 MVP=**방 이름만 동결**. 평면도(zone+이미지) ship 시 `PUT /api/floorplan`·`PUT /api/spaces/{id}/geometry`+gateway.db v2 스키마 신설(설계 §13 확정·**코드 미구현**, 별도 트랙). 사용자 결정(MVP 동결 유지 vs 지금 구현) 대기.
 
