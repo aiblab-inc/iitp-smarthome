@@ -1003,6 +1003,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 - **first-run 감지 (D5)**: Gateway `GET /api/setup/status`(keyless)가 aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간)를 **복합 집계**하여 `{configured, missing:[admin|address|spaces]}` 반환. 웰패드는 한 번 호출로 마법사 재개 지점을 안다(resumable). 프론트는 얇게 유지(로직은 Gateway).
 - **완료 조건**: `bootstrapped(aib-auth)` ∧ `address` ∧ `spaces>0`. owner 프로필은 선택.
 - **인증 전환**: ①은 토큰 전이라 keyless. ①은 토큰을 반환하지 않으므로 ②에서 별도 로그인해 `omnihub:resident` scope JWT 획득 후 ③부터 인증 호출.
+- **재개 판정 = 3입력 합성 (2026-06-22 명문화)**: `missing[]`은 `bootstrapped+address+spaceCount`만 담고 **로그인 여부는 미인코딩**(keyless). ①직후 종료 시 admin존재·토큰부재라, 재시작 status `{configured:false, missing:[address,spaces]}`를 보고 ③(authed PUT)로 점프하면 **401**. 따라서 재개는 ① `missing[]` ② **로컬 세션 유효성** ③ `getStatus().bootstrapped` 3입력으로 판정하고, **불변식 `bootstrapped && 세션없음 → ② 강제 로그인`**(authed 스텝 진입 전제). 각 컬렉션/폼 스텝은 진입 시 서버 GET-우선 prefill/reconcile(맹목 재-POST 금지 — ④ spaces append-only `db.go:253`·⑤ createUser 중복 email은 GAP A/B reconcile로 차단). 상세 규격 `frontend.md §11-12` 진입 가드. **완료 경계**: `configured`는 `spaces>0`(④)에서 true → ⑤⑥은 동일 세션 tail, 중단 시 `/admin/members`·`/profile`로 이연(의도).
 
 ### 5. API 표면
 

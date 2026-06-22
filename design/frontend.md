@@ -590,6 +590,18 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **진입 가드**: 앱 부팅 시 `GET /api/setup/status`(Gateway) 미구성 → `/setup` 강제, 구성 완료 → `/setup`은 `/login`(또는 `/`)로 리다이렉트. aib-auth 부트스트랩 여부=`AuthSetupClient.getStatus().bootstrapped`. 전 스텝 SDK/기존 API-backed(신규 백엔드 0 — 단 §11-10 ledger의 household 확장·spaces id 서버생성·member REST 전제).
 
+**재개 판정 규칙 (2026-06-22 확정 — 세션 seam 명문화):** 마법사 재개는 **단일 `missing[]`이 아니라 세 입력의 합성**으로 판정한다. `GET /api/setup/status`의 `missing[]`은 `bootstrapped + address + spaceCount`만 인코딩하며 **"로그인 여부"를 담지 않는다**(엔드포인트 keyless). 스텝1 직후 종료하면 admin은 존재하나 토큰이 없어, 재시작 시 status는 `{configured:false, missing:[address,spaces]}`를 반환한다 — 이때 곧장 스텝3(authed `PUT /api/household`)로 점프하면 **401**이 난다.
+*   **3입력**: ① Gateway `missing[]` ② **로컬 세션 유효성**(액세스 토큰 존재·미만료) ③ `AuthSetupClient.getStatus().bootstrapped`.
+*   **판정 순서(우선)**:
+    1. `missing`에 `admin` 포함 → **스텝1**(bootstrap, keyless).
+    2. `admin` 부재 ∧ **세션 무효** → **스텝2**(로그인 강제). ⚠️ **불변식: `bootstrapped && 세션없음 → 강제 로그인`** — 어떤 `/api/*`(authed) 스텝도 유효 세션 없이 진입 금지.
+    3. 세션 유효 ∧ `missing`에 `address` → **스텝3**.
+    4. 세션 유효 ∧ `missing`에 `spaces` → **스텝4**.
+    5. `missing` 공백(`configured:true`) → 스텝5·6은 동일 세션 tail로만(아래 "완료 경계" 참조), 이미 이연됐으면 `/`.
+*   이 규칙은 §11-10 GAP A/B(prefill·reconcile) GET-우선 패턴의 전제다 — 각 컬렉션/폼 스텝은 진입 시 서버 상태를 먼저 GET해 prefill/리스트 렌더한다(맹목 재-POST 금지, 스텝3·4·5 상세는 해당 스텝 주석).
+
+**완료 경계(확인됨, 의도)**: `configured`는 **`spaces>0`에서 true로 뒤집힌다 = 스텝5·6(세대원·PIN) 이전**. 일단 공간이 생기면 `/setup`은 `/`로 리다이렉트되고 세대원·PIN은 `/admin/members`·`/profile`에서만 도달한다. 즉 스텝5·6은 **동일 세션 내 tail**로만 마법사에서 수행되며, 중단 시 후속 화면으로 조용히 이연된다(설계상 skip 가능 — 스텝4·5 `필수`=skip 가능 표기와 정합).
+
 **선형 마법사 스텝:**
 | # | 스텝 | 메커니즘 | 필수 |
 |---|---|---|---|
