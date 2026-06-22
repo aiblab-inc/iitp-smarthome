@@ -145,7 +145,7 @@ Content-Type: application/json
 > **구현(완료 2026-06-21, D26 #3) = §5③ 권장 라이브러리**(Go: `golang-jwt/jwt/v5` + `MicahParks/keyfunc/v3`(JWKS)). §5는 "서명·JWKS·키회전·동시성을 직접 구현하면 보안 결함이 생기기 쉽다"며 **hand-roll을 명시 금지** — `auth_s2s/verify.go` `VerifyServiceToken`이 §5①~⑥을 fail-closed로 처리한다.
 >   - **WS 배선**(`gateway/main.go`): 공유 헬퍼 `resolveWSToken`(first-auth·재인증 ⑤ 양쪽 호출)이 in-band 토큰을 판별한다 — `looksLikeJWT`(2 dots=client JWT / 0=OTT UUID) → [B]면 `VerifyServiceToken` + `client_id==WALLPAD_S2S_CLIENT_ID` → `omnihub:resident` 기기 세션(`id=client_id`, user=null), 아니면 [A] `VerifyOneTimeToken`. 비-월패드 SERVICE·위조·만료는 close.
 >   - **chat 게이트(불변식)**: 월패드 baseline 기기 세션은 **보기(sync)·제어(control)만** 허용하고 **chat은 `pin_required`로 거부**한다 — chat은 `user`(scopes)를 Agent로 넘겨 도구를 호출하므로, 기기 신원(합성 resident)으로 통과시키면 PIN 없는 권한 우회가 된다. 실사용자 바인딩은 PIN 위임(§2.9) 후에만(승급 = OTT 재인증). prefetch도 실사용자만(기기엔 aib-auth 프로필 없음). 일반 control(`InvokeCommand`)은 REST `handleControl`와 동일하게 **resident 레벨**이라 기기 세션 허용이 정상(승격 아님).
->   - **§9 critical 제외가 성립하는 근거(load-bearing)**: 월패드 critical 제외는 (a) 신원-매핑에 `omnihub:critical` 미포함 + (b) **WS 메시지 타입에 critical-op이 부재**(커미셔닝·guest-access·삭제는 전부 critical-게이트된 REST 전용 라우트, WS 루프는 auth·sync·control·chat뿐)에 의존한다. ⚠️ **향후 WS에 commission/guest-access/delete류 메시지 타입을 추가하면 반드시 해당 경로를 `omnihub:critical`로 scope-gate**해야 이 불변식이 유지된다.
+>   - **§9 critical 제외가 성립하는 근거(load-bearing)**: 월패드 critical 제외는 (a) 신원-매핑에 `omnihub:critical` 미포함 + (b) **WS 메시지 타입에 critical-op이 부재**(guest-access·삭제는 critical-게이트된 REST 전용 라우트, WS 루프는 auth·sync·control·chat뿐)에 의존한다. ⚠️ **향후 WS에 guest-access/delete류 메시지 타입을 추가하면 반드시 해당 경로를 `omnihub:critical`로 scope-gate**해야 이 불변식이 유지된다. (커미셔닝은 2026-06-22 resident로 하향돼 critical-제외 집합에서 빠짐 — 월패드의 *기기 추가*는 허용·수용, §2.5 개정 노트.)
 >   - **승급 = 재연결(transition 아님)**: baseline→PIN-chat 승급은 재인증 ⑤이 아니라 **새 WS first-auth**로 한다(위 "신원 전환 = 재연결" 참조). 동일-세션 가드는 같은 소켓의 신원 교체를 거부해 이를 강제한다. OTT 출처 = `/api/wallpad/chat-auth`(#4, 구현 완료). 권장 클라이언트 = baseline device WS 상시 + chat user WS 오버레이.
 
 > **보안 이점:** OTT는 60초 TTL + 1회 소멸이므로 탈취해도 재사용 불가. Replay Attack 원천 차단.
@@ -193,7 +193,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | Scope | 의미 | 부여 방식 |
 |---|---|---|
 | `omnihub:resident` | 거주자 baseline — **모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). 전 거주자가 보유 | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함). 역할 `resident`는 표시용 레이블일 뿐 인가 미사용 |
-| `omnihub:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·커미셔닝·확장 remove(deprovision, D20) | PIN/MFA 승격 5분 단기 토큰 |
+| `omnihub:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·확장 remove(deprovision, D20) | PIN/MFA 승격 5분 단기 토큰 |
 
 #### `authorize()` 게이팅 (2계층 — 3-step 검증)
 
@@ -203,7 +203,7 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 2. **거주자 확인**: `omnihub:resident` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 모든 보호 엔드포인트의 단일 baseline 게이트다.
 3. **고위험 승격 확인**: `requiredScope == "omnihub:critical"`인 라우트는 해당 scope를 추가로 요구한다. 미보유 시 `403 Forbidden: insufficient scope`.
 
-인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간·커미셔닝)** 와 **확장 remove(deprovision)**(D20)는 `omnihub:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
+인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD·커미셔닝)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간)** 와 **확장 remove(deprovision)**(D20)는 `omnihub:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
 
 #### 엔드포인트별 요구 인가 (정본 매트릭스 정렬 — D21-12)
 
@@ -215,13 +215,15 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | **재실 하트비트** | POST `/api/presence/heartbeat` | **Tyk keyless + `X-Presence-Token`** (기기 토큰 — §2.4 예외, G2). 사용자 JWT 불요 |
 | **공간 변경** | POST `/api/spaces`, PUT `/api/spaces/{id}` | `omnihub:resident` (거주자) |
 | **기기 할당** | PUT `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) |
+| **기기 추가(커미셔닝)** | POST `/api/devices/commission` | `omnihub:resident` (거주자) — **2026-06-22 critical→resident 하향**(아래 개정 노트) |
 | **자동화 편집** | POST `/api/automation/rules`, PATCH/DELETE `/api/automation/rules/{id}` | `omnihub:resident` (거주자) |
 | **자동화 제안 처리** | POST `/api/automation/suggestions/{id}/approve` · `/reject` | `omnihub:resident` (거주자) |
-| **기기 추가(커미셔닝)** | POST `/api/devices/commission` | `omnihub:critical` (critical) |
 | **파괴적 작업** | DELETE `/api/devices/{node_id}`, DELETE `/api/spaces/{id}` | `omnihub:critical` (critical) |
 | **게스트 도어 PIN** | POST/DELETE `/api/devices/{node_id}/guest-access` | `omnihub:critical` (critical) |
 
-> **인가 모델 개정 (2026-06-13, D23-2 G1 — 모델 A):** `omnihub:resident`가 전 거주자 공통 부여라 "그룹 L1 / owner L2" 분리가 성립하지 않으므로 **단일 거주자 계층 + critical 승격**으로 정합화했다. 일반 작업=`omnihub:resident`, 물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`. 그룹 게이팅은 폐기(파싱만). D21-12의 "조회=그룹 게이팅·CRUD=owner 2방향 하향" 시정 방향은 본 개정으로 대체된다(정본: DESIGN.md D9 §2).
+> **인가 모델 개정 (2026-06-13, D23-2 G1 — 모델 A):** `omnihub:resident`가 전 거주자 공통 부여라 "그룹 L1 / owner L2" 분리가 성립하지 않으므로 **단일 거주자 계층 + critical 승격**으로 정합화했다. 일반 작업=`omnihub:resident`, 물리·파괴적 소수(게스트 PIN·DELETE 기기/공간)=`omnihub:critical`. 그룹 게이팅은 폐기(파싱만). D21-12의 "조회=그룹 게이팅·CRUD=owner 2방향 하향" 시정 방향은 본 개정으로 대체된다(정본: DESIGN.md D9 §2).
+
+> **개정 (2026-06-22 — 커미셔닝 critical→resident 하향):** 기기 추가(커미셔닝)를 `omnihub:critical`에서 `omnihub:resident`로 내린다. **근거**: critical은 PIN/MFA 승격 **5분 단기 토큰**(§2.5 표)인데, Matter 커미셔닝은 **느리고(PASE·네트워크) 실패-재시도가 빈번**해 승급 토큰이 커미셔닝 도중 만료→재승급 강요되는 실패 모드가 실재한다. 커미셔닝은 *additive*(물리 Matter 기기+페어링 코드+온넷 필요)라 파괴적/프라이버시 op(DELETE 기기·공간, 게스트 도어 PIN, 확장 deprovision)보다 위험이 낮아 거주자 계층이 적정하다. **나머지 4종은 critical 유지**(느리지 않아 승급 실용적·월패드 경계 실질 보호). **여파**: 공용 월패드(resident 매핑)가 *기기 추가*는 가능해진다(수용) — 단 삭제·도어코드·deprovision은 여전히 구조적 제외(§9·§148 불변식 유지). 모바일 커미셔닝(#3)도 승급 불요로 단순화.
 
 ### 2.6 Groups 기반 권한 세분화 — 확장 포인트 (미구현)
 
@@ -231,7 +233,7 @@ Groups는 scope와 직교하는 수평적 권한 그룹이다. Tyk가 JWT `group
 
 ### 2.7 세션 킬스위치 — 제거됨
 
-aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 소비자는 게스트 도어 PIN·DELETE 기기/공간·커미셔닝·확장 remove(deprovision, D20)다.
+aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전면 제거되었다 — `/api/auth/revoke/` 라우트, `RevokeUserSessions`, S2S `revokeToken` 호출 모두 삭제. 가능한 세션 폐기 수단(`/auth/logout`, 관리자 계정 비활성화 등)과 재도입 조건은 DESIGN.md D9 §3 참조. L3 elevation 메커니즘은 보존되며, 소비자는 게스트 도어 PIN·DELETE 기기/공간·확장 remove(deprovision, D20)다(커미셔닝은 2026-06-22 resident로 하향, §2.5).
 
 ### 2.8 동적 프로필 (Dynamic Profile) 연동 규격
 
@@ -306,7 +308,7 @@ v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` �
 
 **소스 검증 + 강등 (2026-06-21 확정 · Option A).** 위 흐름의 aib-auth 프리미티브를 1차 소스로 전수 검증: ③ PIN 토큰은 `typ=UserAccessToken`·`aud`=일반 user audience(`token.go` `IssuePinToken`)라 ④ `IssueOTT`의 `authenticateUser`(=`VerifyAccessToken`, typ∈{Access,UserAccess}) 게이트를 통과하며, `tmp:auth:ws:execute`는 유효 OTT scope(`ott.go`)다 → A는 **현 설계 그대로 성립**(앱 WS 경로와 동일 OTT→`VerifyOneTimeToken`, WS 코드 분기 추가 없음). **강등(기명→익명 baseline)은 클라이언트 구동·재연결**: 드로어 닫힘·무활동·PIN 토큰(600s) 신선도 만료 시 월패드가 client 토큰으로 baseline에 복귀한다 — 권장 오버레이 모델에선 user WS만 닫고 상시 device WS가 baseline을 무중단 유지(§2.1 W1 ⑤), 단일-소켓 모델에선 client 토큰으로 새 WS 재연결(별도 서버 강등 타이머 불요). **핵심 — 기명 세션 scope = baseline `omnihub:resident`로 동일**(차이는 attribution·개인화뿐, 권한 상승 아님)이라, 강등이 누락돼도 잔존 위험은 권한이 아니라 귀속에 국한된다(공용 단말 critical은 §2.9 말미 경계대로 애초에 부재).
 
-**PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN, 커미셔닝)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
+**PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). (커미셔닝은 2026-06-22 resident로 하향 — 공용 월패드도 *기기 추가* 가능, §2.5 개정 노트.) 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 
 Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 Redis를 **별도 인스턴스 + 별도 네트워크**로 격리한다.
 

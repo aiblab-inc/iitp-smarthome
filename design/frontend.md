@@ -79,7 +79,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 *   **1단계: 스코프 기반 동적 UI 렌더링 — 3종 공통**
     *   세션 시작 시 활성 스코프(`user_scopes`)를 프론트 상태로 관리. `omnihub:resident` 결여 세션은 진입 원천 차단(403). (월패드는 Gateway 신원-매핑 `omnihub:resident`라 baseline 보기/제어만 노출 — critical·admin:* 컴포넌트는 애초에 없음.)
 *   **2단계: 고위험(critical) 재인증 장벽 — 단말별 분리 (2026-06-18 개정)**
-    *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, 커미셔닝, **확장 삭제(remove/deprovision)**)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다.
+    *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, **확장 삭제(remove/deprovision)**)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다. (커미셔닝은 2026-06-22 resident 하향 — 승급 불요, auth.md §2.5.)
     *   ⚠️ **PIN은 승격에 쓸 수 없습니다**(v0.11.0 — PIN=위임/신원 전용). 따라서 **공용 월패드는 critical을 지원하지 않습니다** — 월패드는 **baseline 보기/제어 · 발화자 식별 chat(§2.9, PIN 위임) 전용**입니다. 자녀·손님이 공용 월패드에서 파괴적/물리 명령을 내릴 경로 자체가 없습니다.
     *   *개인 모바일 앱(Capacitor)*: 네이티브 생체(**Passkey** FaceID/지문) elevate 서명으로 critical 승격을 수행합니다.
     *   *관리자/사용자 웹*: **PASSWORD** 또는 **MFA(TOTP)** elevate로 critical 승격을 수행합니다.
@@ -498,7 +498,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **표준 해부**: `PageHeader`(제목 + 1차 액션 버튼) + `DataTable`(열 + 행별 액션) + 표준 빈 상태/로딩 스켈레톤/에러 배너.
 *   **① 생성·편집 = 모달 다이얼로그**(작은 폼). 단 **extensions(env 다수·검증)는 전폭 상세 패널 예외**.
 *   **② 변경 후 피드백 = 성공 시 재조회(refetch) / WS 구동**. admin CRUD는 저빈도·정확성 우선이라 권위적 재조회. extensions는 WS `extensions_changed`가 구동(수동 refetch 불요). 홈 §8 ICD 낙관/롤백 머신은 기기 *제어* 전용 — admin CRUD 미적용.
-*   **③ 파괴적·critical 액션**: 확인 다이얼로그 → 호출 → 백엔드 `403 critical-required` 시 **전역 인터셉터(§11-1)**가 승격 모달·원요청 재개. 각 화면은 승격 미구현(호출만). critical 지점=M3 공간삭제·M4 기기삭제/커미셔닝/게스트PIN·M9 remove.
+*   **③ 파괴적·critical 액션**: 확인 다이얼로그 → 호출 → 백엔드 `403 critical-required` 시 **전역 인터셉터(§11-1)**가 승격 모달·원요청 재개. 각 화면은 승격 미구현(호출만). critical 지점=M3 공간삭제·M4 기기삭제/게스트PIN·M9 remove. (M4 커미셔닝은 2026-06-22 resident 하향 — critical 아님, auth.md §2.5.)
 
 **A층 화면별 사양**(계약 확정·코드 구현됨):
 
@@ -623,7 +623,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
     이는 §11-12 진입 가드 "GET-우선" 전제의 구체 계약이며, GAP A(`GET /api/household`)·GAP B(`POST /api/spaces` 서버-id)가 이 계약의 **선결 조건**이다. (평시 M2·M3·M6 admin 화면은 본래 GET→리스트→낱개 쓰기 구조라 동일 계약을 이미 충족 — 마법사가 같은 패턴을 재사용하면 된다.)
 *   **마법사 ↔ 운영 화면 = 공유-분기 경계 (2026-06-22 확정 — 별개 UI, 특례 없음)**: 부트스트랩 화면(`/setup` 스텝)과 운영 화면(`/admin/spaces`·`/admin/members`)은 **별개 UI**다 — 같은 기능을 쓰더라도 과업 프레이밍이 다르다(마법사=선형·가이드·추가 위주 / 운영=임의접근·full CRUD·파괴적 포함). **공유되는 것은 UI가 아니라 그 아래 계층**: API·데이터 계약·검증·reconcile 계약·폼 프리미티브(`@omnihub/ui` R1 *로직 공유/인스턴스 앱 소유*, §11-11). 셸·노출 조작 집합·톤·크롬은 분기한다.
     *   **파괴적 조작 = 운영 인터셉터 재사용, 백엔드 특례 0**: 공간 삭제(critical)는 마법사에서도 **기존 전역 critical 승격 인터셉터(§11-6 항목 "전역 critical 승격 인터셉터")를 그대로 재사용**한다. **웹 critical 승격 = PASSWORD/MFA**(§2 2단계, frontend.md 위 단말별 표)이고 사용자는 **스텝1에서 비밀번호를 이미 생성**했으므로, 스텝4 오타 공간 삭제 → `403 critical-required` → 비밀번호 모달 → 자동 재개가 막힘없이 동작한다. ⚠️ **부트스트랩 critical 면제 같은 백엔드 특례를 두지 않는다**(critical 우회 경로 신설 = 보안 악취 + `configured` 신호는 스텝4 첫 공간 추가 시 true로 뒤집혀 "부트스트랩 중" 판정식으로 신뢰 불가).
-    *   **세대원(스텝5)은 승격 불요**: 세대원 CRUD(생성·편집·제거)는 critical이 아니라 **`admin:*`**(critical 목록=게스트 PIN·DELETE 기기/공간·커미셔닝·확장 remove에 미포함, `auth.md §2.5`). 부트스트랩 관리자=`__admin__`→`admin:*` 보유라 **기존 세션으로 전부 동작**(승격 모달 자체 불요). 잔여 관심사는 중복 email 방지(위 reconcile 계약)뿐.
+    *   **세대원(스텝5)은 승격 불요**: 세대원 CRUD(생성·편집·제거)는 critical이 아니라 **`admin:*`**(critical 목록=게스트 PIN·DELETE 기기/공간·확장 remove에 미포함; 커미셔닝은 2026-06-22 resident 하향, `auth.md §2.5`). 부트스트랩 관리자=`__admin__`→`admin:*` 보유라 **기존 세션으로 전부 동작**(승격 모달 자체 불요). 잔여 관심사는 중복 email 방지(위 reconcile 계약)뿐.
     *   ⚠️ **월패드 부트스트랩 잔주(post-MVP)**: 공용 월패드는 critical 미지원(§2 2단계)이라 월패드에서 `/setup`을 돌리면 공간 삭제 승격이 불가하다. 정본 `/setup`은 웹이고 월패드 프론트는 최하위 우선순위이므로, 월패드 셋업은 **추가 전용 + 정정은 웹에서**로 둔다(post-MVP).
 *   **스텝3 post-MVP 확장 — 평면도 템플릿/업로드 2경로(§13-7)**: 평면도 기능 ship 시 스텝3이 **① 템플릿 선택**(방 영역+기본 이름+이미지 일괄 구성, 이름·영역 수정) **② 자기 이미지 업로드+방 영역 직접 설정** **③ 이름만(현행 MVP)**로 확장. 템플릿=프론트 정적 자산, 백엔드 무변경(`PUT /api/floorplan`·`POST /api/spaces`·`PUT geometry` 재사용). MVP는 ③(이름만)으로 동결 유지.
 
@@ -699,7 +699,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
    ↕ (모든 레이어 동일) Gateway REST/WS
 ```
 
-*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① Passkey elevate→`omnihub:critical`(네이티브 생체) ② 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
+*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
 *   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
 

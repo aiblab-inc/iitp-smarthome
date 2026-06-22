@@ -14,8 +14,10 @@
 | 갭A `GET /api/household` 신설 | ✅ 완료 | D19 §5 |
 | 갭B `POST /api/spaces` 서버-id 전환(`{name}`만) | ✅ 완료(2026-06-22) | frontend.md §11-10 M3 |
 | **갭C presence register 정본화** | ✅ **완료(2026-06-22)** | `home_bssids` 컬럼(db v9) + 바디 + `X-Presence-Token` upsert. §11 |
+| **갭D commission 게이트 `critical→resident`** | ✅ **완료(2026-06-22)** | `handleCommission` `omnihub:critical→omnihub:resident`. 테스트 3(resident충분·비-resident403·405) + 빌드·vet·전체 회귀 통과(`main.go`·`commission_test.go`). §12 |
+| **(동반) agent `MOCK_MATTER` 제거** | ✅ **완료(2026-06-22)** | `core.py`(run_direct_item·control_device)·`main.py`(fast-path)·`apply_optimistic_state` 제거 + `control_cl.py` docstring. py_compile·fast_path 테스트 통과. dev 전략 문서(decoupled·test-prereq)도 matter-sim 경유로 정합. §12-4 |
 
-> 갭A·갭B·갭C 선결 모두 충족 → **#9 착수 가능**.
+> 갭A·갭B·갭C·갭D ✅ 충족 + MOCK_MATTER 제거 ✅. **#9 home-seed 툴 착수만 남음** — P8 매터 시드(커미셔닝+할당) 포함.
 
 ---
 
@@ -61,7 +63,7 @@
     "timezone": "Asia/Seoul",
     "locale": "ko"
   },
-  "spaces": [ { "name": "거실" }, { "name": "안방" }, { "name": "주방" } ],
+  "spaces": [ { "name": "거실", "sim_space": "living" }, { "name": "안방", "sim_space": "bedroom" }, { "name": "주방", "sim_space": "kitchen" } ],
   "admin": { "email": "admin@omnihub.test", "password": "Passw0rd!", "name": "관리자(대표거주자)" },
   "residents": [
     {
@@ -78,7 +80,7 @@
 }
 ```
 
-- `spaces`는 **`{name}`만**(갭B — 서버가 불투명 `space-<uuid>` 생성).
+- `spaces`는 **`{name}`만** 서버로 전송(갭B — 서버가 불투명 `space-<uuid>` 생성). **`sim_space`(선택)**는 매터 시드(P8) 전용 로컬 노브 — 서버 미전송, home-seed가 sim 기기의 `space`(5종 `living/bedroom/kitchen/entrance/bathroom`)를 이 키와 매칭해 해당 공간의 `space_id`로 할당(매핑 방식 (i), §12). `sim_space` 없는 공간엔 자동 할당 없음.
 - 모든 `profile_data` 키는 `profile-definitions.json` 18필드 규칙 준수(특히 **flat `preferred_temp_min/max`**, enum 정규식). `accounts`는 자유 키(검증 미적용).
 - `presence_device`는 **`{device_id, home_bssids[]}`**(갭C 정본 register 바디). `home_bssids`=등록 홈 BSSID 집합(db-schema §2.4).
 - `admin`은 **대표거주자 겸용** — bootstrap이 `__admin__`(admin:*) + `resident` role 부여(D19 ②/G1, P2 로그인 JWT에 `omnihub:resident` 포함).
@@ -99,7 +101,13 @@ P6 PINs  [테스트 fixture]: resident별 login → PUT /idp/auth/me/pin {curren
                        ※ 마법사 스텝5(본인·선택)를 넘어 **전원 PIN** 강제(월패드 PIN-chat 테스트 전제)
 P7 presence[테스트 fixture]: presence_device resident → POST /api/presence/device/register {device_id, home_bssids} (user Bearer, 갭C)
                        ※ 멱등: presence_token 캐시 보유 시 X-Presence-Token 동봉 재등록 → home_bssids in-place 갱신(토큰 재발급 없음)
-P8 (범위 밖)          : Matter 커미셔닝 · 확장(ext-seed) → §6
+P8 matter[fixture]    : sim /devices(SIM_URL:5600) 읽어 {space,label,pairing_code}. **기기별 직렬 처리**(상관·멱등):
+                       라벨이 이미 assigned면 skip
+                       : else POST /api/devices/commission {pairing_code} (admin resident Bearer, 갭D) → 202
+                       : commissioning_result(node_id) 대기 → 카탈로그 ep 조회
+                       : PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)} (resident)
+                       ※ map: sim.space ⟶ spaces[].sim_space 일치 공간의 space_id (§12). 미매칭 sim.space=미할당+로그
+P9 (범위 밖)          : 확장(ext-seed) → §6
 ```
 
 각 단계 결과(생성/스킵)와 토큰을 구조화 로그로 출력. 비-멱등 실패는 명확한 exit code.
@@ -118,12 +126,13 @@ P8 (범위 밖)          : Matter 커미셔닝 · 확장(ext-seed) → §6
 | createUser | email 존재 검사 → skip(또는 409 graceful) |
 | setPin | 덮어쓰기(자연 멱등) |
 | presence register | **`X-Presence-Token` 동봉 재등록 → home_bssids in-place 갱신**(갭C 정본, 토큰 재발급 없음). 토큰 미캐시(최초) → 신규 행. `SEED_PRESENCE_RESET` **불요·삭제** |
+| matter commission+assign | **라벨 기준 skip** — sim 라벨 15종 전부 고유(거실등·도어락…)라 멱등 키로 사용. assigned 집합에 그 라벨 있으면 commission·assign 모두 skip. assign 은 `(node_id, ep)` 자연 멱등. ⚠️ 크래시로 commissioned-but-unassigned orphan 발생 시(좁은 창) 재실행이 재커미셔닝 시도→matter "이미 등록" 에러: 로그 후 운영자가 `docker volume rm matter-data sim-data`로 리셋(테스트 툴 허용 한계, §12) |
 
 ---
 
 ## 6. 범위 경계 (이 툴이 하지 않는 것)
 
-- **Matter 기기 커미셔닝**: `matter-sim`(`:5600` 페어링 코드) + matter 서비스 자동 발견 영역 → 별도(또는 `home-seed`에 옵션 Phase 추가 시 matter 서비스 커미셔닝 트리거 필요).
+- **Matter 기기 커미셔닝·할당**: ✅ **범위 안으로 변경(2026-06-22)** — P8이 matter-sim 기기를 커미셔닝하고 시드 공간에 할당한다(§12). 구 "범위 밖" 폐기.
 - **확장(KMA·입차)**: 기존 **`ext-seed`**(`deploy/seeds/*.json`)가 담당 → 중복 안 함.
 - **월패드 신원-매핑·`/api/wallpad/chat-auth`·B3 caller**: Gateway 구현 영역. 본 툴은 이들 플로우의 **데이터(거주자·PIN·프로필)만 준비** — 플로우 실행 테스트는 Gateway 구현 후 별도 하네스.
 
@@ -135,7 +144,7 @@ P8 (범위 밖)          : Matter 커미셔닝 · 확장(ext-seed) → §6
 |---|---|
 | Passkey | **스킵**(setup 선택 단계) — 헤드리스 미사용 |
 | MFA(TOTP) | 필요 시 `POST /idp/auth/login/mfa-setup/initiate` → secret 받아 **OTP 코드 계산**(`github.com/pquerna/otp` 등) → verify. 테스트 기본은 password-only로 단순화 |
-| critical 승격 | password elevate 또는 TOTP — 스크립트화 |
+| critical 승격 | **불요** — home-seed 경로(commission 포함)는 전부 `omnihub:resident`. commission은 2026-06-22 resident 하향(갭D, §12). 시드는 DELETE·게스트PIN·deprovision(critical 잔존)을 호출하지 않음 |
 | 검사 콘솔 | 기존 **`/debug`(debug.html)** 활용 — UI 개발 불요 |
 
 ---
@@ -156,6 +165,7 @@ P8 (범위 밖)          : Matter 커미셔닝 · 확장(ext-seed) → §6
 |---|---|---|
 | `SEED_FILE` | (필수) | 시드 JSON 경로 |
 | `TYK_URL` | `http://tyk:8080` | **단일 진입**(`/idp/*` + `/api/*` 전부) |
+| `SIM_URL` | `http://matter-sim:5600` | P8 매터 시드 — sim `/devices`(페어링 코드·space·label) 조회 |
 | `HEALTH_TIMEOUT` | `60s` | P0 대기 상한 |
 
 > `AUTH_DIRECT_URL`·`SEED_PRESENCE_RESET` **삭제**(전자=`/idp/*` 노출로 불요, 후자=갭C 정본 upsert로 불요).
@@ -163,18 +173,25 @@ P8 (범위 밖)          : Matter 커미셔닝 · 확장(ext-seed) → §6
 `docker-compose.full.yml` 일회성 서비스(`profiles:[seed]`):
 ```yaml
 home-seed:
+  profiles: [seed]                                   # ext-seed 선례 동형 — `docker compose run --rm home-seed`
   build: { context: ., dockerfile: tools/home-seed/Dockerfile }
-  profiles: ["seed"]
   environment:
     SEED_FILE: "/seeds/home.json"
-    TYK_URL: "http://tyk:8080"
+    TYK_URL: "http://tyk:8080"                        # auth-net 도달
+    SIM_URL: "http://matter-sim:5600"                 # core-net 도달
   volumes: ["./deploy/seeds:/seeds:ro"]
-  depends_on:
+  depends_on:                                         # 기동 순서만 — 실 readiness는 P0 health-wait가 폴링
     tyk: { condition: service_started }
-    auth-server: { condition: service_healthy }
-    gateway: { condition: service_healthy }
-  restart: "no"   # one-shot
+    auth-server: { condition: service_healthy }       # auth-server만 healthcheck 보유
+    gateway: { condition: service_started }           # ⚠️ gateway엔 healthcheck 없음 → started + P0 폴링
+    matter: { condition: service_started }
+    matter-sim: { condition: service_started }
+  networks: [auth-net, core-net]                      # Tyk(auth-net) + matter-sim(core-net) 양 평면 브리지(gateway 동형)
 ```
+
+> **gateway healthcheck 부재**: 현 compose의 `gateway` 서비스엔 `healthcheck`가 없어 `service_healthy` 의존 불가 → `service_started`로 두고 **P0 health-wait가 gateway `/api/setup/status`(keyless) 폴링으로 실 readiness 게이팅**. (원하면 gateway에 healthcheck 추가도 가능하나, 앱-레벨 폴링이 더 견고하므로 P0 위임이 기본.)
+>
+> **`MATTER_SIM_SPACES` 정렬**: matter-sim은 기동 시 `MATTER_SIM_SPACES`(compose env)로 spawn 공간을 필터한다(현재 `"living"`만). 완결 fixture를 위해 이 값을 **시드 `spaces[].sim_space` 합집합과 일치**시킨다(예: `"living,bedroom,kitchen"`). home-seed는 sim `/devices`가 실제 반환한 집합만 처리하므로, 불일치 시(시드에 매핑 없는 sim 공간) 해당 기기는 미할당+로그로 안전 degrade.
 
 ---
 
@@ -186,6 +203,7 @@ home-seed:
 4. ✅ **확정**: `PUT /idp/auth/me/pin` 바디 = **`{current_password, new_pin}`**(4~6자리, auth.go:773). `bootstrap` 바디 = `{admin:{email, password, name}}`(pw≥8·sub-addressed(+) 금지, setup.go:66).
 5. ✅ **해소(D19 ②/G1)**: bootstrap admin은 P2 로그인 JWT에 `omnihub:resident`를 포함한다 → P3·P4 Gateway 게이트 통과. **P1.5 불요.**
 6. ✅ **갭C 완료(2026-06-22)**: presence register 정본화(§11) — P7의 `home_bssids` 충족·멱등 upsert 전제 해소.
+7. ✅ **갭D 완료(2026-06-22)**: commission 게이트 `critical→resident`(§12) — P8 매터 시드가 승급 없이 동작. 테스트 3 통과. 잔여 동반: agent `MOCK_MATTER` 제거.
 
 ---
 
@@ -201,6 +219,36 @@ home-seed:
 | heartbeat | 무변경(멤버십 매칭은 앱 로컬) | — |
 
 > 정본: svc-gateway 기기토큰 §186-187 · db-schema §2.4 §74-80. 추가 설계 결정 없이 정본 그대로 구현. 테스트 6(home_bssids 저장·본인토큰 in-place·무토큰 신규행·타인토큰 신규·device_id누락400·405) + 빌드·vet·전체 회귀 통과(`presence_test.go`).
+
+---
+
+## 12. 매터 기기 시드 — 커미셔닝 + 공간 연결 (P8, 2026-06-22 확정)
+
+**목표**: matter-sim 가상 기기를 stack에 커미셔닝하고 시드 공간에 할당해, E2E가 실제 기기·공간 위에서 돌게 한다(통합 충실도).
+
+### 12-1. 실측 전제 (코드 대조 2026-06-22)
+- matter 컨트롤러 **`autoConnect:false`**(`services/matter/index.js:682`) — 자동 발견 없음. 기기 진입은 **`Commission` gRPC**(pairing_code)뿐. 커미셔닝 결과는 `matter.db`(영속 볼륨 `matter-data`)에 저장→재시작 복원. ("matter-sim 자동연결"의 실체 = commission-once + 볼륨 영속, 별도 자동 메커니즘 부재.)
+- 미할당 카탈로그(`state:device:unassigned`)는 **matter 소유**(`index.js:880`, 커미셔닝 시점 기록) — **device_type·클러스터만 담고 sim의 space/label 힌트 없음**. → 공간 매핑은 **커미셔닝 시점에 상관**해야 한다(post-hoc 복원 불가).
+- sim `/devices`(`:5600`)는 기기별 **`{id, label, space, type, pairing_code}`** 반환(15종, 5 space=`living/bedroom/kitchen/entrance/bathroom`, 라벨 전부 고유). `MATTER_SIM_SPACES` env로 spawn 필터.
+
+### 12-2. 흐름 (P8 — 기기별 직렬)
+sim `/devices` 순회, **기기별로 commission→할당을 원자적으로** 처리(상관 보존·크래시 시 깨끗한 prefix):
+1. 라벨이 이미 assigned(`GET /api/devices`) → **skip**(멱등 키 = 고유 라벨).
+2. `POST /api/devices/commission {pairing_code}`(admin **resident** Bearer — 갭D) → 202.
+3. `commissioning_result` 이벤트(node_id) 대기 → 카탈로그에서 그 노드의 ep(s) 조회.
+4. ep별 `PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)}`(resident).
+   - **map (방식 (i))**: `sim.space` == 시드 `spaces[].sim_space`인 공간의 `space_id`. 미매칭 → 미할당 + 로그(안전 degrade).
+
+### 12-3. 선결 — 갭D: commission 게이트 `critical→resident` ✅ 완료(2026-06-22)
+**변경**: `services/gateway/main.go` `handleCommission` 의 `authorize(w, r, "omnihub:critical")` → `"omnihub:resident"`. 테스트 3(resident충분=503 matter-nil로 authz 통과·비-resident 403·405, `commission_test.go`) + 빌드·vet·전체 회귀 통과.
+**근거(정본 반영 완료)**: critical=5분 단기 승급 토큰인데 커미셔닝은 느리고 재시도 빈번 → 토큰 만료 실패 모드. 커미셔닝은 additive(저위험)라 resident 적정. **나머지 4종(DELETE 기기·공간·게스트PIN·deprovision)은 critical 유지**. 정본: `auth.md §2.5`(매트릭스·§148 load-bearing·§196·§206·§234·§309 갱신) · `DESIGN.md D9 §2`(매트릭스+개정 노트). 여파: 월패드 *기기 추가* 허용(수용), 삭제·도어코드 제외 불변식 유지.
+
+### 12-4. 동반 정리 — agent `MOCK_MATTER` 제거 ✅ 완료(2026-06-22)
+`MOCK_MATTER`(제어 InvokeCommand 드라이런 우회)는 **기기를 주입하지 않는다**(목록·클러스터는 matter가 채움) → "기기 없이 mock" 경로가 아니다. E2E는 **실 sim 기기 + 실 제어**로 통일하므로 분기를 제거했다. **제거 내역**: `core.py` `run_direct_item`·`control_device`의 mock 분기 + 그 분기 전용 `apply_optimistic_state` 함수(호출자 0) + `main.py` fast-path if/else 붕괴(실-매터 단일 경로) + `control_cl.py` docstring. py_compile·`test_fast_path.py` 통과. dev 전략 문서(`decoupled-development-strategy.md §2.2·§3`·`test-prerequisites.md`)도 **matter-sim+matter 경유**로 정합(tier-A compose가 이미 둘 다 보유). (auth의 MOCK_AUTH(§8)와 무관 — auth mock은 유지, matter만 full-real.)
+
+### 12-5. 한계
+- 커미셔닝은 자연 멱등 아님(고정 페어링 코드 재커미셔닝 시 matter 충돌 가능) → §5의 라벨-skip로 회피. 크래시 orphan(commissioned-but-unassigned)은 좁은 창의 알려진 한계 → 볼륨 리셋으로 복구(테스트 툴 허용).
+- ICD/슬리핑 기기 커미셔닝 타이밍은 sim 특성에 의존 — 직렬 + 결과 대기로 흡수(commission-all.sh의 delay 선례).
 
 ---
 

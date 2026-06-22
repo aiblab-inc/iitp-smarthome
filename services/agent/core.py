@@ -1041,9 +1041,6 @@ class AutomationEngine:
         if not dev.get("online") and not dev.get("sleeping", False):
             log.warning("direct_control target offline — blocked", node_id=node_id, ep=ep)
             return False
-        if os.getenv("MOCK_MATTER", "false").lower() == "true":
-            log.info("direct_control MOCK_MATTER bypass", node_id=node_id, op=op)
-            return True
         stub = self.home.matter_stub
         if not stub:
             log.error("matter_stub unavailable for direct_control")
@@ -1714,7 +1711,6 @@ class AgentCore:
         if not isinstance(targets, list) or not targets:
             return "에러: targets 는 최소 1개의 {node_id, ep} 항목을 가진 배열이어야 합니다."
 
-        mock = os.getenv("MOCK_MATTER", "false").lower() == "true"
         stub = core.home.matter_stub
         oks, fails = [], []
         for tgt in targets:
@@ -1731,12 +1727,6 @@ class AgentCore:
             if not dev["online"] and not dev.get("sleeping", False):
                 fails.append(f"'{label}'(오프라인)"); continue
 
-            if mock:
-                try:
-                    apply_optimistic_state(dev, cl, action, value)
-                except Exception as mock_ex:
-                    log.warning("optimistic state update failed", node_id=node_id, err=str(mock_ex))
-                oks.append(f"'{label}'(Mock)"); continue
             if not stub:
                 fails.append(f"'{label}'(Matter 제어 채널 비가용)"); continue
             try:
@@ -2263,24 +2253,6 @@ def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]
             if cl_id in CLUSTER_NAMES
         ]
         lines.extend(clusters_desc) if clusters_desc else lines.append("  - (속성 데이터 없음)")
-
-
-def apply_optimistic_state(dev: Dict[str, Any], cl: int, command: str, value: Any) -> None:
-    """인메모리 기기 클러스터 상태를 낙관적으로 갱신 (Matter gRPC 응답 전 선반영)."""
-    clusters = dev["clusters"]
-    if cl == 6:
-        current = clusters.get(6, {}).get("onOff") == "true"
-        new_val = True if command == "on" else (False if command == "off" else not current)
-        clusters.setdefault(6, {})["onOff"] = str(new_val).lower()
-    elif cl == 8 and value is not None:
-        clusters.setdefault(8, {})["currentLevel"] = str(value)
-    elif cl == 257:
-        clusters.setdefault(257, {})["lockState"] = "1" if command == "lock" else "2"
-    elif cl == 129:
-        clusters.setdefault(129, {})["valveState"] = "1" if command == "open" else "0"
-    elif cl == 258:
-        pct = "100" if command == "upOrOpen" else "0"
-        clusters.setdefault(258, {})["currentPositionLiftPercentage"] = pct
 
 
 # Global Agent Core Singleton reference for Tools static call

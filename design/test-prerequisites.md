@@ -10,10 +10,10 @@
 
 | 티어 | 구동 | 인증·Matter | 준비 부담 |
 |---|---|---|---|
-| **A. 단품/모킹 dev** | `docker-compose.yml` | `MOCK_AUTH=true`(→고정 `user-mock-001` 세션) · `MOCK_MATTER=true` · `matter-sim` | **거의 0** — mock이 신원·기기를 자가 생성 |
+| **A. 단품/모킹 dev** | `docker-compose.yml` | `MOCK_AUTH=true`(→고정 `user-mock-001` 세션) · `matter-sim`+`matter`(2026-06-22 `MOCK_MATTER` 제거 — 실 sim gRPC) | **거의 0** — mock 신원 + sim 자가 기기 |
 | **B. 풀 통합** | `docker-compose.full.yml` | 실제 aib-auth+Tyk(`MOCK_AUTH=false`) · 실 matter-sim 커미셔닝 | **§2 전체** 필요 |
 
-> 출처: `decoupled-development-strategy.md §2`(표: `MOCK_AUTH`/`MOCK_MATTER`/MSW), `docker-compose.yml`(MOCK_AUTH=true), `docker-compose.full.yml`(MOCK_AUTH=false·`SEED_FILE`·`ext-seed`).
+> 출처: `decoupled-development-strategy.md §2`(표: `MOCK_AUTH`/`matter-sim`/MSW), `docker-compose.yml`(MOCK_AUTH=true), `docker-compose.full.yml`(MOCK_AUTH=false·`SEED_FILE`·`ext-seed`). `MOCK_MATTER`는 2026-06-22 제거(agent control=full-real, matter-sim 경유).
 
 **대부분의 로직(기기 제어·Agent·자동화·UI)은 티어 A에서 데이터 준비 없이 검증**한다. 실제 인증/멤버/월패드/프로필/메신저 플로우는 **티어 B**가 필요하다.
 
@@ -34,7 +34,7 @@
 | 서비스 | 스위치 | 효과 |
 |---|---|---|
 | Matter | 독립 기동 | Evans gRPC CLI 직접(`matter:50053`) |
-| Agent | `MOCK_MATTER=true` | Matter gRPC 생략, 인메모리 낙관 갱신 |
+| Agent | `matter-sim` 경유(2026-06-22 `MOCK_MATTER` 제거) | control 실행=`matter`+`matter-sim` 실 gRPC; 추론·툴 판정은 control 미실행 시 단독 |
 | Gateway | `MOCK_AUTH=true` | aib-auth 우회, `user-mock-001` 고정 세션 |
 | Frontend | MSW | 백엔드 호출 차단, 가상 JSON 모사 |
 

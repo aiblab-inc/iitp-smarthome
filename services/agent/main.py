@@ -243,57 +243,40 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 control_success = False
                 control_msg = ""
 
-                # MOCK_MATTER 드라이런 우회 모드 여부 분기
-                if os.getenv("MOCK_MATTER", "false").lower() == "true":
-                    log.info("Bypassing actual Matter gRPC call in fast-path (MOCK_MATTER=true)")
+                # Fast-Path 직접 Matter gRPC Direct 홉 호출 (MOCK_MATTER 우회 제거 — full-real)
+                if self.core.home.matter_stub:
                     try:
+                        from omnihub_shared.proto import matter_pb2
                         dev = self.core.home.devices.get((node_id, ep))
-                        if dev:
-                            from core import apply_optimistic_state
-                            cl_id = fast_path_result["cl"]
-                            if cl_id not in dev["clusters"]:
-                                dev["clusters"][cl_id] = {}
-                            apply_optimistic_state(dev, cl_id, action, value)
-                        
-                        control_success = True
-                        control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 수행했습니다. (Bypass Mock)"
-                    except Exception as mock_ex:
-                        control_msg = f"Mock 제어 갱신 실패: {str(mock_ex)}"
-                else:
-                    # 실제 Matter gRPC Direct 홉 호출
-                    if self.core.home.matter_stub:
-                        try:
-                            from omnihub_shared.proto import matter_pb2
-                            dev = self.core.home.devices.get((node_id, ep))
-                            cl_id = fast_path_result["cl"]
-                            params = Struct()
-                            if action == "moveToLevel" and value is not None:
-                                params.update({"level": int(value)})
-                            elif action in ("upOrOpen", "downOrClose") and value is not None:
-                                params.update({"targetPercent": int(value)})
-                            req = matter_pb2.InvokeCommandRequest(
-                                transaction_id=f"tx-{uuid.uuid4()}",
-                                node_id=node_id,
-                                ep=ep,
-                                cl=cl_id,
-                                command=action,
-                                params=params,
-                            )
-                            # matter_stub 은 동기(grpc.insecure_channel) 스텁이므로 await 하지 않는다.
-                            # (await 시 'object InvokeCommandResponse can't be used in await' 오류)
-                            res = self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
-                            if res.ok:
-                                control_success = True
-                                if res.queued:
-                                    control_msg = f"'{target_label}' 기기가 슬리핑 중입니다. 깨어날 때 '{action}' 명령이 실행됩니다."
-                                else:
-                                    control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
+                        cl_id = fast_path_result["cl"]
+                        params = Struct()
+                        if action == "moveToLevel" and value is not None:
+                            params.update({"level": int(value)})
+                        elif action in ("upOrOpen", "downOrClose") and value is not None:
+                            params.update({"targetPercent": int(value)})
+                        req = matter_pb2.InvokeCommandRequest(
+                            transaction_id=f"tx-{uuid.uuid4()}",
+                            node_id=node_id,
+                            ep=ep,
+                            cl=cl_id,
+                            command=action,
+                            params=params,
+                        )
+                        # matter_stub 은 동기(grpc.insecure_channel) 스텁이므로 await 하지 않는다.
+                        # (await 시 'object InvokeCommandResponse can't be used in await' 오류)
+                        res = self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
+                        if res.ok:
+                            control_success = True
+                            if res.queued:
+                                control_msg = f"'{target_label}' 기기가 슬리핑 중입니다. 깨어날 때 '{action}' 명령이 실행됩니다."
                             else:
-                                control_msg = f"물리 제어 실패: {res.error}"
-                        except Exception as rpc_ex:
-                            control_msg = f"Matter gRPC UDS 채널 오류: {str(rpc_ex)}"
-                    else:
-                        control_msg = "Matter 제어 UDS 채널이 작동하지 않습니다."
+                                control_msg = f"성공적으로 '{target_label}' 기기에 '{action}' 명령을 전송하여 완료하였습니다."
+                        else:
+                            control_msg = f"물리 제어 실패: {res.error}"
+                    except Exception as rpc_ex:
+                        control_msg = f"Matter gRPC UDS 채널 오류: {str(rpc_ex)}"
+                else:
+                    control_msg = "Matter 제어 UDS 채널이 작동하지 않습니다."
 
                 # 최종 자연어 ACK 스트림 릴레이 및 done=True 마커 반환 후 조기 종료
                 yield agent_pb2.ChatStreamResponse(

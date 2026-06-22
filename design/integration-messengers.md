@@ -95,7 +95,7 @@ Messenger는 역할을 캐시·동기화하지 않는다. **메신저 인바운�
 
 - **per-message S2S 왕복 = 유지가 정답**: 채팅은 대화형(메시지당 1회, 저지연)이고 scope는 실시간 변동 가능하므로 캐시 없이 매 요청 조회한다(G5에서 확정 — 메신저는 verify 미경유라 단일콜 최적화 불가).
 - **active scope만 전달**: `getUserScopes`는 `{active, elevatable}`을 반환한다. `ChatRequest.user.scopes`에는 **`active`만** 싣는다 → Agent 도구 인가가 현재 부여 권한으로만 게이팅된다.
-- **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계)**: critical은 elevatable이라 active에 미포함이고, 승격(`/auth/token/elevate` PIN/MFA·패스키)은 **웹 UI 전용**이다 — 메신저엔 승격 표면이 없다. 따라서 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간·커미셔닝, `auth.md §157`)은 채팅 메신저로 발동되지 않는다. 이는 누락이 아니라 **명시적 보안 경계**다(`auth.md §110`).
+- **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계)**: critical은 elevatable이라 active에 미포함이고, 승격(`/auth/token/elevate` PIN/MFA·패스키)은 **웹 UI 전용**이다 — 메신저엔 승격 표면이 없다. 따라서 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간, `auth.md §157`)은 채팅 메신저로 발동되지 않는다(커미셔닝은 2026-06-22 resident 하향이나 메신저 노출 액션 자체가 아님). 이는 누락이 아니라 **명시적 보안 경계**다(`auth.md §110`).
 
 ### 2.6 아웃바운드 발송 실패 처리 (D23-4 N4)
 

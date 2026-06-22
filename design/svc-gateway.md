@@ -113,7 +113,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 |---|---|---|---|
 | `GET` | `/api/devices` | `omnihub:resident` (거주자) | 전체 기기 목록 (할당 + 미할당) |
 | `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작. **Matter↓ 시: 헬스 선검사 없이 gRPC 호출 실패(`UNAVAILABLE`)→정제 `503`으로 매핑**(호출 실패가 곧 게이트, TOCTOU 회피·기계 게이팅=Agent only 유지; dead=즉시, hung=deadline까지 대기 — D23-6 X3 §8.4) |
-| `POST` | `/api/devices/commission` | `omnihub:critical` (critical) | 신규 기기 커미셔닝 시작 |
+| `POST` | `/api/devices/commission` | `omnihub:resident` (거주자) | 신규 기기 커미셔닝 시작. **2026-06-22 critical→resident 하향**(느린·재시도 커미셔닝 vs 5분 승급 토큰 만료 — auth.md §2.5 개정) |
 | `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 할당 |
 | `DELETE` | `/api/devices/{node_id}` | `omnihub:critical` (critical) | 기기 삭제 |
 | `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:critical` (critical) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7, 인가 G1) |
@@ -197,7 +197,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 > **OTT 발급은 Gateway가 담당하지 않는다.** WebSocket 연결용(`tmp:auth:ws:execute`) OTT 발급은 **auth-server가 직접 처리**한다(`POST /idp/auth/ott/issue`). Gateway에는 OTT 발급 핸들러(`/auth/ott`, `/auth/ws-ticket`)가 없으며, WebSocket 핸드셰이크 시점에 `s2sClient.VerifyOneTimeToken`으로 **검증(verify)만** 수행한다. (메신저 페어링은 OTT를 쓰지 않는다 — 웹 프로필 self-assert, D23-4 N1·auth.md §2.2.) 상세는 [auth.md §2.1](auth.md) 참조.
 
-> **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간·커미셔닝)=`omnihub:critical`**. `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
+> **인가 모델 (2026-06-13, D23-2 G1 — 모델 A)**: 위 표는 정본(DESIGN.md D9 §2 — 2계층: 거주자/critical)으로 정렬된 값이다. **일반 작업=`omnihub:resident`**(전 거주자 보유), **물리·파괴적 소수(게스트 PIN·DELETE 기기/공간)=`omnihub:critical`**(커미셔닝은 2026-06-22 resident 하향 — auth.md §2.5). `omnihub-residents` 그룹은 게이팅에 쓰지 않는다(파싱만). D21-12의 "L1 그룹 / L2 owner 2방향 하향" 시정 방향은 본 개정으로 대체된다.
 
 > **월패드 이름-선택 로스터 (name-picker 공급원, 2026-06-21 확정)**: `GET /api/wallpad/members` — **`omnihub:resident`**(월패드 익명 baseline 세션이 신원-매핑으로 보유, picker는 PIN 이전에 표시). chat 드로어의 "이름 선택"(frontend.md §2 `[💬 대화]`) 목록을 공급한다. Gateway가 `gateway-s2s` 자격으로 aib-auth `GET /internal/users/search`(**무필터 = 단일세대 전체 거주자**, `SearchS2sUsers`, `take≤50`)를 호출해 응답을 **`{id, name}`만 투영**한다 — `email`·`profile_data` 등 PII는 공용 패널에 미노출. 선택된 `id`로 PIN 위임(`POST /api/wallpad/chat-auth` → §2.9 (B), aib-auth `POST /internal/token/pin {user_id, pin}`)을 태우면 scope=(대상 user autoGrant baseline ∩ `gateway-s2s` ceiling)=**`omnihub:resident`만**·`is_elevated=false`·refresh 없음·`expires_in=600`인 **단기 기명 토큰**(sub=user)이 발급되고, 만료 시 익명 baseline로 복귀한다(critical은 천장 밖 — 별도 Elevation). 개인 단말(웹·모바일)은 개인 세션이라 picker 불요.
 

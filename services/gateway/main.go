@@ -1315,8 +1315,10 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// critical: 기기 커미셔닝은 홈 네트워크 진입점 — omnihub:critical scope (elevation 필요)
-	if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
+	// resident: 커미셔닝은 2026-06-22 critical→resident 하향(갭D). critical 5분 승급 토큰이
+	// 느린·재시도 빈번한 커미셔닝 도중 만료되는 실패 모드 회피 + 커미셔닝=additive 저위험.
+	// 나머지 4종(DELETE 기기·공간·게스트PIN·deprovision)은 critical 유지. 정본 auth.md §2.5·DESIGN D9 §2.
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
 	}
 

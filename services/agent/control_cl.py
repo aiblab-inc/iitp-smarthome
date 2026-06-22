@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """control action → Matter cluster ID 단일 정본 (D25 §25.5-c).
 
-core(LLM control 라우터·apply_optimistic_state)와 fast_path(Bypass 게이트/결과)가
+core(LLM control 라우터)와 fast_path(Bypass 게이트/결과)가
 공통 소비하는 유일 출처. 무거운 의존성이 없어 fast_path 단위 테스트 격리를 깨지 않는다.
 
 cluster ID는 Matter 표준 — WindowCovering = 0x0102 = **258**(device_type 514·0x0202 공간과 무관, §25.1).

@@ -18,7 +18,7 @@
 graph TD
     subgraph Decoupled Development Mode
         FW[Frontend Web] -->|MSW/Bypass| MockGW[Mock Gateway]
-        AG[Agent Service] -->|MOCK_MATTER=true| MockMAT[Bypass Mock Matter Stub]
+        AG[Agent Service] -->|matter-sim gRPC| SimMAT[matter + matter-sim 경량 스택]
         MAT[Matter Service] -->|Evans gRPC CLI| Evans[gRPC Developer Client]
     end
 ```
@@ -35,10 +35,9 @@ Node.js `matter.js` 물리 드라이버 결합, 21개 클러스터 속성 구독
 ### 2.2 Agent 서비스의 독립 개발 및 단품 검증 (Matter 배제)
 LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메모리 파싱 및 LLM Gemma4의 도구(Tool Call) 판정 신뢰도에만 집중 개발하는 방안입니다.
 
-*   **Dry-Run (Bypass) 모드 환경변수 (`MOCK_MATTER=true`) 탑재**:
-    - Agent 기동 시 `MOCK_MATTER=true` (또는 `DRY_RUN=true`) 환경변수가 주입되면, 실제 Matter gRPC를 호출하지 않습니다.
-    - Agent 내부의 `control_device` 도구 실행 레이어에서, 해당 변수가 `true`일 경우 실제 Matter 서비스의 gRPC를 호출하지 않고 **자신의 인메모리 HomeContext 상에서 기기 상태값만 낙관적으로 즉시 바꾸어 성공(ok=true) ACK를 자가 반환**합니다.
-    - 이를 통해 물리 Matter 스택 구동이 불가능하거나 지연되는 환경에서도, Agent의 자연어 이해, LangGraph 그래프 상태 전이, 툴 판정 정확도를 100% 독립적으로 개발 및 QA 완료합니다.
+*   **Matter 제어 단품 검증 = `matter-sim` 경유 (2026-06-22 — `MOCK_MATTER` 제거):**
+    - 구 `MOCK_MATTER=true` 인메모리 우회(`control_device`가 gRPC 미호출·낙관 ACK 자가 반환)는 **제거**했다 — E2E를 full-real matter로 통일(기기 주입은 어차피 matter 소유라 mock이 커미셔닝을 대체 못 함).
+    - Agent의 **자연어 이해·LangGraph 상태 전이·툴 판정**은 control 실행 없이 단독 검증 가능하다. **control 실행 경로(`control_device`·fast-path)는 `matter-sim`+`matter` 경량 컨테이너로 실 gRPC 검증**한다(sim이 가상 기기·고정 페어링 제공, Redis만 추가).
 
 ### 2.3 Frontend Web UI의 독립 개발 및 단품 검증 (백엔드 배제)
 월패드 와이드 그리드 화면 조립, 다크모드/글래스모피즘, 실시간 날씨/공기질 경고 다이나믹 무드 오버레이 애니메이션, 그리고 에이전트 대화 창 UI 렌더링에만 집중 개발하는 방안입니다.
@@ -56,7 +55,7 @@ LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메�
 | 마이크로서비스 | 격리 스위치 | 격리 시 동작 방식 | 검증 대상 |
 | :--- | :--- | :--- | :--- |
 | **Matter Service** | *독립 기동* | Agent 없이 Evans gRPC 클라이언트를 TCP 주소(`matter:50053`)에 다이렉트 연결하여 쿼리 날림 | 물리 Matter.js 제어 및 `matter.db` 영속성 |
-| **Agent Service** | `MOCK_MATTER=true` | Matter gRPC 호출을 생략하고, 인메모리 상태만 낙관적으로 즉시 갱신하여 성공 ACK 반환 | LangGraph 분기 신뢰도, 3대 가드레일, LLM 툴 판정 |
+| **Agent Service** | `matter-sim` 경유(2026-06-22 `MOCK_MATTER` 제거) | control 실행은 `matter`+`matter-sim` 실 gRPC로 검증(인메모리 우회 폐기); 추론·툴 판정은 control 미실행 시 단독 | LangGraph 분기 신뢰도, 3대 가드레일, LLM 툴 판정 |
 | **Gateway Service** | `MOCK_AUTH=true` | 외부 aib-auth 서버 연동을 우회하고 `user-mock-001` 고정 세션을 생성하여 bypass | 내부 뼈대 gRPC 파이프라인 및 웹소켓 릴레이 |
 | **Frontend Web** | *MSW 활성화* | 백엔드 포트를 호출하지 않고 브라우저 서비스 워커단에서 가상 REST/WS JSON 패킷 모사 | CSS Aesthetics, 와이드 그리드 렌더링 성능 |
 

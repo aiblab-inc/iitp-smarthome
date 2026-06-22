@@ -232,6 +232,7 @@ services:
   # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
   # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
   messenger-telegram:
+    profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
     build: { context: ., dockerfile: services/messenger/Dockerfile }
     command: ["python", "telegram_bot/main.py"]
     environment:
@@ -246,6 +247,7 @@ services:
     networks: [auth-net, core-net]
 
   messenger-discord:
+    profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
     build: { context: ., dockerfile: services/messenger/Dockerfile }
     command: ["python", "discord_bot/main.py"]
     environment:
