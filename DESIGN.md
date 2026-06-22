@@ -1012,7 +1012,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 | `GET /api/setup/status` | keyless | auth+household 복합 readiness |
 | `GET /api/household` | 거주자(`omnihub:resident`) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드+파생 lat/lon 반환 (**신설**, frontend.md §11-10 M2) |
 | `PUT /api/household` | 거주자(`omnihub:resident`) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용), 검증 확장 필드 기준 |
-| `POST /api/spaces` | 거주자(`omnihub:resident`) | 공간 생성 — **`{name}`만 받고 서버가 불투명 id 생성·`{id}` 반환**(현 client-id 강제 → 서버 생성 전환, frontend.md §11-10 M3) |
+| `POST /api/spaces` | 거주자(`omnihub:resident`) | 공간 생성 — **`{name}`만 받고 서버가 불투명 id(`space-<uuid>`) 생성·`{id}` 반환**(✅ 갭B 구현 완료 2026-06-22 — 클라 id 무시·append-only, frontend.md §11-10 M3) |
 | `PUT /api/member-profiles/me` | owner/member | 본인 프로필 (self-service) |
 | `GET /api/member-profiles` | admin(`admin:*`) | **전 세대원 프로필 조회**(caregiver B — 단일세대 홈오너, frontend.md §11-10 M6/7·§9-B) |
 | `GET·PUT /api/member-profiles/{user_id}` | admin(`admin:*`)/본인=self | **타 세대원 프로필 조회·편집**(admin caregiver) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출 + write-through 미러(`/admin/*` 아님 — service 토큰 거부, `auth.md §2.9 B3`) |
@@ -1399,11 +1399,11 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **✅ 갭A `GET /api/household` + lat/lon 서버 파생 완료(2026-06-22, 선택지 A)**: `handleHousehold`를 GET/PUT 디스패처로 분리 — GET=`GetHouseholdSnapshot` wrap(확장 필드+파생 lat/lon, 빈 세대=`{}`, resident), PUT=`household_name` 수용 추가 + **주소 제공 시 Kakao 주소검색(`geocode.go`)으로 lat/lon 서버 파생**(best-effort, 키 부재·미매칭·네트워크 실패는 graceful degrade — 주소·tz·locale 저장 무영향). 파생값은 SQLite UPSERT + Redis 미러(presence 소비)에 동반. ⚠️ Kakao 관례 `x=경도/y=위도`라 `lat=y, lon=x`(뒤집힘 회귀 가드 테스트). `KAKAO_REST_API_KEY` env(비밀·미로깅, docker-compose.full gateway 패스스루). 라이브 실측(창업로 43→lat 37.4117815, lon 127.0964665, 2026-06-22). 테스트 11(geocode 2: x/y매핑·degrade / household 9: GET빈·GET prefill·lat/lon파생·키부재degrade·405 등). 정본 svc-gateway §86·§279.
 
+**✅ 갭B `POST /api/spaces` 서버-id 전환 완료(2026-06-22)**: 바디 **`{name}`만 수용**(구 `{id,name}` 둘 다 필수 폐기), 서버가 불투명 `space-<uuid>` 생성·`{id}` 반환. **클라 id 무시**(서버 권위), **append-only**(중복 이름 허용 — `db.go` INSERT 무변경). 매 POST 가 새 공간이라 마법사 재진입 멱등은 **클라 reconcile(GET→리스트→낱개 POST/DELETE)** 책임(frontend.md §11-12). 소비자 0(클라가 `{id}` 보내는 곳 없음 → 안전 전환). home-seed(#9) P4의 `{name}` 전제 충족. 테스트 4(서버id생성·클라id무시·name누락400·append-only) + 빌드·vet·전체 통과. 정본 frontend.md §11-10 M3·D19 §5.
+
 **⬜ 잔여 작업 (다음 재개 시작점):**
 
-1. **setup 마법사 gateway API 갭 — 갭B(갭A 완료)**:
-   - **갭B `POST /api/spaces` 서버-id 전환** — 현재 `{id,name}` 둘 다 필수(client-id 강제). D19 §5는 **`{name}`만 받고 서버가 불투명 uuid 생성·`{id}` 반환**. ⚠️ home-seed(#9) P4도 `{name}` 전제라 양쪽을 막음. `space_id`는 FK 아닌 string이라 전환 안전. ⚠️ **append-only 귀결 — 마법사 재진입 멱등 계약 동반**(`db.go:253` ON CONFLICT 없음): 스텝4는 GET→리스트→낱개 POST/DELETE, 맹목 재-POST 금지(중복 공간 차단). 스텝5(`createUser`)도 동형(GET→신규 이메일만). 정본 frontend.md §11-12.
-2. **#9 `tools/home-seed`** — 테스트/E2E 부트스트랩 툴(프로덕션 비크리티컬, 통합/E2E 가동의 선결). 정본 `test-bootstrap-tool.md`. 갭B 선결.
+1. **#9 `tools/home-seed`** — 테스트/E2E 부트스트랩 툴(프로덕션 비크리티컬, 통합/E2E 가동의 선결). 정본 `test-bootstrap-tool.md`. **갭A·갭B 선결 완료 → 착수 가능**.
 3. **#10**(선택) MOCK_AUTH 세션 `admin:*` — admin 라우트 단위테스트 필요 시.
 
 **⚠️ 배포/이연:**

@@ -461,11 +461,11 @@ func main() {
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
-	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))     // GET 로스터(월패드 이름 선택, resident)
-	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth)))   // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
-	http.HandleFunc("/api/setup/status", loggingMiddleware(cors(server.handleSetupStatus)))            // GET first-run 감지(keyless 집계, D19 §4)
-	http.HandleFunc("/api/member-profiles", loggingMiddleware(cors(server.handleMemberProfiles)))      // GET 목록(admin:*)
-	http.HandleFunc("/api/member-profiles/", loggingMiddleware(cors(server.handleMemberProfiles)))     // GET·PUT /{user_id|me} (admin:*/self)
+	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))    // GET 로스터(월패드 이름 선택, resident)
+	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth))) // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
+	http.HandleFunc("/api/setup/status", loggingMiddleware(cors(server.handleSetupStatus)))          // GET first-run 감지(keyless 집계, D19 §4)
+	http.HandleFunc("/api/member-profiles", loggingMiddleware(cors(server.handleMemberProfiles)))    // GET 목록(admin:*)
+	http.HandleFunc("/api/member-profiles/", loggingMiddleware(cors(server.handleMemberProfiles)))   // GET·PUT /{user_id|me} (admin:*/self)
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
@@ -1078,23 +1078,27 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var body struct {
-			ID   string `json:"id"`
 			Name string `json:"name"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" || body.Name == "" {
-			http.Error(w, "Bad Request: id and name are required", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+			http.Error(w, "Bad Request: name is required", http.StatusBadRequest)
 			return
 		}
 
-		err := CreateSpaceTx(ctx, s.db, body.ID, body.Name)
-		if err != nil {
+		// id 는 서버가 생성한다(불투명·안정 — 자동화·기기가 space_id 를 참조하므로 이름
+		// 변경에도 불변, D19 §5 갭B). 클라가 보낸 id 는 무시한다(서버 권위). 매 POST 는
+		// append-only(중복 이름 허용) — 마법사 재진입 멱등은 클라 reconcile(GET→리스트→
+		// 낱개 POST/DELETE) 책임(frontend.md §11-12).
+		id := "space-" + uuid.NewString()
+
+		if err := CreateSpaceTx(ctx, s.db, id, body.Name); err != nil {
 			log.Error("CreateSpaceTx failed", "err", err)
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		s.spacesCache.invalidate()
 
-		jsonResponse(w, http.StatusCreated, map[string]string{"status": "space created", "id": body.ID})
+		jsonResponse(w, http.StatusCreated, map[string]string{"status": "space created", "id": id})
 
 	case http.MethodPut:
 		// resident clearance (omnihub:resident)

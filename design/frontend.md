@@ -517,7 +517,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
 *   **Read** `GET /api/spaces`→`[{id,name}]`(resident). **표 열**: `이름` · **`기기 수`**(파생 — `GET /api/devices` assigned 중 `space_id` 매칭 카운트) · 행 액션 `편집`·`삭제`.
-*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces` (요청 바디 `{name}`) → `{id}` 반환(resident). ⚠️ **forward-spec**: 현재 핸들러(main.go:783)는 바디에 client `id` 강제 → **바디 `{name}`만 받고 서버 생성**으로 전환 요구.
+*   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명 `space-<uuid>`, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces` (요청 바디 `{name}`) → `{id}` 반환(resident). ✅ **구현 완료(2026-06-22, 갭B)**: 바디 `{name}`만 수용·서버 uuid 생성·클라 id 무시·append-only(중복 이름 허용). 정본 DESIGN §26.
 *   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
 *   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
