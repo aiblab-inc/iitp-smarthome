@@ -47,8 +47,8 @@
 정상적으로 기동이 완료되면 다음 엔드포인트들을 사용할 수 있습니다.
 
 *   **API Gateway (Tyk) 진입점**: `http://localhost:8080` (모든 외부 요청의 단일 통로)
-*   **공개키 JWKS 조회**: `http://localhost:8080/api/auth/.well-known/jwks.json` (백엔드 토큰 검증용 공개키 목록)
-*   **인증 상태 진입점**: `http://localhost:8080/api/auth/login` (인증 처리용)
+*   **공개키 JWKS 조회**: `http://localhost:8080/idp/auth/.well-known/jwks.json` (백엔드 토큰 검증용 공개키 목록)
+*   **인증 상태 진입점**: `http://localhost:8080/idp/auth/login` (인증 처리용)
 
 ---
 
@@ -103,7 +103,7 @@ try {
 ### ② JWT 토큰 검증 (RS256 공개키 연동)
 백엔드 마이크로서비스는 보안 강화를 위해, 게이트웨이가 주입한 서명 키를 바탕으로 자체 인증키 확인 단계를 구성할 수 있습니다. 
 
-*   **JWKS 주소**: `http://localhost:8080/api/auth/.well-known/jwks.json`
+*   **JWKS 주소**: `http://localhost:8080/idp/auth/.well-known/jwks.json`
 *   서버 실행 시 비대칭키 공개키 목록(JWKS)을 실시간 다운로드하여 토큰의 무결성 서명(`RS256`)을 교차 검증합니다.
 
 ### ③ 제로 트러스트 주입 헤더 추출 및 신원 식별

@@ -6,11 +6,6 @@
     "quota_max": -1,
     "quota_renew_rate": -1,
     "access_rights": {
-      "auth-service-api": {
-        "api_name": "Auth Service API",
-        "api_id": "auth-service-api",
-        "versions": ["Default"]
-      },
       "omnihub-gateway-api": {
         "api_name": "OmniHub Gateway API",
         "api_id": "omnihub-gateway-api",

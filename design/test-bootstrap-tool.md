@@ -4,6 +4,8 @@
 > **본질 = setup 마법사의 헤드리스 재실행**: bootstrap·createUser(aib-auth)와 household·spaces(OmniHub Gateway)를 하나로 엮은 흐름은 이미 **DESIGN D19 §4 first-run 마법사 ①~⑤**(정본 오케스트레이션)로 설계돼 있고 `frontend §11-12`가 그 UI 실현이다. `home-seed`는 **그 마법사의 UI 없는 쌍둥이**(D19 ①~⑤ 재실행) + 테스트 fixture(다수 거주자·전원 PIN·presence). 새 흐름 발명이 아니다 → 마법사와 `home-seed`는 **D19 §4를 단일 정본**으로 공유(언어가 달라 코드 공유 불가하므로 동일 시퀀스를 각자 구현, 드리프트는 D19 참조로 방지).
 > **전략 = (B) 하이브리드**: MOCK_AUTH는 **단위 테스트용으로 잔존**(드리프트 보정), **통합/E2E는 본 툴이 실 aib-auth+Tyk 스택을 자동 부트스트랩**.
 > **선례**: `tools/ext-seed`(확장 시드 init 컨테이너) — 동일 형태. 작성 2026-06-21.
+>
+> ⚠️ **SUPERSEDED 전제(2026-06-22 Tyk ingress 재설계).** 본 문서의 핵심 제약이었던 *"`/setup`·`/admin`은 Tyk 미노출 → home-seed는 compose 내부 init 컨테이너여야 한다"*(§1 결론·§2·미결1·`AUTH_DIRECT_URL`)는 **더는 성립하지 않는다.** 새 토폴로지(`svc-gateway.md` "Tyk Ingress 라우팅 토폴로지")에서 aib-auth 전부가 `/idp/*`(keyless)로 Tyk 노출된다 — `/idp/auth/*`·**`/idp/setup/*`·`/idp/admin/*` 모두 도달 가능**. 따라서 home-seed는 **순수 외부 클라이언트로 구현 가능**(init 컨테이너 강제 해소, `AUTH_DIRECT_URL` 불요 — `TYK_URL` 단일 진입). 본문의 경로는 구 `/api/auth|setup|admin` → **`/idp/auth|setup|admin`** 으로 읽고, "Tyk 미노출/3계층/오라우팅" 서술은 무시한다. **#9 구현 착수 시 본문 전수 정정**(post-MVP라 지금은 노트만).
 
 ---
 

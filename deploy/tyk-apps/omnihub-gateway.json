@@ -39,7 +39,7 @@
     }
   },
   "proxy": {
-    "listen_path": "/",
+    "listen_path": "/api/",
     "target_url": "http://gateway:8080/",
     "strip_listen_path": false
   },
