@@ -152,6 +152,16 @@ func applyMigrations(db *sql.DB) error {
 				);
 			`,
 		},
+		{
+			// 갭C: presence_devices에 home_bssids(자가보고 홈 BSSID 집합, JSON 배열) 가산.
+			// BSSID 보정은 2026-06-21 G2에서 정본화됐으나(svc-gateway §186-187·db-schema §2.4) Version 4
+			// 구현(2026-06-15)에 누락됐던 컬럼을 back-implement. v1 baseline 동결 불변 + Version 7
+			// ALTER ADD COLUMN 선례와 동형(가산 마이그레이션). 등록 시 보고된 집합을 저장·in-place upsert.
+			Version: 9,
+			Query: `
+				ALTER TABLE presence_devices ADD COLUMN home_bssids TEXT NOT NULL DEFAULT '[]';
+			`,
+		},
 	}
 
 	for _, m := range migrations {

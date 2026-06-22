@@ -36,6 +36,10 @@ func hashPresenceToken(token string) string {
 
 // handlePresenceDeviceRegister issues a long-lived opaque presence token (1회 포그라운드, 인증).
 // POST /api/presence/device/register (omnihub:resident)
+//
+// 갭C 정본(svc-gateway §186-187·db-schema §2.4): 바디 {device_id, home_bssids[]}. 멱등 집합 조립 A —
+// 기존 X-Presence-Token을 동봉하고 그 토큰이 호출자 본인 행으로 풀리면 home_bssids만 in-place 갱신
+// (토큰 재발급 없음·새 행 없음). 토큰 미동봉·무효·타인 소유면 신규 토큰(새 행) 발급.
 func (s *GatewayServer) handlePresenceDeviceRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -46,11 +50,39 @@ func (s *GatewayServer) handlePresenceDeviceRegister(w http.ResponseWriter, r *h
 		return
 	}
 	var body struct {
-		DeviceID string `json:"device_id"`
+		DeviceID   string   `json:"device_id"`
+		HomeBssids []string `json:"home_bssids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.DeviceID == "" {
 		http.Error(w, "Bad Request: device_id is required", http.StatusBadRequest)
 		return
+	}
+	// nil → 빈 집합(NOT NULL DEFAULT '[]' 정합). 자가보고 집합은 검증하지 않는다(저위험).
+	if body.HomeBssids == nil {
+		body.HomeBssids = []string{}
+	}
+	bssidsJSON, _ := json.Marshal(body.HomeBssids)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	// 집합 조립 A: 본인 토큰 동봉 재등록이면 home_bssids만 in-place 갱신(토큰 재발급 없음).
+	if existing := r.Header.Get("X-Presence-Token"); existing != "" {
+		var owner string
+		err := s.db.QueryRowContext(ctx, `SELECT user_id FROM presence_devices WHERE token_hash = ?`,
+			hashPresenceToken(existing)).Scan(&owner)
+		if err == nil && owner == session.ID {
+			if _, err := s.db.ExecContext(ctx,
+				`UPDATE presence_devices SET home_bssids = ? WHERE token_hash = ?`,
+				string(bssidsJSON), hashPresenceToken(existing)); err != nil {
+				log.Error("presence_devices upsert failed", "user", session.ID, "err", err)
+				http.Error(w, "Failed to register presence device", http.StatusInternalServerError)
+				return
+			}
+			jsonResponse(w, http.StatusOK, map[string]string{"presence_token": existing})
+			return
+		}
+		// 무효·타인 소유 → 신규 발급으로 폴백(정본: 미동봉/분실 → 신규).
 	}
 
 	// 256-bit 불투명 토큰 생성 → SHA-256 해시만 저장(평문 미보존), 토큰은 1회 반환
@@ -62,11 +94,9 @@ func (s *GatewayServer) handlePresenceDeviceRegister(w http.ResponseWriter, r *h
 	}
 	token := hex.EncodeToString(raw)
 
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO presence_devices (token_hash, user_id, device_id, created_at) VALUES (?, ?, ?, ?)`,
-		hashPresenceToken(token), session.ID, body.DeviceID, time.Now().UTC().Format(time.RFC3339))
+		`INSERT OR REPLACE INTO presence_devices (token_hash, user_id, device_id, home_bssids, created_at) VALUES (?, ?, ?, ?, ?)`,
+		hashPresenceToken(token), session.ID, body.DeviceID, string(bssidsJSON), time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		log.Error("presence_devices insert failed", "user", session.ID, "err", err)
 		http.Error(w, "Failed to register presence device", http.StatusInternalServerError)
