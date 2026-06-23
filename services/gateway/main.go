@@ -670,17 +670,20 @@ type UserSession struct {
 	IsWallpad bool     // 월패드 기기 신원-매핑 세션 (user=null, scopes 합성). auth.md §2.1, D26 #2
 }
 
-// parseTykHeaderList decodes a Tyk-injected identity-list header (X-User-Scopes,
-// X-User-Groups). Tyk renders a JWT array claim via `$tyk_context.jwt_claims_<name>`
-// as a COMMA-joined, URL-ENCODED string — NOT a JSON array. Captured live from
-// tykio/tyk-gateway:v5.8.14:
+// parseTykHeaderList decodes a Tyk-injected JWT *array* claim header (X-User-Groups,
+// carrying `groups`). aib-auth keeps groups/roles as arrays (RFC 9068 §7.2.1 / SCIM), and
+// Tyk renders an array claim via `$tyk_context.jwt_claims_<name>` as a COMMA-joined,
+// URL-ENCODED string — NOT a JSON array. Captured live from tykio/tyk-gateway:v5.8.14:
 //
-//	scopes ["admin:*","omnihub:resident"] -> "admin%3A%2A,omnihub%3Aresident"
-//	groups ["omnihub-residents"]          -> "omnihub-residents"
+//	groups ["omnihub-residents"] -> "omnihub-residents"
+//	groups ["a:b","c:d"]         -> "a%3Ab,c%3Ad"
 //
 // Split on comma first, then URL-decode each token (decode-first would mis-split on
-// an encoded %2C). The current scope/group vocabulary contains no embedded commas.
-// This is the real auth wire contract (auth.md §2.5).
+// an encoded %2C). The current group vocabulary contains no embedded commas.
+// This is the array-claim wire contract (auth.md §2.5).
+//
+// NOTE: scopes do NOT use this path. As of aib-auth v0.15.0 the `scope` claim is a
+// single space-separated string (RFC 8693 §4.2), parsed by parseScopeHeader.
 func parseTykHeaderList(s string) []string {
 	if s == "" {
 		return nil
@@ -701,6 +704,22 @@ func parseTykHeaderList(s string) []string {
 		return nil
 	}
 	return out
+}
+
+// parseScopeHeader decodes the Tyk-injected X-User-Scopes header, carrying the JWT
+// `scope` claim. As of aib-auth v0.15.0 this is a singular, SPACE-separated, VERBATIM
+// string (RFC 9068 §2.2.3.2 / RFC 8693 §4.2 / RFC 6749 §3.3) — not an array. Tyk passes
+// a string claim through with NO URL-encoding, so this splits on whitespace and does NOT
+// URL-decode (decoding would corrupt a literal % a scope might contain). System
+// scope-tokens carry no embedded spaces, so strings.Fields is exact. (auth.md §2.5)
+//
+//	scope "admin:* omnihub:resident" -> "admin:* omnihub:resident" -> ["admin:*","omnihub:resident"]
+func parseScopeHeader(s string) []string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
 }
 
 // mockAuthScopes returns the synthesized scopes for a MOCK_AUTH session (#10).
@@ -755,7 +774,7 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 			Name:   userName,
 			Email:  userEmail,
 			Groups: parseTykHeaderList(r.Header.Get("X-User-Groups")),
-			Scopes: parseTykHeaderList(r.Header.Get("X-User-Scopes")),
+			Scopes: parseScopeHeader(r.Header.Get("X-User-Scopes")),
 		}, nil
 	}
 

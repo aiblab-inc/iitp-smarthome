@@ -131,7 +131,7 @@ func TestChatAuth_NonWallpadForbidden(t *testing.T) {
 	// A regular user (no SERVICE/wallpad headers) must be rejected before any PIN delegation.
 	req := httptest.NewRequest(http.MethodPost, "/api/wallpad/chat-auth", strings.NewReader(`{"user_id":"u-1","pin":"1234"}`))
 	req.Header.Set("X-User-Id", "user-real")
-	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
+	req.Header.Set("X-User-Scopes", tykScopes("omnihub:resident"))
 
 	rec := httptest.NewRecorder()
 	server.handleWallpadChatAuth(rec, req)

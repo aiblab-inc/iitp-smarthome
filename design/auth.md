@@ -37,11 +37,11 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks
 | `X-User-Name` | 사용자 표시 이름 (Tyk가 해석 가능 시 주입, 선택적) |
 | `X-User-Role` | 표시용 신원 레이블 (JWT `role` 클레임) — **인가 미사용** |
 | `X-User-Email` | 사용자 이메일 (JWT `email` 클레임) |
-| `X-User-Groups` | 사용자 소속 그룹 목록 (JWT `groups` 클레임, JSON 배열) |
-| `X-User-Scopes` | 사용자 보유 scope 목록 (JWT `scopes` 클레임, **콤마 결합·URL 인코딩** — §2.5 와이어 포맷) — **인가 판단의 단일 근거** |
+| `X-User-Groups` | 사용자 소속 그룹 목록 (JWT `groups` 배열 클레임 → Tyk **콤마 결합·URL 인코딩** — §2.5 와이어 포맷) |
+| `X-User-Scopes` | 사용자 보유 scope 목록 (JWT `scope` 클레임, **공백 구분 문자열·verbatim** — §2.5 와이어 포맷) — **인가 판단의 단일 근거** |
 | `X-Request-Id` | Tyk 발급 물리 Trace ID |
 
-> **인가 근거는 scope:** OmniHub의 인가는 `X-User-Scopes` 헤더(콤마+URL 인코딩, §2.5)를 단일 근거로 한다. `X-User-Role`은 표시용 신원 레이블로 전달되나(aib-auth 역할은 표시 목적, 고정 enum 폐지) **인가 판단의 기준이 아니다**. 권한 게이팅은 §2.5의 scope 모델(`omnihub:resident` / `omnihub:critical`)을 따른다.
+> **인가 근거는 scope:** OmniHub의 인가는 `X-User-Scopes` 헤더(공백 구분 문자열·verbatim, §2.5)를 단일 근거로 한다. `X-User-Role`은 표시용 신원 레이블로 전달되나(aib-auth 역할은 표시 목적, 고정 enum 폐지) **인가 판단의 기준이 아니다**. 권한 게이팅은 §2.5의 scope 모델(`omnihub:resident` / `omnihub:critical`)을 따른다.
 
 > **중요:** Tyk 헤더 주입은 **Tyk를 경유하는 웹/모바일 클라이언트 경로에 한정**된다. Telegram/Discord 메신저 봇은 Tyk를 거치지 않으므로 인바운드 경로에 `X-User-*` 헤더가 존재하지 않는다. 메신저 봇 신원 확인은 §2.3을 참조한다.
 
@@ -179,22 +179,22 @@ Content-Type: application/json
 
 OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
-- **인가**: Tyk 주입 헤더(`X-User-Scopes`, 콤마+URL 인코딩 — §2.5)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
+- **인가**: Tyk 주입 헤더(`X-User-Scopes`, 공백 구분 문자열·verbatim — §2.5)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
 - **메신저 페어링 정보** (`telegramId`, `discordId`): **aib-auth `profile_data.accounts`가 정본**(D23-4 N1). Gateway가 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
 
 > **좁은 예외 (D23-2 G2):** 모바일 백그라운드 재실 하트비트용 **기기 presence 토큰**은 Gateway SQLite `presence_devices`(db-schema §2.4, 해시→user_id)에 보관한다. aib-auth에 장수명 기기 토큰 primitive가 없어 Gateway가 발급·검증(HA webhook식). 이는 **사용자 auth/권한 저장소가 아니라** presence 기록 전용·비보안·저위험 device 자격증명이며, 위 "권한 테이블 없음" 원칙의 명시적 한정 예외다.
 
 ### 2.5 Scope 기반 인가 모델 (D9 — 확정)
 
-인가는 Tyk가 주입한 `X-User-Scopes` 헤더(JWT `scopes` 클레임)를 단일 근거로 한다. Gateway는 각 엔드포인트마다 `authorize(w, r, requiredScope)` 헬퍼로 게이팅한다. `role` 헤더는 신원 표시 용도로만 남으며 인가에 사용하지 않는다.
+인가는 Tyk가 주입한 `X-User-Scopes` 헤더(JWT `scope` 클레임)를 단일 근거로 한다. Gateway는 각 엔드포인트마다 `authorize(w, r, requiredScope)` 헬퍼로 게이팅한다. `role` 헤더는 신원 표시 용도로만 남으며 인가에 사용하지 않는다.
 
-> **와이어 포맷 (라이브 E2E 확정 2026-06-23 — 구 "JSON 배열" 기술 정정):** Gateway가 받는 `X-User-Scopes`·`X-User-Groups`는 **JSON 배열이 아니다.** `tykio/tyk-gateway:v5.8.14`에서 실측한 현재 값:
-> - `scopes` 클레임 `["admin:*","omnihub:resident"]` → `X-User-Scopes: admin%3A%2A,omnihub%3Aresident` (콤마 결합 + URL 인코딩)
-> - `groups ["omnihub-residents"]` → `X-User-Groups: omnihub-residents` (단일 값은 괄호·콤마 없음)
+> **와이어 포맷 (aib-auth v0.15.0 정합 2026-06-23 — scope 클레임 RFC 정렬):** `X-User-Scopes`와 `X-User-Groups`는 **포맷이 서로 다르다.** aib-auth v0.15.0이 scope 클레임을 RFC 정렬(RFC 9068 §2.2.3.2 / RFC 8693 §4.2)하면서 갈라졌다.
+> - **scope (문자열):** aib-auth가 JWT 배열 클레임 `scopes` → **단수·공백 구분 문자열 `scope`** 로 변경. Tyk는 문자열 클레임을 **verbatim(인코딩 없음)** 통과시킨다. `scope "admin:* omnihub:resident"` → `X-User-Scopes: admin:* omnihub:resident`. Tyk 매핑 우변도 `jwt_claims_scopes` → `jwt_claims_scope`로 정렬(좌변 헤더명 `X-User-Scopes`는 유지).
+> - **groups/roles (배열):** aib-auth가 **배열 유지**(RFC 9068 §7.2.1 / SCIM). Tyk가 `$tyk_context.jwt_claims_groups`로 배열을 헤더에 렌더할 때 **콤마 결합 + URL 인코딩**이 발생한다. `groups ["omnihub-residents"]` → `X-User-Groups: omnihub-residents`(단일 값은 괄호·콤마 없음), `["a:b","c:d"]` → `a%3Ab,c%3Ad`.
 >
-> **근본 원인 = aib-auth가 JWT 클레임(`scopes`·`roles`·`groups`)에 배열을 넣음** → Tyk가 `$tyk_context.jwt_claims_<name>`으로 배열을 헤더에 렌더할 때 콤마결합+URL이스케이프가 발생(Tyk의 배열 렌더 동작). 모든 omnihub scope가 콜론을 포함(`omnihub:resident`·`omnihub:critical`·`admin:*`)해 전부 인코딩되므로 JSON 파싱은 **모든** scope-게이팅 `/api/*` 경로에서 실패했다(월패드·MockAuth는 코드 합성이라 예외). **aib-auth에 클레임을 콤마 문자열로 바꾸는 개선 요청 진행 중**(배열→`"admin:*,omnihub:resident"` 문자열, 진행 시 Tyk pass-through라 URL이스케이프 소멸).
+> **배경:** v0.15.0 이전엔 scope도 배열이라 Tyk가 콜론을 URL이스케이프(`admin:*`→`admin%3A%2A`)해 모든 scope-게이팅 `/api/*`가 깨졌다(월패드·MockAuth는 코드 합성이라 예외). RFC 8693 §4.2가 `scope`를 *space-separated* 문자열로 규정하므로, aib-auth가 scope 클레임을 단수 공백 구분 문자열로 발급해 근본 해소했다. roles/groups는 표준상 배열이라 그대로다.
 >
-> Gateway `parseTykHeaderList`는 **두 포맷을 모두 수용**(전환기 robust): **콤마 분리 후 토큰별 URL 디코드**(디코드 우선은 인코딩된 `%2C`에서 오분리; 무인코딩 콤마 문자열엔 디코드가 no-op). 회귀 가드 = `parseTykHeaderList` 단위테스트(현재 인코딩 값 + aib-auth 개선 후 무인코딩 콤마 문자열 forward-compat 케이스 동시 검증), 핸들러 테스트는 `tykList()` 헬퍼로 Tyk 실포맷 주입(과거 JSON 리터럴 주입이 이 버그를 가렸다).
+> Gateway는 **포맷별로 파서를 분리**한다: `parseScopeHeader`(X-User-Scopes — `strings.Fields`로 공백 분리·**디코드 없음**, verbatim) / `parseTykHeaderList`(X-User-Groups — **콤마 분리 후 토큰별 URL 디코드**, 배열 클레임용). 회귀 가드 = `TestParseScopeHeader`(공백 구분·verbatim) + `TestParseTykHeaderList`(콤마+URL 인코딩 배열), 핸들러 테스트는 `tykScopes()`(공백 join)·`tykGroups()`(콤마+인코딩) 헬퍼로 각 헤더의 Tyk 실포맷을 주입한다(과거 JSON 리터럴 주입이 이 버그를 가렸다).
 
 #### Scope 종류
 
@@ -280,7 +280,7 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
 aib-auth v0.11.0이 와이어 계약을 전면 정리했다. OmniHub 연동의 정합 규약:
 
 - **와이어 필드 = snake_case (바디 한정):** 모든 요청/응답 **JSON 바디** 필드는 snake_case다(`user_scopes`·`profile_data`·`expected_scope`·`token_type`·`ttl_seconds`·`auto_grant`·`access_token`·`refresh_token`·`mfa_token`·`is_elevated`·`updated_at`·`total_pages`·`user_id`). **단 쿼리 파라미터는 camelCase 유지**(`/internal/users/search?profileKey=...&profileValue=...`) — 바디와 구분한다. Go S2S 클라이언트(`packages/shared-go/auth_s2s`)의 JSON 태그가 정본이며 회귀는 `client_test.go`가 가드한다.
-- **JWT access-token의 scope claim은 `scopes`로 불변:** Tyk가 `X-User-Scopes ← $tyk_context.jwt_claims_scopes`로 주입하는 인가 경로의 **클레임 이름**은 v0.11.0에서 안 깨진다(§1.2·§2.5). snake_case 전환은 **S2S 백채널 바디**에만 영향하고 Tyk 헤더 경로와 무관. ⚠️ 단, 주입 **포맷**은 JSON이 아니라 콤마+URL 인코딩이다(§2.5 와이어 포맷 노트, 2026-06-23 라이브 E2E 정정) — Gateway `parseTykHeaderList`가 디코드.
+- **JWT access-token의 scope claim = 단수 `scope` 공백 구분 문자열 (v0.15.0):** Tyk 인가 경로 매핑이 `X-User-Scopes ← $tyk_context.jwt_claims_scope`로 정렬됐다(v0.15.0 RFC 정렬, 구 배열 클레임 `scopes` 폐지 — §2.5 와이어 포맷). 좌변 헤더명 `X-User-Scopes`는 유지. 주입 **포맷**은 공백 구분 문자열·verbatim(인코딩 없음)이라 Gateway `parseScopeHeader`가 공백 분리(`strings.Fields`)로 디코드 없이 파싱한다. snake_case 전환(v0.11.0)은 **S2S 백채널 바디**에만 영향하고 Tyk 헤더 경로와 무관. roles/groups는 배열 유지(§2.5).
 - **에러 envelope (M11):** S2S 에러 응답은 공통 `{ "error": "<머신코드 snake_case>", "message": "<i18n 메시지>" }`(ErrorResponse). OAuth2 토큰 엔드포인트(`/auth/token`)만 RFC 6749 형식 `{ "error": ..., "error_description": ... }`(OAuthErrorResponse). Gateway S2S는 비-200을 이 형태로 해석한다.
 - **S2S 인증 = Client Credentials Bearer:** `X-Service-Key` 폐기 확정(§2.1). `POST /auth/token`(grant_type=client_credentials) → `access_token` Bearer.
 

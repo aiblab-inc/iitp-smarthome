@@ -39,7 +39,7 @@ func registerReq(userID, bodyJSON, presenceToken string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/presence/device/register", strings.NewReader(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-User-Id", userID)
-	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
+	req.Header.Set("X-User-Scopes", tykScopes("omnihub:resident"))
 	if presenceToken != "" {
 		req.Header.Set("X-Presence-Token", presenceToken)
 	}
@@ -202,7 +202,7 @@ func TestPresence_RegisterWrongMethod(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/presence/device/register", nil)
 	req.Header.Set("X-User-Id", "u-1")
-	req.Header.Set("X-User-Scopes", tykList("omnihub:resident"))
+	req.Header.Set("X-User-Scopes", tykScopes("omnihub:resident"))
 	server.handlePresenceDeviceRegister(rec, req)
 	if rec.Result().StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("expected 405, got %d", rec.Result().StatusCode)
