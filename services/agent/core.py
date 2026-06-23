@@ -9,7 +9,7 @@ import zoneinfo
 import duckdb
 import grpc
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Tuple, Any, Optional
+from typing import Dict, List, Tuple, Any, Optional, Annotated
 import string
 from google.protobuf.struct_pb2 import Struct
 from google.protobuf.json_format import MessageToDict
@@ -17,6 +17,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
+from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
 import sys
@@ -217,6 +218,36 @@ def _build_ext_tool_message(ok: bool, result: dict, error_code: str) -> str:
         },
         ensure_ascii=False,
     )
+
+
+def _tool_sig(name: str, args: dict) -> str:
+    """(도구명, 인자) → 안정적 시그니처. 키 순서 무관(sort_keys), 직렬화 불가 값은 str 폴백."""
+    try:
+        argstr = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        argstr = str(args)
+    return f"{name}::{argstr}"
+
+
+def _prior_tool_sigs(messages: list) -> dict:
+    """메시지 이력 → 이미 실행된 (도구,인자) 시그니처 → 결과 문자열 맵.
+
+    AIMessage.tool_calls(name/args/id) 와 대응하는 ToolMessage(tool_call_id/content) 를
+    짝지어 만든다. tool-loop 가드(동일 호출 반복 차단, _action_node)의 근거.
+    """
+    id_to_sig = {}
+    for m in messages:
+        for tc in getattr(m, "tool_calls", None) or []:
+            try:
+                id_to_sig[tc["id"]] = _tool_sig(tc["name"], tc["args"])
+            except (KeyError, TypeError):
+                continue
+    sig_to_result = {}
+    for m in messages:
+        tcid = getattr(m, "tool_call_id", None)
+        if tcid and tcid in id_to_sig:
+            sig_to_result[id_to_sig[tcid]] = str(getattr(m, "content", ""))
+    return sig_to_result
 
 
 def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
@@ -1131,8 +1162,10 @@ class AutomationEngine:
 # LangGraph state & logic
 
 class ChatState(TypedDict):
-    messages: List[Any]
-    tool_call_count: int  # action 라운드 수 기준; 5라운드 초과 시 강제 종료 (R12)
+    # add_messages 리듀서로 누적(필수): 없으면 LangGraph 가 매 노드마다 messages 를 덮어써
+    # 멀티라운드 도구 대화에서 맥락(원 질문·이전 도구 결과)이 소실된다(라이브 E2E 2026-06-23).
+    messages: Annotated[List[Any], add_messages]
+    tool_call_count: int  # action 라운드 수 기준; 5라운드 초과 시 강제 종료 (R12). 카운터라 리듀서 없음(덮어쓰기가 정상)
     current_user_id: str
     current_user_name: str
     current_user_scopes: List[str]  # N8 — auth scope[](role 폐기). 도구 인가 판단(모델 A).
@@ -1142,7 +1175,7 @@ class ChatState(TypedDict):
 # 룰 컨텍스트(rule_id·trigger)와 트리거 시점 HomeContext 스냅샷(home)을 타입 상태로 운반한다
 # (messages·tool_call_count 는 LangGraph 메시지/폭주차단 머신 공용). 등록시점 인가라 user scope 불요(§305).
 class AutomationState(TypedDict):
-    messages: List[Any]
+    messages: Annotated[List[Any], add_messages]  # ChatState 와 동일 — 누적 필수(맥락 소실 방지)
     tool_call_count: int
     rule_id: str
     trigger: dict
@@ -1647,11 +1680,29 @@ class AgentCore:
         # automation_graph(무인)는 user 없음 → 등록시점 인가(§305)라 스킵.
         current_user_id = state.get("current_user_id", "")
         user_scopes = state.get("current_user_scopes", []) or []
+        # tool-loop 가드: 이미 실행된 (도구,인자) 시그니처를 모아 동일 재호출을 차단한다.
+        # prior_sigs = 직전 라운드들의 결과, seen_this_round = 같은 라운드 내 중복(병렬 tool_calls).
+        prior_sigs = _prior_tool_sigs(messages)
+        seen_this_round = {}
+
         tool_messages = []
         tool_call_count += 1  # action 라운드 1회 진입 = 1 카운트
         for tool_call in last_message.tool_calls:
             tool_name = tool_call["name"]
             tool_args = tool_call["args"]
+            sig = _tool_sig(tool_name, tool_args)
+
+            # 동일 (도구,인자) 가 이미 실행됐으면 재실행하지 않고, 직전 결과 + 중단 지시를 돌려준다.
+            # LLM 이 같은 호출을 반복(폭주)하다 캡까지 도달하거나 물리 기기를 거듭 제어하는 것을 막는다.
+            repeated = prior_sigs.get(sig)
+            if repeated is None:
+                repeated = seen_this_round.get(sig)
+            if repeated is not None:
+                log.warning("Tool-loop 가드 발동: 중복 호출 차단", tool=tool_name, count=tool_call_count)
+                res = ("[중복 호출 차단] 동일한 인자로 이미 호출한 도구입니다. 같은 도구를 반복 호출하지 말고, "
+                       "아래 이전 결과를 바탕으로 사용자에게 최종 답변을 작성하세요.\n이전 결과: " + repeated[:1500])
+                tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
+                continue
 
             log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
             required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
@@ -1659,21 +1710,16 @@ class AgentCore:
                 log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)
                 res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
                        f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
-                tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
-                continue
-            t = _tool_lookup.get(tool_name)
-            if t:
-                res = t.invoke(tool_args)
             else:
-                res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
-            
-            tool_messages.append(
-                ToolMessage(
-                    content=str(res),
-                    tool_call_id=tool_call["id"],
-                    name=tool_name
-                )
-            )
+                t = _tool_lookup.get(tool_name)
+                if t:
+                    res = t.invoke(tool_args)
+                else:
+                    res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
+
+            res = str(res)
+            seen_this_round[sig] = res
+            tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
 
         return {
             "messages": tool_messages,
