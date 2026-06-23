@@ -1220,10 +1220,14 @@ def _build_invoke_params(action: str, value: Any) -> "Struct":
     p = Struct()
     if value is None:
         return p
+    # matter.js moveToLevel/moveToColorTemperature 는 transitionTime·optionsMask·
+    # optionsOverride 가 필수(누락 시 ValidationMandatoryFieldMissingError). 기본값으로
+    # 채운다 — transitionTime=0(즉시), optionsMask=0·optionsOverride=0(옵션 비트 미설정).
+    _MATTER_CMD_DEFAULTS = {"transitionTime": 0, "optionsMask": 0, "optionsOverride": 0}
     if action == "moveToLevel":
-        p.update({"level": int(value)})
+        p.update({"level": int(value), **_MATTER_CMD_DEFAULTS})
     elif action == "moveToColorTemperature":
-        p.update({"colorTemperatureMireds": int(value)})
+        p.update({"colorTemperatureMireds": int(value), **_MATTER_CMD_DEFAULTS})
     return p
 
 
