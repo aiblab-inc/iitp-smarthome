@@ -98,6 +98,38 @@ def _sync_load_analysis_inputs(now: datetime) -> tuple:
     return existing_rules, pending_texts, execution_summary, extension_log_summary
 
 
+async def _read_ext_state(redis, key):
+    """확장 slot 상태를 Redis 타입에 맞게 읽어 (네이티브 dict, JSON 문자열) 튜플로 반환(계약 §114).
+
+    확장 slot = Hash(JSON_PER_FIELD) → HGETALL + 필드별 json.loads. 코어 string(JSON) → GET 폴백.
+    과거 redis.get() 단독은 Hash 키에서 WRONGTYPE 으로 cached_states 적재가 실패했다(2026-06-23 버그5).
+    반환 두 번째 값은 analyze_log(extension_log.data)용 JSON 직렬화 문자열.
+    """
+    ktype = await redis.type(key)
+    if isinstance(ktype, bytes):
+        ktype = ktype.decode("utf-8")
+    if ktype == "hash":
+        h = await redis.hgetall(key)
+        if not h:
+            return None, None
+        out = {}
+        for k, v in h.items():
+            ks = k.decode("utf-8") if isinstance(k, bytes) else k
+            vs = v.decode("utf-8") if isinstance(v, bytes) else v
+            try:
+                out[ks] = json.loads(vs)
+            except (ValueError, TypeError):
+                out[ks] = vs
+        return out, json.dumps(out, ensure_ascii=False)
+    if ktype == "string":
+        raw = await redis.get(key)
+        if not raw:
+            return None, None
+        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        return json.loads(raw_str), raw_str
+    return None, None
+
+
 def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
     conn = sqlite3.connect(SQLITE_DB_PATH)
     try:
@@ -973,10 +1005,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 if not cache_key:
                                     continue
                                 try:
-                                    raw = await redis.get(cache_key)
-                                    if raw:
-                                        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                                        home.extensions[service_name]["cached_states"][cache_key] = json.loads(raw_str)
+                                    state, _ = await _read_ext_state(redis, cache_key)
+                                    if state is not None:
+                                        home.extensions[service_name]["cached_states"][cache_key] = state
                                         log.info("Initial cached_states loaded for extension", service=service_name, key=cache_key)
                                 except Exception as ex:
                                     log.error("Failed to load initial cached_states", service=service_name, key=cache_key, err=str(ex))
@@ -1066,10 +1097,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 if not matched_key:
                                     continue
                                 try:
-                                    raw = await redis.get(matched_key)
-                                    if raw:
-                                        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                                        home.extensions[svc_name]["cached_states"][matched_key] = json.loads(raw_str)
+                                    state, data_str = await _read_ext_state(redis, matched_key)
+                                    if state is not None:
+                                        home.extensions[svc_name]["cached_states"][matched_key] = state
                                         log.info("Extension cached_states updated", service=svc_name, key=matched_key)
                                         if matched_contrib.get("analyze_log"):
                                             # event_type 은 위에서 parts[4]로 추출됨(채널 type)
@@ -1078,7 +1108,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                                 _conn = _duckdb.connect(DUCKDB_PATH)
                                                 _conn.execute(
                                                     "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
-                                                    (svc_name, event_type, raw_str)
+                                                    (svc_name, event_type, data_str)
                                                 )
                                                 _conn.close()
                                             except Exception as le:
