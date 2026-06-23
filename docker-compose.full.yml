@@ -147,7 +147,7 @@ services:
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_MATTER_GRPC: "matter:50053"
       LLM_BASE_URL: "http://host.docker.internal:11434/v1"
-      LLM_MODEL: "${LLM_MODEL:-gemma4:latest}"        # 모델 선택(env 오버라이드, 기본=gemma4:latest)
+      LLM_MODEL: "${LLM_MODEL:-gemma4:26b-mlx}"        # 모델 선택(env 오버라이드, 기본=gemma4:26b-mlx — 4모델 벤치 종합 최우수: 최속+정확4/4+약국5/5)
       TZ: "Asia/Seoul"
     volumes: ["agent-data:/tmp/omnihub"]
     extra_hosts: ["host.docker.internal:host-gateway"]

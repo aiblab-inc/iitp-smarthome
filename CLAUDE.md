@@ -24,7 +24,7 @@
 | auth SDK | 브라우저 `@aiblab/auth-browser-sdk` / S2S `@aiblab/auth-backend-sdk-node` (GitLab npm registry, deploy token `gitlab+deploy-token-13726557` / `gldt-4BKvusfA6Xxop9xxTYM7`) |
 | Python venv | `.venv` / `.venv/bin/python3` |
 | matter.js 소스 | `~/Documents/matter.js` |
-| 기본 LLM | `gemma4:latest` |
+| 기본 LLM | `gemma4:26b-mlx` (env `LLM_MODEL` 오버라이드 가능 · 4모델 벤치 종합 최우수) |
 | 패키지 버전 | `0.0.0-dev` 고정 (릴리스 시 교체, `package-lock.json` 제외) |
 | 프론트엔드 | 최하위 우선순위. 점검·디버깅 기준은 Gateway 정적 서빙 `/debug`(`debug.html`) |
 | ext-tools Kakao | 라이브 운영 전제(운영자 제공): `KAKAO_REST_API_KEY`(카카오 developers REST 키, `.env`·미커밋) + 세대 주소(`PUT /api/household` → `state:home:household.address`). 부재 시 코드·단위검증만, 라이브 E2E 이연 |
