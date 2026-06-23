@@ -8,19 +8,17 @@
       "KMA_API_KEY": { "required": true }
     },
     "manifest": {
-      "name": "kma",
-      "version": "1.0.0",
       "tools": [],
       "events": [
-        "omnihub:event:ext:kma:current_updated",
-        "omnihub:event:ext:kma:forecast_updated"
+        { "type": "current_updated" },
+        { "type": "forecast_updated" }
       ],
       "context_contributions": [
         {
           "section_title": "현재 야외 기상 실황",
           "slot": "current",
           "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
-          "events": ["omnihub:event:ext:kma:current_updated"],
+          "events": ["current_updated"],
           "analyze_log": {
             "event_type": "current_updated",
             "fields": [
@@ -35,7 +33,7 @@
           "section_title": "야외 기상 단기 예보",
           "slot": "forecast",
           "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
-          "events": ["omnihub:event:ext:kma:forecast_updated"]
+          "events": ["forecast_updated"]
         }
       ]
     }

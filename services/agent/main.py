@@ -773,13 +773,18 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 "omnihub:event:sys:service_down",
                 "omnihub:event:request:fast_path_updated",
             ]
-            # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[] 기반 동적 추가
-            ext_channels = [
-                evt
-                for ext_info in home.extensions.values()
-                for evt in ext_info.get("manifest", {}).get("events", [])
-                if evt not in core_channels
-            ]
+            # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[](객체 {type}) → 채널 도출.
+            # 채널 = omnihub:event:ext:{name}:{type} (계약 §107-108 — name 은 Supervisor 가 manifest 에 주입).
+            ext_channels = []
+            for _ext_info in home.extensions.values():
+                _mf = _ext_info.get("manifest", {})
+                _name = _mf.get("name", "")
+                for _evt in _mf.get("events", []):
+                    _etype = _evt.get("type") if isinstance(_evt, dict) else None
+                    if _name and _etype:
+                        _ch = f"omnihub:event:ext:{_name}:{_etype}"
+                        if _ch not in core_channels and _ch not in ext_channels:
+                            ext_channels.append(_ch)
             await pubsub.subscribe(*core_channels, *ext_channels)
             if ext_channels:
                 log.info("Subscribed to extension service channels", channels=ext_channels)
@@ -950,11 +955,14 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             else:
                                 home.extensions[service_name]["manifest"] = manifest
 
-                            # 신규 이벤트 채널 동적 구독
-                            new_channels = [
-                                evt for evt in manifest.get("events", [])
-                                if evt not in core_channels
-                            ]
+                            # 신규 이벤트 채널 동적 구독 — events[](객체 {type}) → omnihub:event:ext:{name}:{type} 도출
+                            new_channels = []
+                            for _evt in manifest.get("events", []):
+                                _etype = _evt.get("type") if isinstance(_evt, dict) else None
+                                if _etype:
+                                    _ch = f"omnihub:event:ext:{service_name}:{_etype}"
+                                    if _ch not in core_channels and _ch not in new_channels:
+                                        new_channels.append(_ch)
                             if new_channels:
                                 await pubsub.subscribe(*new_channels)
                                 log.info("Dynamically subscribed to extension events", service=service_name, channels=new_channels)
@@ -1040,14 +1048,17 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 8. Generic Extension Service State Updated
                 else:
                     parts = channel.split(":")
-                    if len(parts) >= 4 and parts[0] == "omnihub" and parts[1] == "event":
-                        svc_name = parts[2]
+                    # 확장 이벤트 채널: omnihub:event:ext:{name}:{type} (name=parts[3]·type=parts[4] 도출).
+                    # 과거 svc_name=parts[2]("ext")로 오추출돼 확장 라이브 갱신이 동작 안 했다(2026-06-23 정정).
+                    if len(parts) == 5 and parts[0] == "omnihub" and parts[1] == "event" and parts[2] == "ext":
+                        svc_name = parts[3]
+                        event_type = parts[4]
                         ext_info = home.extensions.get(svc_name)
                         if ext_info:
                             contribs = ext_info.get("manifest", {}).get("context_contributions", [])
-                            # events 필드로 이 채널을 담당하는 contribution을 찾아 해당 키만 갱신
+                            # context_contributions.events(타입 참조)와 수신 채널의 type 을 매칭(도출형 — 채널 하드코딩 제거)
                             matched_contrib = next(
-                                (c for c in contribs if channel in c.get("events", [])),
+                                (c for c in contribs if event_type in c.get("events", [])),
                                 None
                             )
                             if matched_contrib:
@@ -1061,7 +1072,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                         home.extensions[svc_name]["cached_states"][matched_key] = json.loads(raw_str)
                                         log.info("Extension cached_states updated", service=svc_name, key=matched_key)
                                         if matched_contrib.get("analyze_log"):
-                                            event_type = parts[3] if len(parts) >= 4 else "unknown"
+                                            # event_type 은 위에서 parts[4]로 추출됨(채널 type)
                                             try:
                                                 import duckdb as _duckdb
                                                 _conn = _duckdb.connect(DUCKDB_PATH)

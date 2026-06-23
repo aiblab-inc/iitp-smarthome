@@ -182,6 +182,12 @@ func catalogFromStruct(entry *structpb.Struct) (*Extension, error) {
 	if err != nil {
 		return nil, err
 	}
+	// §8.5 manifest 내부 형식 게이트 — proto entry 가 opaque Struct(무검증 pass-through)라 여기서 차단.
+	if mm, ok := m["manifest"].(map[string]any); ok {
+		if err := validateExtManifest(mm); err != nil {
+			return nil, err
+		}
+	}
 	volumeSpec, err := subArrayJSON(m, "volume_spec") // volume_spec 은 배열(§8.5)
 	if err != nil {
 		return nil, err

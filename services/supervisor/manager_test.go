@@ -33,7 +33,7 @@ func validEntry(name string) map[string]any {
 			"API_KEY": map[string]any{"required": true},
 			"REGION":  map[string]any{"required": false, "enum": []any{"kr", "us"}},
 		},
-		"manifest": map[string]any{"name": name, "tools": []any{}},
+		"manifest": map[string]any{"tools": []any{}}, // manifest.name/version 미선언(entry 정본 — 게이트 강제)
 	}
 }
 
