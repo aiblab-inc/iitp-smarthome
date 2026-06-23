@@ -44,8 +44,10 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 
 ## 3. Manifest 스키마
 
-```json
+```jsonc
 {
+  // name/version: 코어 서비스(matter·scheduler·ext-tools)만 manifest 에 직접 선언.
+  //   확장(D20)은 선언 금지 — entry.name/version 이 정본이고 Supervisor 가 name 을 주입(§8.5 게이트가 선언 거부).
   "name": "service-name",
   "version": "1.0.0",
 
@@ -87,9 +89,9 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
   "context_contributions": [
     {
       "section_title": "프롬프트에 노출될 시맨틱 섹션명 (예: 실내 공기질 정보)",
-      "redis_cache_key": "실시간 상태 정보가 캐싱되는 Redis Key (예: omnihub:state:ext:indoor_air:current)",
+      "slot": "확장 상태 슬롯 (예: current) — Supervisor가 redis_cache_key=omnihub:state:ext:{name}:{slot} 도출",
       "format_template": "자연어 프롬프트 렌더링 템플릿 (예: 기온: {temp}°C, 미세먼지: {pm25}ug)",
-      "events": ["omnihub:event:ext:{name}:{event_type}"]
+      "events": ["{event_type}"]
     }
   ]
 }
@@ -99,8 +101,8 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 
 | 필드 | 필수 | 설명 |
 |---|---|---|
-| `name` | ✅ | 서비스 고유 식별자 |
-| `version` | ✅ | 서비스 버전 |
+| `name` | 코어 ✅ / 확장 ✗ | 서비스 고유 식별자. **코어**(matter·scheduler·ext-tools)는 self-register라 직접 선언. **확장(D20)은 manifest 에 선언 금지** — `entry.name` 이 정본이고 Supervisor 가 기록 시 manifest 에 주입한다(§8.5 검증 게이트가 선언된 `name` 거부). |
+| `version` | 코어 ✅ / 확장 ✗ | 서비스 버전. **코어만** 선언. **확장은 선언 금지**(`entry.version` 정본·manifest 비선언·미사용 — 게이트 거부). |
 | `sockets.grpc` | 조건부 | gRPC 서버를 노출하는 경우에만. 자기서술 target — **TCP `host:port`**(컨테이너 네트워크 DNS service-name:port). 확장은 `{name}:{OMNIHUB_LISTEN_PORT}`. Agent는 광고된 값을 그대로 dial한다 |
 | `tools[]` | 조건부 | Agent에 등록할 LangGraph Tool 목록. 없으면 빈 배열 |
 | `tools[].dispatch` | 선택 | `"sync"`(기본) \| `"async"`. **async**=롱러닝 도구의 범용 디스패치 원시(특정 백엔드 비종속 — 도구 노출 서비스/확장 누구나) — CallTool이 결과 대신 즉시 `{job_id, status:"accepted"}` 반환, 결과는 비동기 통지 채널로 전달. Agent는 fire-and-notify로 처리하고 도구설명에 "완료 시 알림" 노출(D23-5 E4, `svc-ext-tools.md §10`). 드라이버 예: D13 job-proxy(운영 차기). 생략=동기 |
@@ -114,7 +116,7 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 | `context_contributions[].redis_cache_key` | 코어 ✅ / 확장 ✗ | 실시간 상태가 캐싱되는 Redis Key(자료형은 키별 디스크립터를 따름 — `redis-keys.md §10`). **코어 서비스**(matter 등)는 자기 키를 직접 명명(필수). **확장(D20)은 선언하지 않는다** — 키를 자유 명명하지 못하고 `slot`만 선언하면 **Supervisor가 manifest 기록 시 `omnihub:state:ext:{name}:{slot}`로 도출해 이 필드를 채운다**(코어 manifest와 동형, `extension-lifecycle.md §7.3`). 키 prefix(`{name}`)는 relay가 쓰기 시 토큰 신원에서 강제하고(격리, `§5`), Supervisor가 같은 `{name}`(자기가 할당·토큰 발급)으로 동일 키를 도출하므로 양측이 일치. 확장 slot은 **Hash(JSON_PER_FIELD)** 로 **relay가 `publish_state`로 기록**(전체 교체=원자적 `MULTI{DEL; HSET}`, `redis-keys.md §9`)하므로 Agent 소비 = `HGETALL` |
 | `context_contributions[].slot` | 확장 ✅ / 코어 — | **확장 전용**: relay 상태 슬롯 식별자(`[a-z0-9_]`). `relay.publish_state(slot, state)` → relay가 `omnihub:state:ext:{name}:{slot}` **Hash**(JSON_PER_FIELD)에 whole-snapshot REPLACE(`MULTI{DEL; HSET}`)로 기록. manifest의 `redis_cache_key`는 **Supervisor가 기록 시 같은 slot에서 도출·기입**(위 행). 자료형/codec은 relay 고정 규약(manifest 비선언). 코어 서비스는 불요 |
 | `context_contributions[].format_template` | ✅ | Agent 프롬프트 빌더가 JSON 속성을 자연어로 치환할 때 사용하는 문자열 포맷 템플릿 |
-| `context_contributions[].events` | ✅ | **라우팅 맵**(구독 원천 아님 — 구독은 top-level `events[]`). 수신한 이벤트 채널이 이 목록에 속하면 해당 `redis_cache_key`를 읽어(자료형별 — `redis-keys.md §10`; 확장 slot=HGETALL) 캐시 갱신. 무파싱 |
+| `context_contributions[].events` | ✅ | **라우팅 맵**(구독 원천 아님 — 구독은 top-level `events[]`). 값은 **이벤트 타입 참조**(`[a-z0-9_]`, full 채널 문자열 아님 — §8.5 게이트가 콜론 포함 거부). 수신한 이벤트 채널의 type suffix 가 이 목록에 속하면 해당 `redis_cache_key`를 읽어(자료형별 — `redis-keys.md §10`; 확장 slot=HGETALL) 캐시 갱신. 무파싱 |
 | `context_contributions[].analyze_log` | 선택 | **[분석 로그 기여 규격]** Agent가 이 기여 항목의 상태 데이터를 DuckDB `extension_log` 테이블에 기록할 때 사용하는 메타데이터. 생략 시 해당 항목은 로깅되지 않는다 |
 | `context_contributions[].analyze_log.event_type` | ✅ (analyze_log 내) | DuckDB `extension_log` 테이블에 기록되는 이벤트 타입 식별자 문자열 |
 | `context_contributions[].analyze_log.fields[]` | ✅ (analyze_log 내) | 기록할 필드 목록. 각 항목은 `name`(캐시 JSON 키), `label`(한국어 표시명), `unit`(단위 문자열, 선택), `metrics`(집계 방식 목록: `"avg"`, `"trend"`, `"latest"` 중 하나 이상) 로 구성 |
@@ -147,14 +149,14 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 }
 ```
 
-#### analyze_log 스키마 예시 (extensions/kma/main.py MANIFEST 참조)
+#### analyze_log 스키마 예시 (manifest 정본 = `deploy/seeds/kma.json` entry.manifest — extensions/kma/main.py 에서 카탈로그 엔트리로 이전)
 
 ```json
 {
   "section_title": "현재 야외 기상 실황",
   "slot": "current",
   "format_template": "기온: {temp}°C ...",
-  "events": ["omnihub:event:ext:kma:current_updated"],
+  "events": ["current_updated"],
   "analyze_log": {
     "event_type": "current_updated",
     "fields": [
@@ -171,12 +173,14 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 
 Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서비스는 `sockets` 블록을 생략한다.
 
+> **코어 vs 확장 events[] 형식(중요):** scheduler 는 **코어 서비스**라 `events[]`에 **완성형 전체 채널 문자열**(`omnihub:event:{domain}:{detail}`)을 적고 Agent 가 verbatim 구독한다. **확장**만 `{type}` 토큰을 적고 Agent 가 `omnihub:event:ext:{name}:{type}`로 도출한다(`redis-keys.md §13·§188`, 소비자 `derive_manifest_event_channels`·`svc-agent.md §3`). 코어는 `ext:` 아닌 임의 네임스페이스(`automation:`·`device:`)를 소유하므로 `{type}`로 표현 불가.
+
 ```json
 {
   "name": "scheduler",
   "version": "1.0.0",
   "tools": [],
-  "events": [{ "type": "trigger_fired" }],
+  "events": ["omnihub:event:automation:trigger_fired"],
   "context_contributions": []
 }
 ```
@@ -198,11 +202,11 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
 
 ```jsonc
 {
+  // name 은 Supervisor가 entry.name 에서 주입(확장 manifest 는 name/version 선언 금지 — §8.5 게이트).
   "name": "kma",
-  "version": "1.0.0",
   "tools": [],
   "events": [
-    { "type": "current_updated" },
+    { "type": "current_updated" },   // 채널 omnihub:event:ext:kma:current_updated 로 도출
     { "type": "forecast_updated" }
   ],
   "context_contributions": [
@@ -210,13 +214,13 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
       "section_title": "현재 야외 기상 실황",
       "slot": "current",
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
-      "events": ["omnihub:event:ext:kma:current_updated"]
+      "events": ["current_updated"]    // 타입 참조(라우팅 맵) — full 채널 아님
     },
     {
       "section_title": "야외 기상 단기 예보",
       "slot": "forecast",
       "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
-      "events": ["omnihub:event:ext:kma:forecast_updated"]
+      "events": ["forecast_updated"]
     }
   ]
 }
@@ -225,10 +229,10 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
 ### 4.2 Indoor-Air Service (실내 종합 공기질 모니터링 - 확장 시나리오 예시)
 새로운 확장 서비스를 추가하더라도 아래의 Manifest 등록만으로 Agent 재컴파일 없이 즉각 LLM 프롬프트에 이식됩니다.
 
-```json
+```jsonc
 {
-  "name": "indoor-air",
-  "version": "1.0.0",
+  // name 은 Supervisor 주입(entry.name 정본). name=[a-z0-9_] — 채널 도출에 그대로 쓰이므로 언더스코어.
+  "name": "indoor_air",
   "tools": [
     {
       "name": "activate_air_purifier",
@@ -236,13 +240,13 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
       "input_schema": { "mode": "string" }
     }
   ],
-  "events": ["omnihub:event:ext:indoor_air:quality_changed"],
+  "events": [{ "type": "quality_changed" }],   // 채널 omnihub:event:ext:indoor_air:quality_changed 도출
   "context_contributions": [
     {
       "section_title": "실내 종합 공기질 상태 (Indoor Air Quality)",
-      "redis_cache_key": "omnihub:state:ext:indoor_air:current",
+      "slot": "current",                        // Supervisor가 redis_cache_key=omnihub:state:ext:indoor_air:current 도출
       "format_template": "미세먼지(PM2.5): {pm25}ug/m3 (등급: {pm25_grade}), CO2 농도: {co2}ppm, 환기 필요 여부: {ventilation_required}",
-      "events": ["omnihub:event:ext:indoor_air:quality_changed"]
+      "events": ["quality_changed"]             // 타입 참조(라우팅 맵)
     }
   ]
 }
@@ -276,12 +280,14 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
 
 ### Scheduler Service
 
+코어 서비스 — `events[]`는 완성형 전체 채널(§3.2 노트 참조).
+
 ```json
 {
   "name": "scheduler",
   "version": "1.0.0",
   "tools": [],
-  "events": [{ "type": "trigger_fired" }],
+  "events": ["omnihub:event:automation:trigger_fired"],
   "context_contributions": []
 }
 ```
@@ -315,8 +321,9 @@ async def handle_manifest(service_name: str):
         register_tool(tool_def, grpc_client=grpc_clients[manifest["name"]])
 
     # Redis 이벤트 재구독 + cached_states 키 재설정 (manifest 정본)
-    for topic in manifest.get("events", []):
-        await redis_subscriber.subscribe(topic)
+    # 코어=완성형 채널 verbatim / 확장={type}→omnihub:event:ext:{name}:{type} 도출 (svc-agent.md §3)
+    for channel in derive_manifest_event_channels(service_name, manifest.get("events", [])):
+        await redis_subscriber.subscribe(channel)
 
 ### 5.2 Agent의 Agnostic Context Builder 프롬프트 조립 로직 (Fail-Safe & High Performance)
 Agent는 매 LLM 요청 시 제어망 Redis 아웃바운드 쿼리 병목을 전면 회피하기 위해, 100% 인메모리 2단계 캐시(`self.extensions`)와 크래시 방지용 `SafeFormatter` 및 1000자 Prompt Overflow 가드레일을 결합하여 완벽한 실시간 동적 조립을 수행합니다.

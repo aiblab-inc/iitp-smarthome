@@ -517,7 +517,7 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
 
 *   **Slow-Joiner 방어(HGETALL 동기 복구)**: Agent 기동 시 `omnihub:sys:services` 해시를 `HGETALL`로 동기 획득하여 manifest를 완전 복구하므로, 서비스 기동 순서/지연으로 인한 불완전 수신을 원천 방어합니다.
 *   **동적 컨텍스트 기여 프레임워크 (Dynamic Context Contribution - 확정)**: 
-    - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 실시간 상태 캐시 키(`redis_cache_key`), 자연어 포맷(`format_template`)을 선언합니다.
+    - 확장 서비스는 `context_contributions` 블록에 시맨틱 섹션명(`section_title`), 상태 슬롯(`slot` — Supervisor가 `redis_cache_key=omnihub:state:ext:{name}:{slot}` 도출, 확장은 키 직접 명명 금지), 자연어 포맷(`format_template`)을 선언합니다(`extension-contract.md §8.5`). 코어 서비스(matter 등)만 `redis_cache_key`를 직접 명명합니다.
     - **가드레일 및 최적화 (Fail-Safe & High Performance)**:
       1. **100% 인메모리 조립**: 매 LLM 요청 시 제어망 Redis 아웃바운드 쿼리 병목을 피하고자 백그라운드 이벤트로 동기화된 인메모리 캐시(`self.extensions`)만 독취하여 동적 조립을 초고속(O(1))으로 실행합니다.
       2. **KeyError 방어 (`SafeFormatter`)**: JSON 속성이 일시 누락되어도 Agent가 크래시되지 않도록 `{N/A: key 누락}`으로 우회하는 커스텀 Formatter를 적용합니다.

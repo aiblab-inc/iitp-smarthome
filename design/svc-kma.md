@@ -304,11 +304,10 @@ Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 �
 ```jsonc
 // Supervisor가 배포 시 sys:services에 기록하는 capability manifest
 {
-  "name": "kma",
-  "version": "1.0.0",
+  "name": "kma",                     // Supervisor가 entry.name에서 주입(확장 manifest는 name/version 선언 금지 — §8.5 게이트)
   "tools": [],
   "events": [
-    { "type": "current_updated" },   // payload_schema 없음 → 구독만·무파싱
+    { "type": "current_updated" },   // payload_schema 없음 → 구독만·무파싱. 채널 omnihub:event:ext:kma:current_updated 도출
     { "type": "forecast_updated" }
   ],
   "context_contributions": [
@@ -316,13 +315,13 @@ Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 �
       "section_title": "현재 야외 기상 실황",
       "slot": "current",             // Supervisor가 redis_cache_key=omnihub:state:ext:kma:current 도출·기입
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
-      "events": ["omnihub:event:ext:kma:current_updated"]
+      "events": ["current_updated"]  // 타입 참조(라우팅 맵) — full 채널 아님
     },
     {
       "section_title": "야외 기상 단기 예보",
       "slot": "forecast",            // → omnihub:state:ext:kma:forecast
       "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
-      "events": ["omnihub:event:ext:kma:forecast_updated"]
+      "events": ["forecast_updated"]
     }
   ]
 }
