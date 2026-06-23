@@ -52,11 +52,12 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 | `/idp/*` | `auth-server:3000/` | **keyless** | true | aib-auth(IdP) 전용 단일 앱. `/idp/auth/*`·`/idp/admin/*`·`/idp/setup/*` → auth-server `/auth/*`·`/admin/*`·`/setup/*`. 토큰 발급·검증자 자신이라 keyless(auth-server 내부가 Bearer 자체 강제). 구 `auth-service`·`auth-admin`·`auth-setup` 3앱 대체 |
 | `/api/*` | `gateway:8080` | **JWT (RS256)** | false | OmniHub 앱 API. gateway listen이 구 catch-all `/`에서 `/api/`로 이동(strip=false라 핸들러는 그대로 `/api/spaces` 수신). aib-auth 캐리어 carve-out이 사라져 `/api/*` 전체를 단독 소유 |
 | `/api/setup/status` | `gateway:8080` | **keyless** | false | first-run 감지(토큰 전). gateway `/api/*`(JWT)의 keyless carve-out — *같은 타겟, 인증모드만 다름*. aib-auth가 `/idp/setup/`로 빠져 **구 `/api/setup/` zigzag 소멸**(D26 #7 해소). 더-구체 경로라 longest-prefix 안전 영역(역전 없음) |
+| `/api/presence/heartbeat` | `gateway:8080` | **keyless** | false | 모바일 재실 보고(`X-Presence-Token` 기기 토큰, 사용자 JWT 불요 — G2·auth.md §2.4). gateway `/api/*`(JWT)의 keyless carve-out(setup/status와 동형 — `X-User-*`·`X-Client-Id` strip으로 위조 차단, `X-Presence-Token` passthrough). 더-구체 경로라 longest-prefix 안전 영역. 전용 앱 `omnihub-presence-heartbeat.json`(라이브 E2E 2026-06-23 — 누락 시 JWT 캐치올로 떨어져 400) |
 | `/ws` | `gateway:8080` | keyless | false | WebSocket — in-band OTT/client 토큰 인증(§WebSocket, auth.md §2.1) |
 | `/debug` | `gateway:8080` | keyless | false | 점검용 정적(`debug.html`) |
 | `/` | `web`(정적) | keyless | — | **프론트 진입(디스패처)**. 아래 "프론트 진입·디스패치 계약" |
 
-**남는 longest-prefix 의존(전부 "구체 경로가 `/` catch-all을 이긴다"는 안전 영역, 역전 zigzag 없음)**: `/idp`·`/api`·`/ws`·`/debug`(구체) vs `/`(frontend). Tyk OSS v5.8.14는 longest-listen-path 우선을 기본 보장하지 않을 수 있으므로(tyk.conf `enable_strict_routes` 미설정) **배포 시 1회 실측 필수** — 실패 시 `enable_strict_routes` 또는 명시 우선순위로 폴백. 이 1회 검증이 구 D26 #7(setup/status 우선순위)을 함께 close한다.
+**남는 longest-prefix 의존(전부 "구체 경로가 `/` catch-all을 이긴다"는 안전 영역, 역전 zigzag 없음)**: `/idp`·`/api`·`/ws`·`/debug`(구체) vs `/`(frontend). 추가로 `/api/setup/status`·`/api/presence/heartbeat`(keyless, 더-구체)가 `/api/*`(JWT)를 이겨야 한다. Tyk OSS v5.8.14는 longest-listen-path 우선을 기본 보장하지 않을 수 있으므로(tyk.conf `enable_strict_routes` 미설정) **배포 시 1회 실측 필수** — 실패 시 `enable_strict_routes` 또는 명시 우선순위로 폴백. 이 1회 검증이 구 D26 #7(setup/status 우선순위)을 함께 close한다.
 
 ### 프론트 진입·디스패치 계약 (`/` — web 정적 컨테이너)
 
