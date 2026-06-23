@@ -38,7 +38,7 @@ const (
 	triggerChannel   = "omnihub:event:automation:trigger_fired"      // 정본(redis-keys §4·svc-scheduler §5)
 	rulesUpdatedChan = "omnihub:event:automation:rules_updated"      // 정본(redis-keys §4)
 	// events-only manifest (gRPC 서버 없음 → sockets 생략, extension-contract §3.2)
-	schedulerManifest = `{"name":"scheduler","version":"1.0.0","tools":[],"events":["omnihub:event:automation:trigger_fired"],"context_contributions":{}}`
+	schedulerManifest = `{"name":"scheduler","version":"0.0.0-dev","tools":[],"events":["omnihub:event:automation:trigger_fired"],"context_contributions":{}}`
 )
 
 var log = logger.New("scheduler")
