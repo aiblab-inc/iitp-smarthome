@@ -14,6 +14,16 @@ from control_cl import ACTION_CL  # action→cl 단일 정본(core 와 공유, D
 
 log = get_logger("agent.fast_path")
 
+# 예약·조건·규칙 의도 가드: 이런 표현이 있으면 "지금 제어"가 아니라 "미래 자동 실행 규칙"
+# 이므로 fast-path bypass 를 하지 않고 LLM(create_*_rule)으로 폴백한다(라이브 E2E
+# 2026-06-23: "매일 아침 7시에 거실등 켜줘" 가 즉시 제어로 새던 버그). 즉시 제어("거실등
+# 켜줘"·"지금 꺼줘")는 매칭하지 않도록 스케줄/조건/규칙에 특화된 토큰만 둔다.
+_SCHEDULE_GUARD_RE = re.compile(
+    r"매일|매주|매월|매년|평일|주말|마다|매번"                 # 반복 주기
+    r"|예약|자동화|규칙|루틴|스케줄|타이머"                     # 규칙 등록 의도
+    r"|\d+\s*시|\d+\s*분|\d+\s*시간|정각"                       # 미래 시각(7시·30분 후·3시간)
+    r"|하면|되면|으면|열리면|닫히면|감지|없으면|있으면|들어오면|나가면|올 때|갈 때"  # 조건 트리거
+)
 
 
 class FastPathParser:
@@ -165,6 +175,11 @@ class FastPathParser:
         가드레일: 다중 매칭 모호성 감지 시 즉각 None (Fallback) 반환
         """
         if not self.compiled_regex:
+            return None
+
+        # [예약·조건·규칙 가드] 시점·주기·조건·규칙 의도 표현이 있으면 즉시 제어가 아니라
+        # 자동화 규칙 등록이므로 bypass 하지 않고 LLM(create_*_rule)으로 폴백(None 반환).
+        if _SCHEDULE_GUARD_RE.search(utterance):
             return None
 
         # [혁신적 가드레일 레이어] 발화에 기기 라벨이 통째로 포함되어 있는지 선제 확인 (정규식의 공간/명사 분열 모호성 원천 예방)
