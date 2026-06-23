@@ -735,6 +735,31 @@ async def run_absence_scan_loop(engine: AutomationEngine):
         await asyncio.sleep(300)
 
 
+def derive_manifest_event_channels(service_name: str, events) -> list:
+    """manifest events[] → 구독 채널 목록 도출. redis-keys.md 의 두 형식을 모두 처리한다:
+      - str            → 코어 서비스 완성형 채널(omnihub:event:{domain}:{detail}), verbatim 구독.
+                         (matter device:*, scheduler automation:trigger_fired 등 — ext 아닌 임의 네임스페이스)
+      - {"type": "x"}  → 확장 토큰 → omnihub:event:ext:{name}:{type} 도출(relay 격리, §188).
+    9803abf 가 {type} 도출 전용으로 바꿔 코어 완성형을 표현 못 하던 회귀를 정정(라이브 E2E 2026-06-23).
+    비-event 문자열(상태키·오타)은 방어적으로 거부 — 잘못된 채널 구독 방지."""
+    channels = []
+    for evt in events or []:
+        if isinstance(evt, str):
+            if not evt.startswith("omnihub:event:"):
+                continue  # 코어 완성형은 event 채널이어야(방어)
+            ch = evt
+        elif isinstance(evt, dict):
+            etype = evt.get("type")
+            if not etype:
+                continue
+            ch = f"omnihub:event:ext:{service_name}:{etype}"
+        else:
+            continue
+        if ch not in channels:
+            channels.append(ch)
+    return channels
+
+
 async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, agent_core: AgentCore):
     """제어망 Redis의 비동기 이벤트를 무한 구독(SUBSCRIBE)하고 실시간 동기화/자동화 및 Fast-Path Hot-Compile 처리"""
     # M2 — matter_event event_number 기준 bounded dedup(재구독 시 중복 수신 방지).
@@ -805,18 +830,15 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 "omnihub:event:sys:service_down",
                 "omnihub:event:request:fast_path_updated",
             ]
-            # 확장 서비스 채널: self_heal에서 복구된 manifest의 events[](객체 {type}) → 채널 도출.
-            # 채널 = omnihub:event:ext:{name}:{type} (계약 §107-108 — name 은 Supervisor 가 manifest 에 주입).
+            # manifest events[] → 채널 도출(코어=완성형 verbatim / 확장={type}→ext:{name}:{type}).
+            # self_heal 이 복구한 코어(matter device:*, scheduler automation:*)·확장(kma) 모두 포함.
             ext_channels = []
-            for _ext_info in home.extensions.values():
+            for _svc, _ext_info in home.extensions.items():
                 _mf = _ext_info.get("manifest", {})
-                _name = _mf.get("name", "")
-                for _evt in _mf.get("events", []):
-                    _etype = _evt.get("type") if isinstance(_evt, dict) else None
-                    if _name and _etype:
-                        _ch = f"omnihub:event:ext:{_name}:{_etype}"
-                        if _ch not in core_channels and _ch not in ext_channels:
-                            ext_channels.append(_ch)
+                _name = _mf.get("name") or _svc
+                for _ch in derive_manifest_event_channels(_name, _mf.get("events", [])):
+                    if _ch not in core_channels and _ch not in ext_channels:
+                        ext_channels.append(_ch)
             await pubsub.subscribe(*core_channels, *ext_channels)
             if ext_channels:
                 log.info("Subscribed to extension service channels", channels=ext_channels)
@@ -987,14 +1009,12 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             else:
                                 home.extensions[service_name]["manifest"] = manifest
 
-                            # 신규 이벤트 채널 동적 구독 — events[](객체 {type}) → omnihub:event:ext:{name}:{type} 도출
+                            # 신규 이벤트 채널 동적 구독 — 코어=완성형 verbatim / 확장={type}→ext:{name}:{type} 도출.
+                            # (matter·scheduler 코어 서비스의 완성형 채널도 여기서 구독 — 9803abf 회귀 정정)
                             new_channels = []
-                            for _evt in manifest.get("events", []):
-                                _etype = _evt.get("type") if isinstance(_evt, dict) else None
-                                if _etype:
-                                    _ch = f"omnihub:event:ext:{service_name}:{_etype}"
-                                    if _ch not in core_channels and _ch not in new_channels:
-                                        new_channels.append(_ch)
+                            for _ch in derive_manifest_event_channels(service_name, manifest.get("events", [])):
+                                if _ch not in core_channels and _ch not in new_channels:
+                                    new_channels.append(_ch)
                             if new_channels:
                                 await pubsub.subscribe(*new_channels)
                                 log.info("Dynamically subscribed to extension events", service=service_name, channels=new_channels)

@@ -172,6 +172,13 @@ Redis SUBSCRIBE omnihub:event:sys:service_manifest
   → 신규 서비스 기동 감지 및 handle_manifest() 처리
   → manifest 상의 events[] 채널 목록을 동적으로 SUBSCRIBE 등록
 
+**events[] 소비자는 두 형식을 모두 처리한다(`derive_manifest_event_channels`, 코어·확장 공용):**
+  · **코어 서비스**(matter·scheduler 등) = 완성형 전체 채널 문자열을 그대로 선언
+    → `omnihub:event:{domain}:{detail}` (예: `omnihub:event:automation:trigger_fired`, `omnihub:event:device:attribute_changed`) → **verbatim 구독**.
+  · **확장 서비스** = `{type}` 토큰만 선언 → `omnihub:event:ext:{name}:{type}` **도출 구독**(relay 격리, redis-keys §188).
+  코어가 ext 아닌 임의 네임스페이스(`device:`·`automation:`)를 소유하므로 `{type}` 단일 포맷으론 표현 불가 — 두 형식 분기 필수.
+  (회귀 이력: 9803abf 가 `{type}` 도출 전용으로 좁혀 scheduler `trigger_fired`·matter `device:*` 구독이 누락됐다. 라이브 E2E 2026-06-23 — `event:automation:trigger_fired` NUMSUB=0 → 시간 트리거 자동화 무동작 — 으로 적발·정정.)
+
 실시간 확장 상태 이벤트 수신 시:
   Redis SUBSCRIBE omnihub:event:ext:{name}:{event_type}
   → 특정 이벤트 수신 시 즉시 manifest에 선언된 `redis_cache_key`를 타겟팅
