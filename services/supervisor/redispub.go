@@ -70,6 +70,33 @@ func (p *Publisher) UnpublishExtension(ctx context.Context, name string) {
 	}
 }
 
+// deriveExtContextCacheKeys 는 확장 manifest 의 context_contributions[] 에서 slot 만 선언된 항목에
+// redis_cache_key = omnihub:state:ext:{name}:{slot} 를 도출해 채운다(extension-contract §114-115,
+// extension-lifecycle §7.3). 확장(D20)은 키를 자유 명명하지 못하고 slot 만 선언하므로, 코어 manifest
+// 동형으로 Supervisor 가 채워야 Agent(build_dynamic_extension_context)가 redis_cache_key 로 상태를
+// 읽어 프롬프트에 주입한다. 키 prefix({name})는 relay 쓰기 토큰 신원과 일치해 격리(§5)와 정합.
+// 이미 redis_cache_key 가 있으면(코어 서비스 동형) 보존한다.
+func deriveExtContextCacheKeys(manifest map[string]any, name string) {
+	raw, ok := manifest["context_contributions"].([]any)
+	if !ok {
+		return
+	}
+	for _, c := range raw {
+		contrib, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		if existing, ok := contrib["redis_cache_key"].(string); ok && existing != "" {
+			continue
+		}
+		slot, ok := contrib["slot"].(string)
+		if !ok || slot == "" {
+			continue
+		}
+		contrib["redis_cache_key"] = fmt.Sprintf("omnihub:state:ext:%s:%s", name, slot)
+	}
+}
+
 // RegisterService 는 running 확장의 manifest(+sockets.grpc 주입)를 sys:services[name] 에 등록한다
 // (Agent 도구 discovery·health-gating JOIN, §179·§607·§689). sys:health 는 relay.heartbeat 소관(별개).
 func (p *Publisher) RegisterService(ctx context.Context, ext *Extension, port int) {
@@ -82,6 +109,7 @@ func (p *Publisher) RegisterService(ctx context.Context, ext *Extension, port in
 	}
 	manifest["name"] = ext.Name
 	manifest["sockets"] = map[string]any{"grpc": fmt.Sprintf("%s:%d", ext.Name, port)}
+	deriveExtContextCacheKeys(manifest, ext.Name) // slot → redis_cache_key 도출(extension-contract §114, lifecycle §7.3)
 	payload, err := json.Marshal(manifest)
 	if err != nil {
 		p.log.Warn("manifest marshal failed", "name", ext.Name, "err", err)

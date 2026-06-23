@@ -176,3 +176,53 @@ func TestRemoveUnpublishes(t *testing.T) {
 		t.Fatalf("unpublished = %v, want [kma]", fp.unpublished)
 	}
 }
+
+// 확장 manifest 의 context_contributions[] 는 slot 만 선언한다(extension-contract §114-115).
+// Supervisor 가 manifest 기록 시 redis_cache_key = omnihub:state:ext:{name}:{slot} 를 도출해
+// 채워야 Agent(build_dynamic_extension_context)가 상태를 읽어 프롬프트에 주입한다(lifecycle §7.3).
+// 도출 누락 시 kma 날씨가 발행돼도 Agent HomeContext 에 반영되지 못한다(라이브 E2E 2026-06-23 갭2).
+func TestDeriveExtContextCacheKeys(t *testing.T) {
+	manifest := map[string]any{
+		"name": "kma",
+		"context_contributions": []any{
+			map[string]any{"section_title": "현재 야외 기상 실황", "slot": "current", "format_template": "기온 {temp}"},
+			map[string]any{"section_title": "야외 기상 단기 예보", "slot": "forecast"},
+			// 이미 redis_cache_key 가 있으면(코어 동형) 보존한다.
+			map[string]any{"section_title": "기존", "slot": "x", "redis_cache_key": "omnihub:state:device:keep"},
+			// slot 도 redis_cache_key 도 없으면 건드리지 않는다.
+			map[string]any{"section_title": "슬롯없음"},
+		},
+	}
+
+	deriveExtContextCacheKeys(manifest, "kma")
+
+	cc := manifest["context_contributions"].([]any)
+	get := func(i int) map[string]any { return cc[i].(map[string]any) }
+
+	if got := get(0)["redis_cache_key"]; got != "omnihub:state:ext:kma:current" {
+		t.Fatalf("current contrib redis_cache_key = %v, want omnihub:state:ext:kma:current", got)
+	}
+	if got := get(1)["redis_cache_key"]; got != "omnihub:state:ext:kma:forecast" {
+		t.Fatalf("forecast contrib redis_cache_key = %v, want omnihub:state:ext:kma:forecast", got)
+	}
+	if got := get(2)["redis_cache_key"]; got != "omnihub:state:device:keep" {
+		t.Fatalf("existing redis_cache_key must be preserved, got %v", got)
+	}
+	if _, has := get(3)["redis_cache_key"]; has {
+		t.Fatalf("slot 없는 contrib 에는 redis_cache_key 를 만들면 안 된다")
+	}
+}
+
+// 도출 키 prefix 는 {name} 이라 확장 격리(relay 토큰 신원과 일치, §5)와 정합해야 한다.
+func TestDeriveExtContextCacheKeysUsesName(t *testing.T) {
+	manifest := map[string]any{
+		"context_contributions": []any{
+			map[string]any{"slot": "current"},
+		},
+	}
+	deriveExtContextCacheKeys(manifest, "indoor_air")
+	cc := manifest["context_contributions"].([]any)
+	if got := cc[0].(map[string]any)["redis_cache_key"]; got != "omnihub:state:ext:indoor_air:current" {
+		t.Fatalf("redis_cache_key = %v, want omnihub:state:ext:indoor_air:current", got)
+	}
+}
