@@ -274,6 +274,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 
 | 항목 | 위치 |
 |---|---|
+| **시드 테스트 매트릭스(이 시드로 테스트 가능한 항목 그룹화)** | `design/seed-test-matrix.md` |
 | 선례(init seed 툴) | `tools/ext-seed/main.go` · `deploy/seeds/*.json` |
 | 수동 단계(자동화 원본) | `design/test-prerequisites.md §6` |
 | Tyk 토폴로지 정본 | `design/svc-gateway.md` "Tyk Ingress 라우팅 토폴로지" |
