@@ -142,11 +142,11 @@ graph TD
 *   **[member-profiles.md](design/member-profiles.md)**: 가족 구성원 프로필 설계 — 레이어별 정보 항목, 저장소 소유권 분리, aib-auth 동적 프로필 연동 방안
 *   **[features.md](design/features.md)**: 스마트홈 특화 자동화 시나리오(에코세이버, 리마인더 등) 카탈로그
 *   **[presence.md](design/presence.md)** (D23-2 G2 — ✅ 확정): 재실 판정 분석·근거·옵션 레이어 — HA `device_tracker` 참조모델, exit 분석, 옵션 1/2/3 트레이드오프·스캐너 사이드카 윤곽. **결정=옵션 1(앱 BSSID 자가보고+TTL)**, 정본 스펙은 svc-gateway 재실 §
-*   **[automation-predictive.md](design/automation-predictive.md)**: 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계
+*   **[automation-predictive.md](design/archive/automation-predictive.md)** (아카이브): 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계 (post-MVP)
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
 *   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계
 *   **[flow-device-event.md](design/flow-device-event.md)** (D16): 엄격한 피드백 루프 및 자가 치유 기기 제어 흐름 설계
-*   **[implementation-plan.md](design/implementation-plan.md)** (D17): 단계별 구현 로드맵 및 개발 단계 모조(Mock) 우회 설계
+*   **[implementation-plan.md](design/archive/implementation-plan.md)** (D17, 아카이브): 단계별 구현 로드맵 및 개발 단계 모조(Mock) 우회 설계 — 로드맵 전부 ✅ 완료로 `design/archive/`로 이관
 
 ---
 
@@ -902,7 +902,7 @@ LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 
 
 상세 마일스톤 및 예외 처리 흐름은 아래 문서를 참조합니다.
 
-*   **상세 설계 및 아키텍처 다이어그램**: [implementation-plan.md](design/implementation-plan.md)
+*   **상세 설계 및 아키텍처 다이어그램**: [implementation-plan.md](design/archive/implementation-plan.md) (아카이브)
 
 ### 1. Phase 1: 통신 뼈대 및 Mock 제어망 구성 (최우선 순위)
 *   gRPC(TCP) 및 Redis(TCP) 이벤트 버스 등 서비스 간 핵심 IPC 통신 뼈대부터 확보합니다.

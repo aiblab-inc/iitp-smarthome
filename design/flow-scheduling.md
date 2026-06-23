@@ -1,7 +1,7 @@
 # 예약 및 자동화 데이터 흐름 (Flow & Scheduling)
 
 > 기술 스택: Python · Redis Pub/Sub · gRPC(TCP) · SQLite  
-> 관련 문서: [db-schema.md](db-schema.md), [svc-scheduler.md](svc-scheduler.md), [svc-agent.md](svc-agent.md), [automation-predictive.md](automation-predictive.md)
+> 관련 문서: [db-schema.md](db-schema.md), [svc-scheduler.md](svc-scheduler.md), [svc-agent.md](svc-agent.md), [automation-predictive.md](archive/automation-predictive.md)
 
 ---
 

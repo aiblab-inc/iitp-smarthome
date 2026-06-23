@@ -142,5 +142,5 @@
 | 프로필 정의(18필드) | `starter-kit/config/profile-definitions.json` · `design/member-profiles.md §2` |
 | 인증 흐름 | `design/auth.md §2.1·§2.9` |
 | 재실 | `design/presence.md` · `design/db-schema.md §2.4` |
-| B3 핸드오프 | `design/handoff-aib-auth-B3-profile-write.md` |
+| B3 핸드오프 | `design/archive/handoff-aib-auth-B3-profile-write.md` (아카이브) |
 | setup 마법사 | `DESIGN.md D19` · `design/frontend.md §11-12` |

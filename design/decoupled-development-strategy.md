@@ -1,6 +1,6 @@
 # 서비스별 독립 병렬 개발 및 단품 검증 전략 (Decoupled Development Strategy)
 
-> 관련 문서: [DESIGN.md](../DESIGN.md), [implementation-plan.md](implementation-plan.md)
+> 관련 문서: [DESIGN.md](../DESIGN.md), [implementation-plan.md](archive/implementation-plan.md) (아카이브)
 
 ---
 
