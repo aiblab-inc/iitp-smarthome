@@ -282,9 +282,10 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                         dev = self.core.home.devices.get((node_id, ep))
                         cl_id = fast_path_result["cl"]
                         params = Struct()
-                        if action == "moveToLevel" and value is not None:
-                            params.update({"level": int(value)})
-                        elif action in ("upOrOpen", "downOrClose") and value is not None:
+                        # fast_path는 verb 액션만 방출(on/off·lock/unlock·open/close·up/down).
+                        # 디밍·색온도(moveToLevel/moveToColorTemperature)는 LLM slow-path 전담이라
+                        # 여기 도달하지 않음 → 블라인드 위치값(targetPercent)만 처리한다.
+                        if action in ("upOrOpen", "downOrClose") and value is not None:
                             params.update({"targetPercent": int(value)})
                         req = matter_pb2.InvokeCommandRequest(
                             transaction_id=f"tx-{uuid.uuid4()}",
