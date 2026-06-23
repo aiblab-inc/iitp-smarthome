@@ -66,12 +66,19 @@ class AgentChatClient:
         await self._channel.close()
 
 
+# scope = resident 하드코딩(2026-06-24 결정). messenger 는 critical 을 구조적으로 지원하지
+# 않고(active-only·승급 경로 없음) 단일 세대는 등록자 전원이 균일 resident 이며, messenger-s2s
+# 는 시드 비대상(9b8dd19)이라 S2S getUserScopes 가 인증조차 불가였다 → 의존 제거. groups(수평
+# 권한) 도입 시 per-message getUserScopes 재도입(seam, integration-messengers.md §2.5(N8)).
+_RESIDENT_SCOPES = ["omnihub:resident"]
+
+
 async def handle_inbound(*, provider: str, external_id: str, conversation_id: str,
-                         session_id: str, text: str, reply, index, s2s, chat_client,
+                         session_id: str, text: str, reply, index, chat_client,
                          redis) -> None:
     """인바운드 단일 메시지 처리. reply=async callable(str). DM 가드는 provider main 소관(N7).
 
-    1) 역색인 user_id (미스=거부) → 2) last-active 갱신 → 3) 루트 trace + getUserScopes(active)
+    1) 역색인 user_id (미스=거부) → 2) last-active 갱신 → 3) 루트 trace + scope=resident 하드코딩
     → 4) Chat 스트리밍 누적 → 5) 완료 시 일괄 발송 / Agent↓=정제 메시지(X3).
     """
     from .routing import set_last_active
@@ -86,7 +93,7 @@ async def handle_inbound(*, provider: str, external_id: str, conversation_id: st
     request_id, correlation_id = inbound_trace(provider, conversation_id)
     bind_trace(request_id, correlation_id)
     try:
-        scopes = await s2s.get_user_scopes(user_id, request_id, correlation_id)
+        scopes = _RESIDENT_SCOPES
         log.info("inbound chat", provider=provider, user_id=user_id, session_id=session_id,
                  scopes=scopes)
         buffer = []

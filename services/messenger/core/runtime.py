@@ -1,8 +1,9 @@
 """공통 배선 — 두 provider 서비스(telegram·discord)가 공유하는 라이프사이클 오케스트레이터.
 
 provider main 은 (provider 이름, session 접두, send_fn, 봇 실행)만 제공하고 나머지(Redis 연결·
-역색인·S2S·Chat 클라이언트·아웃바운드 normal/critical·health·manifest·X2 재미러·graceful)는
-여기서 배선한다. ext-tools serve() 의 라이프사이클 패턴과 동형.
+역색인·Chat 클라이언트·아웃바운드 normal/critical·health·manifest·X2 재미러·graceful)는
+여기서 배선한다. ext-tools serve() 의 라이프사이클 패턴과 동형. (scope=resident 하드코딩이라
+S2S 클라이언트 없음 — chat.py 참조.)
 """
 import os
 import json
@@ -14,7 +15,6 @@ from omnihub_shared.logger import get_logger
 
 from . import config
 from .routing import RoutingIndex
-from .s2s import S2SClient
 from .chat import AgentChatClient, handle_inbound
 from .notify import OutboundDelivery, parse_event, _to_str
 from .lifecycle import build_manifest, register_manifest, start_heartbeat, ReconnectHealer, graceful_teardown
@@ -29,7 +29,6 @@ class Runtime:
         self.ps_redis = None       # pubsub 전용(socket_timeout=None, X2)
         self.stream_redis = None   # XREADGROUP block 전용(socket_timeout=None)
         self.index = RoutingIndex()
-        self.s2s = S2SClient()
         self.chat_client = None
         self.outbound = None
         self._healer = None        # 강참조(weakref 콜백 GC 방지)
@@ -103,7 +102,7 @@ class Runtime:
         await handle_inbound(
             provider=self.provider, external_id=external_id, conversation_id=conversation_id,
             session_id=session_id, text=text, reply=reply,
-            index=self.index, s2s=self.s2s, chat_client=self.chat_client, redis=self.redis,
+            index=self.index, chat_client=self.chat_client, redis=self.redis,
         )
 
     async def teardown(self) -> None:
@@ -111,8 +110,6 @@ class Runtime:
         await graceful_teardown(self.redis, self.provider, self._tasks)
         with contextlib.suppress(Exception):
             await self.chat_client.close()
-        with contextlib.suppress(Exception):
-            await self.s2s.aclose()
         for r in (self.ps_redis, self.stream_redis, self.redis):
             with contextlib.suppress(Exception):
                 await r.aclose()

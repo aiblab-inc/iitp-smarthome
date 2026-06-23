@@ -1,4 +1,9 @@
-"""P3 인바운드 단위검증 — handle_inbound 경로(등록/미등록/Agent↓). grpc·proto 의존(코어)."""
+"""P3 인바운드 단위검증 — handle_inbound 경로(등록/미등록/Agent↓). grpc·proto 의존(코어).
+
+scope 는 S2S getUserScopes 대신 resident 하드코딩(2026-06-24 결정 — messenger 는 critical
+구조적 제외·단일 세대 균일 resident, messenger-s2s 시드 비대상이라 S2S 의존 제거). groups
+도입 시 getUserScopes 재도입 seam = integration-messengers.md §N8.
+"""
 import os
 import sys
 import asyncio
@@ -32,16 +37,6 @@ class FakeIndex:
         return self._m.get((provider, str(external_id)))
 
 
-class FakeS2S:
-    def __init__(self, scopes):
-        self._s = scopes
-        self.called_with = None
-
-    async def get_user_scopes(self, user_id, request_id="", correlation_id=""):
-        self.called_with = (user_id, request_id, correlation_id)
-        return list(self._s)
-
-
 class FakeRedis:
     def __init__(self):
         self.active = {}
@@ -67,7 +62,7 @@ class FakeChat:
             yield t
 
 
-async def _run(index, s2s, chat_client, provider="telegram", external_id="12345", text="불 켜줘"):
+async def _run(index, chat_client, provider="telegram", external_id="12345", text="불 켜줘"):
     replies = []
 
     async def reply(msg):
@@ -77,7 +72,7 @@ async def _run(index, s2s, chat_client, provider="telegram", external_id="12345"
     await chat.handle_inbound(
         provider=provider, external_id=external_id, conversation_id="chat-1",
         session_id=f"tg-{external_id}", text=text, reply=reply,
-        index=index, s2s=s2s, chat_client=chat_client, redis=redis,
+        index=index, chat_client=chat_client, redis=redis,
     )
     return replies, redis
 
@@ -85,36 +80,31 @@ async def _run(index, s2s, chat_client, provider="telegram", external_id="12345"
 async def main():
     print("[inbound: registered user]")
     idx = FakeIndex({("telegram", "12345"): "u1"})
-    s2s = FakeS2S(["omnihub:resident"])
     fc = FakeChat(tokens=["거실 ", "불을 ", "켰습니다."])
-    replies, redis = await _run(idx, s2s, fc)
+    replies, redis = await _run(idx, fc)
     check("single accumulated reply", len(replies) == 1 and replies[0] == "거실 불을 켰습니다.")
-    check("scopes active passed to Chat", fc.last_call["scopes"] == ["omnihub:resident"])
+    check("scopes hardcoded resident (no S2S)", fc.last_call["scopes"] == ["omnihub:resident"])
     check("session_id tg-prefixed", fc.last_call["session_id"] == "tg-12345")
     check("trace correlation = provider:conversation", fc.last_call["correlation_id"] == "telegram:chat-1")
-    check("getUserScopes called with user", s2s.called_with[0] == "u1")
     check("last-active written", (chat.config.KEY_MESSENGER_ACTIVE, "u1") in redis.active)
 
     print("[inbound: unregistered user]")
     idx2 = FakeIndex({})
-    s2s2 = FakeS2S([])
     fc2 = FakeChat(tokens=["should not run"])
-    replies2, _ = await _run(idx2, s2s2, fc2)
+    replies2, _ = await _run(idx2, fc2)
     check("rejection message", replies2 == [chat._UNREGISTERED])
     check("Chat not called", fc2.last_call is None)
-    check("getUserScopes not called", s2s2.called_with is None)
 
     print("[inbound: Agent down (UNAVAILABLE)]")
     idx3 = FakeIndex({("telegram", "12345"): "u1"})
-    s2s3 = FakeS2S(["omnihub:resident"])
     fc3 = FakeChat(raise_unavailable=True)
-    replies3, _ = await _run(idx3, s2s3, fc3)
+    replies3, _ = await _run(idx3, fc3)
     check("refined down message (no raw error)", replies3 == [chat._AGENT_DOWN])
 
     print("[inbound: empty response → refined message]")
     idx4 = FakeIndex({("telegram", "12345"): "u1"})
     fc4 = FakeChat(tokens=[])
-    replies4, _ = await _run(idx4, FakeS2S([]), fc4)
+    replies4, _ = await _run(idx4, fc4)
     check("empty buffer → down message", replies4 == [chat._AGENT_DOWN])
 
     print(f"\n{PASS} passed, {FAIL} failed")

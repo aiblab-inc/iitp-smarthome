@@ -3,7 +3,7 @@
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
 > **구현 현황: 구현 완료**  
-> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — S2S 인증·fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작.
+> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작. (2026-06-24: 인가 scope=`omnihub:resident` 하드코딩으로 변경, S2S getUserScopes 제거 — §2.5.)
 
 ---
 
@@ -21,7 +21,7 @@
         └── 아웃바운드: Redis SUBSCRIBE omnihub:event:notify:dispatch
 ```
 
-**중요:** 메신저 봇은 Tyk API Gateway를 거치지 않는다. 따라서 인바운드 경로에 `X-User-*` 신뢰 헤더가 존재하지 않는다. 신원 확인은 auth-core S2S SDK를 통해 직접 수행한다. **Tyk 미경유라 trace의 `X-Request-Id`도 없다 → Messenger가 루트 trace를 생성**한다(`correlation_id`=chat/conversation id로 사용자 메시지 연속성, `request_id`=메시지당 신규) → `ChatRequest` gRPC metadata로 전파(D23-6 X5, `ipc-contracts.md §8.5`).
+**중요:** 메신저 봇은 Tyk API Gateway를 거치지 않는다. 따라서 인바운드 경로에 `X-User-*` 신뢰 헤더가 존재하지 않는다. **S2S 미사용**(2026-06-24): 신원은 `messenger_routing` 투영 역색인으로 확인하고(§2.1), 인가 scope 는 `omnihub:resident` 하드코딩이다(§2.5 — S2S getUserScopes 폐기). **Tyk 미경유라 trace의 `X-Request-Id`도 없다 → Messenger가 루트 trace를 생성**한다(`correlation_id`=chat/conversation id로 사용자 메시지 연속성, `request_id`=메시지당 신규) → `ChatRequest` gRPC metadata로 전파(D23-6 X5, `ipc-contracts.md §8.5`).
 
 **Messenger = 순수 transport (텍스트 작성 책임 상위, N8)**: Messenger는 본문을 렌더링하지 않는다 — 채팅 응답 본문은 **Agent(LLM)**가 작성(스트리밍 토큰)하고, notify 본문은 **automation-engine 템플릿**(`render_template`)이 작성한 `NotificationEvent.message`다. Messenger는 그 텍스트를 채널 포맷으로 감싸 전달만 한다(telegram=평문, discord=Embed). 토큰 스트리밍은 두 provider 모두 **누적 후 완료 시 일괄 발송**(텔레그램·디스코드 모두 부분-메시지 실시간 스트리밍 미사용 — §3.2·§4.2).
 
@@ -36,10 +36,10 @@
 ```
 telegramId / discordId 수신 (메신저 API webhook/long-poll)
   → Messenger: messenger_routing 투영의 로컬 역색인 (provider, external_id) → user_id
-               (기동·profile_updated 시 HGETALL로 인덱스 재구성. per-message S2S 없음)
+               (기동·profile_updated 시 HGETALL로 인덱스 재구성. S2S 없음)
   → 미등록: 요청 거부 ("등록되지 않은 사용자입니다.")
   → 성공:  state:home:messenger_active[user_id] = {channel, ts} 갱신 (last-active, §6.2/N3)
-           → S2S getUserScopes(user_id)로 요청 시점 scopes 획득 (§2.5)
+           → scope=omnihub:resident 하드코딩 (S2S 없음, §2.5)
            → ChatRequest{message, user: User{id, scopes}, session_id} 구성
            → AgentService.Chat gRPC 호출 (agent:50052, Server Streaming, 60초 deadline)
            → 스트리밍 토큰 수신 → 메신저로 실시간 전달
@@ -89,13 +89,19 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 
 **user 단위로** `session_id`(=`thread_id`)를 키잉한다 — telegram=`tg-{telegram_id}`, discord=`dc-{author.id}`(DM이라 author=대화상대). **채널/길드 ID로 키잉하지 않는다**(N7 — 길드 채널 키잉은 다중 사용자 thread 공유로 맥락 누수). 대화는 사적 DM에서만 일어나므로 user별 session = 채널별 session이 일치한다.
 
-### 2.5 인가 scope 획득 (N8)
+### 2.5 인가 scope (N8 — 2026-06-24 getUserScopes 폐기)
 
-Messenger는 역할을 캐시·동기화하지 않는다. **메신저 인바운드는 Tyk를 거치지 않아 `X-User-*` 신뢰 헤더가 없고, OTT verify 경로도 아니다**(WS 경로의 verify 단일콜 최적화 — G5 — 는 여기 적용 안 됨). 따라서 요청 시점에 **S2S `getUserScopes(user_id)`**(`/internal/users/{id}/scopes`)로 scope를 직접 조회한다.
+**인가 scope = `["omnihub:resident"]` 하드코딩.** Messenger는 역할을 캐시·동기화하지 않으며, S2S `getUserScopes(user_id)` 조회도 하지 않는다. 인바운드 chat 의 `ChatRequest.user.scopes`에는 상수 `_RESIDENT_SCOPES`(=`["omnihub:resident"]`)를 싣는다.
 
-- **per-message S2S 왕복 = 유지가 정답**: 채팅은 대화형(메시지당 1회, 저지연)이고 scope는 실시간 변동 가능하므로 캐시 없이 매 요청 조회한다(G5에서 확정 — 메신저는 verify 미경유라 단일콜 최적화 불가).
-- **active scope만 전달**: `getUserScopes`는 `{active, elevatable}`을 반환한다. `ChatRequest.user.scopes`에는 **`active`만** 싣는다 → Agent 도구 인가가 현재 부여 권한으로만 게이팅된다.
-- **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계)**: critical은 elevatable이라 active에 미포함이고, 승격(`/auth/token/elevate` PIN/MFA·패스키)은 **웹 UI 전용**이다 — 메신저엔 승격 표면이 없다. 따라서 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간, `auth.md §157`)은 채팅 메신저로 발동되지 않는다(커미셔닝은 2026-06-22 resident 하향이나 메신저 노출 액션 자체가 아님). 이는 누락이 아니라 **명시적 보안 경계**다(`auth.md §110`).
+> **번복 명시**: 구 결정 "per-message S2S `getUserScopes(user_id)` 왕복 유지가 정답"(G5 백로그)은 **번복됨**(2026-06-24). 더 이상 `/internal/users/{id}/scopes`를 호출하지 않는다.
+
+근거 3개:
+- **① 메신저는 critical 을 구조적으로 지원 안 함**: 메신저 경로는 active-only 이고 승급 표면(`/auth/token/elevate` PIN/MFA·패스키)이 아예 없다(승급은 웹 UI 전용). 따라서 전달할 scope 는 항상 거주자 baseline 으로 고정이고, getUserScopes 의 `{active, elevatable}` 분리가 줄 정보가 없다.
+- **② 단일 세대 균일 권한**: 등록자 전원이 균일하게 `omnihub:resident`(거주자)다(`project_aib_auth_single_household`). 사용자별 scope 분기가 없으므로 per-message 조회가 무의미하다.
+- **③ S2S 인증 자체가 불가**: `messenger-s2s` 는 시드(`starter-kit/config/omnihub-seed.json`) 비대상이다(9b8dd19). client_credentials 자격이 없어 getUserScopes 호출이 **실제로 동작한 적이 없다**(항상 빈 scope 로 graceful degrade). 따라서 S2S 의존 제거는 단순화이자 정합화다.
+
+- **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계, 불변)**: 승격 표면이 없어 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간, `auth.md §157`)은 채팅 메신저로 발동되지 않는다(커미셔닝은 2026-06-22 resident 하향이나 메신저 노출 액션 자체가 아님). 명시적 보안 경계다(`auth.md §110`).
+- **forward-spec(seam) — groups 재도입**: 수평 권한(groups)을 도입해 거주자 사이에 scope 가 분기되는 날, **per-message getUserScopes(또는 동등 scope 해석)를 재도입**한다. 현 하드코딩은 "단일 세대 균일 거주자" 전제의 산물이며, 그 전제가 깨지는 지점이 seam 이다.
 
 ### 2.6 아웃바운드 발송 실패 처리 (D23-4 N4)
 
@@ -168,7 +174,7 @@ async def handle_telegram_message(update: Update):
     await redis.hset("omnihub:state:home:messenger_active", user_id,
                      json.dumps({"channel": "telegram", "ts": now_iso()}))  # last-active (N3)
     session_id = f"tg-{telegram_id}"
-    scopes = (await s2s_client.getUserScopes(user_id)).active  # active만 전달 (§2.5 N8 — critical=elevatable 제외)
+    scopes = ["omnihub:resident"]  # 하드코딩 (§2.5 — S2S getUserScopes 폐기, 단일 세대 균일 거주자)
 
     # AgentService.Chat Server Streaming
     async for response in agent_stub.Chat(ChatRequest(
@@ -251,7 +257,7 @@ async def on_message(message: discord.Message):
     await redis.hset("omnihub:state:home:messenger_active", user_id,
                      json.dumps({"channel": "discord", "ts": now_iso()}))  # last-active (N3)
     session_id = f"dc-{message.author.id}"   # per-user 격리 (telegram tg-{user}와 동형, N7 — DMChannel이라 author=대화상대)
-    scopes = (await s2s_client.getUserScopes(user_id)).active  # active만 전달 (§2.5 N8 — critical=elevatable 제외)
+    scopes = ["omnihub:resident"]  # 하드코딩 (§2.5 — S2S getUserScopes 폐기, 단일 세대 균일 거주자)
 
     # AgentService.Chat Server Streaming
     full_response = ""
