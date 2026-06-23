@@ -5,7 +5,7 @@ import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
 import Redis from 'ioredis';
 import protobuf from 'protobufjs';
-import { createLogger, withTrace, runWithTrace } from 'omnihub-shared-js';
+import { createLogger, runWithTrace } from 'omnihub-shared-js';
 import { Environment, RuntimeService } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
 import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
@@ -248,8 +248,11 @@ function traceIdsOf(call) {
 }
 
 function traceLog(call) {
-  const { reqId, corrId } = traceIdsOf(call);
-  return withTrace(log, reqId, corrId);
+  // X5 ambient(1044 wrapHandlersWithTrace→runWithTrace + logger mixin)가 핸들러 내 모든
+  // 로그에 trace 를 자동 주입하므로 child 바인딩(withTrace)은 불요. 병용하면 mixin(동적)과
+  // child(정적)가 이중으로 붙어 trace 필드가 중복 방출된다(라이브 E2E 2026-06-23). plain log 반환.
+  void call;
+  return log;
 }
 
 // X5 — gRPC 핸들러 일괄 ambient 래핑: call.metadata 의 trace 를 ALS 컨텍스트로 확립한 뒤
