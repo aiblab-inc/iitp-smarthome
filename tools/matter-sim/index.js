@@ -148,8 +148,20 @@ function loggingDoorLock(tag) {
 
 function loggingValve(tag) {
   return class extends ValveConfigurationAndControlServer {
-    async open(req)  { simLog(tag, 'CMD Valve → OPEN');  return super.open(req); }
-    async close(req) { simLog(tag, 'CMD Valve → CLOSE'); return super.close(req); }
+    // matter.js 기본 ValveConfigurationAndControlServer 는 open/close 를 unimplemented(throw
+    // → Matter Failure(0x1))로 둔다. 시뮬레이터가 상태 전이를 직접 구현한다 — currentState/
+    // targetState 를 갱신하면 attributeChanged 가 발행돼 다운스트림(matter→Redis state)에 반영된다.
+    // (super.open/close 호출 금지: NotImplementedError.)
+    async open() {
+      simLog(tag, 'CMD Valve → OPEN');
+      this.state.targetState  = ValveConfigurationAndControl.ValveState.Open;
+      this.state.currentState = ValveConfigurationAndControl.ValveState.Open;
+    }
+    async close() {
+      simLog(tag, 'CMD Valve → CLOSE');
+      this.state.targetState  = ValveConfigurationAndControl.ValveState.Closed;
+      this.state.currentState = ValveConfigurationAndControl.ValveState.Closed;
+    }
   };
 }
 
