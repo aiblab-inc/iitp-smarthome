@@ -59,6 +59,32 @@ def test_failure_contract_assembly():
     assert f3["retriable"] is True
 
 
+def test_struct_result_nested_list_serializable():
+    """CallTool 결과(protobuf Struct, 중첩 ListValue)는 직렬화 가능한 네이티브 dict 로 변환돼야 한다.
+
+    버그: 호출부가 dict(resp.result) 얕은 변환만 해 중첩 리스트가 protobuf ListValue 로 남고,
+    _build_ext_tool_message 의 json.dumps 가 'Object of type ListValue is not JSON serializable'
+    로 실패 → Kakao search_local_places 약국 목록이 LLM 에 전달되지 못했다(라이브 E2E 2026-06-23).
+    _struct_to_pydict 는 Struct/ListValue 를 재귀적으로 네이티브로 변환해 이를 해소한다.
+    """
+    from google.protobuf.struct_pb2 import Struct
+
+    s = Struct()
+    s.update({
+        "places": [
+            {"name": "행복약국", "distance": "120"},
+            {"name": "건강약국", "distance": "240"},
+        ],
+        "count": 2,
+    })
+    # 성공 경로 직렬화: 중첩 리스트가 살아남아 JSON 으로 나와야 한다.
+    msg = core._build_ext_tool_message(True, core._struct_to_pydict(s), "")
+    d = json.loads(msg)
+    assert d["places"][0]["name"] == "행복약국", d
+    assert d["places"][1]["name"] == "건강약국", d
+    assert d["count"] in (2, 2.0), d
+
+
 if __name__ == "__main__":
     test_retriable_table()
     print("OK: _ext_retriable 표 통과")
@@ -66,4 +92,6 @@ if __name__ == "__main__":
     print("OK: 성공 4000자 캡 + 마커")
     test_failure_contract_assembly()
     print("OK: 실패 계약 조립 통과")
+    test_struct_result_nested_list_serializable()
+    print("OK: Struct 중첩 ListValue 직렬화")
     print("=== ext-tool 에러 계약 단위검증 전체 통과 ===")

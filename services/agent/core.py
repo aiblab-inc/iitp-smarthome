@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Tuple, Any, Optional
 import string
 from google.protobuf.struct_pb2 import Struct
+from google.protobuf.json_format import MessageToDict
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage, ToolMessage
 from langchain_core.tools import tool
@@ -187,6 +188,17 @@ def _ext_retriable(error_code: str) -> bool:
     return False  # 미지 코드는 보수적으로 비재시도
 
 
+def _struct_to_pydict(struct) -> dict:
+    """protobuf Struct → 네이티브 파이썬 dict (중첩 Struct/ListValue 재귀 변환).
+
+    dict(struct) 는 최상위만 푸는 얕은 변환이라 중첩 리스트가 protobuf ListValue 로 남아
+    json.dumps 가 'Object of type ListValue is not JSON serializable' 로 실패한다(Kakao
+    search_local_places 약국 목록이 LLM 에 전달되지 못한 원인, 라이브 E2E 2026-06-23).
+    MessageToDict 는 Struct/ListValue/Value 를 재귀적으로 dict/list/스칼라로 변환한다.
+    """
+    return MessageToDict(struct)
+
+
 def _build_ext_tool_message(ok: bool, result: dict, error_code: str) -> str:
     """CallTool 응답 → LLM ToolMessage 문자열 (§5.1 실패 계약 / §5.2 결과 캡)."""
     if ok:
@@ -232,7 +244,7 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
             args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
             req = ext_tools_pb2.CallToolRequest(method=name, args=args_struct)
             resp = stub.CallTool(req, timeout=10.0)
-            return _build_ext_tool_message(resp.ok, dict(resp.result), resp.error)
+            return _build_ext_tool_message(resp.ok, _struct_to_pydict(resp.result), resp.error)
         except grpc.RpcError as e:
             # 전송 계층 오류(서비스 도달 불가, E6). Agent가 통상 health 게이팅하나 백스톱.
             log.warning("ext-tool RPC 실패", service=service_name, tool=name, code=str(e.code()))
