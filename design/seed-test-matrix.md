@@ -47,9 +47,11 @@
 | 블라인드 | 전동블라인드 (514) | 열기/닫기/위치(Lift) |
 | 도어락 | 도어락 (10) | 잠금/해제 |
 | 밸브 | 급수밸브 (66) | 개방/차단 |
-| 세탁기 | 세탁기 (115) | On/Off · 운전상태 |
+| 세탁기 | 세탁기 (115) | **운전상태 읽기**(OperationalState cl 96) — ⚠️ LaundryWasher 는 **OnOff 클러스터 없음**(라이브 E2E 2026-06-23 적발: cl 6 제어 거부). 운전상태(idle/run)만 조회 |
 
-**읽기 전용 센서 (read):** 재실센서(263) · 온습도센서(770, 온도+습도) · 모션센서(21, contact) · 누수센서(21, contact) · 공기청정기(44, 공기질/농도)
+> **⚠️ 디밍·색온도 invoke 인자(라이브 E2E 2026-06-23):** 안방등(257) 디밍·거실등(268) 색온도는 matter.js `moveToLevel`/`moveToColorTemperature` 가 `transitionTime`·`optionsMask`·`optionsOverride` 를 **필수**로 요구한다. agent 가 이를 누락해 `ValidationMandatoryFieldMissing` 으로 실패하던 버그를 수정(커밋 `96901c8` — `_build_invoke_params` 기본값 보강). 검증 시 REST `/control` 로 직접 invoke 하려면 4개 필드를 모두 보내야 한다(`{level, transitionTime:0, optionsMask:0, optionsOverride:0}`).
+
+**읽기 전용 센서 (read):** 재실센서(263, occupancy) · 온습도센서(770, 온도+습도) · 모션센서(21, BooleanState stateValue) · 누수센서(21, BooleanState stateValue) · 공기청정기(44, airQuality + PM2.5/PM10/CO2)
 
 **기기 관리:** `GET /api/devices`(assigned 15 / unassigned 0) · 공간 할당(sim_space→space_id) · `DELETE /api/devices/{node_id}`(critical)
 
