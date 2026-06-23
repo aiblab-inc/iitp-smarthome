@@ -78,6 +78,17 @@ def to_condition(sky: int, pty: int) -> str:
     return SKY_MAP.get(sky, "맑음")
 ```
 
+**체감온도 `feelsLikeC` 산출** (`feels_like()`, main.py:98-115): 기온 구간별로 다른 공식을 적용한다 — 10°C 이하는 풍속냉각(wind chill), 25°C 이상은 열지수(heat index), 그 사이 구간은 기온 그대로. 결과는 `current` 슬롯의 `feelsLikeC` 필드로 발행된다.
+
+```python
+def feels_like(temp_c: float, wind_mps: float, humidity_pct: float) -> float:
+    if temp_c <= 10.0:   # 풍속냉각 (풍속 4.8km/h 미만이면 기온 그대로)
+        ...
+    if temp_c >= 25.0:   # 열지수 (기온·습도)
+        ...
+    return round(temp_c * 10) / 10   # 중간 구간: 기온 그대로
+```
+
 ---
 
 ## 4. 격자 좌표 변환 (Grid Lookup)
@@ -89,7 +100,7 @@ def to_condition(sky: int, pty: int) -> str:
 def load_grid(csv_path: str) -> dict[str, GridCell]:
     """
     CSV 컬럼: ..., 1단계(시/도), 2단계(시/군/구), 3단계(읍/면/동), ..., nx, ny, ..., lon, lat
-    멀티레벨 인덱스: "서울특별시 강남구 삼성동" / "서울특별시 강남구" / "서울특별시" 순 등록
+    멀티레벨 인덱스(예시): "경기도 성남시 수정구 시흥동" / "경기도 성남시 수정구" / "경기도" 순 등록
     """
     ...
 
@@ -227,7 +238,7 @@ async def publish_current(relay, current: WeatherCurrent):
     state = {
         "temp": current.temperature_c,
         "feelsLikeC": current.feels_like_c,
-        "humidityPct": current.humidity_pct,
+        "humidityPct": round(current.humidity_pct),   # 정수화(main.py:350)
         "precipitationMm": current.precipitation_mm,
         "wind_mps": current.wind_mps,
         "pty_condition": PTY_MAP.get(current.pty, "맑음"),
@@ -237,10 +248,29 @@ async def publish_current(relay, current: WeatherCurrent):
     log.info("Current weather published", temp=current.temperature_c)
 
 async def publish_forecast(relay, forecast: WeatherForecast):
+    # §6.1 forecast 스키마 전체(21필드 = condition·temp·humidity·precipitation·wind·lgt·sno × 1h/3h/6h)
     state = {
         "forecast_1h": forecast.condition_1h,
         "forecast_3h": forecast.condition_3h,
         "forecast_6h": forecast.condition_6h,
+        "temp_1h": forecast.temp_1h,
+        "temp_3h": forecast.temp_3h,
+        "temp_6h": forecast.temp_6h,
+        "humidity_1h": forecast.humidity_1h,
+        "humidity_3h": forecast.humidity_3h,
+        "humidity_6h": forecast.humidity_6h,
+        "precipitation_1h": forecast.precipitation_1h,
+        "precipitation_3h": forecast.precipitation_3h,
+        "precipitation_6h": forecast.precipitation_6h,
+        "wind_1h": forecast.wind_1h,
+        "wind_3h": forecast.wind_3h,
+        "wind_6h": forecast.wind_6h,
+        "lgt_1h": forecast.lgt_1h,
+        "lgt_3h": forecast.lgt_3h,
+        "lgt_6h": forecast.lgt_6h,
+        "sno_1h": forecast.sno_1h,
+        "sno_3h": forecast.sno_3h,
+        "sno_6h": forecast.sno_6h,
     }
     await relay.publish_state("forecast", state)    # → omnihub:state:ext:kma:forecast 기록
     await relay.emit_event("forecast_updated", {})  # → PUBLISH omnihub:event:ext:kma:forecast_updated
@@ -286,16 +316,19 @@ async def fetch_with_retry(fn, label: str):
 ```yaml
 # extensions/kma/config.yaml
 kma:
-  api_key: "${KMA_API_KEY}"         # 환경변수 주입
   base_url: "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0"
-  address: "서울특별시 강남구 삼성동"  # 기상청 격자 탐색 기준 주소 (→ D2/§1001: household.address Redis 소비 + event:home:household_updated 구독으로 이관 예정)
+  address: "경기도 성남시 수정구 시흥동"  # 기상청 격자 탐색 기준 주소 (→ D2/§1001: household.address Redis 소비 + event:home:household_updated 구독으로 이관 예정)
   grid_csv: "data/kma_grid.csv"
-# (scheduler.timezone 블록 제거 — 타임존 정본은 household.timezone, config.yaml 미사용: D23-3 S2)
+
+scheduler:
+  timezone: "Asia/Seoul"   # config.yaml에 잔존하나 코드 미사용(dead config) — 타임존 정본=household.timezone, KMA 코드는 KST 하드코딩(main.py:26)
 ```
+
+> **참고:** `api_key`는 config.yaml에 두지 않는다 — 환경변수 `KMA_API_KEY`로만 주입한다(D20·비밀 주입, main.py:525-526).
 
 ---
 
-> 🔴 **보안 미시정**: `extensions/kma/config.yaml` 에 실제 API 키가 평문 커밋됨 — D9 자격증명 격리 원칙 위반. 환경변수(`${KMA_API_KEY}`)로 치환 및 키 폐기/재발급 필요.
+> ✅ **보안 시정 완료**: 과거 `extensions/kma/config.yaml` 에 평문 커밋됐던 KMA API 키(git 히스토리 `f371399` 잔존)는 **폐기·재발급(회전) 완료** — 노출 키는 무효화됨. 현재 키는 환경변수(`${KMA_API_KEY}`)로만 주입하며 미커밋(D9 자격증명 격리 준수). 회전 전 키는 더 이상 유효하지 않으므로 히스토리 잔존분은 비활성.
 
 ## 9. Service Manifest 등록
 
@@ -315,7 +348,16 @@ Supervisor가 배포 시 `sys:services`에 기록하는 manifest. **`slot`만 �
       "section_title": "현재 야외 기상 실황",
       "slot": "current",             // Supervisor가 redis_cache_key=omnihub:state:ext:kma:current 도출·기입
       "format_template": "기온: {temp}°C (체감: {feelsLikeC}°C), 습도: {humidityPct}%, 강수량: {precipitationMm}mm, 풍속: {wind_mps}m/s, 강수형태: {pty_condition}",
-      "events": ["current_updated"]  // 타입 참조(라우팅 맵) — full 채널 아님
+      "events": ["current_updated"], // 타입 참조(라우팅 맵) — full 채널 아님
+      "analyze_log": {               // Agent가 DuckDB extension_log에 기록(extension-contract.md §120-122). 생략 시 미기록
+        "event_type": "current_updated",
+        "fields": [
+          { "name": "temp", "label": "기온", "unit": "°C", "metrics": ["avg", "trend"] },
+          { "name": "humidityPct", "label": "습도", "unit": "%", "metrics": ["avg"] },
+          { "name": "pty_condition", "label": "강수형태", "metrics": ["latest"] },
+          { "name": "wind_mps", "label": "풍속", "unit": "m/s", "metrics": ["latest"] }
+        ]
+      }
     },
     {
       "section_title": "야외 기상 단기 예보",

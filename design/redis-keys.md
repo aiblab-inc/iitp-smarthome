@@ -12,19 +12,22 @@ OmniHub의 모든 Redis 키/채널의 **단일 출처(single source of truth)**.
 ```
 omnihub:{kind}:{domain}:{detail}
 ```
-- **kind** — 운영 정책(영속·eviction·접근)으로 가르는 최상위 6종.
+- **kind** — 운영 정책(영속·eviction·접근)으로 가르는 최상위 7종.
 - **domain** — **의미 도메인**(무엇에 관한 것). 생산자 서비스명이 아니다.
 - **owner** — 누가 쓰는지는 **키에 넣지 않고 계약 표의 열**로 관리.
 
-### 1.2 6-kind (운영 정책 기준)
+### 1.2 7-kind (운영 정책 기준)
 | kind | 잃으면 | TTL | eviction | 영속 | 용도 |
 |---|---|---|---|---|---|
 | `state` | 데이터 손실 | **금지** | 금지 | 필요 | 권위 있는 현재값 |
 | `event` | 그 순간만 | 해당없음 | 해당없음(pub/sub) | 불필요 | 신호 전파 |
+| `stream` | 그 순간만은 아님 | 금지(상한 trim만) | 금지 | 일부(생존 전제) | at-least-once durable hand-off (consumer group) |
 | `cache` | 재생성 가능 | **필수** | 허용(LRU) | 불필요 | 재계산 가능 파생 |
 | `lock` | 일시 정지 | **필수(lease)** | 단기 TTL | 불필요 | 조정/리스 |
 | `audit` | 추적 불가 | 금지(상한만) | 금지 | 강하게 필요 | append-only 감사 |
 | `sys` | 운영 불능 | health만 | 금지 | 일부 | 인프라(registry/health/config) |
+
+- **`stream`(실사용 중)**: 유일 구체 사용처는 `stream:notify:dispatch`(critical 알림, §6) — Agent `core.py:1056` `XADD`(`maxlen=1000`, approximate) / Messenger·Gateway가 provider별 consumer group으로 소비. 본문 §6·§11.3에 상세. **TTL 금지**(축출 불가) + `MAXLEN ~` trim 상한으로 수명 관리, 내구성 경계는 "Redis 생존 전제"(§6 N5·X1).
 
 - **TTL 의무 ⇔ eviction 후보**: `maxmemory-policy=volatile-lru`에서 TTL 있는 키만 축출 대상. state/audit/sys엔 TTL 금지(축출 불가 보장), cache/lock엔 TTL 필수. 수명·정리 메커니즘 전체는 **§11** 참조.
 - **"영속" 열의 의미 = 정본 위치, Redis durability 아님 (D23-6 X1)**: 제어망 Redis는 **의도적으로 비영속**(AOF/RDB 미설정 — `DESIGN.md` X1). 따라서 "영속" 열은 *축출 금지(LRU 비대상) + **정본(authoritative copy)이 어딘가에 존재**함*을 뜻하지, *Redis가 재시작을 넘겨 보존함*을 뜻하지 않는다. 세 개념을 분리:
@@ -99,7 +102,7 @@ omnihub:{kind}:{domain}:{detail}
 | `event:device:commissioning_result` | event | — | — | — | Matter | — |
 
 - **FIELD_HASH codec**: `cl:{cl}:{attr}` → `clusters[cl][attr]` 중첩, `availability`(3-상태 `online`/`offline`/`sleeping`) → flat 필드 분리(D23-1 M4 — 기존 online·sleeping 2-불리언 통합).
-- **cluster_meta**: cluster 타입별 공통 능력(cl_name·commands·writable의 type/min/max/enum). Matter가 matter.js 스키마에서 추출, 커미셔닝 시 lazy + 재시작 재발행, idempotent. 렌더·명령검증 양방향 공용.
+- **cluster_meta**: cluster 타입별 공통 능력(cl_name·commands·writable의 type/min/max/enum). Matter가 matter.js 스키마에서 추출, 커미셔닝 시 lazy + 재시작 재발행, idempotent. 렌더·명령검증 양방향 공용. **⚠️ 소비 측 미배선(forward-spec)**: 생산은 Matter가 실제 수행하나(`services/matter/index.js:348` `HSET`), **현재 Agent는 `state:device:cluster_meta`를 읽지 않는다**(소비 코드 0건 — `HomeContext.cluster_meta` 바인딩·렌더·명령검증 활용은 미구현). 위 표의 `cluster_meta` HomeContext 매핑은 목표 상태(계약)이며, 소비 배선은 향후 작업이다.
 - **attr index**: Matter가 커미셔닝 시 `SADD`, node_removed 시 `SREM`(원자적).
 
 ---
@@ -206,7 +209,9 @@ event:ext:kma:forecast_updated
 
 ---
 
-## 10. 디스크립터 / 로더 (Agent `keys.py`)
+## 10. 디스크립터 / 로더 (Agent `keys.py`) — 미구현 / forward-spec
+
+> **상태: 미구현(forward-spec).** 아래 단일 로더 디스크립터(`KeyDesc` dataclass·`CORE_KEYS` 순회·통합 `load_descriptor`)는 **현재 코드에 존재하지 않는다**(`keys.py` 파일 부재, `KeyDesc`/`CORE_KEYS`/`load_descriptor` 심볼 0건). 실제 `self_heal`은 키별 인라인 `hgetall` 하드코딩이다(`services/agent/core.py:336-521`). 본 절은 목표 상태(계약)로서의 설계 의도이며, §1.5의 "단일 로더 + 이중 출처" 서술도 같은 forward-spec을 가리킨다. 삭제하지 말 것 — 향후 통합 로더 도입 시의 정본 사양.
 
 ```python
 @dataclass(frozen=True)

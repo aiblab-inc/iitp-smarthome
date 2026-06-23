@@ -203,13 +203,14 @@ OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 | `omnihub:resident` | 거주자 baseline — **모든 보호 라우트의 단일 게이트**(조회·제어·일반 CRUD). 전 거주자가 보유 | aib-auth seed가 전 거주자에게 부여 (로그인 JWT 항시 포함). 역할 `resident`는 표시용 레이블일 뿐 인가 미사용 |
 | `omnihub:critical` | 고위험 승격 — 게스트 도어 PIN·파괴적 삭제·확장 remove(deprovision, D20) | PIN/MFA 승격 5분 단기 토큰 |
 
-#### `authorize()` 게이팅 (2계층 — 3-step 검증)
+#### `authorize()` 게이팅 (2계층 — 단일 멤버십 검사)
 
 `authorize(w, r, requiredScope)`는 다음 순서로 검증한다(모델 A — 2계층, D23-2 G1).
 
 1. **신원 검증**: `authenticate()`로 Tyk 주입 헤더에서 세션을 추출한다. 실패 시 `401 Unauthorized`.
-2. **거주자 확인**: `omnihub:resident` scope 보유를 강제한다. 미보유 시 `403 Forbidden: not a registered resident`. 모든 보호 엔드포인트의 단일 baseline 게이트다.
-3. **고위험 승격 확인**: `requiredScope == "omnihub:critical"`인 라우트는 해당 scope를 추가로 요구한다. 미보유 시 `403 Forbidden: insufficient scope`.
+2. **요구 scope 멤버십 단일 검사**: `requiredScope`(라우트별 `omnihub:resident` 또는 `omnihub:critical`)의 보유 여부 **하나만** 판단한다 — `containsString(session.Scopes, requiredScope)`. 미보유 시 `403 Forbidden: insufficient scope`. (`services/gateway/main.go:787-802`.)
+
+> **⚠️ 보안 노트 — baseline 독립강제는 미구현(방어심도 갭):** 위 검증은 **요구 scope 멤버십 단일 검사**일 뿐, critical 라우트가 `omnihub:resident` baseline을 **독립적으로 추가 강제하지 않는다**. 즉 코드에는 "①신원 → ②resident baseline 강제 → ③critical 추가요구"의 별도 3-step이 존재하지 않는다. **실무상 무해**한 근거는 **승격 토큰이 `omnihub:resident`와 `omnihub:critical` 두 scope를 동시 운반**한다는 전제(critical은 resident 위 elevation이므로)다. 그러나 이는 토큰 발급 측 불변식에 의존하는 것이며, critical scope만 단독으로 운반하고 resident가 빠진(비정상) 토큰이 들어오면 Gateway는 이를 막지 못한다 — **방어심도(defense-in-depth) 갭**. baseline 독립강제(②)는 forward-spec이다.
 
 인가는 정본 매트릭스(DESIGN.md D9 §2 — 2계층)를 따른다: **일반 작업(조회·제어·일반 CRUD·커미셔닝)** 은 `omnihub:resident`(전 거주자 보유)로, **고위험 소수(게스트 도어 PIN·DELETE 기기/공간)** 와 **확장 remove(deprovision)**(D20)는 `omnihub:critical`로 게이팅한다. `omnihub-residents` 그룹은 파싱만 하며 게이팅에 쓰지 않는다(§2.6). 킬스위치는 제거됨(elevation 메커니즘 보존).
 

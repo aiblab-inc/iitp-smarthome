@@ -277,7 +277,7 @@ Agent 기동 시 홈 프로필을 동기적으로 요청하는 경우 이 소켓
 Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한다.
 
 ### 세대 정보 변경 시 (PUT /api/household — Go Logic)
-*   gateway.db `household` 단일 행 UPSERT(`household_name`·`address`·`timezone`·`locale`) 후, **`address` 변경 시 Kakao 지오코딩으로 `lat`/`lon` 서버 파생**(클라 미수용·read-only, D19 §5).
+*   gateway.db `household`(k/v 테이블, db-schema §2.6)에 제공 필드별 UPSERT(`household_name`·`address`·`timezone`·`locale` 키별 `ON CONFLICT(k) DO UPDATE`; tz·locale 기본값은 `DO NOTHING` set-if-missing) 후, **`address` 변경 시 Kakao 지오코딩으로 `lat`/`lon` 서버 파생**(클라 미수용·read-only, D19 §5).
 *   Redis 해시 `omnihub:state:home:household`에 전체 필드(`{household_name, address, lat, lon, timezone, locale}`)를 쓰기(`HSET`)한다.
 *   이어서 `omnihub:event:home:household_updated` 채널로 발행한다(D23-3 S2) — **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). HSET+PUBLISH는 MULTI/EXEC 원자 적용(G8).
 
@@ -295,7 +295,7 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 
 위 HSET들은 **변경 시점**에만 일어난다 — 제어망 Redis가 재시작돼 전 키가 사라지면(X1: Redis 비영속), 변경이 없는 한 빈 상태가 고착된다. Gateway는 **Redis client reconnect 핸들러**로 전체 재미러를 트리거한다(프로세스 재시작과 독립, `redis-keys.md §11.6`).
 
-*   **gateway.db 소유분(로컬·확실) = 무조건 재미러**: `state:home:spaces`·`state:home:household`·`state:device:reg`를 SQLite에서 전량 재HSET → `profile_updated`/`household_updated` PUBLISH(순서: HSET→PUBLISH, 소비자 self-heal 유도).
+*   **gateway.db 소유분(로컬·확실) = 무조건 재미러**: `state:home:spaces`·`state:home:household`·`state:device:reg`를 SQLite에서 전량 재HSET → `profile_updated`/`household_updated` PUBLISH(순서: HSET→PUBLISH, 소비자 self-heal 유도). 재미러의 `household_updated`는 **빈 신호** `"{}"`로 발행한다(`remirror.go`) — 변경 필드 페이로드가 아니라 "Redis를 재독하라"는 self-heal 트리거다(소비자는 채널 수신 즉시 `state:home:household`를 다시 읽는다). PUT 경로(§"세대 정보 변경 시")가 변경 필드 JSON을 싣는 것과 대비된다.
 *   **aib-auth 미러(`profiles`·`messenger_routing`) = best-effort**: 외부 aib-auth 의존이라 복구 중 함께 down일 수 있다 → 전체 재미러를 여기에 **블로킹하지 않고**, S2S로 거주자(`omnihub-residents` 그룹 멤버) 프로필을 재조회해 재HSET하되 **aib-auth 복구 시 재시도**. (aib-auth는 **단일 세대** 거주자만 등록·관리하므로 등록 사용자 전원이 거주자다 → `SearchUsers` 전체 스캔이 곧 거주자 스캔이며, 그룹 필터는 불요하다. SearchUsers API도 그룹 서버필터를 제공하지 않는다.) 빈 profiles는 이미 graceful(개인화 점진, `DESIGN §975`). 완료분마다 `profile_updated` PUBLISH.
 *   **FLUSHALL-while-connected**(disconnect 없는 admin 조작)는 reconnect 미발화 → 수동 재시작 필요(admin-op 경계, `redis-keys.md §11.6`).
 

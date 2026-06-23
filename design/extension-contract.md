@@ -188,6 +188,7 @@ Scheduler처럼 gRPC 서버를 갖지 않고 Redis 이벤트만 발행하는 서
 > **엣지·허브는 manifest 미등록 (확정):** `omnihub:sys:services`는 **Agent가 발견·소비하는 백엔드 서비스**(matter·scheduler·확장)만 등록한다. **Gateway(엣지)** 와 **Agent(허브)** 는 등록하지 않는다 — Gateway는 manifest의 *리더*(health 집계 `GET /api/health/services`)이자 외부 경계이고, Agent는 manifest *소비자* 본체이기 때문이다. 따라서 Gateway가 발행하는 `omnihub:event:home:profile_updated`는 manifest events[]가 아니라 Agent의 고정 구독 채널(`core_channels`)로 유지하는 것이 정본이다. (이는 "모든 서비스 동급" 원칙 — 확장/백엔드를 특별취급하지 않는다 — 과 충돌하지 않는다. 그 대상은 백엔드·확장이지 엣지·허브가 아니다.)
 
 ### 3.3 공통 확장 도구 gRPC 프로토콜 (Common Tool Protocol - 확정)
+> **전송 규약(확장 vs 코어):** **확장**은 컨테이너 netns 분리로 UDS 공유 불가 → **TCP `service-name:port` 가 운영 norm**(본 절). 단 코어 백엔드 ext-tools 는 **코드 기본=UDS 폴백, 운영=TCP**(`OMNIHUB_EXT_TOOLS_GRPC` env 핀, `svc-ext-tools.md §2`) 이중 규약이다 — manifest `sockets.grpc` 의 절대경로=UDS / `host:port`=TCP 를 Agent 가 그대로 dial 한다.
 - 도구(`tools[]`)를 노출하여 gRPC 서버를 가동하는 모든 확장 서비스는 개별 `.proto` 인터페이스를 독립적으로 작성하지 않고 배제합니다.
 - 오직 범용 인터페이스 규격인 **`packages/proto/ext-tools.proto`**에 선언된 `ExtToolsService` 서비스 및 `CallTool` RPC를 **자신의 gRPC 서버(TCP `service-name:port`)에 그대로 상속 구현하여 제공**해야 합니다. 확장 서비스가 bind한 실제 target을 `sockets.grpc`에 광고하며(확장=`{name}:{OMNIHUB_LISTEN_PORT}`), Agent는 `host:port` TCP로 dial한다.
 - **이점**: Agent는 확장 서비스의 종류와 관계없이 동일한 범용 `ExtToolsServiceClient` Stub 단 하나만을 인메모리에 생성하여 모든 동적 외부 도구 실행 및 파라미터 전달을 완수하므로, 에이전트 내부의 통신 Stub 복잡성이 극단적으로 단순화 및 격리됩니다.
@@ -254,21 +255,23 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
 
 ### External Tools Service
 
-```json
+> 현재 등록 도구 = `search_local_places`(kakao 어댑터) 1종뿐. `mcp_brave_search` 는 **미구현 예시**(McpAdapter 미구현, `svc-ext-tools.md §4·§6`). `grpc` 는 운영 TCP — 코드 기본은 UDS 폴백(`svc-ext-tools.md §2`).
+
+```jsonc
 {
   "name": "ext-tools",
   "version": "1.0.0",
   "sockets": {
-    "grpc": "ext-tools:50054"
+    "grpc": "ext-tools:50054"          // 운영 TCP — 코드 기본은 UDS 폴백
   },
   "tools": [
     {
-      "name": "search_local_places",
+      "name": "search_local_places",   // 현재 유일 등록 도구(kakao)
       "description": "세대 주변 장소를 검색한다(고정 호스트, svc-ext-tools §9).",
       "input_schema": { "query": "string", "category": "string", "radius_m": "integer" }
     },
     {
-      "name": "mcp_brave_search",
+      "name": "mcp_brave_search",       // ⚠️ 미구현 예시 — McpAdapter 미구현
       "description": "Brave Search MCP 서버를 통해 웹 검색을 수행합니다.",
       "input_schema": { "query": "string" }
     }
@@ -414,7 +417,7 @@ Agent가 먼저 기동되어 `HGETALL omnihub:sys:services`로 기존 manifest�
 
 ## 7. 아키텍처 제약
 
-- **소켓/주소 규칙:** 전 서비스는 **TCP `service-name:port`**(컨테이너 네트워크 DNS)로 통신한다 — UDS 미사용(전면 컨테이너화, `ipc-contracts.md §9`). 서비스는 bind한 실제 target을 `sockets.grpc`에 광고한다(코어=`{name}:{고정포트}`, 확장=`{name}:{OMNIHUB_LISTEN_PORT}`).
+- **소켓/주소 규칙:** 컨테이너 운영에서 서비스는 **TCP `service-name:port`**(컨테이너 네트워크 DNS)로 통신한다(전면 컨테이너화, `ipc-contracts.md §9`). 서비스는 bind한 실제 target을 `sockets.grpc`에 광고한다(코어=`{name}:{고정포트}`, 확장=`{name}:{OMNIHUB_LISTEN_PORT}`). **단 코어 ext-tools 는 코드 기본=UDS 폴백, 운영=TCP 핀**(`OMNIHUB_EXT_TOOLS_GRPC`, `svc-ext-tools.md §2`)이며 manifest `sockets.grpc` 절대경로=UDS / `host:port`=TCP 를 그대로 광고한다 — Agent 는 광고된 값을 dial 하므로 양쪽을 균일 처리.
 - **이벤트 토픽 규칙:** `omnihub:event:ext:{name}:{event_type}` 형식을 따르며, `ipc-contracts.md`의 events.proto에 정의된 토픽만 사용한다.
 - **단일 책임:** 서비스의 역할이 비대해지면 분리를 검토한다.
 - **기동 및 Manifest 등록 엄격 시점 규칙**: 확장 서비스는 기동 시 gRPC 소켓 바인딩 및 Listening 상태가 **100% 완료된 직후**에 `HSET` 및 `PUBLISH`를 원자적으로 수행해야 합니다. (불완전 바인딩 상태에서의 Agent 연결 오류 차단)
@@ -443,14 +446,14 @@ Redis 직접 접근 대신 **`relay`의 좁은 API로만** 비동기 쓰기(D20�
 
 - **호출**: `PublishState(slot, state)`(상태 Hash 전체 교체) · `EmitEvent(type, payload)`(휘발 사건, `Struct`) · `Heartbeat()`(liveness — 미호출 시 `sys:health:{name}` TTL 만료로 dead 판정).
 - **신원**: 모든 호출에 `OMNIHUB_EXT_TOKEN`을 metadata `x-ext-token`으로 첨부. **키 prefix(`{name}`)는 relay가 토큰에서 강제 도출** → 확장이 페이로드에 이름을 적어도 무시(범위 밖 키는 이름조차 못 댐, §5).
-- **가드**: 페이로드 ≤1000자(relay 설정 노브) · `slot`은 charset 검증 · **Redis 키 컨벤션 비의존**(relay가 흡수).
+- **가드**: relay 페이로드 크기 상한 = **64 KiB**(Struct 직렬화 wire 바이트, `services/relay/config.go` `defaultPayloadMaxBytes`·설정 노브, 초과 시 `INVALID_ARGUMENT`) · `slot`은 charset 검증 · **Redis 키 컨벤션 비의존**(relay가 흡수). ※ 이는 **컨텍스트 프롬프트 1,000자 가드**(`build_dynamic_extension_context`, Agent 측 prompt overflow 방어, §5.2)와 **별개** — 혼동 금지.
 
 ### 8.3 축 ③ — 자기 명령 실행 gRPC (인바운드 · 확장 = 서버)
 
 도구를 노출하는 확장은 **개별 `.proto`를 만들지 않고** 공통 인터페이스를 상속 구현(§3.3 Common Tool Protocol). 정본 = `packages/proto/ext-tools.proto`(`ExtToolsService.CallTool`).
 
 - **구현**: `ExtToolsService.CallTool` 단일 RPC만 구현. 노출 도구·파라미터는 manifest `tools[]`로 선언(§3).
-- **바인딩(컨테이너 특수화)**: **`OMNIHUB_LISTEN_PORT`에 TCP 바인딩**. 컨테이너는 netns가 분리돼 UDS 공유 불가 → 확장은 §7(§410)의 "bind한 실제 target 광고" 규칙에 따라 **service-name:port TCP가 운영 norm**(전 서비스 TCP 단일 모델 — `ipc-contracts.md §9`, UDS 미사용). 주소(`sockets.grpc="{name}:{port}"`)는 **Supervisor가 광고**하므로 확장이 직접 `sys:services`에 쓰지 않는다.
+- **바인딩(컨테이너 특수화)**: **`OMNIHUB_LISTEN_PORT`에 TCP 바인딩**. 컨테이너는 netns가 분리돼 UDS 공유 불가 → 확장은 §7(§410)의 "bind한 실제 target 광고" 규칙에 따라 **service-name:port TCP가 운영 norm**(컨테이너 확장 경로 한정 — `ipc-contracts.md §9`. 단 코어 ext-tools 는 코드 기본=UDS 폴백/운영=TCP 이중 규약, §3.3·`svc-ext-tools.md §2`). 주소(`sockets.grpc="{name}:{port}"`)는 **Supervisor가 광고**하므로 확장이 직접 `sys:services`에 쓰지 않는다.
 - **호출자**: **Agent가 직접 dial**(CallTool은 **relay 미경유** — 동기 핫패스, `extension-lifecycle.md §7`).
 - **기동 시점**: 소켓 바인딩·Listening 100% 완료 후에야 ready(§7 엄격 시점 규칙). Supervisor가 레코드 기록 → 확장 기동 → `heartbeat`로 readiness 표시.
 

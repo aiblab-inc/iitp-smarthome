@@ -86,14 +86,15 @@ Matter Service는 비동기식 Thread 네트워크 특성상 명령 요청 시�
      * `"user"` $\rightarrow$ `source="user"`
      * `"rule:*"` $\rightarrow$ `source="rule"`
 
-> ⚠️ **구현 현황: 미구현** — 위 §3.1에서 설계된 `caller` gRPC Metadata 기반 호출자 추적은 현재 구현되어 있지 않습니다. 실제 코드의 동작은 다음과 같습니다.
+> ✅ **구현 현황: 구현 완료** — 위 §3.1에서 설계된 `caller` gRPC Metadata 기반 호출자 추적·FIFO 제어 큐·`triggered_by` 분류는 모두 코드에 반영되어 있습니다(`services/matter/index.js`). 실제 동작은 다음과 같습니다.
 >
-> - Matter Service의 실제 RPC 이름은 `control_device`가 아닌 `InvokeCommand`입니다 (`matter.proto` 기준).
-> - `InvokeCommandRequest`에는 `caller` 메타데이터 헤더 대신 proto 필드 `transaction_id: string`(필드 번호 6)이 있으며, 이는 호출자가 생성한 UUID를 요청 본문에 포함하는 방식입니다.
-> - `AttributeChangedEvent`의 `triggered_by` 필드는 Matter Service 내부에서 콜백 맥락(기기 자체 변화 → `"device"`, 연결 상태 변화 → `"system"`)에 따라 직접 설정되며, 호출자 메타데이터에서 파생되지 않습니다. 사용자/규칙 구분을 위한 `caller` 정보는 현재 `triggered_by`에 반영되지 않습니다.
-> - FIFO 제어 트랜잭션 큐도 구현되어 있지 않습니다.
+> - Matter Service의 RPC 이름은 `control_device`가 아닌 `InvokeCommand`입니다(`matter.proto` 기준). `InvokeCommandRequest`에는 `transaction_id: string`(필드 번호 6) proto 필드가 있어 호출자가 생성한 UUID를 요청 본문에 함께 실어 보냅니다.
+> - **caller 메타데이터 추출**: 호출자는 gRPC metadata 헤더 `caller`(`"user"` | `"rule:{id}"`)를 실어 보내며, Matter Service는 `callerOf()`(index.js:528-531)로 이를 읽습니다. 미전달 시 device-origin(`"device"`)으로 남깁니다.
+> - **FIFO 제어 트랜잭션 큐**: `controlTracking` Map 기반 인메모리 FIFO 큐(index.js:436-456)가 `(node_id, endpoint_id, cluster_id, attribute)` 단위로 `{tx, caller, ts}`를 push/pop하며, TTL 20초로 만료 청소합니다. 키잉은 WriteAttribute=정확(attr 포함)·InvokeCommand=cluster-level(명령 시점에 결과 attribute 미상)이며 pop은 정확→cluster 순입니다.
+> - **`triggered_by` 결합**: `attributeReport` 도달 시 FIFO 큐 최상단을 pop하여 caller를 `triggered_by`로 발행합니다(index.js:652-653). 큐가 비면 device-origin(`"device"`)으로 발행됩니다. ICD `queued:true` 명령은 pending 큐(svc-matter.md DM5.1)가 caller를 보관했다가 wake 전달 시 FIFO 큐로 재주입됩니다(index.js:521).
+> - **`source` 분류**: Agent가 이벤트 수신 시 `triggered_by`(`"user"`→`source="user"`, `"rule:*"`→`source="rule"`)를 기준으로 DuckDB에 적재합니다(§3.1-4).
 >
-> `transaction_id`는 현재 `AttributeChangedEvent`에 pass-through되어 적재되므로 제어 명령과 이벤트를 UUID로 사후 결합하는 것은 가능하나, `triggered_by` 기반 `source` 분류는 향후 구현이 필요한 backlog 항목입니다.
+> 한계(best-effort, TTL 20s): 물리/주기 report가 추적 창 내 도착하면 stale caller를 pop해 오태깅될 수 있습니다.
 
 ---
 

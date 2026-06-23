@@ -39,12 +39,14 @@ Scheduler는 gRPC 서버를 갖지 않는다. Redis 이벤트 발행 전용 서�
 ```json
 {
   "name": "scheduler",
-  "version": "1.0.0",
+  "version": "0.0.0-dev",
   "tools": [],
   "events": ["omnihub:event:automation:trigger_fired"],
   "context_contributions": {}
 }
 ```
+
+> 패키지 버전은 `0.0.0-dev` 고정(CLAUDE.md 확정규격, 릴리스 시 교체)이다. 코드(`services/scheduler/main.go:41`)도 `0.0.0-dev`로 정합(과거 `"1.0.0"` outlier 정정 완료).
 
 ---
 
@@ -99,14 +101,16 @@ Scheduler 기동 시 `AgentService.GetScheduledRules` gRPC 인터페이스를 �
 
 ```
 Agent가 automation_rule CRUD 완료
-  → Redis PUBLISH omnihub:event:automation:rules_updated
-  → RulesUpdatedEvent { rules: [...전체 목록...] }
+  → Redis PUBLISH omnihub:event:automation:rules_updated  (빈 신호 — 페이로드 운반 없음)
 
 Scheduler (SUBSCRIBE)
-  → 수신 → 인메모리 규칙 맵 전체 Clear 후 1회 동적 교체(Swap)
+  → 신호 수신 → gRPC AgentService.GetScheduledRules 로 전체 규칙 재조회(pull-refetch)
+  → 인메모리 규칙 맵 전체를 새로 빌드 후 1회 동적 교체(atomic Swap)
 ```
 
-delta 계산이나 복잡한 동시성 인터럽트(Timer Stop) 없이 규칙 맵 전체를 즉시 간결하게 원자적으로 스왑합니다.
+규칙은 이벤트 페이로드로 push 되지 않고, 신호가 **gRPC pull 재조회를 트리거**한다(`main.go:244-257` `subscribeRulesUpdated` 는 `case _, ok := <-ch:` 로 페이로드를 폐기하고 `syncInitialRules` → `GetScheduledRules` 호출). 이는 cold start 동기화 경로(§6.1)와 동일 코드를 재사용하는 의도된 견고 패턴으로, 유실 방지를 위해 SUBSCRIBE 가 `GetScheduledRules` 보다 먼저 수립되고(§10 step2), 재조회 결과를 신선한 맵으로 원자 스왑(atomic swap)한다. delta 계산이나 복잡한 동시성 인터럽트(Timer Stop) 없이 규칙 맵 전체를 즉시 간결하게 교체한다.
+
+> **proto 노트:** `RulesUpdatedEvent.rules` 필드는 현재 **미사용(legacy)**이다. push(이벤트에 전체 목록 운반) 대신 신호+gRPC pull 모델을 채택했기 때문이며, 채널에는 빈 신호만 발행한다. 기능은 정상·구현 완료(미구현 아님)이다.
 
 ---
 

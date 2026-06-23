@@ -53,37 +53,43 @@ class HomeContext:
         self.presence: dict[str, dict] = {}
 
     def build_dynamic_extension_context(self) -> str:
-        """등록된 확장 서비스의 기여 설정을 읽어 100% 인메모리로 기상/환경 맥락을 안전하게 동적 조립"""
-        context_lines = []
+        """등록된 확장 서비스의 context_contributions를 읽어 100% 인메모리로 기상/환경 맥락을 안전하게 동적 조립"""
+        section_lines = []
         for name, ext_info in self.extensions.items():
             # 확장 health-gating (D23-6 X4): sys:health:{name} 부재(하드 크래시 TTL 만료) 확장은
             # 컨텍스트 드롭 — stale-as-live 금지(health-alive JOIN, ipc-contracts §8.3). 도구도 동일 게이팅.
-            if name not in self.healthy_services:   # 백그라운드 health 폴링 맵(코어+확장)
+            # 미관측(아직 폴링 전)은 fail-open(True).
+            if not self.service_health.get(name, True):   # 백그라운드 health 폴링 맵(코어+확장)
                 continue
             manifest = ext_info.get("manifest", {})
-            contrib = manifest.get("context_contributions")
-            if not contrib:
+            contribs = manifest.get("context_contributions")   # list — 다중 섹션 가능(fd84a8d)
+            if not contribs or not isinstance(contribs, list):
                 continue
-                
-            state_dict = ext_info.get("cached_states", {})
-            template = contrib["format_template"]
-            rendered_text = safe_formatter.format(template, **state_dict)
-            
-            # 1,000자 초과 방어 가드레일 (Prompt Overflow 차단)
-            if len(rendered_text) > 1000:
-                rendered_text = rendered_text[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
-                
-            context_lines.append(f"\n=== {contrib['section_title']} ===")
-            context_lines.append(rendered_text)
-            
-        return "\n".join(context_lines)
+
+            cached_states = ext_info.get("cached_states", {})
+            for contrib in contribs:
+                # cached_states 는 redis_cache_key 별로 키잉됨(fd84a8d) — 전체 dict 가 아니라 키별 추출
+                cache_key = contrib.get("redis_cache_key", "")
+                state_dict = cached_states.get(cache_key, {})
+                template = contrib["format_template"]
+                rendered_text = safe_formatter.format(template, **state_dict)
+
+                # 1,000자 초과 방어 가드레일 (Prompt Overflow 차단)
+                if len(rendered_text) > 1000:
+                    rendered_text = rendered_text[:1000] + "\n... [글자 수 초과로 보안 차단 Truncated]"
+
+                section_lines.append(f"=== {contrib['section_title']} ===")
+                section_lines.append(rendered_text)
+
+        return "\n".join(section_lines)
 
     async def self_heal(self):
         """기동 시 또는 유실 발생 시 Redis 캐시 전체를 조회하여 원자적으로 강제 일치"""
         spaces_raw = await self.redis.hgetall("omnihub:state:home:spaces")
         device_regs_raw = await self.redis.hgetall("omnihub:state:device:reg")
         unassigned_raw = await self.redis.hgetall("omnihub:state:device:unassigned")
-        # device state는 패턴 스캔으로 획득 후 devices 2단계 원자적 적재
+        # device state는 index Set SMEMBERS → 멤버별 HGETALL 로 획득 후 devices 2단계 원자적 적재
+        #   (SCAN MATCH 금지 — redis-keys §1.4·§3 SSOT, core.py:412-413)
         # unassigned_raw → self.unassigned_devices 원자적 교체
 ```
 
@@ -225,7 +231,7 @@ class ChatState(TypedDict):
     tool_call_count: int   # 5 이상이면 강제 종료
 
 class AutomationState(TypedDict):
-    messages: list         # LangGraph 메시지/폭주차단 머신 (chat 과 공용)
+    messages: Annotated[List[Any], add_messages]  # ChatState 와 동일 — 누적 필수(멀티라운드 맥락 소실 방지, 픽스 ae073c9)
     tool_call_count: int
     rule_id: str
     trigger: dict
@@ -250,7 +256,7 @@ LLM이 잘못된 인자로 도구를 호출해 오류를 겪을 때 최대 4회�
         return "end"
     ```
 
-> **참고:** `automation_graph`의 LLM 시스템 프롬프트 텍스트에는 현재 "최대 도구 호출 횟수는 2회입니다"라는 안내 문구가 포함되어 있습니다. 실제 그래프 강제 종료 임계값은 `_should_continue()`의 `tool_call_count >= 5` 로직이며, 프롬프트 문구와 불일치합니다. (코드 기준 5회가 실제 적용값)
+> **참고:** `chat_graph`·`automation_graph` 양쪽 LLM 시스템 프롬프트 모두 "최대 도구 호출 횟수는 5회입니다"로, `_should_continue()`의 `tool_call_count >= 5` 강제 종료 임계값과 정합한다(core.py:1597·1641).
 
 #### 현 방어 보강 (2026-06-23, 구현됨)
 
@@ -407,6 +413,8 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 
 두 경우 모두 **다중 기기 모호성 가드레일**을 통과해야 한다: 매칭 후보가 2개 이상이면 `None`을 반환하여 Slow-Path로 넘긴다.
 
+**예약·조건·규칙 의도 가드 (선제 bypass 차단):** 발화에 예약·주기·조건·규칙 의도 표현이 있으면 즉시 제어가 아니라 자동화 규칙 등록이므로 fast-path를 **bypass하지 않고** `None`을 조기 반환해 LLM(`create_*_rule`)으로 폴백한다(`fast_path.py` `_SCHEDULE_GUARD_RE`:21-26, `parse()` 조기 반환:182-183). 가드 토큰 = 반복 주기(매일·매주·마다 등)·규칙 등록 의도(예약·자동화·규칙·루틴·스케줄·타이머)·미래 시각(`\d+시`·`\d+분`·정각 등)·조건 트리거(하면·되면·열리면·감지·들어오면 등). 라이브 E2E(2026-06-23)에서 "매일 아침 7시에 거실등 켜줘"가 즉시 제어로 새던 버그를 정정한 가드이며, 전용 테스트 `test_fast_path_schedule_guard.py`가 존재한다.
+
 ### Hot-Compile
 
 `FastPathParser.hot_compile()`은 HomeContext의 공간·기기 목록과 `fast_path_config.json` 정적 사전을 합성하여 단일 정규식을 (재)컴파일한다. 다음 시점에 자동 실행된다.
@@ -496,7 +504,7 @@ AutomationState = {
 | RPC | 설명 |
 |---|---|
 | `Chat` | 채팅 요청 수신 + `chat_graph` 실행 + Server Streaming 토큰 릴레이 |
-| `GetScheduledRules` | Scheduler 기동 시 cron/datetime 규칙 반환 |
+| `GetScheduledRules` | Scheduler 기동 시 cron/datetime/rrule 규칙 반환 (`_TIME_TRIGGER_TYPES`, main.py:403) |
 
 **Chat 타임아웃:** 60초 (Server Streaming 전체 deadline. D8).
 

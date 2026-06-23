@@ -1048,7 +1048,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 |---|---|---|
 | D1 | 공급/신뢰 | **통합사업자 검증(검증된 카탈로그) + 사용자 프로비저닝·설치·enable/disable** (마켓플레이스 아님 — 검증된 카탈로그 한정). **신뢰 2축**: 코드 신뢰=벤더 검증(불변, 보안 결정 근거) / 설치·프로비저닝 권한=사용자 |
 | D2 | 패키징 | **독립 OCI 컨테이너** (벤더가 런타임·의존성 패키징) |
-| D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝(userns-remap·cap-drop·seccomp)으로 격리, rootless 강제 아님 — 능력 우선) |
+| D3 | 제어 평면 | **신규 코어 `omnihub-supervisor`** (런타임 독점·narrow API·reconcile·샌드박스 강제. 컨테이너 하드닝으로 격리, rootless 강제 아님 — 능력 우선. 현 적용분 = cap-drop ALL·no-new-privileges·readonly-rootfs·tmpfs·userns 상속·리소스 한도(`services/supervisor/runtime_docker.go`); **`seccomp` 는 미적용(forward-spec)** — `extension-lifecycle.md §57`) |
 | D4 | 인가 | **provision·enable·disable·config=거주자**(코드 신뢰=카탈로그 단계 벤더 검증, enable=운영·새 권한부여 아님), **remove=critical**(deprovision·파괴적). 권한 매니페스트=enable 화면 비-게이팅 표시. consent-once 비트 없음 |
 | D5 | 데이터 격리 | **신규 비특권 `relay`가 확장→Redis 쓰기 중계**(키=신원 도출, 확장은 Redis 직접접근 없음) + 네트워크 멤버십 격리(확장=ext-net 전용, **코어 서비스 도달 불가**)·자원 컨테이너 강제. **인터넷 egress 비통제**(allowlist 제거 — 상세 `extension-lifecycle.md §6·§7.3`) |
 | D6 | 자격증명 | **사용자가 admin 웹에서 env 입력**(일반 가정 — 재조회·편집, write-only 아님, §960·`extension-lifecycle §7.1`; volume은 카탈로그 관리·사용자 입력 없음) → **Supervisor가 컨테이너 env로 주입**. 사용자별 외부 인증은 확장 내부 OAuth. **Supervisor가 relay 인증용 신원 토큰(claim=`service_name`)도 env 주입** |

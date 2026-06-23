@@ -35,7 +35,7 @@ graph TD
 
     subgraph "Scheduler Service (State-free Timer)"
         SCH[Scheduler Service]
-        Heap[Timer Min-Heap]
+        Scan[10s Tick Polling sync.Map Scan]
     end
 
     UI -->|REST/WS| GW
@@ -54,7 +54,7 @@ graph TD
 | 서비스 | 주요 역할 | 상태 및 데이터 소유 여부 |
 |---|---|---|
 | **Agent** | 자동화 규칙의 생성/수정/삭제(CRUD) 처리 및 영구 보관. 타이머 발화 시 실행 판단. | **Stateful** (SQLite `automation_rules` 테이블 소유) |
-| **Scheduler** | 시간 트리거(`cron`, `datetime`) 감시 및 타이머 최소 힙(Min-Heap) 구동. | **Stateless** (기동 및 갱신 시 Agent로부터 메모리 적재) |
+| **Scheduler** | 시간 트리거(`cron`, `datetime`, `rrule`) 감시 및 10초 틱 폴링(`sync.Map` 전체 스캔, svc-scheduler §8) 구동. | **Stateless** (기동 및 갱신 시 Agent로부터 메모리 적재) |
 | **Gateway** | 사용자의 직접 제어 요청 및 REST API 입력을 Agent로 라우팅. | **Stateless** (공간/기기 정본 SQLite 별도 소유) |
 
 ---
@@ -149,7 +149,7 @@ sequenceDiagram
     participant DB as SQLite (agent.db)
     participant MAT as Matter Service
 
-    Note over SCH: 10초 틱 폴링 주기 도달 및<br/>현재 분(Minute) 시각 일치 감지
+    Note over SCH: 10초 틱 폴링 주기 도달 및<br/>occurrence 인스턴트가 발화 창에 듦<br/>(반복=(lastScan, now], datetime=[at, at+grace], §8.1)
     SCH->>REDIS: PUBLISH omnihub:event:automation:trigger_fired<br/>(rule_id, triggered_by="cron", fired_at)
     REDIS->>AG: event 수신
     
@@ -167,7 +167,7 @@ sequenceDiagram
     AG->>DB: INSERT INTO execution_history (rule_id, triggered_by="cron", result="success")
 ```
 
-1. **시간 도달**: Scheduler 내부의 10초 틱 폴링(Tick Polling) 루프에서 현재 시각(분 단위 일치)에 실행될 예약 규칙을 메모리 맵에서 발견하면, 즉시 이벤트를 발행합니다.
+1. **시간 도달**: Scheduler 내부의 10초 틱 폴링(Tick Polling) 루프가 메모리 맵을 전체 스캔하여, occurrence 인스턴트가 발화 창(반복 트리거=`(lastScan, now]`, datetime=`[at, at+grace]`, svc-scheduler §8·§8.1)에 드는 규칙을 발견하면 즉시 이벤트를 발행합니다. 발화 판정은 벽시계 분-문자열 일치가 아니라 occurrence-window 매칭이므로 틱이 목표 분에 정확히 착지할 필요가 없습니다(틱 지연 시 다음 틱의 창이 경과 구간을 포함).
 2. **이벤트 전파**: `omnihub:event:automation:trigger_fired` 토픽으로 `TriggerFiredEvent` 프로토콜 버퍼 메시지를 발행합니다. **발행 실패(Redis 끊김) 시 Scheduler는 중복억제 캐시를 마킹하지 않아 다음 10초 틱이 같은 발화 창에서 자동 재시도합니다(S5).** cron/rrule은 분을 넘기면 영구 스킵(S3), datetime은 `grace_period` 내내 재시도하여 Redis 복구 즉시 발화합니다(svc-scheduler §9). 재시도로 중복 발행이 생겨도 멱등은 하위단(datetime=DELETE-게이트 S4, control=Cooldown, notify=dedup)이 보장합니다.
 3. **Agent 수신**: Agent 내부의 `AutomationEngine`이 해당 이벤트를 구독하여 즉시 수신합니다.
 4. **정합성 및 상태 검증 (Graceful Ignore)**: 

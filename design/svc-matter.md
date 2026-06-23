@@ -45,7 +45,8 @@ matter.js는 스펙 진화 속도가 빠르므로 업그레이드 시 다음을 
     2. 환경 변수가 없을 때 기본 경로인 `/var/lib/omnihub`에 대해 쓰기 권한을 실제로 탐침(probe)합니다. 구체적으로는 디렉토리를 생성(`fs.mkdirSync`)한 뒤 임시 파일(`path.join(dir, '.write_test')`)을 `fs.writeFileSync`로 생성하고 즉시 `fs.unlinkSync`로 삭제하여 쓰기 가능 여부를 확인합니다.
     3. 만약 권한이 부족하여 쓰기가 실패할 경우(로컬 개발 등 일반 계정 구동 시), 자동으로 사용자 홈 디렉토리 하위의 `~/.omnihub`을 생성하여 폴백 사용함으로써 영구 보존성을 유지합니다.
 *   **gRPC 통신 방식**:
-    - gRPC는 TCP service-name:port(컨테이너 네트워크)로 통신하며 UDS 미사용. 영구 데이터(`/var/lib/omnihub`)와 물리 격리된 컨테이너 네트워크로 서비스 간 격리합니다.
+    - **운영 기본 = TCP**: docker-compose(.full).yml의 전 서비스가 `OMNIHUB_MATTER_GRPC: "matter:50053"`로 핀하여 운영은 TCP service-name:port(컨테이너 네트워크)로 통신합니다. 영구 데이터(`/var/lib/omnihub`)와 물리 격리된 컨테이너 네트워크로 서비스 간 격리합니다.
+    - **UDS 폴백 존재**: `OMNIHUB_MATTER_GRPC` 미설정 시 코드는 UDS 소켓(`{RUNTIME_DIR}/matter-grpc.sock`)을 기본 엔드포인트로 폴백합니다(`resolveGrpcEndpoint`, index.js:106-117). UDS 모드에서는 바인드 전 잔존 소켓 `unlink` 후 권한 `chmod 0770`을 적용합니다(index.js:1050-1064). `"unix:/path"`=UDS, `"host:port"`=TCP로 해석됩니다.
 
 ---
 
@@ -214,6 +215,8 @@ availability 변화 감지
 
 제어/센서 클러스터가 전혀 없는 Root Node(endpoint 0)는 Agent HomeContext 주입 대상에서 영구 필터링한다 (LLM 토큰 절약).
 
+> **명령 필수인자 계약 (호출자 책임).** matter.js는 `moveToLevel`(LevelControl 8)·`moveToColorTemperature`(ColorControl 768) 명령에서 `transitionTime`·`optionsMask`·`optionsOverride`를 **필수 필드로 요구**한다 — 누락 시 `ValidationMandatoryFieldMissingError`가 발생한다. Matter 서비스는 `InvokeCommand` 인자를 그대로 전달하는 **pass-through**라 이 필드를 대신 채워주지 않으므로, **인자 충족은 호출자 책임**이다. Agent는 `_MATTER_CMD_DEFAULTS = {transitionTime:0, optionsMask:0, optionsOverride:0}`로 충족한다(`services/agent/core.py:1226` — `transitionTime=0`(즉시)·`optionsMask=0`·`optionsOverride=0`(옵션 비트 미설정)). Gateway-direct REST로 직접 `InvokeCommand`를 호출하는 경로도 동일하게 세 필드를 채워야 한다.
+
 ---
 
 ## DM4 — 속성 구독 & 이벤트 발행
@@ -289,6 +292,14 @@ Matter Event 수신 (matter.js 콜백)
 ### InvokeCommandResponse `queued` 필드
 
 `InvokeCommandResponse`에는 `queued: bool` 필드가 있다. ICD(Intermittently Connected Device — 배터리 슬리핑 기기)에 명령을 내릴 때, 기기가 현재 오프라인(슬리핑) 상태이면 Matter Service는 명령을 fire-and-forget으로 즉시 응답하고 `queued: true`를 반환한다. 상시 연결 장치는 동기 처리 후 `queued: false`를 반환한다. ICD 판별 기준은 `ICD Management` 클러스터(ID `0x0046` = 70, **root endpoint(0)**) 보유 여부다(`isIcdNode`는 matter.js 네이티브 `node.deviceInformation.isIntermittentlyConnected` 사용 — 라이브러리가 root serverList 기준으로 산출. 구 `getDevices()` 순회는 app endpoint만 봐 root 클러스터를 못 보는 버그였음). ⛔ **ICD 신뢰 제어는 현재 미지원** — 큐는 접수되나 LIT-ICD wake 미감지로 만료될 수 있다(DM5.1 경계 박스).
+
+> **`WriteAttributeResponse` `queued` 비대칭 노트.** `InvokeCommandResponse`와 달리 `WriteAttributeResponse`에는 `queued` 필드가 없어, 속성 직접 쓰기 경로는 ICD 큐잉 여부를 응답으로 구분할 수 없다. (write도 FIFO 추적 큐에는 정확 키잉(`n:ep:cl:attr`)으로 적재되지만, 큐잉 결과는 응답 비대칭으로 호출자에 직접 노출되지 않는다.)
+
+### Trace 로깅 아키텍처
+
+gRPC 핸들러의 trace 전파는 **ambient ALS(AsyncLocalStorage) 래핑**으로 처리한다. 서버 등록 시 `wrapHandlersWithTrace`(index.js:258-269,1047)가 각 핸들러를 감싸 `call.metadata`의 trace(`x-request-id`/`x-correlation-id`)를 `runWithTrace`로 ALS 컨텍스트에 확립한 뒤 원 핸들러를 실행한다. 이로써 핸들러 호출 체인 내부의 모든 `log` 호출이 logger mixin을 통해 trace 필드를 **자동 방출**하며, 핸들러마다 수동으로 reqLog를 스레딩할 필요가 없다.
+
+이때 **child 바인딩(`withTrace`)은 사용하지 않는다**(중복 trace 제거 픽스, 커밋 `34d6dfb`). `traceLog(call)`(index.js:250-256)는 child를 바인딩하지 않고 plain `log`를 반환한다 — ambient mixin(동적)과 child(정적)를 병용하면 trace 필드가 이중으로 방출되기 때문이다(라이브 E2E 2026-06-23 관측).
 
 ### DM5.1 — ICD pending 큐 (D23-1 M3)
 

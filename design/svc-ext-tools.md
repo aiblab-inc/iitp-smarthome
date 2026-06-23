@@ -39,7 +39,7 @@ Agent는 자격증명을 알 필요 없이 `method` 이름과 `args`만 전달�
 
 ## 2. gRPC 소켓 구성
 
-주소(TCP): `ext-tools:50054`
+주소: **코드 기본=UDS 폴백**(`unix:/var/run/omnihub/ext-tools-grpc.sock` → 쓰기 불가 시 `/tmp/omnihub/...`, `services/ext-tools/main.py`), **운영=TCP `ext-tools:50054`**(`OMNIHUB_EXT_TOOLS_GRPC=host:port` env 오버라이드, compose 에서 핀). 멀티컨테이너에서는 netns 분리로 UDS 공유 불가 → TCP 가 운영 norm(`extension-contract.md §7`). 자기서술 규약: manifest `sockets.grpc` 가 **절대경로=UDS / `host:port`=TCP** 를 그대로 광고하고 Agent 가 광고된 target 으로 dial(`manifest.py`).
 
 Agent는 `ExtToolsService.CallTool` gRPC 단일 메서드로 모든 외부 도구를 호출한다. 어댑터 라우팅은 서비스 내부에서 처리한다.
 
@@ -57,21 +57,23 @@ Agent gRPC Client → ext-tools:50054 → ExtToolsService
 
 서비스 기동 시 Redis에 manifest를 등록한다. 어댑터 추가/제거 시 manifest를 갱신해 재발행하면 Agent가 그 서비스 capability를 **전체 swap**(tools·구독·캐시 비우고 manifest 기준 재구성)하여 add/remove/change를 균일 반영한다 — 부분 갱신 시 stale 도구 잔존 없음(D23-5 E3, extension-contract §5.1).
 
-```json
+> **현재 등록 도구 = `search_local_places`(kakao 어댑터) 1종뿐.** 아래 `mcp_brave_search` 는 **미구현 예시**(McpAdapter §4 미구현 — §6 참조)로, McpAdapter 도입 시 어떻게 노출될지를 보여주는 forward-spec 이다. `sockets.grpc` 는 운영 TCP 값을 보였으나 코드 기본은 UDS 폴백(§2).
+
+```jsonc
 {
   "name": "ext-tools",
   "version": "1.0.0",
   "sockets": {
-    "grpc": "ext-tools:50054"
+    "grpc": "ext-tools:50054"          // 운영 TCP — 코드 기본은 UDS 폴백(§2)
   },
   "tools": [
     {
-      "name": "search_local_places",
+      "name": "search_local_places",   // 현재 유일 등록 도구(kakao 어댑터, §9)
       "description": "세대 주변 장소(약국·병원·마트 등)를 검색한다(고정 호스트 dapi.kakao.com, §9).",
       "input_schema": { "query": "string", "category": "string", "radius_m": "integer" }
     },
     {
-      "name": "mcp_brave_search",
+      "name": "mcp_brave_search",       // ⚠️ 미구현 예시 — McpAdapter(§4) 미구현
       "description": "Brave Search MCP 서버를 통해 웹 검색을 수행합니다.",
       "input_schema": { "query": "string" }
     }
@@ -90,7 +92,9 @@ Agent gRPC Client → ext-tools:50054 → ExtToolsService
 ```
 어댑터 종류
 ├── HttpAdapter → httpx 비동기 GET/POST. 외부 API별 전용 어댑터(고정/구성 엔드포인트·타입 검증·자격증명)
+│                 — 현재 구현: KakaoLocalAdapter(§9) 1종뿐(adapters/kakao.py·base.py)
 └── McpAdapter  → MCP SDK (stdio/SSE). 구성된 MCP 서버. tool 목록을 manifest tools[]에 자동 노출
+                  — ⚠️ 미구현(forward-spec, §6). 아래 MCP 단락 전체가 설계의도이며 코드 전무
 ```
 
 > **generic `call_webhook`(임의-URL POST) 폐기 (D23-5 E7):** 호출자가 LLM(인젝션 영향권)인데 목적지 없는 범용 POST는 최고위험 SSRF/exfil 표면이었다. 외부 연동은 **목적별 전용 어댑터**(고정/구성 엔드포인트, kakao §9가 레퍼런스)로만 한다 — 새 webhook 연동이 필요하면 "고정 엔드포인트·서명·타입 검증"을 갖춘 전용 어댑터로 추가(LLM은 url 자유지정 불가). 호스트 성분을 받는 어댑터는 §7 SSRF baseline 적용.
@@ -185,9 +189,9 @@ Agent가 건 gRPC 데드라인(기본 10초)이 **유일한 권위 예산**이�
 
 > 예: kakao(GET, 선호 8s)는 단일 시도면 8s<10s 정상. 재시도가 필요한 GET 어댑터는 잔여 예산에 맞춰 per-attempt가 자동 축소(예 ~4s×2)되어 데드라인을 넘지 않는다.
 
-**SSRF 방어 (D23-5 E7 — baseline, 호스트 성분을 받는 모든 어댑터 공통):**
+**SSRF 방어 (D23-5 E7 — baseline, 호스트 성분을 받는 어댑터용 · 현재 미사용):**
 
-호출자가 LLM(인젝션 영향권)인 도구는 임의-URL 표면 자체를 제거했다(generic `call_webhook` 폐기, §4). 외부 연동은 **고정/구성 엔드포인트 전용 어댑터**(kakao §9.8처럼)로만 한다. 그럼에도 호스트 성분을 받는 잔여 어댑터를 위해 다음 하드닝을 baseline으로 둔다 — **4대 결함(rebinding TOCTOU·리다이렉트·denylist 누락·스킴) 제거**:
+호출자가 LLM(인젝션 영향권)인 도구는 임의-URL 표면 자체를 제거했다(generic `call_webhook` 폐기, §4). 외부 연동은 **고정/구성 엔드포인트 전용 어댑터**(kakao §9.8처럼)로만 한다. 현 유일 어댑터(kakao)는 고정 호스트 raw httpx 라 이 baseline 을 쓰지 않는다 — `services/ext-tools/ssrf.py`의 `safe_client` 는 **구현돼 있으나 어떤 어댑터도 import 하지 않는 미사용 인프라**(향후 호스트-가변 어댑터 도입 시 적용 예정). 호스트 성분을 받는 어댑터를 위한 baseline 으로 다음 하드닝을 둔다 — **4대 결함(rebinding TOCTOU·리다이렉트·denylist 누락·스킴) 제거**:
 
 ```python
 import ipaddress, socket
@@ -240,7 +244,7 @@ def _resolve_safe_ips(url: str) -> tuple[str, list[str]]:
 ```
 Ext-Tools 기동
   1. Redis 연결 수립 (실패 시 지수 백오프 1s → 2s → 4s → 최대 30s)
-  2. gRPC 서버 바인드 + Listening 완료: ext-tools:50054 (TCP)
+  2. gRPC 서버 바인드 + Listening 완료: UDS 기본(`unix:.../ext-tools-grpc.sock`) · 운영=TCP `ext-tools:50054`(`OMNIHUB_EXT_TOOLS_GRPC` 핀, §2)
      (extension-contract §417 — 바인딩 100% 완료 직후에 등록, 불완전 바인딩 연결오류 차단)
   3. Redis HSET omnihub:sys:services "ext-tools" [manifest_json]
      + PUBLISH omnihub:event:sys:service_manifest "ext-tools"   (원자적, §417)

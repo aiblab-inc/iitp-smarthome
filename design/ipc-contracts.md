@@ -52,6 +52,8 @@ message DeviceRegistration {
   int32  endpoint_id = 2;
   string label       = 3;   // 미할당 시 빈 문자열
   string space_id    = 4;   // 미할당 시 빈 문자열
+  int32  device_type = 5;   // Matter Device Type ID(숫자). AssignDevice 시 unassigned 카탈로그에서 스냅샷(D25 §25.3).
+                            // canon(device-canon §25.4) 조회로 en(LLM 추론)/ko(UI) 획득. cluster_id 공간 아님.
 }
 
 message NodeCluster {
@@ -555,8 +557,11 @@ message NotificationEvent {
 }
 
 // omnihub:event:automation:rules_updated
+// ⚠️ 현재 코드는 pull-refetch 채택: Scheduler는 이벤트를 신호로만 쓰고(페이로드 무시),
+//    수신 즉시 GetScheduledRules RPC 로 Agent 에서 재동기화한다(services/scheduler/main.go:256·235).
+//    따라서 아래 `rules` 필드는 미사용(legacy) — 와이어로 채워지지 않는다.
 message RulesUpdatedEvent {
-  repeated omnihub.agent.ScheduledRule rules = 1;
+  repeated omnihub.agent.ScheduledRule rules = 1;  // legacy·미사용 (pull-refetch 채택)
 }
 
 // omnihub:event:automation:trigger_fired
@@ -625,7 +630,7 @@ message WeatherForecast {
 
 ### 8.5 Trace 전파 (정본 통합, D23-6 X5)
 
-> `CLAUDE.md` 로깅 규격·`auth.md §1·§2.5`(Tyk 헤더)·`flow-device-event.md §3.1`(gRPC metadata)에 흩어진 trace 계약을 **정본 통합**하고 **비동기 경계**를 신설한다. 코드(proto 필드 추가·context 키 채움)는 **D22**.
+> `CLAUDE.md` 로깅 규격·`auth.md §1·§2.5`(Tyk 헤더)·`flow-device-event.md §3.1`(gRPC metadata)에 흩어진 trace 계약을 **정본 통합**하고 **비동기 경계**를 신설한다. **proto 필드 추가는 구현 완료** — `TraceContext` 및 `TriggerFiredEvent`/`NotificationEvent`의 `TraceContext trace` 필드가 실제 `packages/proto/events.proto`(90·105·110행)에 존재한다(D22). (context 키 채움 등 잔여 배선은 코드 진행 상태에 따른다.)
 
 **키 2종**: `request_id`(per-hop 물리 trace, Tyk 발급 또는 비-Tyk 기원이 생성)·`correlation_id`(end-to-end 인과 체인). `correlation_id` 누락 시 `request_id`로 폴백(`auth.md §2.5`). `correlation_id`는 **관측 전용**(로그 계보·`db-schema §automation_run.correlation_id`)이며 분기·dedup·idempotency·캐시 키로 쓰지 않는다 — 따라서 per-request 폴백이 동작을 바꾸지 않는다. **web/브라우저 correlation은 opt-in**: aib-auth v0.11.0 브라우저 SDK는 correlation을 기본 미주입하고 `withTransaction()` 묶음에만 발급하므로, 평시 web 경로는 `correlation_id=request_id`로 수렴한다(raw WebSocket은 브라우저가 헤더 설정 불가라 항상 폴백 — SDK 정책과 무관).
 
@@ -633,7 +638,7 @@ message WeatherForecast {
 - **비동기 경계(신규)**: Redis 이벤트는 **envelope 금지**(§12.3 — 토픽=discriminator)라 **per-message `TraceContext trace` 필드**로 운반한다. **단 `event:automation:trigger_fired`·`event:notify:dispatch` 2개에만 부착**(저빈도, 인간이 디버깅하는 인과 체인 — "왜 이 룰이 새벽에?"·"알림이 왜 안 왔나"). **device 이벤트(attribute_changed·matter_event·availability·catalog…)는 미부착** — 고빈도·**물리 기원**(상류 요청 없음)이라 매 보고마다 ID 발급은 무가치하고, 반응 체인은 `rule_id`+`execution_history`(S4 `rule_name` 스냅샷)+`device_state_log`+ts로 재구성. 생산자가 자기 trace를 stamp, 소비자가 `correlation_id` 계승(+필요 시 child `request_id`).
 - **루트 ID 생성(비-Tyk 기원 — 핵심 공백)**: 상류 세션이 없으면 `correlation_id = request_id`(자기 루트). ⓐ **Scheduler tick**: 발화마다 신규 root 생성→`trigger_fired.trace`. ⓑ **relay 주기 발행**(kma 등): 발행마다 신규 root. ⓒ **messenger 인바운드**: `correlation_id = chat/conversation id`(사용자 메시지 간 연속성), `request_id`=메시지당 신규 → `ChatRequest` gRPC metadata. ⓓ **presence 하트비트**: Tyk keyless도 `X-Request-Id` 발급되므로 그대로(세션 correlation 없어 폴백).
 - **공유 logger ambient 컨텍스트(디버깅 가치의 실현부)**: ingress가 trace 컨텍스트를 확립하면 매 로그 라인이 이를 읽어 `trace.{request_id, correlation_id}`를 **수동 스레딩 0으로** 방출한다. 언어별 패턴 — **Go**=`context.Context` value + slog handler / **Python**=`contextvars` + structlog processor / **Node**=`AsyncLocalStorage` + pino mixin.
-- **TraceContext 메시지**(D22 proto): `message TraceContext { string request_id = 1; string correlation_id = 2; }` — `TriggerFiredEvent`·`NotificationEvent`에 `TraceContext trace` 필드 추가(코드 D22). gateway-code-review L1의 "context 키 미채움"도 D22 코드 수정.
+- **TraceContext 메시지**(구현 완료, `events.proto`): `message TraceContext { string request_id = 1; string correlation_id = 2; }` — `TriggerFiredEvent`·`NotificationEvent`에 `TraceContext trace` 필드 추가가 **실제 proto에 반영됨**(`packages/proto/events.proto` — D22 완료). gateway-code-review L1의 "context 키 미채움"(ambient 컨텍스트 실배선)은 코드 진행 상태에 따른다.
 
 ### 8.6 레이턴시 분석 규약 — span-lite duration 로깅 + dev/test 임시 분석 (OTel·상주 관측 스택 미도입)
 

@@ -76,6 +76,8 @@ CREATE TABLE presence_devices (
 );
 ```
 
+> 위는 **최종형**이다. 코드(`db.go`)는 `token_hash`·`user_id`·`device_id`·`created_at`을 migration v4로 생성하고, `home_bssids`는 **migration v9 `ALTER TABLE ... ADD COLUMN home_bssids TEXT NOT NULL DEFAULT '[]'`**로 가산했다(BSSID 보정이 v4 구현 뒤 정본화돼 back-implement). 따라서 실제 컬럼 제약은 `home_bssids TEXT NOT NULL DEFAULT '[]'`다(가산 마이그레이션 — Version 7 `device_type` ADD COLUMN과 동형).
+
 - `POST /api/presence/device/register`(인증·홈 WiFi) 시 현재 BSSID(들)와 함께 행 추가, 로그아웃·기기 해제 시 삭제(즉시 무효). 공유기 교체 → 재등록.
 - **`home_bssids` upsert**: 기존 `X-Presence-Token` 동봉 재등록 시 해당 `token_hash` 행의 `home_bssids`만 in-place 갱신(토큰 재발급 없음 — 집합 조립 A·다중 AP 동기, svc-gateway 기기토큰 §).
 - `POST /api/presence/heartbeat`(Tyk keyless)가 `X-Presence-Token` 해시로 조회 → `user_id` 결정 → `state:home:presence` 기록(svc-gateway.md 재실 §). 멤버십(BSSID ∈ `home_bssids`) 매칭은 앱이 로컬 수행(자가보고 신뢰 모델).
@@ -88,17 +90,14 @@ CREATE TABLE presence_devices (
 
 ### 2.6 `household` · `setup_state` — 세대 설정·부트스트랩 (D19, MVP 코어)
 
-세대 부트스트랩(D19)의 Gateway SQLite 소유 테이블. **정본 = `DESIGN.md` D19 §3·§5**(여기는 DDL 구체화). `household`는 `state:home:household` Redis로 미러(소비자: weather=주소, scheduler=타임존). 둘 다 단일 세대라 **단일 행**.
+세대 부트스트랩(D19)의 Gateway SQLite 소유 테이블. **정본 = `DESIGN.md` D19 §3·§5**(여기는 DDL 구체화). `household`는 `state:home:household` Redis로 미러(소비자: weather=주소, scheduler=타임존). 둘 다 단일 세대.
+
+`household`는 **제네릭 k/v 테이블**로 구현된다(키별 행, 코드 정본 `db.go` migration v5·`household.go`). 타입드 단일행이 아니라 필드명을 `k`로, 값을 직렬화 문자열 `v`로 보관해 필드별 부분 UPSERT(`ON CONFLICT(k) DO UPDATE/DO NOTHING`)를 가능케 한다 — 외부 REST 계약·Redis 미러 형상은 동일(아래 불변식 참조).
 
 ```sql
-CREATE TABLE household (
-  id             INTEGER PRIMARY KEY CHECK (id = 1),  -- 단일 세대 단일 행
-  household_name TEXT NOT NULL DEFAULT '',
-  address        TEXT NOT NULL DEFAULT '',
-  lat            REAL,                                -- 주소 지오코딩 파생(Kakao) — read-only·nullable
-  lon            REAL,
-  timezone       TEXT NOT NULL DEFAULT 'Asia/Seoul',
-  locale         TEXT NOT NULL DEFAULT 'ko' CHECK (locale IN ('ko','en'))
+CREATE TABLE household (         -- k/v 표현(코드 정본). 필드 = 키별 행.
+  k TEXT PRIMARY KEY,           -- household_name | address | lat | lon | timezone | locale
+  v TEXT NOT NULL               -- 값(문자열 직렬화 — lat/lon도 문자열로 보관)
 );
 CREATE TABLE setup_state (
   id              INTEGER PRIMARY KEY CHECK (id = 1),
@@ -106,7 +105,8 @@ CREATE TABLE setup_state (
 );
 ```
 
-- `PUT /api/household`(거주자) 시 UPSERT(`INSERT OR REPLACE`) → `state:home:household` HSET + `event:home:household_updated` 발행(svc-gateway.md "세대 정보 변경 시" §). **`lat`/`lon`은 클라 미수용 — `address` 변경 시 Kakao 지오코딩 서버 파생**(read-only).
+- **타입 제약은 앱 계층(`household.go`)에서 보존**: 단일 세대(논리적 단일 레코드)·`locale` 화이트리스트(`ko`/`en`)·`lat`/`lon` nullable(미설정 시 키 부재)은 DDL이 아니라 핸들러가 강제·보장한다. k/v 스키마 자체는 타입 제약을 갖지 않는다.
+- `PUT /api/household`(거주자) 시 필드별 UPSERT(제공값=`ON CONFLICT(k) DO UPDATE`, tz·locale 기본값=`DO NOTHING` set-if-missing) → `state:home:household` HSET + `event:home:household_updated` 발행(svc-gateway.md "세대 정보 변경 시" §). **`lat`/`lon`은 클라 미수용 — `address` 변경 시 Kakao 지오코딩 서버 파생**(read-only).
 - `setup_state.setup_completed` = 마법사 완료 **latch**. 단, `GET /api/setup/status`(keyless)의 **동적 readiness는 복합 집계로 계산**(aib-auth admin 존재 ∧ `household.address` ∧ `spaces>0` — D19 §4), latch는 재진입 단축용.
 - **users 테이블 없음** 일관(auth.md §2.4) — 구성원은 aib-auth 소유(`state:home:profiles` 미러).
 
