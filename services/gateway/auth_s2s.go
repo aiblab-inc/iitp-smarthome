@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/auth_s2s"
 	"github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/shared-go/logger"
 )
@@ -323,13 +325,15 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 	pipe := GlobalRedis.client.Pipeline()
 	count := 0
 	for _, u := range res.Data {
-		jsonString := "{}"
+		pdBytes := []byte("{}")
 		if len(u.ProfileData) > 0 {
 			if b, err := json.Marshal(u.ProfileData); err == nil {
-				jsonString = string(b)
+				pdBytes = b
 			}
 		}
-		pipe.HSet(ctx, "omnihub:state:home:profiles", u.ID, jsonString)
+		// L5 — profiles + messenger_routing 동시 투영(mirrorToRedis 와 동형). 과거엔 profiles 만
+		// 적재해 redis 재시작 후 messenger_routing 이 비어 라우팅이 깨졌다.
+		mirrorProfileToPipe(ctx, pipe, u.ID, pdBytes)
 		count++
 
 		// Seed SDK in-memory cache as well
@@ -347,4 +351,20 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// mirrorProfileToPipe 는 한 유저의 profileData 투영(profiles + messenger_routing)을 redis
+// 파이프라인에 적재한다. mirrorToRedis(write-through)와 동형 — BootstrapProfiles(전체 재미러,
+// X2 콜드스타트)가 messenger_routing 투영을 빠뜨려 redis 재시작 후 텔레그램/디스코드 라우팅이
+// 다음 프로필 PUT 까지 깨지던 L5 회귀를 차단한다(파생 투영 단일 정본).
+func mirrorProfileToPipe(ctx context.Context, pipe redis.Pipeliner, userID string, profileData []byte) {
+	jsonString := "{}"
+	if len(profileData) > 0 && string(profileData) != "null" {
+		jsonString = string(profileData)
+	}
+	pipe.HSet(ctx, "omnihub:state:home:profiles", userID, jsonString)
+	// N1: messenger_routing 투영(계정·quiet 부재 시 빈 문자열 → 생략) — mirrorToRedis 와 동일.
+	if routing := projectMessengerRouting(json.RawMessage(profileData)); routing != "" {
+		pipe.HSet(ctx, "omnihub:state:home:messenger_routing", userID, routing)
+	}
 }
