@@ -627,7 +627,7 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 ## D12 — 배포 및 프로세스 관리 ✅
 
-> **프로세스 관리 모델 = docker-compose 단일 (확정 2026-06-24, A).** 프로덕션·dev 모두 `docker-compose.yml` 단일 스택으로 구동한다(MOCK_AUTH 제거 시 "docker compose 단일 경로" 확정의 연장). **구 systemd unit 모델은 폐기** — 재시작·기동 의존성·런타임 디렉터리 관리는 전부 compose가 담당한다. 본 절이 배포·프로세스 관리 정본이다. **타 문서의 systemd 참조는 compose로 재정합 완료(2026-06-24)** — svc-gateway.md·svc-agent.md(systemd 절→compose 포인터)·risks R05/R09/R25(결정 compose화)·db-schema 백업(cron/사이드카)·extension-contract(`depends_on`·순차재시작). risks R05/R25 등 일부 **제목**은 과거 위험명으로 보존(본문 결정은 compose 정본).
+> **프로세스 관리 모델 = docker-compose 단일 (확정 2026-06-24, A).** 프로덕션·dev 모두 `docker-compose.yml` 단일 스택으로 구동한다(MOCK_AUTH 제거 시 "docker compose 단일 경로" 확정의 연장 — **단 matter·presence 스캐너 네트워크와 dev 전용 서비스는 환경별 override, 아래 "환경별 분기"**). **구 systemd unit 모델은 폐기** — 재시작·기동 의존성·런타임 디렉터리 관리는 전부 compose가 담당한다. 본 절이 배포·프로세스 관리 정본이다. **타 문서의 systemd 참조는 compose로 재정합 완료(2026-06-24)** — svc-gateway.md·svc-agent.md(systemd 절→compose 포인터)·risks R05/R09/R25(결정 compose화)·db-schema 백업(cron/사이드카)·extension-contract(`depends_on`·순차재시작). risks R05/R25 등 일부 **제목**은 과거 위험명으로 보존(본문 결정은 compose 정본).
 
 ### 컨테이너 프로세스 관리 (재시작 정책)
 
@@ -635,6 +635,25 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 - **적용 범위 = 상시 서비스 14종**(auth-redis·auth-server·tyk·web·omnihub-redis·gateway·agent·matter·scheduler·ext-tools·supervisor·relay·messenger-telegram·messenger-discord). **제외**: 일회성 seed(ext-seed·home-seed — `--rm` 1회 실행), 빌드전용(kma — Supervisor가 카탈로그로 실행), **dev 전용**(mailpit 메일캐처·matter-sim 시뮬레이터).
 - **기동 의존성 = `depends_on` + healthcheck**(구 systemd `Requires=`/`After=` 대체). 코어는 `omnihub-redis: {condition: service_healthy}`, gateway는 추가로 `auth-server: {condition: service_healthy}`. **Redis SPOF 완화(R25)를 compose 의존성으로 실현** — Redis 미기동 시 종속 서비스 기동 보류.
 - **런타임 디렉터리**(구 R05 `/var/run/omnihub` systemd `RuntimeDirectory`)는 컨테이너 내부 경로·named volume(supervisor-data 등)·tmpfs로 대체.
+
+### 환경별 분기 — base(dev) + prod override (확정 2026-06-24)
+
+"단일 compose"는 **base = `docker-compose.yml`(dev), 프로덕션 = `docker-compose.prod.yml` override**로 해석한다 — byte-identical이 아니다. **matter 네트워킹과 dev 전용 서비스가 환경별로 갈린다.**
+
+**matter 서비스 네트워크 = 환경 종속**:
+- **dev(macOS)**: `core-net` bridge + **matter-sim(컨테이너)**. macOS 호스트 `lo0`는 mDNS 멀티캐스트 미지원(`svc-matter.md §57`)이라 컨트롤러+가상기기를 같은 mac 호스트에서 못 돌리지만, **OrbStack Linux VM 내부 bridge는 멀티캐스트 지원** → matter+matter-sim 둘 다 컨테이너로 띄워 그 사이 mDNS로 검증(host network 불요).
+- **prod(Linux 어플라이언스) = `network_mode: host`** (확정 2026-06-24). 실 Matter 기기는 물리 LAN mDNS 멀티캐스트 + IPv6 link-local로 discover/operational-reconnect → bridge NAT로 L2 도달 불가. Linux 호스트의 host net은 실 WiFi LAN(wlan0)에 직접 닿음(macOS와 달리 VM 아님 → mac에선 실기기 불가, dev=sim으로 충족). **macvlan 멀티홈(격리 무손상)은 채택 안 함** — 세대 어플라이언스는 **WiFi가 다수일 전망**이고 WiFi AP는 association당 단일 MAC만 허용해 macvlan 차단(유선 배포 시 대안으로만 보류).
+
+**host network의 귀결 — core-net 상실 + 격리 의도적 완화(수용 2026-06-24)**: `network_mode: host`와 bridge(core-net)는 **상호 배타**(한 컨테이너 동시 부착 불가)라 prod matter는 core-net을 잃는다. override로 메우되, **core-net "Redis 내부 전용" 격리를 prod matter에 한해 완화함을 명시 수용**한다(단일 세대·단일 테넌트 어플라이언스라 실질 노출면 작음):
+- **matter → Redis**: omnihub-redis가 prod override에서 **`127.0.0.1:6379` 호스트 발행**(LAN 미노출 loopback 바인딩) → host-net matter가 `localhost:6379`로 접속.
+- **gateway/agent → matter gRPC**: prod env `OMNIHUB_MATTER_GRPC=host.docker.internal:50053`(`extra_hosts: host-gateway`). `matter:50053` Docker DNS는 host-net이라 소멸.
+- **하드닝 사안**: host-net이라 matter gRPC(50053)가 호스트 전 인터페이스(wlan0 포함)에 노출 → 어플라이언스 방화벽/바인드 한정으로 LAN 노출 제한.
+
+**presence 스캐너(옵션 2 후속)**: 채택 시 동일 계열 — L2/ARP 접근 필요(`presence.md §155`), WiFi면 host net. dev는 mock 스캔 한정.
+
+**dev 전용 서비스 = prod 제외**: `matter-sim`·`mailpit`은 prod override에서 제외(restart 정책 제외 대상과 동일).
+
+**패턴**: base = dev 기본값, `docker-compose.prod.yml`이 matter `network_mode: host`·Redis loopback 발행·`OMNIHUB_MATTER_GRPC` 재지정·sim/mailpit 제거·실 인프라 주입을 override. (override 파일 작성은 배포 트랙 — 본 절은 분기 규약 정본.)
 
 ### crash-loop 가시성 (코어+확장 통합 — 설계 확정 2026-06-24·구현 후속)
 

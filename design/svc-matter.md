@@ -58,6 +58,8 @@ macOS는 loopback(`lo0`) 인터페이스에서 mDNS 멀티캐스트를 지원하
 
 > **제약:** mDNS는 link-local 멀티캐스트이므로 라우터 경계를 넘지 않는다. macOS 개발 환경에서 Linux 가상 기기는 반드시 **같은 LAN 서브넷** 내에 있어야 한다.
 
+> **배포 네트워크(정본=`DESIGN.md D12` "환경별 분기"):** dev compose는 matter를 `core-net` bridge에 두고 컨테이너 matter-sim과 통신(OrbStack Linux VM 내부 bridge는 멀티캐스트 지원 — host network 불요). **프로덕션(Linux)은 `network_mode: host`**(실 WiFi LAN mDNS+IPv6 link-local L2 도달, WiFi라 macvlan 불가) — `docker-compose.prod.yml` override. host와 bridge가 상호배타라 **core-net 상실 → Redis는 `127.0.0.1:6379` loopback 발행(격리 의도적 완화)·gateway/agent는 `host.docker.internal:50053`로 matter 도달·matter-sim 제외**. macOS Docker의 host network는 VM 네트워크라 Mac 물리 LAN에 못 닿아 mac에선 실기기 테스트 불가(sim으로 충족).
+
 | 단계 | 컨트롤러 | Matter 기기 | mDNS 경로 |
 |---|---|---|---|
 | macOS 개발 | macOS | 같은 LAN의 Linux 장치 | `en0`/`en1` (WiFi/Ethernet) — 정상 |

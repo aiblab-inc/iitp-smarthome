@@ -161,6 +161,10 @@ services:
       omnihub-redis: { condition: service_healthy }
     networks: [core-net]
 
+  # dev: core-net bridge + matter-sim(컨테이너 mDNS, OrbStack Linux VM 내부). macOS lo0는 mDNS 미지원이라 실 기기 불가.
+  # prod(Linux): docker-compose.prod.yml override = network_mode: host(실 WiFi LAN mDNS+IPv6 link-local) — host와 bridge는 상호배타라
+  #   core-net 상실 → omnihub-redis 127.0.0.1:6379 발행(격리 의도적 완화) + gateway/agent OMNIHUB_MATTER_GRPC=host.docker.internal:50053 + matter-sim 제외.
+  #   정본=DESIGN.md D12 "환경별 분기"(WiFi 다수 전제, macvlan은 유선 배포 대안으로 보류).
   matter:
     restart: unless-stopped
     build: { context: ., dockerfile: services/matter/Dockerfile }
