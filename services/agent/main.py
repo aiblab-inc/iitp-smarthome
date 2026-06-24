@@ -52,6 +52,21 @@ RETENTION_EXTENSION_LOG_DAYS = 180
 
 log = get_logger("agent")
 
+# 백그라운드 태스크 강참조 레지스트리 — asyncio 는 task 를 약참조로만 보유하므로(Python 공식
+# 문서 경고), 참조를 저장하지 않은 create_task 는 suspended 상태에서 GC 에 수거될 수 있다.
+# 특히 async-generator(pubsub.listen()) 에 매달린 구독 루프가 chat 등 할당-유발 작업 시
+# GC 로 파괴돼 "Task was destroyed but it is pending" + "aclose(): async generator already
+# running" 으로 전 이벤트 구독이 영구 정지됐다(L3). set 으로 강참조를 들고 완료 시 자동 해제한다.
+_background_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn(coro) -> "asyncio.Task":
+    """create_task + 강참조 유지(GC 수거 방지). 완료 시 set 에서 자동 제거."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
 
 def _sync_load_analysis_inputs(now: datetime) -> tuple:
     """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
@@ -801,7 +816,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     await run_self_heal_and_recompile()
                 finally:
                     self._pending = False
-            asyncio.create_task(_do())
+            _spawn(_do())
 
     healer = _ReconnectHealer()
 
@@ -860,7 +875,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 1. Gateway Profile Updated
                 if channel == "omnihub:event:home:profile_updated":
                     log.info("Profile update event received, running self-heal & Fast-Path recompile...")
-                    asyncio.create_task(run_self_heal_and_recompile())
+                    _spawn(run_self_heal_and_recompile())
 
                 # 2. Matter Attribute Changed (Sensor or Control changes)
                 elif channel == "omnihub:event:device:attribute_changed":
@@ -891,7 +906,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         )
 
                         # AutomationEngine 자동화 판단 실행
-                        asyncio.create_task(
+                        _spawn(
                             engine.evaluate(
                                 event.node_id,
                                 event.ep,
@@ -906,7 +921,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 3. Matter Catalog Unassigned New Device
                 elif channel == "omnihub:event:device:catalog":
                     log.info("Catalog unassigned device event received, refreshing HomeContext & Fast-Path...")
-                    asyncio.create_task(run_self_heal_and_recompile())
+                    _spawn(run_self_heal_and_recompile())
 
                 # 4. Matter Node Removed
                 elif channel == "omnihub:event:device:node_removed":
@@ -935,7 +950,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         # DuckDB 적재 (source='device')
                         home.log_matter_event(event.node_id, event.ep, event.cl, event.event, payload_dict)
                         # evt: 트리거 평가 — 발생 자체가 참
-                        asyncio.create_task(engine._evaluate_event(
+                        _spawn(engine._evaluate_event(
                             source="device", entity_id=f"{event.node_id}:{event.ep}",
                             attribute=f"evt:{event.event}", triggered_by="matter_event",
                             payload=payload_dict))
@@ -964,10 +979,10 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         household = home.set_presence(uid, present)
                         log.info("presence updated", user_id=uid, present=present, household=household)
                         # source:home 평가 — 개인(user_id) + household 집계 양쪽
-                        asyncio.create_task(engine._evaluate_event(
+                        _spawn(engine._evaluate_event(
                             source="home", entity_id=uid, attribute="present",
                             triggered_by="presence_updated", value=present))
-                        asyncio.create_task(engine._evaluate_event(
+                        _spawn(engine._evaluate_event(
                             source="home", entity_id="household", attribute="present",
                             triggered_by="presence_updated", value=household))
                     except Exception as e:
@@ -1061,7 +1076,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         if hasattr(agent_core, "fast_path"):
                             await agent_core.fast_path.merge_redis_override(redis)
                             agent_core.fast_path.hot_compile()
-                    asyncio.create_task(run_fast_path_config_update())
+                    _spawn(run_fast_path_config_update())
 
                 # 7. Scheduler Trigger Fired (시간 기반 자동화 트리거 수신) (D14/D15)
                 elif channel == "omnihub:event:automation:trigger_fired":
@@ -1092,7 +1107,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 await redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
                             except Exception as ex:
                                 log.warning("Failed to publish rules_updated after datetime consume", err=str(ex))
-                        asyncio.create_task(
+                        _spawn(
                             engine.process_rule_execution(rule, event.triggered_by, trace=inherited_trace))
                     except Exception as e:
                         log.error("Failed to parse TriggerFiredEvent Protobuf", err=str(e))
@@ -1403,17 +1418,17 @@ async def serve():
     engine = AutomationEngine(home, run_automation_rule)
 
     # 6. Start background Redis subscription event loop
-    asyncio.create_task(start_redis_subscription(home, engine, agent_core))
+    _spawn(start_redis_subscription(home, engine, agent_core))
 
     # 6.1. Start daily 03:00 local time periodic DB cleanup task
-    asyncio.create_task(run_periodic_cleanup(home))
+    _spawn(run_periodic_cleanup(home))
 
     # 6.2. Start daily 03:30 local time automation suggestion analysis task
     analysis_graph = AnalysisGraph()
-    asyncio.create_task(run_periodic_analysis(home, checkpointer, analysis_graph))
+    _spawn(run_periodic_analysis(home, checkpointer, analysis_graph))
 
     # 6.2.5. absence 5분 주기 스캔 루프(automation-engine §4 — DuckDB lookback)
-    asyncio.create_task(run_absence_scan_loop(engine))
+    _spawn(run_absence_scan_loop(engine))
 
     # 6.3. Self-heartbeat (omnihub:sys:health:agent) — 멀티 리더 liveness 모델
     async def heartbeat_loop():
@@ -1424,7 +1439,7 @@ async def serve():
             except Exception as e:
                 log.warning("health heartbeat write failed", service="agent", err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
-    asyncio.create_task(heartbeat_loop())
+    _spawn(heartbeat_loop())
 
     # 6.4. 의존 서비스 liveness 갱신 → agent_core.service_health (게이팅은 이 인메모리 맵만 읽음).
     #      매 LLM 요청 Redis 조회 금지(extension-contract 인메모리 캐시 원칙) → 백그라운드 폴링.
@@ -1447,7 +1462,7 @@ async def serve():
             except Exception as e:
                 log.warning("liveness refresh failed", err=str(e))
             await asyncio.sleep(HEALTH_INTERVAL)
-    asyncio.create_task(liveness_refresh_loop())
+    _spawn(liveness_refresh_loop())
 
     # 6.5. Initialize FastPathParser dynamically to inject into agent_core (D18)
     try:
