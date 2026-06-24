@@ -68,6 +68,21 @@ def _spawn(coro) -> "asyncio.Task":
     return task
 
 
+async def _aclose_quietly(*closeables) -> None:
+    """pubsub/redis 등을 best-effort 로 닫는다(정리 경로 — close 중 예외는 무시).
+
+    구독 루프 재연결 시 직전 반복의 연결을 닫지 않으면 소켓·연결 객체(및 등록된
+    connect-callback)가 누적된다(잠복 누수). 정리 경로이므로 닫기 실패는 삼킨다.
+    """
+    for c in closeables:
+        if c is None:
+            continue
+        try:
+            await c.aclose()
+        except Exception:
+            pass
+
+
 def _sync_load_analysis_inputs(now: datetime) -> tuple:
     """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
     import duckdb as _duckdb
@@ -821,6 +836,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
     healer = _ReconnectHealer()
 
     while True:
+        # 직전 반복 연결 정리(finally)를 위해 try 밖에서 선언 — 생성 전 예외도 안전.
+        redis = None
+        pubsub = None
         try:
             # X2 — socket_timeout=None 필수: redis-py 8.0 기본 socket_timeout=5 는 idle pubsub
             # blocking read 를 5s 마다 타임아웃시켜 내부 재연결 폭주(connect_callback 5s 루프)를
@@ -1154,7 +1172,11 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
 
         except Exception as e:
             log.error("Connection error in Redis Pub/Sub subscription loop, retrying in 5 seconds...", err=str(e))
-            await asyncio.sleep(5.0)
+        finally:
+            # 누수 방지: 재시도 전 직전 반복 연결을 닫는다. healthy-path 는 위 async for 가
+            # 무한이라 예외로만 빠져나오므로 살아있는 연결은 닫히지 않는다(X2 self-heal 무영향).
+            await _aclose_quietly(pubsub, redis)
+        await asyncio.sleep(5.0)
 
 
 async def startup_cleanup(extensions: dict):
