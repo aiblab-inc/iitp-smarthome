@@ -923,16 +923,22 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             event.triggered_by
                         )
 
-                        # AutomationEngine 자동화 판단 실행
-                        _spawn(
-                            engine.evaluate(
-                                event.node_id,
-                                event.ep,
-                                event.cl,
-                                event.attribute,
-                                val
+                        # AutomationEngine 자동화 판단 실행.
+                        # L1 — 콜드스타트 backfill 이벤트는 실제 기기 변화가 아니라 ephemeral redis
+                        # 유실분 재구축(현재값 재발행)이다. 위 update_device_state 로 상태·멤버십·값은
+                        # 갱신하되, 자동화 평가는 건너뛴다 → 콜드스타트 오발화(예: "켜져 있음"을
+                        # "켜짐"으로 오인) 방지. (engine.evaluate 는 edge-trigger 가 아니라 현재값
+                        # 평가이므로 가드가 필수.)
+                        if event.triggered_by != "backfill":
+                            _spawn(
+                                engine.evaluate(
+                                    event.node_id,
+                                    event.ep,
+                                    event.cl,
+                                    event.attribute,
+                                    val
+                                )
                             )
-                        )
                     except Exception as e:
                         log.error("Failed to parse AttributeChangedEvent Protobuf", err=str(e))
 

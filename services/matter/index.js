@@ -12,6 +12,7 @@ import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter
 import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matter/main/types';
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
+import { backfillColdStartState } from './backfill.js';
 
 const __dirname = import.meta.dirname;
 const log = createLogger('matter');
@@ -168,9 +169,11 @@ async function registerManifest() {
 }
 
 // ── X2 Redis 재미러(redis-keys §11.6) ───────────────────────────────────────────
-// Redis 전체 유실(재시작) 시 인메모리 소유 상태 재구축(기기 I/O 0): manifest + 노드별
-// cluster_meta + availability(현재 NodeStates 파생). health 는 heartbeat 가 자동 복구.
+// Redis 전체 유실(재시작) 시 인메모리 소유 상태 재구축: manifest + 노드별 cluster_meta +
+// availability(현재 NodeStates 파생). health 는 heartbeat 가 자동 복구.
 // 물리 Active Scan(기기 재탐색)은 서비스 자기 재시작에만 — 여기서는 수행하지 않는다.
+// 단, attr 값(cl:*)은 ephemeral redis 유실 시 콜드스타트로만 한정해 backfillColdStartState 가
+// 능동 read+publish 로 복구한다(L1). 평시 재연결·blip(cl:* 생존)은 skip → I/O 0 정신 보존.
 async function reMirrorOwnedState() {
   try {
     await registerManifest();
@@ -181,6 +184,12 @@ async function reMirrorOwnedState() {
       await hsetClusterMeta(node).catch(e => log.warn('re-mirror cluster_meta failed', { nodeId, err: e.message }));
       // matter.js PairedNode 공개 접근자 = node.connectionState(NodeStates) — node.state 아님(undefined).
       await setNodeAvailability(node, nodeId, node.connectionState).catch(e => log.warn('re-mirror availability failed', { nodeId, err: e.message }));
+      // L1 — 콜드스타트(cl:* 부재)에만 attr 값 backfill+publish (멤버십·값·프론트 WS 일괄 복구).
+      // availability(위)가 availabilityState 를 먼저 채우므로 sleeping 가드가 정확히 동작.
+      await backfillColdStartState(
+        { redis, publishAttributeChange, availabilityOf: (n, id) => nodeAvailability(id, n), log },
+        node, nodeId,
+      ).catch(e => log.warn('cold-start attr backfill failed (X2)', { nodeId, err: e.message }));
     }
     log.info('Redis re-mirror complete (X2)', { nodes: nodeIds.length });
   } catch (e) {
