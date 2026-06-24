@@ -1,0 +1,154 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<link rel="stylesheet" href="omni.css">
+<style>
+.app{height:100vh;display:flex;flex-direction:column}
+.nav{height:60px;flex:none;display:flex;align-items:center;gap:22px;padding:0 24px;
+  border-bottom:1px solid var(--line);background:rgba(12,16,30,.55);backdrop-filter:blur(22px) saturate(150%)}
+.nav .links{display:flex;gap:4px;margin-left:8px}
+.nav .links a{padding:8px 14px;border-radius:10px;font-size:14px;font-weight:600;color:var(--ink-3);text-decoration:none}
+.nav .links a.active{color:var(--ink);background:var(--glass)}
+.nav .links a.adm{color:var(--ink-2);display:inline-flex;align-items:center;gap:5px}
+.nav .right{margin-left:auto;display:flex;align-items:center;gap:11px}
+.avatar{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;
+  background:linear-gradient(140deg,#6f7bdc,#a45fc9);color:#fff;border:1px solid var(--line-2)}
+.greet{flex:none;display:flex;align-items:center;justify-content:space-between;padding:18px 26px 14px}
+.greet h1{font-size:21px;font-weight:700}.greet h1 span{color:var(--amber)}
+.greet .sub{font-size:13px;color:var(--ink-3);margin-top:3px}
+.wx{display:flex;align-items:center;gap:13px}
+.wx .t{font-family:var(--mono);font-size:26px;font-weight:500}
+.wx .ic-wx{width:38px;height:38px;color:var(--amber)}
+.wx .meta{font-size:12px;color:var(--ink-3);text-align:right;line-height:1.5}
+.panes{flex:1;display:flex;gap:16px;padding:4px 22px 22px;min-height:0}
+.pane{border-radius:24px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.chat{flex:0 0 57%;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(22px) saturate(150%)}
+.devs{flex:1;background:rgba(255,255,255,.03);border:1px solid var(--line);backdrop-filter:blur(20px) saturate(140%)}
+.pane .ph{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line);flex:none}
+.pane .ph .ttl{font-size:13px;font-weight:700;display:flex;align-items:center;gap:9px}
+.pane .ph .ic-h{width:18px;height:18px;color:var(--amber)}
+.stream{flex:1;overflow:hidden;padding:20px 20px 8px;display:flex;flex-direction:column;gap:16px}
+.chat .foot{padding:14px 18px 18px;flex:none}
+.drag{width:5px;align-self:center;height:54px;border-radius:3px;background:var(--line-2);margin:0 -4px;flex:none}
+
+/* device panel: floorplan overview (minimap) */
+.devbody{flex:1;padding:14px 16px 16px;display:flex;flex-direction:column;gap:12px;min-height:0}
+.viewtog{display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--glass);border:1px solid var(--line);align-self:flex-start}
+.viewtog span{padding:6px 13px;border-radius:9px;font-size:13px;font-weight:600;color:var(--ink-3);display:inline-flex;align-items:center;gap:6px}
+.viewtog span svg{width:15px;height:15px}
+.viewtog span.on{color:#1b1205;background:linear-gradient(120deg,var(--amber),#f0a44e)}
+.fp{flex:1;position:relative;border-radius:18px;min-height:0;
+  background:radial-gradient(120% 120% at 50% 20%,rgba(255,255,255,.05),rgba(255,255,255,.015));
+  border:1px solid var(--line);overflow:hidden}
+.fp .stage{position:absolute;inset:20px 22px}
+.fp .lines{position:absolute;inset:0;width:100%;height:100%;color:rgba(206,216,238,.30)}
+.room{position:absolute;border-radius:8px;border:1px dashed rgba(255,255,255,.10)}
+.room .rn{position:absolute;top:6px;left:9px;font-size:11.5px;font-weight:600;color:var(--ink-3)}
+.room .cnt{position:absolute;top:6px;right:9px;font-family:var(--mono);font-size:10px;color:var(--ink-3)}
+.room.active{background:radial-gradient(120% 120% at 50% 40%,var(--amber-soft),rgba(246,184,92,.03));border-color:rgba(246,184,92,.26)}
+.room.active .rn{color:var(--amber)}
+.room.focus{border:1.5px solid var(--amber);box-shadow:0 0 0 3px rgba(246,184,92,.18),0 10px 30px -12px rgba(246,184,92,.6)}
+.pin{position:absolute;transform:translate(-50%,-50%);z-index:3}
+.pin .chip{width:26px;height:26px;border-radius:9px;display:grid;place-items:center;color:var(--ink-2);
+  background:rgba(20,26,46,.8);border:1px solid var(--line-2)}
+.pin .chip svg{width:15px;height:15px}
+.pin.on .chip{color:var(--amber);background:var(--amber-soft);border-color:rgba(246,184,92,.5);box-shadow:0 0 16px -1px rgba(246,184,92,.75)}
+.pin.teal .chip{color:var(--teal);border-color:rgba(95,227,198,.4);box-shadow:0 0 12px -3px rgba(95,227,198,.55)}
+.fphint{flex:none;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3);padding:0 2px}
+.fphint b{color:var(--amber)}
+
+/* chat reuse */
+.bubble{max-width:80%;padding:12px 15px;border-radius:16px;font-size:14px;line-height:1.55}
+.bubble.me{margin-left:auto;background:linear-gradient(135deg,rgba(246,184,92,.22),rgba(246,184,92,.10));border:1px solid rgba(246,184,92,.28);border-bottom-right-radius:5px;color:#fbe6cf}
+.bubble.ai{background:var(--glass);border:1px solid var(--line);border-bottom-left-radius:5px;color:var(--ink)}
+.who{font-size:11px;color:var(--ink-3);margin-bottom:6px;font-weight:600}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-spark" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l1.8 5.7L19.5 9.5 13.8 11.3 12 17l-1.8-5.7L4.5 9.5l5.7-1.8z"/></symbol>
+<symbol id="i-bulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.3 1 2.5h6c0-1.2.3-1.8 1-2.5A6 6 0 0 0 12 3z"/></symbol>
+<symbol id="i-blind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 9h16M4 13h16M4 17h16M12 20v2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-thermo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></symbol>
+<symbol id="i-snow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2v20M4 7l16 10M20 7L4 17M12 6l-3 2 3 2 3-2zM12 18l-3-2 3-2 3 2z"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-3-7z"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+<symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M3 10h7V3M14 3v7h7M10 21v-7H3M21 14h-7v7"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></symbol>
+</defs></svg>
+
+<div class="app">
+  <nav class="nav">
+    <div class="brand"><span class="mark"><svg><use href="#i-spark"/></svg></span><div><div class="name">Omni<b>Hub</b></div></div></div>
+    <div class="links"><a href="#" class="active">홈</a><a href="#">자동화</a><a href="#">프로필</a>
+      <a href="#" class="adm">관리 <svg width="13" height="13" style="opacity:.7"><use href="#i-chev"/></svg></a></div>
+    <div class="right"><span class="pill"><span class="dot ok"></span>정상</span>
+      <span class="pill"><span class="dot live"></span>실시간 연결됨</span>
+      <span class="pill"><span class="kbd">⌘K</span> 명령</span><span class="avatar">지</span></div>
+  </nav>
+
+  <div class="greet">
+    <div><h1>좋은 저녁이에요, <span>지훈</span>님</h1>
+      <div class="sub">우리집 · 거실 외 5개 공간 · 기기 9대 연결됨</div></div>
+    <div class="wx"><svg class="ic-wx"><use href="#i-sun"/></svg><div class="t mono">18°</div>
+      <div class="meta">맑음 · 서울 강남구<br>습도 52% · 미세먼지 좋음</div></div>
+  </div>
+
+  <div class="panes">
+    <section class="pane chat">
+      <div class="ph"><div class="ttl"><svg class="ic-h"><use href="#i-chat"/></svg>대화로 제어하기</div>
+        <span class="eyebrow">개인 세션 · 지훈</span></div>
+      <div class="stream">
+        <div class="bubble me">집에 누가 불 켜놨어?</div>
+        <div><div class="who">OmniHub 에이전트</div>
+          <div class="bubble ai">지금 <b>거실 메인등(75%)</b>과 <b>안방 조명</b>이 켜져 있어요. 평면도에서 켜진 방이 밝게 표시돼요. 끌까요?</div></div>
+        <div class="bubble me">거실만 좀 어둡게</div>
+        <div><div class="who">OmniHub 에이전트</div>
+          <div class="bubble ai">거실 메인등을 30%로 낮췄어요.</div></div>
+      </div>
+      <div class="foot"><div class="chatinput" style="display:flex;align-items:center;gap:10px;padding:11px 12px 11px 18px;border-radius:16px;background:var(--glass-2);border:1px solid var(--line-2)">
+        <span style="flex:1;color:var(--ink-3);font-size:14px">메시지를 입력하거나 명령하세요 — “안방 불 꺼줘”</span>
+        <span class="send" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,var(--amber),#e89a45);color:#241405;box-shadow:0 6px 16px -4px rgba(246,184,92,.6)"><svg style="width:18px;height:18px"><use href="#i-send"/></svg></span>
+      </div></div>
+    </section>
+
+    <div class="drag"></div>
+
+    <section class="pane devs">
+      <div class="ph"><div class="ttl"><svg class="ic-h"><use href="#i-plan"/></svg>우리집 평면도</div>
+        <span class="eyebrow">방을 눌러 확대</span></div>
+      <div class="devbody">
+        <div class="viewtog"><span><svg><use href="#i-grid"/></svg>그리드</span>
+          <span class="on"><svg><use href="#i-plan"/></svg>평면도</span></div>
+
+        <section class="fp">
+          <div class="stage">
+            <svg class="lines" viewBox="0 0 100 64" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="0.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3 H97 V61 H3 Z" stroke-width="0.8"/>
+              <path d="M28 3 V40 M28 47 V61"/>
+              <path d="M72 3 V40 M72 47 V61"/>
+              <path d="M3 32 H13 M21 32 H46 M54 32 H80 M88 32 H97"/>
+            </svg>
+            <div class="room"               style="left:3%;top:4.7%;width:25%;height:43%"><span class="rn">침실</span><span class="cnt">1</span></div>
+            <div class="room"               style="left:3%;top:50%;width:25%;height:45.3%"><span class="rn">현관</span><span class="cnt">1</span></div>
+            <div class="room"               style="left:28%;top:4.7%;width:44%;height:43%"><span class="rn">주방</span><span class="cnt">1</span></div>
+            <div class="room active focus"   style="left:28%;top:50%;width:44%;height:45.3%"><span class="rn">거실</span><span class="cnt">3</span></div>
+            <div class="room active"         style="left:72%;top:4.7%;width:25%;height:43%"><span class="rn">안방</span><span class="cnt">1</span></div>
+            <div class="room"               style="left:72%;top:50%;width:25%;height:45.3%"><span class="rn">욕실</span><span class="cnt">1</span></div>
+
+            <div class="pin"      style="left:16%;top:24%"><span class="chip"><svg><use href="#i-bulb"/></svg></span></div>
+            <div class="pin on"   style="left:84%;top:23%"><span class="chip"><svg><use href="#i-bulb"/></svg></span></div>
+            <div class="pin"      style="left:50%;top:26%"><span class="chip"><svg><use href="#i-bulb"/></svg></span></div>
+            <div class="pin on"   style="left:50%;top:68%"><span class="chip"><svg><use href="#i-bulb"/></svg></span></div>
+            <div class="pin"      style="left:36%;top:84%"><span class="chip"><svg><use href="#i-blind"/></svg></span></div>
+            <div class="pin on"   style="left:64%;top:84%"><span class="chip"><svg><use href="#i-snow"/></svg></span></div>
+            <div class="pin teal" style="left:15%;top:74%"><span class="chip"><svg><use href="#i-lock"/></svg></span></div>
+            <div class="pin teal" style="left:85%;top:72%"><span class="chip"><svg><use href="#i-thermo"/></svg></span></div>
+          </div>
+        </section>
+        <div class="fphint"><b>거실</b> 선택됨 · 누르면 그 방으로 확대돼 기기 핀을 직접 제어해요. 좌표가 없는 기기는 그리드로 표시됩니다.</div>
+      </div>
+    </section>
+  </div>
+</div>
+</body></html>

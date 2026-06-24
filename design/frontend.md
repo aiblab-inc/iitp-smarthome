@@ -3,6 +3,12 @@
 > 기술 스택: Vite + React + Vanilla CSS · **3종 독립 코드베이스 + 공유 컴포넌트 패키지 `@omnihub/ui`**(§1). 모바일 앱은 Capacitor 래핑.  
 > 관련 문서: [ipc-contracts.md](ipc-contracts.md), [auth.md](auth.md), [svc-gateway.md](svc-gateway.md)
 
+> **표기 규약 — 범위·상태는 두 축이며 서로 독립이다(혼동 주의):**
+> - **설계 상태**: `✅ 완결` / `⬜ 미착수`. (설계 = 화면·계약·데이터 모델이 확정됐는가)
+> - **구현 범위**: `MVP` 출시 포함 / `post-MVP` 출시 이연. (코드를 지금 짜는가, 나중에 짜는가)
+>
+> **"post-MVP"는 *구현 시점*만 가리키며 *설계 미완*을 뜻하지 않는다.** 예: **평면도(§13)는 설계 ✅ 완결 · 구현 post-MVP 이연**(MVP 출시는 카드 그리드, 평면도는 순수 enhancement). 따라서 post-MVP 항목도 "예상 화면/계약"은 §13처럼 그릴 수 있다. **전체 범위·상태의 정본 원장은 §11-9**(아래 표기는 모두 그곳을 가리킨다).
+
 ---
 
 ## 1. 역할 — 3종 독립 클라이언트 (2026-06-18 확정)
@@ -40,8 +46,8 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 +-----------------------------------------------------------------+
 |  기기 제어 — 풀 캔버스 (상시·무인증 baseline)                     |
 |   공간 탭(거실/안방/주방) 또는 공간 평면도                         |
-|   ▸ MVP:      매터 기기 카드 그리드 (역할별 §5)                   |
-|   ▸ post-MVP: 공간 평면도 + 기기 핀 (월패드 1차 타깃·직접 제어)    |
+|   ▸ MVP 출시: 매터 기기 카드 그리드 (역할별 §5)                  |
+|   ▸ 구현 이연(설계 ✅ §13): 공간 평면도 + 기기 핀 (월패드 1차)    |
 |   On/Off·슬라이더 (Optimistic UI §8)                            |
 +-----------------------------------------------------------------+
    [💬 대화] → 이름 선택 + 4~6자리 PIN → 우측 chat 드로어 슬라이드
@@ -51,7 +57,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 ### 1) 제어 풀 캔버스 (베이스 레이어) + chat 호출 드로어
 *   **헤더**: Logo · 위치/시간 · 날씨 · **미할당 기기 배지**(U9 `unassigned_changed` — **정보성 only**: "새 기기 N — 폰/웹에서 배정" ambient 알림, 월패드 액션 없음) · **[💬 대화]**(chat 호출). 커미셔닝 결과(U10)는 토스트. **설정 ⚙·관리 모달 없음**(2026-06-21 — 관리·프로필·계정 전부 개인 단말로 이전, 아래 §2-3).
 *   **베이스 — 기기 제어 풀 캔버스(상시·무PIN)**: Gateway 신원-매핑 `omnihub:resident` baseline이라 **누구나 무PIN(기기 인증)으로 보기/제어**. 공간 탭(또는 평면도 방) 선택 → 해당 공간 기기 표출.
-    *   **제어 surface = 그리드(MVP) → 평면도(post-MVP)**: MVP는 **매터 기기 카드 그리드**. **post-MVP 프리미엄 = 공간 평면도 + 기기 핀 — 월패드가 1차 타깃**(풀 캔버스라 "너무 작게" 문제 없음·핀 직접 제어 가능, 방별 상태 틴트로 glanceable 홈 개요). 좌표 미설정 기기·평면도 미작성 세대는 **그리드 폴백**. 공간 기하 인프라(방 폴리곤·기기 x/y §5 확장·`/admin/spaces` 오서링)는 웹과 공유(§11-9 post-MVP). 웹은 좁은 패널이라 평면도=개요 보조, 월패드는 풀 평면도.
+    *   **제어 surface = 카드 그리드(MVP 출시) → 평면도(구현 post-MVP, 설계 ✅ §13)**: MVP 출시는 **매터 기기 카드 그리드**. **평면도 프리미엄 = 공간 평면도 + 기기 핀 — 월패드가 1차 타깃**(풀 캔버스라 "너무 작게" 문제 없음·핀 직접 제어 가능, 방별 상태 틴트로 glanceable 홈 개요). 평면도는 **설계 ✅ 완결(§13)·구현만 이연**이며 순수 enhancement — 좌표 미설정 기기·평면도 미작성 세대는 **그리드 폴백**. 공간 기하 인프라(방 폴리곤·기기 x/y §5 확장·`/admin/spaces` 오서링)는 웹과 공유(§13). 웹은 좁은 패널이라 평면도=개요 보조, 월패드는 풀 평면도. (범위·상태 정본=§11-9 원장.)
     *   카드/핀 **타입 표시명=`device_type`→canon ko**(§5 D25), **제어 위젯=실제 cluster set Compose**(타입/능력 분리, D25 §25.1). **역할(role)별 렌더링**(§5): `infra`=미표시 · `controller`=자동화 트리거 소스 · `sensor`=상태 표시(+트리거) · `target`만 제어 위젯. 조작 시 0.0초 선반영(Optimistic UI, §8 ICD 위젯 공유).
 *   **chat — 호출형 우측 드로어(PIN 인증·일시)**: 헤더 **[💬 대화]** 탭 → **이름 선택**(목록 = Gateway `GET /api/wallpad/members`, `{id, name}`만 투영 — `svc-gateway.md` 인증 관련) **+ 4~6자리 PIN 위임**(월패드가 Gateway `POST /api/wallpad/chat-auth` 호출 → Gateway가 `gateway-s2s` 자격으로 `IssuePinToken`·OTT 대행, `auth.md §2.9` (B) Gateway 중개) → **우측 드로어 슬라이드**로 임시 오픈, 실제 사용자 신원에 바인딩(개인화·도구 인가·attribution). PIN 토큰은 거주자 baseline로 down-scope(admin:*·critical 제외, §9-A 불변식). **무활동 타임아웃/세션 종료 시 드로어 자동 닫힘·재인증** → 제어 풀 캔버스 복귀. 스트리밍 + 자동화 제안 시 **[수락/거절] 카드**. 개인 단말(웹·모바일)은 개인 세션이라 PIN 위임 불요(§11-6 대조).
 *   **월패드 PIN = chat 발화자 식별 전용(2026-06-21)**: 관리 모달·본인 민감정보 열람이 월패드에서 제거되면서(§2-3·§9-A N/A), 월패드의 PIN 위임은 **chat 1곳만** 쓴다("이름+PIN → 잠시 → 3분 무활동 닫힘"). (민감정보 열람·관리는 개인 단말 — 거기선 개인 세션 신원이라 PIN 불요.)
@@ -397,7 +403,7 @@ S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다
 *   **인라인 액션 카드 = 기존 설계 조각 재사용**. 대화 흐름 안에 들어가는 카드는 신규 컴포넌트가 아니라 `@omnihub/ui` 공유분이다: 기기 제어 위젯(§8 ICD 롤백 상태머신)·자동화 제안 수락/거절 카드(§2-1). chat 발 제어도 `device_state` 실시간 푸시(§3)로 동일 카드·관련 뷰와 양방향 동기화된다.
 *   **관리(M*)·표 중심 작업은 chat 스파인 밖**. 대량/설정성 작업(공간·기기 할당·확장·세대·리포트)은 대화로 풀기 부적합하므로 **별도 `/admin/*` 전용 라우팅**(§11-1)에 둔다 — 웹 IA = "chat 홈 + 관리 라우팅" 하이브리드.
 *   **홈 = 2-pane (chat 스파인 + 상시 기기 패널), 2026-06-20 확정**. 순수 대화형은 "조명 목록 좀 훑자" 같은 일상 동작에 발화를 강요해 피로하므로, 홈을 둘로 나눈다 — **한쪽 chat 스파인**(자연어 제어·인라인 액션 카드), **반대쪽 상시 기기/공간 패널**(공간 탭 + 기기 카드, 클릭으로 직접 제어). 두 pane은 **양방향 동기**: chat 발 제어가 패널 카드를 갱신하고(`device_state` §3), 패널 클릭 제어도 동일 §8 ICD 롤백 위젯을 거친다. "보고 클릭"과 "말하기"를 모두 1급으로 둔다. (**단말 성격별 분기** — 웹=2-pane chat 스파인+상시 기기 패널(개인 단말), 월패드(§2)=제어 풀 캔버스+chat 호출 드로어(공용·PIN 인증형); 가족/시스템 상태는 웹=셸 전역·`/admin`, 월패드=헤더·설정 모달로 분산.)
-*   **기기 패널 표현 = 카드 그리드 기본, 평면도는 옵션·후순위(2026-06-20 확정 — B)**. 패널의 1차 표현은 **공간 탭 + 역할별 기기 카드 그리드**(클릭 제어, 조밀·직접적)로 둔다. "아파트 평면도에 기기를 공간 배치로 표현"하는 안은 매력적이나 — ① 평면도 기하(방 폴리곤·기기 좌표) 데이터가 현재 없고(`GET /api/spaces`={id,name}뿐, §5), ② `/admin/spaces`(M3)에 배치 오서링 UI가 새로 필요하며, ③ 좁은 패널 폭(≥1024px의 ~42%)에서 전체 평면도는 개별 기기 핀이 과소(過小)해지는 한계가 있어 — **MVP 범위에서 제외**한다. 채택 시 설계 방향은 "전체 평면도=방 선택 내비(상태 틴트·기기수 배지) → 방 상세=조작면(줌 평면도 핀 또는 그리드 폴백) + 전체화면 오버레이"로, **개요 스케일과 조작 스케일을 분리**해 과소화를 회피하고, 오서링은 풀 CAD가 아닌 **평면도 이미지 업로드 + 기기 핀 드래그(기기별 x/y만 저장)**의 경량 온램프로 한다. 좌표 미설정 기기는 그리드로 graceful degrade. (후순위 항목으로 §11-9에 적재.)
+*   **기기 패널 표현 = 카드 그리드(MVP 출시), 평면도는 구현 이연(설계 ✅ §13)**. 패널의 1차 표현은 **공간 탭 + 역할별 기기 카드 그리드**(클릭 제어, 조밀·직접적)로 둔다. "아파트 평면도에 기기를 공간 배치로 표현"하는 안은 매력적이고 **이후 §13에서 설계가 ✅ 완결**됐으나(레이어드 렌더·기하 B·줌 드릴다운), ① 평면도 기하(방 폴리곤·기기 좌표) 데이터가 MVP 백엔드엔 아직 없고(`GET /api/spaces`={id,name}뿐, §5 — gateway.db v2 신설 필요), ② `/admin/spaces`(M3)에 배치 오서링 UI가 새로 필요하며, ③ 좁은 패널 폭(≥1024px의 ~42%)에서 전체 평면도는 개별 기기 핀이 과소(過小)해지는 부담이 있어 — **구현은 post-MVP로 이연**한다(MVP 출시 동결=그리드). §13 설계 방향은 "전체 평면도=방 선택 내비(상태 틴트·기기수 배지) → 방 상세=조작면(줌 평면도 핀 또는 그리드 폴백)"로 **개요 스케일과 조작 스케일을 분리**해 과소화를 회피하고, 오서링은 풀 CAD가 아닌 **평면도 이미지 업로드 + 기기 핀 드래그(기기별 x/y만 저장)**의 경량 온램프로 한다. 좌표 미설정 기기는 그리드로 graceful degrade. (범위·상태 정본=§11-9 원장, 상세=§13.)
 
 #### 홈 2-pane 컴포넌트 분해 (항목 1 — ✅ 확정, 2026-06-20)
 
@@ -431,7 +437,7 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
     | **PIN 등록/수정** | **`setPin({currentPassword, newPin})`** → `PUT /auth/me/pin`(주 암호 인증 + 4~6자리, 브루트포스 잠금 해제) |
     | MFA 설정/해제/상태 | `setupMFAInitiate/Verify` · `disableMFA` · `getMFAStatus` |
     | Passkey 등록/삭제 | `passkeyRegisterInitiate/Verify` · `deletePasskey` |
-*   **PIN의 의의**: 월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제에 쓰이며 aib-auth가 검증(`IssuePinToken`). **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도(§11-9 항목4). (PIN-set forward-spec 해소 — SDK `setPin` 직사용.)
+*   **PIN의 의의**: 월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제에 쓰이며 aib-auth가 검증(`IssuePinToken`). **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도(§11-12 마법사 스텝5). (PIN-set forward-spec 해소 — SDK `setPin` 직사용.)
 *   **Passkey 등록 UI(§6 미결)**도 SDK `passkeyRegisterInitiate/Verify`로 backed → 본 섹션에 귀속(항목4).
 *   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
@@ -459,7 +465,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
   /admin/members           구성원 프로필·온보딩  [M6·M7]
   /admin/extensions        확장 서비스 설정 (§11-5)  [M9]
   /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
-  /admin/reports           job-proxy 리포트  [M10]  ← post-MVP 이연 후보(§11-9)
+  /admin/reports           job-proxy 리포트  [M10]  ← 구현 post-MVP 이연(설계 ⬜, §11-9 원장)
 ```
 
 **상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·spaces·devices·members·extensions·system, reports는 이연) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
@@ -480,16 +486,23 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **`/admin/*` 관리 화면** = **솔리드 고대비·고밀도 표면** — 공간 CRUD·기기 할당·확장 설정·리포트 등 표/폼이 조밀해, 글래스의 반투명·블러가 데이터 가독성과 충돌하므로 불투명 표면으로 처리한다.
 *   토큰을 둘로 가르지 않으므로(순수 웹 전용 톤 배제) 유지비를 낮추고, 글래스 일괄 적용(순수 공유) 대비 관리 표 가독성을 확보하는 절충이다.
 
-### 9) 후속 설계 항목 (항목 1~4 ✅ 완료 — 2026-06-21, post-MVP만 잔여)
-웹(3종 #2)의 **기능 범위·라우팅·셸 골격·부가결정·범위/디자인**(§11-1~8) + **코드 착수 전 4개 후속 설계 항목 모두 확정(✅)**. 남은 건 post-MVP 옵션뿐. (백엔드 forward-spec ledger는 별도 백엔드 트랙 이관 대기 — §11-10 말미.)
-*   ✅ **홈 2-pane 컴포넌트 분해** (2026-06-20 확정 — §11-6 "홈 2-pane 컴포넌트 분해" 블록). 컴포넌트 트리·레이아웃 기본값·상태 소유 모델(A: 전역 스토어+controlled 위젯)·두 동기 경로(②)·live-bound 인라인 카드(③) 확정.
-*   ✅ **`/admin/*` 개별 화면 사양** (항목 2 — 2026-06-20 확정, §11-10). 공통 패턴 + M2 household·M3 spaces·M4 devices·M9 extensions·M6/M7 members·`/admin/system`(M8 흡수)·셸 헬스 pill 전부 설계. **M10 reports만 post-MVP 이연**(백엔드 Phase-2 동일). 백엔드 forward-spec ledger 적재(§11-10 말미).
-*   ✅ **`@omnihub/ui` 공유 패키지 경계** (2026-06-20 확정 — §11-11). 단일 패키지+서브패스(tokens/devices/ws/chat/palette), R1(스토어 로직 공유·인스턴스 앱 소유)·R2(공유층 masking-agnostic), export×소비주체 표, A/B/C 결정.
-*   ✅ **`/setup` first-run 마법사 화면 흐름**(항목 4 — 2026-06-21 확정, §11-12). 6-스텝 선형 마법사(최초관리자 bootstrap·household·공간·세대원 admin.createUser·본인 보안 PIN/Passkey·완료), 전부 SDK/기존 API-backed. **Passkey 등록 UI(§6 미결)도 SDK `passkeyRegister*`로 backed → 해소**(/profile 계정·보안 §11-6-b + setup 스텝5).
-**post-MVP 잔여(⬜):**
-*   ✅(설계 완결) / ⬜(구현 post-MVP) **평면도(floor-plan) 공간 배치 표현 — 월패드 1차 타깃** → **상세 설계 §13**(2026-06-21 확정: 단일 투명 SVG·레이어드 렌더·기하 B(핀+방영역)·단일 평면도 줌 드릴다운(웹)·핀=아이콘+글로우+라벨). **§13-6 forward-spec 전부 확정(2026-06-21)**: ① 스키마=gateway.db v2 가산(`floorplan` BLOB·`device_placement`·`space_geometry`, v1 baseline 불변) ② 오서링 라우트(`/admin/spaces` M3 확장, 전부 resident, live-bound 단일 동기) ③ 아이콘 canon `{en,ko,icon?}` 공유키 확장 ④ **템플릿 라이브러리(§13-7)** — bootstrap 공간 등록 2경로(템플릿 선택/이미지 업로드), 템플릿=프론트 정적 자산·기존 라우트 재사용·**백엔드 무변경**. **잔여=구현 트랙**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산·템플릿 SVG/zones.json 제작). MVP는 카드 그리드.
-*   ⬜ **M10 job-proxy 리포트(`/admin/reports`)** — 백엔드 Phase-2(DESIGN.md:746)와 동일하게 이연. 채널·엔드포인트 확정 후 화면 설계.
-> 재개 지점: MVP 웹 설계(항목 1~4)는 닫힘. 잔여=post-MVP 2건(평면도·M10) + 백엔드 forward-spec ledger 이관. 정본=본 §11.
+### 9) 범위·상태 원장 (scope ledger — 정본, 2026-06-21)
+
+> **이 표가 전 문서의 범위·상태 정본이다.** 다른 절의 "MVP/post-MVP" 표기는 모두 여기를 가리킨다. 두 축은 독립이다(상단 표기 규약 참조): **설계**(✅ 완결 / ⬜ 미착수) ≠ **구현 범위**(MVP / post-MVP 이연).
+
+| 항목 | 설계 | 구현 범위 | 정본 위치 |
+|---|---|---|---|
+| 홈 2-pane 컴포넌트 분해(트리·레이아웃·상태 소유 A·두 동기 경로·live-bound 카드) | ✅ | **MVP** | §11-6 |
+| `/admin/*` 개별 화면(M2 household·M3 spaces·M4 devices·M9 extensions·M6/M7 members·`/admin/system`(M8)·헬스 pill) | ✅ | **MVP** | §11-10 |
+| `@omnihub/ui` 공유 패키지 경계(단일+서브패스, R1·R2, A/B/C) | ✅ | **MVP** | §11-11 |
+| `/setup` first-run 마법사(6-스텝, 전부 SDK/기존 API-backed) | ✅ | **MVP** | §11-12 |
+| 기기 표현 — **카드 그리드** | ✅ | **MVP** | §11-6·§5 |
+| **평면도 공간배치**(레이어드 렌더·기하 B·줌 드릴다운·핀=아이콘+글로우+라벨·gateway.db v2·오서링·아이콘 canon·템플릿) — 월패드 1차 타깃 | ✅ | **post-MVP**(이연) | §13 |
+| M10 job-proxy 리포트(`/admin/reports`) | ⬜ | **post-MVP**(이연) | — |
+
+*   **MVP 웹 설계는 닫혔다**: 코드 착수 전 4개 후속 항목(2-pane 분해·`/admin/*`·`@omnihub/ui`·`/setup`)이 모두 ✅. 백엔드 forward-spec ledger는 별도 백엔드 트랙 이관(§11-10 말미).
+*   **평면도 = 설계 ✅ 완결, 구현만 post-MVP 이연**(§13 전체 + §13-6 forward-spec 확정). MVP 출시는 카드 그리드로 동결하고 평면도는 순수 enhancement(미설정 세대=그리드 폴백). **설계가 끝났으므로 화면·계약은 §13 기준으로 구현·시각화 가능** — "post-MVP"가 곧 "미설계/범위 밖"이 아니다. **잔여 = 구현 트랙뿐**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산·템플릿 SVG/zones.json 제작).
+*   **M10 리포트 = 설계 ⬜ 미착수, post-MVP 이연**(백엔드 Phase-2와 동조, DESIGN.md:746). 채널·엔드포인트 확정 후 화면 설계.
 
 ### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M10 reports만 이연)
 
@@ -521,7 +534,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
 *   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
-*   **bootstrap 초기 등록(2026-06-20 확정)**: 공간 초기 등록은 **household와 동격으로 first-run setup 마법사(M1)에 포함**한다(`POST /api/spaces`, DESIGN.md D19 setup 흐름). 즉 household·공간 모두 **bootstrap이 초기 구성**하고 이후 `/admin/household`·`/admin/spaces`에서 **수정**하는 동일 패턴. setup 마법사 화면 흐름은 §11-9 항목4에서 설계.
+*   **bootstrap 초기 등록(2026-06-20 확정)**: 공간 초기 등록은 **household와 동격으로 first-run setup 마법사(M1)에 포함**한다(`POST /api/spaces`, DESIGN.md D19 setup 흐름). 즉 household·공간 모두 **bootstrap이 초기 구성**하고 이후 `/admin/household`·`/admin/spaces`에서 **수정**하는 동일 패턴. setup 마법사 화면 흐름은 §11-12에서 설계.
 
 **✅ M4 devices (`/admin/devices`) — 2-섹션 컬렉션 화면**(2026-06-20 확정). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, admin 웹은 **할당·편집·삭제만**. 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
 *   **① 미할당 섹션(per-node)**: 행=노드(NodeInfo + ep별 canon ko 타입·역할 미리보기 §5). `[할당]` 모달 = 노드의 **할당 가능 ep 열거**, 각 ep `label`+`space` 입력 → ep별 `PUT /api/devices/{node_id}/{ep}`(device_type 서버 스냅샷). 단일 ep 축약, **infra(RootNode/Aggregator) ep 제외**(§5). resident.
@@ -542,9 +555,9 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **M6 로스터·프로필 편집**: 전 세대원 행(이름·가족역할·연령대·주거공간·멤버십 상태) → 선택 시 5레이어 폼(member-profiles.md §2: 신체·관계·생활·선호·건강안전). 🔴 민감 필드 편집 시 확인 인터랙션. **본인 프로필=aib-auth Browser SDK(자기 세션)**, **admin 타 세대원=Gateway가 admin:* 게이트 통과 후 자체 S2S로 `/internal/users/{id}/profile` PUT(B3) 호출 + write-through 미러**(`auth.md §2.9 B3`·svc-gateway.md 구성원 프로필 — Gateway S2S는 `/admin/*` 호출 불가).
 *   **M7 온보딩**: 신규 세대원 등록=**aib-auth Browser SDK 등록 흐름** + 거주자 role/group 멤버십 할당(`omnihub:resident` autoGrant) + 제거. 계정 라이프사이클(가입·PW·MFA)=aib-auth 도메인(웹 미담당, §11-3). "등록자 전원=거주자"는 admin이 온보딩을 통제하기에 성립.
 *   **forward-spec(B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:*, 본인=self) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출(`/admin/*` 아님 — service 토큰 거부). 데이터는 Gateway가 `state:home:profiles`에 전원 집계 보유.
-*   **bootstrap 초기 등록**: 세대원 등록도 household·공간과 동격으로 **first-run setup 마법사(M1)에 포함**(최초 관리자 생성 후 초기 세대원 등록). §11-9 항목4.
+*   **bootstrap 초기 등록**: 세대원 등록도 household·공간과 동격으로 **first-run setup 마법사(M1)에 포함**(최초 관리자 생성 후 초기 세대원 등록). §11-12.
 
-**B층 잔여**: M10 reports=post-MVP 이연(백엔드 Phase-2 동일, §11-9).
+**B층 잔여**: M10 reports = 설계 ⬜·구현 post-MVP 이연(백엔드 Phase-2 동일, §11-9 원장).
 
 #### 백엔드 forward-spec 작업항목 — ✅ DESIGN.md 이관 완료 (2026-06-21)
 
@@ -683,7 +696,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 ### 5) 셸 레이아웃 — 하단 탭 바 (제어 홈·대화·프로필, 2026-06-21 확정)
 협소 세로 화면 + Capacitor 네이티브이므로 웹 2-pane·월패드 풀캔버스가 아닌 **네이티브 표준 하단 탭 바**를 쓴다. **3탭 — 기본(홈)=제어**:
 
-*   **① 제어(홈, 기본 탭)**: 공간별 매터 기기 **리스트/그리드**(세로 스크롤), 역할별 렌더(§5), §8 ICD 위젯 공유. **평면도 미적용** — 폰 협소화면은 "너무 작게" 재발하므로 **그리드만**(평면도 1차 타깃=월패드 풀캔버스 §2, 웹=개요 보조 §11-9; 모바일 제외). `[+ 기기 추가]` = Matter 커미셔닝 개시(§12-3, 모바일 전담).
+*   **① 제어(홈, 기본 탭)**: 공간별 매터 기기 **리스트/그리드**(세로 스크롤), 역할별 렌더(§5), §8 ICD 위젯 공유. **평면도 미적용** — 폰 협소화면은 "너무 작게" 재발하므로 **그리드만**(평면도 1차 타깃=월패드 풀캔버스 §2, 웹=개요 보조 §13; 모바일 제외). `[+ 기기 추가]` = Matter 커미셔닝 개시(§12-3, 모바일 전담).
 *   **② 대화 (Agent Chat — A 추가)**: **풀스크린** chat. **개인 OAuth 세션 신원 그대로 — PIN 위임 불요**(주머니 속 개인비서; 월패드 PIN 위임·웹 2-pane 스파인과 달리 모바일은 메신저앱식 풀스크린). 공유 chat 프리미티브(§11-11 `@omnihub/ui`/chat), WS 프로토콜(§3)·인라인 액션 카드(§8 위젯·§2-1 제안) 동일. OTT 발급도 본인 세션 JWT 직접(autoGrant·PIN 경유 없음).
 *   **③ 프로필 (B 추가)**: 본인 프로필(**§9-B Auto Revealed — 편집 허용**, profileData via aib-auth) + **계정·보안(U12와 동일, §11-6-b)**: 비밀번호·MFA·Passkey·**PIN `setPin`** 전부 aib-auth Browser SDK 메서드(`changePassword`·`setupMFA*`·`passkeyRegister*`·`setPin`) 위임 — 추가 백엔드 0. **PIN 설정은 모바일/웹에서**(월패드엔 PIN 설정 화면 없음 → 모바일·웹이 PIN 등록 경로). admin:* 보유 시 세대원 관리(M6/7 caregiver)·온보딩도 이 영역. presence 상태·설정도 여기.
 
@@ -703,9 +716,11 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 *   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
 
-## 13. 평면도 공간배치 인프라 (공간 기하 — post-MVP, 3종 공유, 2026-06-21 설계)
+## 13. 평면도 공간배치 인프라 (공간 기하 — 설계 ✅ 완결 / 구현 post-MVP 이연, 3종 공유, 2026-06-21)
 
-기기를 아파트 평면도에 공간 배치로 표출하는 **post-MVP 옵션**. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6 B) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). MVP는 카드 그리드.
+> **상태(§11-9 원장):** 설계 **✅ 완결**(본 §13 전체 + §13-6 forward-spec). 구현은 **post-MVP 이연**. "post-MVP"는 구현 시점만 가리키며, 화면·계약·데이터 모델은 여기서 확정됐으므로 시각화·구현이 가능하다.
+
+기기를 아파트 평면도에 공간 배치로 표출한다. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). **MVP 출시는 카드 그리드**, 평면도는 구현 트랙에서 가산.
 
 **구성 3요소**: ① 평면도 이미지(세대당 1장, 단층 전제) · ② 기기 좌표(x/y, 정규화 0~1) · ③ 방 영역(선택 — 결정 1).
 
@@ -784,9 +799,9 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
     *   **자산 규약(`@omnihub/ui`)**: 아이콘 키 1개 = SVG 1개(`currentColor` 단색·정사각 viewBox·평면도 핀/그리드 카드 공용). 3종 클라이언트 공유(§11-11). 키 네임스페이스=가전 도메인 안정 명칭(`bulb`·`plug`·`switch`·`lock`·`blind`·`thermostat`·`fan`·`ac`·`air`·`sensor-motion`·`sensor-contact`·`sensor-climate`·`sensor-leak`·`sensor-smoke`·`camera`·`doorbell`·`speaker`·`tv`·`washer`·`dryer`·`dishwasher`·`fridge`·`oven`·`cooktop`·`vacuum`·`evse`·`meter`·`valve` 등).
     *   **자산 제작 완료(2026-06-21)**: ① `device-types.json` `icon` 키 배선 완료(76 device_type 매핑·`_meta.icon_policy` 주석, 인프라/모호 15종=role 폴백) ② 키별 SVG 41종 제작(`packages/device-canon/icons/{key}.svg`, currentColor 24×24) ③ role 폴백 아이콘(`target`/`controller`/`sensor`/`generic`) 포함. 컨택트시트 렌더 검증.
 
-### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 2경로 (✅ 확정 2026-06-21, post-MVP)
+### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 2경로 (설계 ✅ 완결 2026-06-21 / 구현 post-MVP)
 
-> **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). zone·이미지 의존이라 **post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+zone +이미지 상위집합**.
+> **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). zone·이미지 의존이라 **구현 post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+zone +이미지 상위집합**.
 
 *   **목적**: bootstrap **공간 등록**(setup §11-12 스텝3)을 **2경로**로 — ① 템플릿 선택 ② 자기 이미지 업로드. 템플릿 = `{평면도 SVG, 방 영역 + 기본 이름}` 번들이라, 선택 시 공간·영역·이미지가 한 번에 구성되고 세대주는 이름·영역만 다듬는다.
 *   **라이브러리 = 프론트 정적 자산, `web` 컨테이너 온디맨드 서빙(2026-06-22 정련 — §5 배포 전략)**: 아이콘(빌드 번들)과 달리 템플릿은 **오서링 1회·무거움**이라 각 빌드에 동봉하지 않고 **web 정적 컨테이너 공유 경로에서 fetch**한다. 예 `/assets/floorplan-templates/{id}/{plan.svg, zones.json}` — 웹(`/setup`)·월패드 셋업이 **한 copy를 공유 fetch**(새 ingress의 web 컨테이너가 두 빌드+`/assets` 호스팅; **모바일은 평면도 미오서링이라 미참조**). 소스는 모노레포(예 `packages/floorplan-templates/`)에 두고 **배포 시 web 정적 디렉터리로 복사**. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등). gateway는 여전히 template-agnostic(백엔드 무변경).

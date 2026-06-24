@@ -1,0 +1,135 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<link rel="stylesheet" href="omni.css">
+<style>
+.app{height:100vh;display:flex;flex-direction:column;padding:22px 26px 24px;gap:18px}
+.wh{flex:none;display:flex;align-items:center;gap:26px;padding:16px 22px;border-radius:22px;
+  background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(22px) saturate(150%)}
+.clock{display:flex;align-items:baseline;gap:12px}
+.clock .t{font-family:var(--mono);font-size:38px;font-weight:500;line-height:1}
+.clock .d{font-size:13px;color:var(--ink-3);line-height:1.5}.clock .d b{color:var(--ink-2);font-weight:600}
+.wsep{width:1px;height:42px;background:var(--line)}
+.wx{display:flex;align-items:center;gap:12px}.wx svg{width:34px;height:34px;color:var(--amber)}
+.wx .t{font-family:var(--mono);font-size:24px}.wx .m{font-size:12px;color:var(--ink-3);line-height:1.5}
+.wh .right{margin-left:auto;display:flex;align-items:center;gap:14px}
+.unassigned{display:inline-flex;align-items:center;gap:9px;padding:9px 15px;border-radius:999px;font-size:13px;
+  color:#bcd0ff;background:rgba(120,160,255,.12);border:1px solid rgba(120,160,255,.26)}
+.unassigned .b{width:8px;height:8px;border-radius:50%;background:#7fa6ff;box-shadow:0 0 9px #7fa6ff}
+.talk{display:inline-flex;align-items:center;gap:10px;padding:13px 24px;border-radius:14px;font-size:16px;font-weight:700;
+  color:#241405;background:linear-gradient(135deg,var(--amber),#e89a45);box-shadow:0 10px 26px -8px rgba(246,184,92,.65)}
+.talk svg{width:21px;height:21px}
+
+.canvas{flex:1;display:flex;flex-direction:column;gap:16px;min-height:0}
+.toolbar{flex:none;display:flex;align-items:center;gap:14px}
+.viewtog{display:flex;gap:5px;padding:5px;border-radius:14px;background:var(--glass);border:1px solid var(--line)}
+.viewtog span{padding:8px 16px;border-radius:10px;font-size:14px;font-weight:600;color:var(--ink-3);display:inline-flex;align-items:center;gap:7px}
+.viewtog span svg{width:16px;height:16px}
+.viewtog span.on{color:#1b1205;background:linear-gradient(120deg,var(--amber),#f0a44e)}
+.legend{margin-left:auto;display:flex;gap:16px;font-size:12.5px;color:var(--ink-3)}
+.legend i{display:inline-flex;align-items:center;gap:6px}
+.legend .sw{width:10px;height:10px;border-radius:3px}
+.sw.on{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+.sw.off{background:rgba(255,255,255,.18)}
+
+/* ---- floorplan layered render ---- */
+.fp{flex:1;position:relative;border-radius:24px;min-height:0;
+  background:radial-gradient(120% 120% at 50% 20%,rgba(255,255,255,.05),rgba(255,255,255,.015));
+  border:1px solid var(--line);backdrop-filter:blur(20px) saturate(140%);overflow:hidden}
+.fp .stage{position:absolute;inset:34px 40px;}
+/* layer1: floorplan line svg (currentColor) */
+.fp .lines{position:absolute;inset:0;width:100%;height:100%;color:rgba(206,216,238,.34)}
+/* layer2: room zones + tint */
+.room{position:absolute;border-radius:10px;border:1px dashed rgba(255,255,255,.10)}
+.room .rn{position:absolute;top:9px;left:12px;font-size:13px;font-weight:600;color:var(--ink-3);letter-spacing:.01em}
+.room.active{background:radial-gradient(120% 120% at 50% 40%,var(--amber-soft),rgba(246,184,92,.04));
+  border-color:rgba(246,184,92,.28)}
+.room.active .rn{color:var(--amber)}
+.room .cnt{position:absolute;top:9px;right:12px;font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+/* layer3: device pins */
+.pin{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:6px;z-index:3}
+.pin .chip{width:50px;height:50px;border-radius:15px;display:grid;place-items:center;color:var(--ink-2);
+  background:rgba(20,26,46,.72);border:1px solid var(--line-2);backdrop-filter:blur(6px)}
+.pin .chip svg{width:25px;height:25px}
+.pin .lab{font-size:12px;font-weight:600;color:var(--ink-2);padding:3px 9px;border-radius:999px;
+  background:rgba(16,21,38,.78);border:1px solid var(--line);white-space:nowrap}
+.pin .lab .v{font-family:var(--mono);color:var(--ink-3);margin-left:5px}
+.pin.on .chip{color:var(--amber);background:var(--amber-soft);border-color:rgba(246,184,92,.5);
+  box-shadow:0 0 26px -2px rgba(246,184,92,.7),inset 0 0 12px rgba(246,184,92,.25)}
+.pin.on .lab{color:var(--amber)}
+.pin.teal .chip{color:var(--teal);border-color:rgba(95,227,198,.4);box-shadow:0 0 18px -4px rgba(95,227,198,.5)}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-spark" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l1.8 5.7L19.5 9.5 13.8 11.3 12 17l-1.8-5.7L4.5 9.5l5.7-1.8z"/></symbol>
+<symbol id="i-bulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.3 1 2.5h6c0-1.2.3-1.8 1-2.5A6 6 0 0 0 12 3z"/></symbol>
+<symbol id="i-blind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 9h16M4 13h16M4 17h16M12 20v2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-thermo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></symbol>
+<symbol id="i-snow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2v20M4 7l16 10M20 7L4 17M12 6l-3 2 3 2 3-2zM12 18l-3-2 3-2 3 2z"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+<symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M3 10h7V3M14 3v7h7M10 21v-7H3M21 14h-7v7"/></symbol>
+</defs></svg>
+
+<div class="app">
+  <header class="wh">
+    <div class="brand"><span class="mark"><svg><use href="#i-spark"/></svg></span><div class="name">Omni<b>Hub</b></div></div>
+    <div class="wsep"></div>
+    <div class="clock"><span class="t mono">20:47</span><span class="d"><b>6월 24일</b> 화요일<br>서울 강남구</span></div>
+    <div class="wsep"></div>
+    <div class="wx"><svg><use href="#i-sun"/></svg><span class="t mono">18°</span><span class="m">맑음<br>미세먼지 좋음</span></div>
+    <div class="right"><span class="unassigned"><span class="b"></span>새 기기 2 · 폰·웹에서 배정</span>
+      <span class="talk"><svg><use href="#i-chat"/></svg>대화</span></div>
+  </header>
+
+  <main class="canvas">
+    <div class="toolbar">
+      <div class="viewtog">
+        <span><svg><use href="#i-grid"/></svg>그리드</span>
+        <span class="on"><svg><use href="#i-plan"/></svg>평면도</span>
+      </div>
+      <div class="legend">
+        <i><span class="sw on"></span>켜짐 / 작동 중</i>
+        <i><span class="sw off"></span>꺼짐</i>
+        <i>방을 누르면 그 방 기기를 제어해요</i>
+      </div>
+    </div>
+
+    <!-- layered floorplan: layer0 glass(.fp) / layer1 lines / layer2 rooms / layer3 pins -->
+    <section class="fp">
+      <div class="stage">
+        <!-- layer 1: floorplan line art (transparent SVG, currentColor) -->
+        <svg class="lines" viewBox="0 0 100 64" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="0.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3 H97 V61 H3 Z" stroke-width="0.7"/>
+          <!-- vertical wall x=28 (door gap y40-47) -->
+          <path d="M28 3 V40 M28 47 V61"/>
+          <!-- vertical wall x=72 (door gap y40-47) -->
+          <path d="M72 3 V40 M72 47 V61"/>
+          <!-- horizontal wall y=32 (door gaps) -->
+          <path d="M3 32 H13 M21 32 H46 M54 32 H80 M88 32 H97"/>
+          <!-- entrance door swing (현관) -->
+          <path d="M3 52 H10 A7 7 0 0 0 10 45" stroke-width="0.4" opacity=".7"/>
+        </svg>
+
+        <!-- layer 2: room zones + tint  (top%=y/64*100) -->
+        <div class="room"        style="left:3%;top:4.7%;width:25%;height:43%"><span class="rn">침실</span><span class="cnt">1</span></div>
+        <div class="room"        style="left:3%;top:50%;width:25%;height:45.3%"><span class="rn">현관</span><span class="cnt">1</span></div>
+        <div class="room"        style="left:28%;top:4.7%;width:44%;height:43%"><span class="rn">주방</span><span class="cnt">1</span></div>
+        <div class="room active" style="left:28%;top:50%;width:44%;height:45.3%"><span class="rn">거실</span><span class="cnt">3</span></div>
+        <div class="room active" style="left:72%;top:4.7%;width:25%;height:43%"><span class="rn">안방</span><span class="cnt">1</span></div>
+        <div class="room"        style="left:72%;top:50%;width:25%;height:45.3%"><span class="rn">욕실</span><span class="cnt">1</span></div>
+
+        <!-- layer 3: device pins (icon + glow + label) -->
+        <div class="pin"      style="left:16%;top:24%"><span class="chip"><svg><use href="#i-bulb"/></svg></span><span class="lab">침실 조명</span></div>
+        <div class="pin on"   style="left:84%;top:23%"><span class="chip"><svg><use href="#i-bulb"/></svg></span><span class="lab">안방 조명</span></div>
+        <div class="pin"      style="left:50%;top:26%"><span class="chip"><svg><use href="#i-bulb"/></svg></span><span class="lab">식탁 조명</span></div>
+        <div class="pin on"   style="left:50%;top:68%"><span class="chip"><svg><use href="#i-bulb"/></svg></span><span class="lab">거실 메인등 <span class="v">75%</span></span></div>
+        <div class="pin"      style="left:36%;top:84%"><span class="chip"><svg><use href="#i-blind"/></svg></span><span class="lab">블라인드 <span class="v">40%</span></span></div>
+        <div class="pin on"   style="left:64%;top:84%"><span class="chip"><svg><use href="#i-snow"/></svg></span><span class="lab">에어컨 <span class="v">24°</span></span></div>
+        <div class="pin teal" style="left:15%;top:74%"><span class="chip"><svg><use href="#i-lock"/></svg></span><span class="lab">현관 도어락 · 잠김</span></div>
+        <div class="pin teal" style="left:85%;top:72%"><span class="chip"><svg><use href="#i-thermo"/></svg></span><span class="lab">온습도 <span class="v">24.5°</span></span></div>
+      </div>
+    </section>
+  </main>
+</div>
+</body></html>

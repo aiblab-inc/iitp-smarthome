@@ -1,0 +1,184 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<link rel="stylesheet" href="omni.css">
+<style>
+.app{height:100vh;display:flex;flex-direction:column}
+/* top nav */
+.nav{height:60px;flex:none;display:flex;align-items:center;gap:22px;padding:0 24px;
+  border-bottom:1px solid var(--line);background:rgba(12,16,30,.55);
+  backdrop-filter:blur(22px) saturate(150%)}
+.nav .links{display:flex;gap:4px;margin-left:8px}
+.nav .links a{padding:8px 14px;border-radius:10px;font-size:14px;font-weight:600;color:var(--ink-3);text-decoration:none}
+.nav .links a.active{color:var(--ink);background:var(--glass)}
+.nav .links a.adm{color:var(--ink-2);display:inline-flex;align-items:center;gap:5px}
+.nav .right{margin-left:auto;display:flex;align-items:center;gap:11px}
+.avatar{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;
+  background:linear-gradient(140deg,#6f7bdc,#a45fc9);color:#fff;border:1px solid var(--line-2)}
+/* greeting strip */
+.greet{flex:none;display:flex;align-items:center;justify-content:space-between;padding:18px 26px 14px}
+.greet h1{font-size:21px;font-weight:700;letter-spacing:-.02em}
+.greet h1 span{color:var(--amber)}
+.greet .sub{font-size:13px;color:var(--ink-3);margin-top:3px}
+.wx{display:flex;align-items:center;gap:13px}
+.wx .t{font-family:var(--mono);font-size:26px;font-weight:500}
+.wx .ic-wx{width:38px;height:38px;color:var(--amber)}
+.wx .meta{font-size:12px;color:var(--ink-3);text-align:right;line-height:1.5}
+/* panes */
+.panes{flex:1;display:flex;gap:16px;padding:4px 22px 22px;min-height:0}
+.pane{border-radius:24px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.chat{flex:0 0 57%;background:var(--glass);border:1px solid var(--line);
+  backdrop-filter:blur(22px) saturate(150%)}
+.devs{flex:1;background:rgba(255,255,255,.03);border:1px solid var(--line);
+  backdrop-filter:blur(20px) saturate(140%)}
+.pane .ph{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;
+  border-bottom:1px solid var(--line);flex:none}
+.pane .ph .ttl{font-size:13px;font-weight:700;letter-spacing:.02em;display:flex;align-items:center;gap:9px}
+.pane .ph .ic-h{width:18px;height:18px;color:var(--amber)}
+.stream{flex:1;overflow:hidden;padding:20px 20px 8px;display:flex;flex-direction:column;gap:16px}
+.chat .foot{padding:14px 18px 18px;flex:none}
+.devbody{flex:1;overflow:hidden;padding:16px 18px;display:flex;flex-direction:column;gap:15px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+.drag{width:5px;align-self:center;height:54px;border-radius:3px;background:var(--line-2);margin:0 -4px;flex:none}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-spark" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l1.8 5.7L19.5 9.5 13.8 11.3 12 17l-1.8-5.7L4.5 9.5l5.7-1.8z"/></symbol>
+<symbol id="i-bulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.3 1 2.5h6c0-1.2.3-1.8 1-2.5A6 6 0 0 0 12 3z"/></symbol>
+<symbol id="i-blind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 9h16M4 13h16M4 17h16M12 20v2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-thermo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></symbol>
+<symbol id="i-switch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="8" cy="12" r="3" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-3-7z"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></symbol>
+</defs></svg>
+
+<div class="app">
+  <!-- top nav -->
+  <nav class="nav">
+    <div class="brand"><span class="mark"><svg><use href="#i-spark"/></svg></span>
+      <div><div class="name">Omni<b>Hub</b></div></div></div>
+    <div class="links">
+      <a href="#" class="active">홈</a><a href="#">자동화</a><a href="#">프로필</a>
+      <a href="#" class="adm">관리 <svg width="13" height="13" style="opacity:.7"><use href="#i-chev"/></svg></a>
+    </div>
+    <div class="right">
+      <span class="pill"><span class="dot ok"></span>정상</span>
+      <span class="pill"><span class="dot live"></span>실시간 연결됨</span>
+      <span class="pill"><span class="kbd">⌘K</span> 명령</span>
+      <span class="avatar">지</span>
+    </div>
+  </nav>
+
+  <!-- greeting + weather -->
+  <div class="greet">
+    <div>
+      <h1>좋은 저녁이에요, <span>지훈</span>님</h1>
+      <div class="sub">우리집 · 거실 외 2개 공간 · 기기 9대 연결됨</div>
+    </div>
+    <div class="wx">
+      <svg class="ic-wx"><use href="#i-sun"/></svg>
+      <div class="t mono">18°</div>
+      <div class="meta">맑음 · 서울 강남구<br>습도 52% · 미세먼지 좋음</div>
+    </div>
+  </div>
+
+  <!-- 2-pane -->
+  <div class="panes">
+    <!-- chat spine -->
+    <section class="pane chat">
+      <div class="ph"><div class="ttl"><svg class="ic-h"><use href="#i-chat"/></svg>대화로 제어하기</div>
+        <span class="eyebrow">개인 세션 · 지훈</span></div>
+      <div class="stream">
+        <div class="bubble me">거실 불 꺼줘</div>
+
+        <div>
+          <div class="who">OmniHub 에이전트</div>
+          <div class="bubble ai">거실 조명을 껐어요. 지금 거실은 모두 소등된 상태예요.
+            <div class="inline-dev">
+              <span class="ic"><svg><use href="#i-bulb"/></svg></span>
+              <div class="meta"><div class="nm">거실 조명</div><div class="ty">밝기조절 조명 · 거실</div></div>
+              <span class="tg"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="bubble me">매일 밤에 거실 불 자동으로 꺼줘</div>
+
+        <div>
+          <div class="who">OmniHub 에이전트</div>
+          <div class="bubble ai">이런 자동화를 만들어 드릴까요?
+            <div class="sug">
+              <div class="h"><svg width="15" height="15"><use href="#i-spark"/></svg>자동화 제안</div>
+              <div class="t">매일 <b>23:00</b>에 <b>거실 조명</b>을 끕니다.</div>
+              <div class="acts"><span class="btn">거절</span><span class="btn primary">수락</span></div>
+            </div>
+          </div>
+          <div class="typing" style="margin-top:12px"><i></i><i></i><i></i> 에이전트가 작업 중…</div>
+        </div>
+      </div>
+      <div class="foot">
+        <div class="chatinput">
+          <span class="ph" style="border:0;padding:0;background:none">메시지를 입력하거나 명령하세요 — “안방 온도 24도로”</span>
+          <span class="send"><svg><use href="#i-send"/></svg></span>
+        </div>
+      </div>
+    </section>
+
+    <div class="drag"></div>
+
+    <!-- device panel -->
+    <section class="pane devs">
+      <div class="ph"><div class="ttl"><svg class="ic-h"><use href="#i-grid"/></svg>기기</div>
+        <span class="eyebrow">보고 · 클릭으로 제어</span></div>
+      <div class="devbody">
+        <div class="tabs">
+          <span class="tab active">거실 <span class="cnt">5</span></span>
+          <span class="tab">안방 <span class="cnt">3</span></span>
+          <span class="tab">주방 <span class="cnt">1</span></span>
+        </div>
+        <div class="grid">
+          <!-- dimmable light ON -->
+          <div class="card on">
+            <div class="top"><span class="ic"><svg><use href="#i-bulb"/></svg></span><span class="tg on"></span></div>
+            <div><div class="nm">거실 메인등</div><div class="ty">밝기조절 조명</div></div>
+            <div><div class="row"><span class="val">70%</span></div>
+              <div class="sld" style="margin-top:7px"><span class="fill" style="width:70%"></span><span class="knob" style="left:70%"></span></div></div>
+          </div>
+          <!-- blind -->
+          <div class="card">
+            <div class="top"><span class="ic"><svg><use href="#i-blind"/></svg></span><span class="val">40%</span></div>
+            <div><div class="nm">거실 블라인드</div><div class="ty">블라인드</div></div>
+            <div class="sld"><span class="fill" style="width:40%"></span><span class="knob" style="left:40%"></span></div>
+          </div>
+          <!-- door lock -->
+          <div class="card">
+            <div class="top"><span class="ic"><svg><use href="#i-lock"/></svg></span><span class="badge locked">잠김</span></div>
+            <div><div class="nm">현관 도어락</div><div class="ty">도어락</div></div>
+            <div class="row"><span class="val" style="color:var(--ink-3)">10분 전 잠김</span><span class="tg on"></span></div>
+          </div>
+          <!-- temp sensor -->
+          <div class="card">
+            <div class="top"><span class="ic"><svg><use href="#i-thermo"/></svg></span><span class="badge sensor">센서</span></div>
+            <div><div class="nm">거실 온습도</div><div class="ty">온도 센서</div></div>
+            <div class="row"><span class="val" style="font-size:18px;color:var(--ink)">24.5°</span><span class="val">습도 52%</span></div>
+          </div>
+          <!-- controller switch -->
+          <div class="card">
+            <div class="top"><span class="ic"><svg><use href="#i-switch"/></svg></span><span class="badge trig">자동화 트리거</span></div>
+            <div><div class="nm">거실 무드 스위치</div><div class="ty">스위치 · 입력</div></div>
+            <div class="val" style="color:var(--ink-3)">버튼 누름 → 자동화 실행</div>
+          </div>
+          <!-- pending -->
+          <div class="card pending">
+            <div class="top"><span class="ic"><svg><use href="#i-bulb"/></svg></span><span class="tg on"></span></div>
+            <div><div class="nm">안방 조명</div><div class="ty">조명</div></div>
+            <div class="ov"><div class="spinner"></div><div class="lbl">적용 중…</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+</body></html>
