@@ -486,6 +486,25 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **`/admin/*` 관리 화면** = **솔리드 고대비·고밀도 표면** — 공간 CRUD·기기 할당·확장 설정·리포트 등 표/폼이 조밀해, 글래스의 반투명·블러가 데이터 가독성과 충돌하므로 불투명 표면으로 처리한다.
 *   토큰을 둘로 가르지 않으므로(순수 웹 전용 톤 배제) 유지비를 낮추고, 글래스 일괄 적용(순수 공유) 대비 관리 표 가독성을 확보하는 절충이다.
 
+**토큰 아키텍처 (확정 2026-06-24) — 2계층 semantic + 스코프 override + 순수 CSS 배포**
+
+§8 "토큰 한 벌 + 표면 분기"의 구현 형태를 다음으로 확정한다. 3축 결정:
+
+*   **① 계층 = 2계층(primitive → semantic)**. `primitive`=원색/원시값 팔레트(`--blue-500`·`--gray-900`·`--space-1..8`·`--font-…`), `semantic`=의미 토큰(`--color-accent`·`--surface-bg`·`--text-primary`·`--radius-card`)이 primitive를 참조. **컴포넌트는 semantic만 참조**(primitive 직접 참조 금지). 근거: 표면 분기가 **semantic 레이어 스코프 override 한 곳**으로 떨어져 §8과 정확히 일치. flat 단일계층(표면 분기 시 전체 포크·override 산재로 글래스/솔리드 동일 페이지 공존에 부적합)과 3계층 component 토큰(단일세대·3클라이언트엔 과설계)은 배제.
+*   **② 변형 메커니즘 = 클래스/`data-*` 스코프 override**(CSS 캐스케이드). `.surface-glass{…semantic override…}`·`.surface-solid{…}`를 컨테이너에 부여 → **런타임 전환·중첩 가능**(chat 글래스와 `/admin` 솔리드가 같은 셸에 공존하므로 필수). 빌드타임 테마 분리 번들(런타임 전환 불가)·`prefers-color-scheme` 단독(표면별 override 불가)은 배제. 다크/라이트 등 추가 테마도 동일 스코프 메커니즘(`[data-theme=…]`)으로 확장.
+*   **③ 배포 = 순수 CSS 파일**(`@omnihub/ui/styles/*.css` import, Vanilla CSS 스택 §189 정합). 빌드 도구 0·**Capacitor 오프라인 번들 정적 동봉**(런타임 fetch 불가 제약 충족 — `device-canon` 아이콘 §164와 동일 전략). Style Dictionary(JSON SoT→CSS+TS 생성, 타입안전·멀티포맷)는 토큰이 커지거나 타입안전이 필요해질 때의 **후속 업그레이드**로 보류, CSS-in-JS는 스택상 배제.
+
+구조:
+```
+@omnihub/ui/styles/
+  primitives.css   :root { --blue-500; --gray-900; --space-1..8; --font-… }
+  semantic.css     :root { --color-accent; --surface-bg; --text-primary; --radius-card }
+  surfaces.css     .surface-glass{…override semantic…}  .surface-solid{…}
+  themes.css       [data-theme=dark]{…}  (선택·후속)
+```
+
+→ UI 변경 용이성은 이 토큰 아키텍처 + **MSW v2 백엔드-독립 반복**(§6·§197) + **`@omnihub/ui` controlled 컴포넌트 경계**(§1·항목3)의 조합으로 달성한다. 토큰 1개 변경이 3종 클라이언트에 일관 전파되고, 표면/테마 교체는 스코프 변수 override 한 곳으로 떨어진다.
+
 ### 9) 범위·상태 원장 (scope ledger — 정본, 2026-06-21)
 
 > **이 표가 전 문서의 범위·상태 정본이다.** 다른 절의 "MVP/post-MVP" 표기는 모두 여기를 가리킨다. 두 축은 독립이다(상단 표기 규약 참조): **설계**(✅ 완결 / ⬜ 미착수) ≠ **구현 범위**(MVP / post-MVP 이연).
