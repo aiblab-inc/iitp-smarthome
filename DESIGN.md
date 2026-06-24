@@ -1446,3 +1446,23 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **검증된 정상 동작(참고)**: 메신저 인바운드/발송·resident scope 하드코딩·per-user thread 격리·matter `InvokeCommand`(OnOff) 제어·B3 coarse merge(`PUT /api/member-profiles/me` accounts 교체·타 키 유지)·gateway write-through 미러는 모두 라이브 E2E 통과. 두 갭은 **자동 알림/백필**의 구멍이지 기능 부재가 아님.
 
+### D27-INV — 재미러 완전성 불변식 (X2 Re-mirror Completeness)
+
+> L1·L5의 공통 근본을 일반화한 **설계 불변식**. `omnihub-redis`는 ephemeral(volume 없음)이라 재시작/콜드스타트 시 전체 유실된다. **새 redis 상태 키·파생 투영을 추가할 때마다 아래 체크리스트를 통과시킨다.** 정본: redis-keys §11.6(X2)·각 서비스 재미러 경로.
+
+**불변식.** 어떤 서비스가 omnihub-redis에 *소유 상태*를 쓴다면, 그 서비스의 재미러(X2 reconnect 콜백 + 콜드스타트 1회 호출)는 **자기 소유의 모든 키와 그 파생 투영을 빠짐없이** 재구축해야 한다. "평시 write 경로가 채우는 것"과 "재미러가 채우는 것"의 집합이 어긋나면 곧 콜드스타트 갭이다.
+
+**신규 redis 키/투영 추가 시 체크리스트:**
+
+1. **위치** — 이 키가 ephemeral omnihub-redis에 사는가? (auth-redis·matter-data 등 *영속* 스토어면 해당 없음.) 그렇다면 재시작 시 유실되므로 재미러 대상이다.
+2. **소유자** — 이 키를 누가 write 하는가? 그 서비스가 재미러 책임자다(단일 writer 원칙). 소비자는 재미러하지 않는다.
+3. **경로 대칭(핵심)** — *평시 write 경로*(write-through·이벤트 핸들러)와 *재미러 경로*(reconnect·콜드스타트) **양쪽이 동일 키 집합**을 채우는가?
+   - L5 패턴: write-through(`mirrorToRedis`)는 `messenger_routing`을 채우나 재미러(`BootstrapProfiles`)는 누락 → 투영 로직을 **공유 헬퍼**(`mirrorProfileToPipe`)로 단일화해 양 경로가 같은 코드를 타게 한다.
+   - L1 패턴: 재미러가 *원본*(cluster_meta·availability)만 채우고 *파생값*(attr `cl:*`)은 누락 → 재미러가 파생까지 포함.
+4. **콜드스타트 자기제한** — 재미러는 **전체 유실에만** 동작하고 평시 재연결·pool 성장·blip엔 no-op여야 한다(I/O·이벤트 폭주 차단). 센티넬(L5: `spaces` 존재 검사) 또는 필드 부재 감지(L1: `cl:*` 부재)로 가드.
+5. **재발행 부작용** — 재미러가 `publish`를 동반하면 소비자 부작용을 검토한다. 상태 동기화용 재발행이 *행위 트리거*(자동화·알림)로 오인되지 않도록 분리한다(L1: `triggered_by='backfill'` → agent `engine.evaluate` skip).
+6. **순서** — HSET(상태) → PUBLISH(트리거) 순서 준수(§11.6) — 소비자가 이벤트 수신 후 HGETALL 시 최신 보장.
+7. **소비자 재구축 보장** — 재미러 후 in-memory 소비자(역색인·HomeContext 등)가 갱신되는가? 발행(`profile_updated` 등) 또는 소비자 자신의 reconnect-rebuild(messenger `ReconnectHealer(extra=_reindex)`) 중 하나로 **반드시** 트리거되어야 한다.
+
+**현재 소유자별 재미러 정합 상태(2026-06-24):** matter `reMirrorOwnedState`(manifest·cluster_meta·availability·**attr 콜드스타트 백필** L1) · gateway `reMirrorAll`(spaces·reg·household·profiles·**messenger_routing** L5) · messenger `ReconnectHealer`(manifest·역색인 rebuild). 신규 키 추가 시 본 표에 소유자·재미러 포함 여부를 갱신한다.
+
