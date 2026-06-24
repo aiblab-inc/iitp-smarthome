@@ -1430,3 +1430,16 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **기준 커밋:** `af8224c`(보안 fix) ← `4377bd6`(core health) ← `615b60d`(#7 1A+2B) ← … `cae7719`(#2). 빌드·vet·전체 테스트 통과 상태.
 
+---
+
+## D27 — 라이브 E2E 검증 발견 갭 (Live-E2E Robustness Gaps) ⬜
+
+> 2026-06-24 텔레그램 메신저 + 기기제어 라이브 E2E 검증(봇 토큰 발급·세대원 telegram 바인딩·"거실 불" 제어) 중 발견한 robustness 갭 2건. **둘 다 "redis 캐시 재구축 서사의 알림/백필 구멍"** — MVP 차단 아님(우회 가능·발현 조건 제한적), 사용자 지시로 **별도 후속 항목**으로 기록. 정본 코드=각 서비스, 본 절은 추적 ledger.
+
+| ID | 갭 | 근거·증상 (file:line) | 발현 조건 | 수정 방향 | 상태 |
+|---|---|---|---|---|---|
+| L1 | matter 콜드스타트 cluster-attr 백필 누락 | redis 콜드스타트 후 matter 재구독이 `availability`+`cluster_meta`만 재기록하고 cluster 속성값(`cl:6:onOff` 등)은 미백필 — `activeReadNode`(능동 read)가 `GetNodeState` RPC에서만 호출됨(`services/matter/index.js:738`, startup/reconnect 경로에 없음). agent self-heal도 redis attr를 **읽기만** 하고 matter 능동 read 미호출(`services/agent/core.py:409~445`). 결과: agent `devices[*].clusters={}` → `control_device`가 `cl not in clusters` 게이트에서 "지원하지 않음"으로 **조용히 실패**(RPC 미도달, `core.py:1792`) | `omnihub-redis` 볼륨 부재(ephemeral)로 재시작/flush 후, 커미셔닝이 이전 redis 인스턴스에서 된 경우. 첫 속성변경 또는 `GetNodeState` 호출 전까지 지속. (2026-06-24 E2E는 15노드 `GetNodeState` 수동 호출로 우회) | ① matter가 노드 (재)연결 시 `activeReadNode`로 cluster 속성 backfill, 또는 ② agent self-heal이 clusters 빈 기기에 `GetNodeState` 능동 호출. **선결정**: redis를 영속(volume) vs 완전 재구축 캐시로 볼지 — 후자면 cluster 속성도 재구축 경로에 포함해야 정합. 정본: redis-keys §11.6(X2)·svc-matter DM5/M6·svc-agent self-heal | ⬜ |
+| L2 | member-profile PUT이 `profile_updated` 미발행 | `PUT /api/member-profiles/{id\|me}` write-through(`services/gateway/auth_s2s.go:75` `mirrorToRedis`)가 `state:home:messenger_routing` 미러링만 하고 `profile_updated`를 **미발행**. `PublishProfileUpdated` 호출자는 `remirror.go`(startup 재미러)·`db.go:253`(`TriggerProfileUpdateEvent` = spaces/device 변경)뿐. 결과: **프로필로 메신저 ID를 등록/변경해도 messenger 역색인·agent self-heal이 자동 갱신 안 됨** → 재시작/재미러 전까지 stale | 웹 `/profile` 또는 API로 `accounts.{telegram,discord}` 등록/변경 시 매번. (2026-06-24 아빠 telegram API 등록 E2E는 수동 `profile_updated` 발행으로 역색인 갱신=entries 2 확인) | write-through 성공 후 `profile_updated`(또는 경량 messenger 전용 reindex 신호) 발행. N1 투영 소비 정본(integration-messengers §2.5)과 정합 — 등록 즉시 역색인 반영 보장 | ⬜ |
+
+**검증된 정상 동작(참고)**: 메신저 인바운드/발송·resident scope 하드코딩·per-user thread 격리·matter `InvokeCommand`(OnOff) 제어·B3 coarse merge(`PUT /api/member-profiles/me` accounts 교체·타 키 유지)·gateway write-through 미러는 모두 라이브 E2E 통과. 두 갭은 **자동 알림/백필**의 구멍이지 기능 부재가 아님.
+
