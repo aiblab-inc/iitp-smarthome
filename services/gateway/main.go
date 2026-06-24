@@ -1073,6 +1073,15 @@ func (s *GatewayServer) handleMemberProfiles(w http.ResponseWriter, r *http.Requ
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write(raw)
+		// L2 — 프로필 변경(특히 accounts.{telegram,discord}·quiet_hours)을 전 서비스에 통지:
+		// messenger 역색인 재구성·agent self-heal 트리거. write-through 가 messenger_routing 을
+		// 이미 미러링했으므로 소비자는 이 발행을 받고 즉시 재조회한다. best-effort(실패해도 PUT 응답 무영향).
+		// db 미초기화(테스트·degraded) 시 스냅샷 조회를 건너뛴다 — 발행은 db+redis 동반 기동 전제.
+		if s.db != nil {
+			if err := TriggerProfileUpdateEvent(r.Context(), s.db); err != nil {
+				log.Warn("profile_updated publish after member-profile update failed", "target", targetID, "err", err)
+			}
+		}
 	default:
 		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
 	}
