@@ -426,4 +426,4 @@ extensions/
 
 > 프로세스 기동/종료 = 서비스 활성화/비활성화. (확장 — OmniHub 부트스트랩 시 설치, Supervisor 관리)  
 > Supervisor가 배포 시 `sys:services`에 manifest 사전 등록. 기동 후 `relay.heartbeat`로 liveness 유지. graceful·크래시 종료는 Supervisor가 HDEL+`service:down` 처리 — 누락돼도 `omnihub:sys:health:kma` TTL 만료가 backstop(`extension-contract.md §5.2`).  
-> 배포 구성(systemd, docker-compose 등)은 D12 배포 설계 문서에서 다룬다.
+> 배포 구성(docker-compose 단일)은 D12 배포 설계 문서에서 다룬다.

@@ -618,7 +618,7 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 1.  **Redis 브로커 SPOF (R25)**
     *   **제약**: 단일 머신 구조에서 Redis 데몬 중단 시 이벤트 전파 및 공유 캐시 갱신이 전면 마비됩니다.
-    *   **예방책**: systemd unit에 NATS 대비 풋프린트가 현격히 낮고 안정적인 Redis를 최우선 크리티컬 종속성으로 강제 결합합니다 (`Requires=redis-server.service`).
+    *   **예방책**: compose `depends_on: {omnihub-redis: {condition: service_healthy}}`로 Redis(NATS 대비 풋프린트가 현격히 낮고 안정적)를 최우선 크리티컬 종속성으로 강제 결합 — Redis healthcheck 통과 전 종속 서비스 기동 보류(D12, 구 systemd `Requires=` 대체).
 2.  **gRPC(TCP) 클라이언트 채널 생명주기 관리**
     *   **제약**: 서비스(컨테이너) 크래시 및 재기동 시 gRPC TCP 채널이 일시 차단(Broken pipe·`UNAVAILABLE`)될 수 있습니다.
     *   **예방책**: gRPC Client Stub에 커넥션 풀 및 자동 재시도 헬퍼(gRPC retry policy `serviceConfig`)를 바인딩하여 투명하게 복구합니다.
@@ -627,69 +627,38 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 ## D12 — 배포 및 프로세스 관리 ✅
 
-### 이중 Redis 구동 및 redis.conf 최적화 설정
+> **프로세스 관리 모델 = docker-compose 단일 (확정 2026-06-24, A).** 프로덕션·dev 모두 `docker-compose.yml` 단일 스택으로 구동한다(MOCK_AUTH 제거 시 "docker compose 단일 경로" 확정의 연장). **구 systemd unit 모델은 폐기** — 재시작·기동 의존성·런타임 디렉터리 관리는 전부 compose가 담당한다. 본 절이 배포·프로세스 관리 정본이다. **타 문서의 systemd 참조는 compose로 재정합 완료(2026-06-24)** — svc-gateway.md·svc-agent.md(systemd 절→compose 포인터)·risks R05/R09/R25(결정 compose화)·db-schema 백업(cron/사이드카)·extension-contract(`depends_on`·순차재시작). risks R05/R25 등 일부 **제목**은 과거 위험명으로 보존(본문 결정은 compose 정본).
 
-#### 1. 제어망 Redis 설정 (`/etc/redis/redis-omnihub.conf`)
-스마트홈 물리 제어 및 이벤트망 전용 인스턴스는 `core-net`에서 TCP로 바인딩하며, 네트워크 세그멘테이션으로 외부·인증망·확장 도달을 차단합니다.
+### 컨테이너 프로세스 관리 (재시작 정책)
 
-```ini
-# /etc/redis/redis-omnihub.conf
-port 6379                            # core-net 전용 TCP 바인딩 (omnihub-redis:6379)
-protected-mode yes                   # 보조(비인증 외부 연결 거부). 실제 경계=core-net 멤버십
-appendonly no                        # 의도적 ephemeral (D23-6 X1) — 정본=SQLite/DuckDB, Redis=캐시·전송.
-save ""                              #   device-attr 고빈도 churn은 이미 DuckDB(device_state_log)에 적재되므로
-                                     #   전체 AOF는 플래시 마모만 가중. Redis 유실=캐시는 정본서 재구축(X2),
-                                     #   내구성은 정본 스토어가 보유(critical 알림 내구성 범위는 N5·X1 참조).
-```
+- **재시작 정책 = `restart: unless-stopped`**(2026-06-24 가산). 프로세스 크래시 시 Docker가 자동 재시작(backoff 100ms→~1분 캡, **give-up/cap 없음** — 명시 `stop`/`down`까지). 구 systemd `Restart=on-failure`(StartLimitBurst 후 give-up)와 달리 무한 복구라 단일 세대 무인 운영에 적합. 확장 컨테이너의 `unless-stopped`(`extension-lifecycle.md §57`)와 **동일 정책으로 코어·확장 회복탄력성 통일**.
+- **적용 범위 = 상시 서비스 14종**(auth-redis·auth-server·tyk·web·omnihub-redis·gateway·agent·matter·scheduler·ext-tools·supervisor·relay·messenger-telegram·messenger-discord). **제외**: 일회성 seed(ext-seed·home-seed — `--rm` 1회 실행), 빌드전용(kma — Supervisor가 카탈로그로 실행), **dev 전용**(mailpit 메일캐처·matter-sim 시뮬레이터).
+- **기동 의존성 = `depends_on` + healthcheck**(구 systemd `Requires=`/`After=` 대체). 코어는 `omnihub-redis: {condition: service_healthy}`, gateway는 추가로 `auth-server: {condition: service_healthy}`. **Redis SPOF 완화(R25)를 compose 의존성으로 실현** — Redis 미기동 시 종속 서비스 기동 보류.
+- **런타임 디렉터리**(구 R05 `/var/run/omnihub` systemd `RuntimeDirectory`)는 컨테이너 내부 경로·named volume(supervisor-data 등)·tmpfs로 대체.
+
+### crash-loop 가시성 (코어+확장 통합 — 설계 확정 2026-06-24·구현 후속)
+
+재시작 정책(`unless-stopped`)이 **반복 크래시(thrashing)** 가능성을 만든다. 깨끗한 다운은 liveness로 이미 보이지만(`ipc-contracts.md §8.3` `sys:health` → 헬스 pill·`/admin/system`), "반복 재시작 중"은 구분되지 않는 **코어·확장 공통 갭**이다.
+
+- **신호 = Docker `RestartCount`/exit-code/last-failed** — 코어가 컨테이너라 네이티브 카운터 보유(A 모델의 직접 귀결, per-service 자가-계측 불요). heartbeat-flap 추론 기각(EX 15s/heartbeat 5s라 빠른 재시작은 키 미만료 → flap 불가시).
+- **생산자 = Supervisor read-only inspect**(docker.sock 보유 → 코어든 확장이든 `Inspect`). **Supervisor 역할 = "확장 제어 평면" + "전 스택 컨테이너 read-only 관찰자"** — 코어는 inspect만(제어 권위는 compose 불변), docker.sock 내 read-only라 신뢰 경계 추가 0.
+- **전달 = on-demand RPC** `Supervisor.GetContainerStatus`(상시 채널·신규 Redis 키 없음, `ipc-contracts.md §8.3`). Gateway가 `/admin/system` 진단 서빙 시에만 호출, 열거=compose 프로젝트 라벨 ∪ ext 라벨.
+- **표면 = `/admin/system`**(admin·read-only, `frontend.md §11-8`): 재시작 횟수+마지막 실패+crash-loop 배지. liveness pill(resident)은 불변.
+- **회로차단기(eventual give-up)는 보류**(가시성만·자동 차단 없음 — 단일 세대엔 과설계). **구현은 후속 트랙**(Supervisor RPC + Gateway 엔드포인트 + 프론트 표현).
+
+### 이중 Redis 구동 (네트워크 격리·비영속)
+
+**제어망 — `omnihub-redis`(core-net)**: 스마트홈 물리 제어·이벤트망 전용. compose `command`로 구성(구 `/etc/redis/redis-omnihub.conf` 대체) — `redis-server --save "" --appendonly no`(**의도적 ephemeral** D23-6 X1: 정본=SQLite/DuckDB, Redis=캐시·전송. device-attr 고빈도 churn은 이미 DuckDB에 적재되므로 AOF는 플래시 마모만 가중, Redis 유실=캐시는 정본서 재구축 X2). 네트워크 세그멘테이션(`core-net` 한정)으로 외부·인증망·확장 도달 차단, `tmpfs:[/data]`로 익명 볼륨 회피.
 
 > **Redis 영속성 정책 (D23-6 X1):** 제어망 Redis는 **의도적으로 비영속**이다. `redis-keys.md §1.2`의 "영속" 열은 *정본(authoritative copy)이 DB에 존재함*을 뜻하지 *Redis가 AOF로 디스크 보존함*을 뜻하지 않는다(두 개념을 분리). 따라서 `state`·`cache`는 SQLite/DuckDB 정본에서 재구축 가능(X2), 정본 없는 **critical 알림 Stream의 무손실 보장은 "Redis 생존(소비자/메신저 재시작 한정)"까지로 범위가 한정**된다(N5). Redis 자체 유실은 **카타스트로피 등급**(이벤트 파이프라인 전면 다운 — 다운 중엔 신규 critical도 생성 안 됨; 복구 시 matter Active Scan 재독으로 **진행 중 비상은 재발화**, 창 내 일시 critical만 손실 수용). 감사·dead-letter는 Redis가 아니라 **DB sink가 정본**(아래 N5).
 
-#### 2. 인증망 Redis 설정 (`/etc/redis/redis-auth.conf`)
-인증 플랫폼(Tyk Gateway + auth-core)용 인스턴스는 `auth-redis:6379`로 바인딩하며, **auth 네트워크 한정**(`core-net`·외부 미합류)으로 격리합니다.
+**인증망 — `auth-redis`(auth-net)**: Tyk + auth-server 토큰 스토어 전용. `auth-net` 한정(core-net·외부 미합류)으로 격리(compose `command`·`tmpfs` 동일 패턴).
 
-```ini
-# /etc/redis/redis-auth.conf
-port 6379                            # auth 네트워크 전용 (auth-redis:6379)
-protected-mode yes                   # 보조(비인증 외부 연결 거부). 실제 경계=auth 네트워크 멤버십
-```
+### 백업
 
-### systemd unit 구성
+매일 03:00 `sqlite3 .backup`으로 `/var/lib/omnihub` 하위 핵심 DB(matter.db·gateway.db·agent.db) 무중단 백업·7일 보존(R09). compose 환경에선 호스트 cron 또는 백업 사이드카로 스케줄(구 `systemd.timer` 폐기 — R09 재정합 대상).
 
-#### omnihub-redis.service (제어망 전용)
-```ini
-[Unit]
-Description=OmniHub Core Redis Service
-After=network.target
-
-[Service]
-Type=simple
-User=root
-ExecStart=/usr/bin/redis-server /etc/redis/redis-omnihub.conf
-RuntimeDirectory=omnihub
-RuntimeDirectoryMode=2770
-Restart=on-failure
-RestartSec=3
-```
-
-#### omnihub-agent.service
-```ini
-[Unit]
-Description=OmniHub Agent Service
-After=network.target omnihub-redis.service
-Requires=omnihub-redis.service
-
-[Service]
-Type=simple
-User=omnihub
-Group=omnihub
-RuntimeDirectory=omnihub
-RuntimeDirectoryMode=2770
-RuntimeDirectoryPreserve=yes
-WorkingDirectory=/opt/omnihub/services/agent
-ExecStart=uv run python -m agent
-Restart=on-failure
-RestartSec=5
-```
+> 구 systemd unit 구성 절은 폐기됐다 — 재시작 정책·기동 의존성(`depends_on`)·런타임 디렉터리는 위 **"컨테이너 프로세스 관리"** 절의 compose 모델이 정본.
 
 ---
 

@@ -570,22 +570,6 @@ AutomationState = {
 
 ---
 
-## systemd 구성 (D12 기준)
+## 배포·프로세스 관리 (정본=DESIGN.md D12)
 
-```ini
-[Unit]
-Description=OmniHub Agent Service
-After=network.target omnihub-redis.service
-Requires=omnihub-redis.service
-
-[Service]
-Type=simple
-User=omnihub
-Group=omnihub
-RuntimeDirectory=omnihub
-RuntimeDirectoryPreserve=yes
-WorkingDirectory=/opt/omnihub/services/agent
-ExecStart=uv run python -m agent
-Restart=on-failure
-RestartSec=5
-```
+프로세스 관리 모델은 **docker-compose 단일**(2026-06-24 확정, A). agent는 compose 서비스(`services/agent/Dockerfile`)로 구동 — **재시작 `restart: unless-stopped`**, **기동 의존성 `depends_on: {omnihub-redis: service_healthy}`**(구 systemd `Requires=`/`After=` 대체). 구 systemd unit 구성은 폐기. 상세 정본 = `DESIGN.md D12 — 배포 및 프로세스 관리`.

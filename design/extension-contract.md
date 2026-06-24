@@ -398,7 +398,7 @@ health:{name} 부재 → 동일 드롭                                          
 
 - **크래시 일관성(graceful)**: manifest HDEL(영속)이 남아 startup self-heal(`HGETALL omnihub:sys:services`, **health 살아있는 엔트리만 활성화**)에서 자연 누락된다.
 - **한계 — 하드 크래시**: SIGKILL/OOM으로 `service:down`을 못 내면, **`omnihub:sys:health:{name}` TTL 만료(15s)** 가 backstop이다(확장은 `relay.heartbeat`로 health 유지 — ipc-contracts §8.3). 단, 이 backstop이 작동하려면 **Agent가 확장을 health-gating**(health 부재 시 도구/컨텍스트 드롭)해야 하며, 이는 **구현 완료(D22 — `services/agent/main.py` health 폴링 맵에 확장 합류, manifest ⋈ `sys:health:{name}` JOIN 게이팅)** — 하드 크래시 시 health TTL 만료가 신호가 되어 도구 unregister + context 드롭으로 stale tool이 정리된다. (능동 manifest reap은 health-gating으로 정확성이 보장되므로 위생용 §9.)
-- **한계 — 재기동 레이스**: 구 인스턴스가 완전히 종료되기 전 신 인스턴스가 manifest 를 재발행하는 **동시 재기동**에서는, 늦게 도착한 down 이 살아있는 서비스를 일시 해제할 수 있다(다음 manifest 재발행 시 복구). 순차 재시작(systemd 기본·`docker compose up -d` 재기동)에서는 발생하지 않는다.
+- **한계 — 재기동 레이스**: 구 인스턴스가 완전히 종료되기 전 신 인스턴스가 manifest 를 재발행하는 **동시 재기동**에서는, 늦게 도착한 down 이 살아있는 서비스를 일시 해제할 수 있다(다음 manifest 재발행 시 복구). 순차 재시작(`docker compose up -d` 재기동)에서는 발생하지 않는다.
 
 ---
 
@@ -407,8 +407,8 @@ health:{name} 부재 → 동일 드롭                                          
 서비스 기동 순서에 의존하지 않는다. 단, 아래 선결 조건을 충족해야 한다.
 
 ```
-omnihub-redis.service (제어망)
-  └─ 모든 OmniHub 서비스의 Requires 의존성
+omnihub-redis (core-net, compose)
+  └─ 모든 OmniHub 서비스의 depends_on: {condition: service_healthy} 의존성
 ```
 
 Agent가 먼저 기동되어 `HGETALL omnihub:sys:services`로 기존 manifest를 복구하거나, 서비스가 먼저 기동되어 manifest를 등록하고 대기하는 양방향 모두 정상 동작한다.

@@ -11,6 +11,7 @@
 services:
   # ───────────────────────── 인증 평면 (auth-net) ─────────────────────────
   auth-redis:
+    restart: unless-stopped
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
     tmpfs: ["/data"]   # 영속화 off(--save ""·--appendonly no) → /data 미사용. RAM-backed로 이미지의 VOLUME /data 익명 볼륨 자동생성 방지.
@@ -30,6 +31,7 @@ services:
     networks: [auth-net]
 
   auth-server:
+    restart: unless-stopped
     image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.15.0
     environment:
       DATABASE_URL: "file:/app/data/dev.db"
@@ -81,6 +83,7 @@ services:
     networks: [auth-net]
 
   tyk:
+    restart: unless-stopped
     image: tykio/tyk-gateway:v5.8.14
     ports: ["8080:8080"]   # 외부 진입점
     volumes:
@@ -96,6 +99,7 @@ services:
   # 프론트 정적 진입(`/`) — Tyk omnihub-frontend 앱 타깃. SPA 폴백 + /wallpad/ + /assets/.
   # 실제 빌드 전 placeholder(deploy/web/html). svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
   web:
+    restart: unless-stopped
     image: nginx:alpine
     volumes:
       - ./deploy/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
@@ -109,6 +113,7 @@ services:
 
   # ───────────────────── 제어 평면 (core-net) ─────────────────────
   omnihub-redis:
+    restart: unless-stopped
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     tmpfs: ["/data"]   # 영속화 off → /data 미사용. RAM-backed로 이미지의 VOLUME /data 익명 볼륨 자동생성 방지.
@@ -120,6 +125,7 @@ services:
     networks: [core-net]
 
   gateway:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/gateway/Dockerfile }
     environment:
       PORT: "8080"                                      # 컨테이너 8080(Tyk→gateway:8080 정합); dev 기본 8081
@@ -139,6 +145,7 @@ services:
     networks: [auth-net, core-net]                   # 양 평면 브리지
 
   agent:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/agent/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -155,6 +162,7 @@ services:
     networks: [core-net]
 
   matter:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/matter/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -167,6 +175,7 @@ services:
     networks: [core-net]
 
   scheduler:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/scheduler/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -177,6 +186,7 @@ services:
     networks: [core-net]
 
   ext-tools:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/ext-tools/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -189,6 +199,7 @@ services:
   # 확장 제어 평면(D20) — 컨테이너 런타임 독점. docker.sock=root 인접 특권을 단일 감사 컴포넌트에 국한(§58).
   # core-net 한정(웹·확장 미노출). 확장 컨테이너는 docker.sock 으로 ext-net 에 sibling 생성.
   supervisor:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/supervisor/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -204,6 +215,7 @@ services:
   # 확장 데이터 평면(D20·§5) — 확장의 유일한 Redis 쓰기 경로(PublishState/EmitEvent/Heartbeat).
   # 듀얼홈: ext-net(확장 호출 수신, 0.0.0.0:50055) + core-net(omnihub-redis 쓰기). Supervisor 공개키로 토큰 검증.
   relay:
+    restart: unless-stopped
     build: { context: ., dockerfile: services/relay/Dockerfile }
     environment:
       REDIS_ADDR: "omnihub-redis:6379"
@@ -234,6 +246,7 @@ services:
   # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
   # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
   messenger-telegram:
+    restart: unless-stopped
     profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
     build: { context: ., dockerfile: services/messenger/Dockerfile }
     command: ["python", "telegram_bot/main.py"]
@@ -246,6 +259,7 @@ services:
     networks: [core-net]                             # auth-net 불요 — scope=resident 하드코딩(S2S 제거), redis·agent 는 core-net
 
   messenger-discord:
+    restart: unless-stopped
     profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
     build: { context: ., dockerfile: services/messenger/Dockerfile }
     command: ["python", "discord_bot/main.py"]

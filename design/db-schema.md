@@ -412,7 +412,7 @@ Redis는 Gateway SQLite와 Matter 실시간 상태의 **공유 메모리 캐시*
 
 ## 7. DB 백업 전략 (R09)
 
-매일 03:00에 `systemd.timer`를 통해 `/var/lib/omnihub` 하위의 모든 핵심 영속 DB 파일을 무중단 백업한다.
+매일 03:00에 `/var/lib/omnihub` 하위의 모든 핵심 영속 DB 파일을 무중단 백업한다(스케줄=호스트 cron 또는 백업 사이드카 — 구 `systemd.timer`는 compose 모델로 전환, D12).
 
 ```bash
 sqlite3 /var/lib/omnihub/gateway.db   ".backup /backup/gateway-YYYYMMDD.db"

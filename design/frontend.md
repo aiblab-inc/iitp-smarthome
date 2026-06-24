@@ -375,7 +375,7 @@ stateDiagram-v2
 
 ### 2) 기능 범위
 *   **사용자(거주자)**: 기기 보기/제어 · **Agent Chat 콘솔**(아래 6)) · 자동화 조회/편집 · 본인 프로필(profileData) · 메신저 ID self-assert · **본인 계정·보안(비밀번호·MFA·Passkey·PIN 등록/수정 — aib-auth 위임, 아래 6-b)** · 날씨 등 대시보드.
-*   **관리자(OmniHub 도메인)**: household 설정(주소/타임존) · 공간 CRUD · 기기 할당(label+space) · 자동화 규칙 관리 · 구성원 프로필 관리 · job-proxy 리포트 · **확장 서비스 설정**(아래 5)).
+*   **관리자(OmniHub 도메인)**: household 설정(주소/타임존) · 공간 CRUD · 기기 할당(label+space) · 자동화 규칙 관리 · 구성원 프로필 관리 · **확장 서비스 설정**(아래 5)).
 *   **first-run setup 마법사**(D5/D19): `AuthSetupClient`로 최초 관리자 생성 + household/공간 초기 구성. first-run 감지는 Gateway `GET /api/setup/status`.
 
 ### 3) 세대원 온보딩 — OmniHub 웹 담당 (2026-06-18 확정)
@@ -465,10 +465,9 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
   /admin/members           구성원 프로필·온보딩  [M6·M7]
   /admin/extensions        확장 서비스 설정 (§11-5)  [M9]
   /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
-  /admin/reports           job-proxy 리포트  [M10]  ← 구현 post-MVP 이연(설계 ⬜, §11-9 원장)
 ```
 
-**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·spaces·devices·members·extensions·system, reports는 이연) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·spaces·devices·members·extensions·system) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
 
 **⌘K 커맨드 팔레트 (2026-06-20 확정)**: 셸 전역 단축키. **chat과 역할 분담** — 팔레트=*정밀·결정적(deterministic)* 명령(라우트 점프·특정 기기 즉시 토글·설정 점프, LLM 미경유 즉시 실행), chat=*자연어·모호/복합 의도*(LLM 경유 대화). 명령 레지스트리 + 퍼지 검색은 `@omnihub/ui` 공유 컴포넌트로 두어 월패드/모바일이 선택적 재사용한다. (scope 게이팅 동일 — 팔레트가 노출하는 명령도 보유 scope로 필터.)
 
@@ -476,14 +475,14 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **시스템 상태·헬스 이원화 (2026-06-20 확정 — M8 흡수 포함)**: 코어 서비스 헬스는 `GET /api/health/services`(scope=**`omnihub:resident`**, "거주자 상태판")가 정본 — `{ services: {agent,matter,scheduler,gateway,ext-tools,…: bool}, overall: "healthy"|"degraded"|"down" }`(롤업: 필수 3종 agent·matter·scheduler↓=down / 그 외↓=degraded). resident scope 의도를 살려 **이원화**한다:
 *   **셸 헬스 pill(거주자 가시)**: 상단 내비 우측 overall 상태 pill(healthy/degraded/down), 누구나 봄. 클릭 시 서비스별 liveness 펼침.
-*   **`/admin/system`(admin 전용 상세, read-only)**: 서비스별 liveness 표 + 확장 actual/`config_version`(§11-5 `GET /api/extensions`·WS `extensions_changed` 구독) + **S2S client 목록(M8 — gateway+웰패드 1대, secret 비노출 §11-4)** + 내 WS 연결상태. 쓰기 없음(순수 진단).
+*   **`/admin/system`(admin 전용 상세, read-only)**: 서비스별 liveness 표 + **crash-loop 텔레메트리(재시작 횟수·마지막 실패·thrashing 배지 — 코어+확장 통합, 설계 확정 2026-06-24·구현 후속)** + 확장 actual/`config_version`(§11-5 `GET /api/extensions`·WS `extensions_changed` 구독) + **S2S client 목록(M8 — gateway+웰패드 1대, secret 비노출 §11-4)** + 내 WS 연결상태. 쓰기 없음(순수 진단). **재시작 텔레메트리 출처 = Docker `RestartCount` (Supervisor read-only inspect → on-demand `GetContainerStatus` RPC → Gateway, 상시 채널·신규 Redis 키 없음, `ipc-contracts.md §8.3`)** — liveness(up/down)는 헬스 pill(resident)이 이미 커버, "thrashing vs 깨끗한 다운" 구분만 여기 admin 상세로 가산.
 
 **게이팅 원칙**: ① resident 결여=셸 진입 403, ② admin:* 결여=`관리▾`·`/admin/*` 미마운트, ③ critical은 라우트 진입이 아니라 **액션 시점 5분 승격**(공간/기기 삭제·확장 remove·게스트 PIN — `/auth/token/elevate` PASSWORD/MFA/PASSKEY, PIN 불가).
 
 ### 8) 디자인 언어 — 하이브리드 (단일 토큰 + 표면 분기, 2026-06-20 확정)
 디자인 **토큰(색·타이포·간격·모션)은 `@omnihub/ui` 한 벌로 공유**해 3종 브랜드 일관성을 지키되, **표면(surface) 처리만 맥락별로 분기**한다:
 *   **chat 홈(2-pane)** = 월패드(§2)와 동형의 **글래스모피즘 표면**(반투명·블러) — 프리미엄 스마트 컨트롤룸 정서.
-*   **`/admin/*` 관리 화면** = **솔리드 고대비·고밀도 표면** — 공간 CRUD·기기 할당·확장 설정·리포트 등 표/폼이 조밀해, 글래스의 반투명·블러가 데이터 가독성과 충돌하므로 불투명 표면으로 처리한다.
+*   **`/admin/*` 관리 화면** = **솔리드 고대비·고밀도 표면** — 공간 CRUD·기기 할당·확장 설정 등 표/폼이 조밀해, 글래스의 반투명·블러가 데이터 가독성과 충돌하므로 불투명 표면으로 처리한다.
 *   토큰을 둘로 가르지 않으므로(순수 웹 전용 톤 배제) 유지비를 낮추고, 글래스 일괄 적용(순수 공유) 대비 관리 표 가독성을 확보하는 절충이다.
 
 **토큰 아키텍처 (확정 2026-06-24) — 2계층 semantic + 스코프 override + 순수 CSS 배포**
@@ -517,13 +516,12 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 | `/setup` first-run 마법사(6-스텝, 전부 SDK/기존 API-backed) | ✅ | **MVP** | §11-12 |
 | 기기 표현 — **카드 그리드** | ✅ | **MVP** | §11-6·§5 |
 | **평면도 공간배치**(레이어드 렌더·기하 B·줌 드릴다운·핀=아이콘+글로우+라벨·gateway.db v2·오서링·아이콘 canon·템플릿) — 월패드 1차 타깃 | ✅ | **post-MVP**(이연) | §13 |
-| M10 job-proxy 리포트(`/admin/reports`) | ⬜ | **post-MVP**(이연) | — |
 
 *   **MVP 웹 설계는 닫혔다**: 코드 착수 전 4개 후속 항목(2-pane 분해·`/admin/*`·`@omnihub/ui`·`/setup`)이 모두 ✅. 백엔드 forward-spec ledger는 별도 백엔드 트랙 이관(§11-10 말미).
 *   **평면도 = 설계 ✅ 완결, 구현만 post-MVP 이연**(§13 전체 + §13-6 forward-spec 확정). MVP 출시는 카드 그리드로 동결하고 평면도는 순수 enhancement(미설정 세대=그리드 폴백). **설계가 끝났으므로 화면·계약은 §13 기준으로 구현·시각화 가능** — "post-MVP"가 곧 "미설계/범위 밖"이 아니다. **잔여 = 구현 트랙뿐**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산·템플릿 SVG/zones.json 제작).
-*   **M10 리포트 = 설계 ⬜ 미착수, post-MVP 이연**(백엔드 Phase-2와 동조, DESIGN.md:746). 채널·엔드포인트 확정 후 화면 설계.
+*   **M10 리포트(`/admin/reports`) = 범위 제거(2026-06-24)**: 백킹 서비스인 job-proxy(D13)가 **현재 작업 예정 없음**이라 화면을 원장에서 제거한다. D13 백엔드 설계 자체는 "설계 유지·운영 차기"로 별도 존속(DESIGN.md:746·748·`svc-ext-tools.md §10.4`). job-proxy가 로드맵에 오르면 그때 `/admin/reports` 화면을 신설·설계한다. **이로써 `/admin/*`는 M2~M9 전부 설계 ✅로 닫히고, 프론트 미설계(⬜) 항목 0.**
 
-### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M10 reports만 이연)
+### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M2~M9 전건)
 
 **공통 admin 화면 패턴 (✅ 확정)**:
 *   **레이아웃**: `관리▾` 드롭다운 진입, **전폭 콘텐츠 페이지 + 솔리드 고대비·고밀도 표면**(§11-8). admin 전용 사이드바 없음.
@@ -576,7 +574,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **forward-spec(B)**: `GET /api/member-profiles`(전원, admin:*) + `GET/PUT /api/member-profiles/{user_id}`(타인=admin:*, 본인=self) — Gateway가 scope 게이트 통과 후 자체 S2S로 aib-auth `/internal/users/{id}/profile` GET/PUT(B3) 호출(`/admin/*` 아님 — service 토큰 거부). 데이터는 Gateway가 `state:home:profiles`에 전원 집계 보유.
 *   **bootstrap 초기 등록**: 세대원 등록도 household·공간과 동격으로 **first-run setup 마법사(M1)에 포함**(최초 관리자 생성 후 초기 세대원 등록). §11-12.
 
-**B층 잔여**: M10 reports = 설계 ⬜·구현 post-MVP 이연(백엔드 Phase-2 동일, §11-9 원장).
+**B층 잔여**: 없음 — M2~M9 전건 설계 ✅. (M10 reports는 job-proxy 미예정으로 범위 제거, §11-9 원장.)
 
 #### 백엔드 forward-spec 작업항목 — ✅ DESIGN.md 이관 완료 (2026-06-21)
 

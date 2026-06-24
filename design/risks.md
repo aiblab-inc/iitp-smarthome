@@ -43,7 +43,7 @@
 | R22 | LangGraph `SqliteSaver` 체크포인트 스키마 관리 방안 부재 | 🟠 초기 스프린트 | ✅ 해결 |
 | R23 | 소켓 바인딩 미세 오차 및 Slow Joiner 타이밍 예외 | 🟠 초기 스프린트 | ✅ 해결 |
 | R24 | gRPC 커넥션 유실·재기동 시 Broken Pipe 위험 (TCP) | 🟠 초기 스프린트 | ✅ 해결 |
-| R25 | Redis 공유 메모리 SPOF 및 systemd 생명주기 의존성 | 🟠 초기 스프린트 | ✅ 해결 |
+| R25 | Redis 공유 메모리 SPOF 및 프로세스 생명주기 의존성 | 🟠 초기 스프린트 | ✅ 해결 |
 | R26 | ICD(배터리 슬리핑) 기기 — matter.js check-in 미구현으로 신뢰 제어 불가 | 🟡 구현 중 | ⛔ 미지원으로 정리(upstream 대기) |
 
 ---
@@ -78,7 +78,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ## R05 — systemd unit 설계 미확정 (`/var/run` 재부팅 소멸) 🟠
 
-**결정:** Agent systemd 유닛에 `RuntimeDirectory=omnihub` 및 `RuntimeDirectoryPreserve=yes` 설정. 소켓 디렉토리 권한(`/var/run/omnihub`, `2770`, `omnihub` 그룹) 상시 유지.
+**결정(2026-06-24 compose 모델 재정합, D12):** 런타임/소켓 디렉터리는 **컨테이너 내부 경로 + named volume·tmpfs**로 둔다 — 호스트 `/var/run` 재부팅 소멸 문제 자체가 소멸(디렉터리가 컨테이너 생명주기에 종속). 코어 간 통신은 compose 네트워크 TCP. 구 systemd `RuntimeDirectory`/`RuntimeDirectoryPreserve` 결정은 폐기.
 
 ---
 
@@ -102,7 +102,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ## R09 — matter.db 손상 복구 — 백업 전략 미정 🟡
 
-**결정:** 매일 03:00에 `systemd.timer`로 `matter.db`, `gateway.db`, `agent.db` 3가지 핵심 파일을 `sqlite3 .backup` 방식으로 무중단 백업. 7일치 이력 보존.
+**결정:** 매일 03:00에 `matter.db`, `gateway.db`, `agent.db` 3가지 핵심 파일을 `sqlite3 .backup` 방식으로 무중단 백업, 7일치 이력 보존. 스케줄=호스트 cron 또는 백업 사이드카(구 `systemd.timer`는 compose 모델로 전환, D12).
 
 ---
 
@@ -161,7 +161,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ## R17 — 모니터링 / 구조화 로그 미정 🟢
 
-**결정:** Python 마이크로서비스 공통으로 `structlog` 구조화 로깅 채택. stdout → systemd journal에 JSON 포맷 적재. 핵심 메트릭(`llm_call`, `tool_call` 등) 트래킹.
+**결정:** Python 마이크로서비스 공통으로 `structlog` 구조화 로깅 채택. stdout → **컨테이너 로그(Docker 로깅 드라이버 `json-file`/`journald`가 수집, D12 compose 모델)**에 JSON 포맷 적재. 핵심 메트릭(`llm_call`, `tool_call` 등) 트래킹.
 
 > **로그 sink·관측 정본 (2026-06-18 — `ipc-contracts.md §8.5·§8.6`):** 3개 언어 공유 logger(Go slog / Python structlog / Node pino) 모두 **stdout JSON** 출력 — 영속은 런타임 위임(컨테이너 로그 드라이버/journald가 서비스별 파일 누적, 앱은 파일 직접 미작성). **상주 로그집계·관측 스택(Loki/ELK/OTel) 미도입.** 레이턴시 분석은 **계측(상시 `duration_ms`/`hop` 로그 필드) + 분석(dev/test 임시: DuckDB `read_json_auto` 로그파일 질의 / 또는 ephemeral Loki+Grafana debug profile)**으로 처리. 정본 = `ipc-contracts §8.6`.
 
@@ -213,7 +213,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 ---
 
-## R25 — Redis 공유 메모리 SPOF 및 systemd 생명주기 의존성 🟠
+## R25 — Redis 공유 메모리 SPOF 및 프로세스 생명주기 의존성 🟠
 
 **문제:**
 1. Redis 데몬 중단 시 전 통신망 마비.
@@ -221,7 +221,7 @@ OmniHub는 JWT를 자체 발급하지 않는다. JWT 서명·검증은 `auth-cor
 
 **결정:**
 1. **이중 Redis 격리:** 인증망 Redis(`auth-redis:6379`, auth 네트워크)와 제어망 Redis(`omnihub-redis:6379`, `core-net`)를 **별도 인스턴스 + 별도 네트워크**로 분리 — 인증망은 `core-net`에 라우트가 없어 제어망 Redis 도달 불가(격리=네트워크 세그멘테이션, UDS 폐기 — `auth.md §4`).
-2. **systemd 의존성 밀착:** `omnihub-redis.service` 유닛 구성. 모든 코어 마이크로서비스 systemd unit에 `Requires=omnihub-redis.service` 및 `After=omnihub-redis.service` 엄격 주입.
+2. **기동 의존성 밀착 (2026-06-24 compose 재정합, D12):** 모든 코어 서비스 compose 정의에 `depends_on: {omnihub-redis: {condition: service_healthy}}` — Redis healthcheck 통과 전 종속 서비스 기동 보류(구 systemd `Requires=`/`After=` 대체).
 3. **유실 후 복구 (D23-6 X2):** 제어망 Redis는 의도적 비영속(X1)이라 재시작=전 키 유실 — 각 서비스의 **Redis reconnect 핸들러**가 정본(SQLite/DuckDB/aib-auth)에서 재미러(소유자 `HSET→PUBLISH` / 소비자 `SUBSCRIBE→HGETALL`)하여 자가 복구한다. 정본 없는 critical 알림 Stream의 무손실 범위는 N5·X1 한정. 상세 `redis-keys.md §11.6`.
 
 ---
