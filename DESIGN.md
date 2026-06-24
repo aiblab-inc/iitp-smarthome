@@ -661,7 +661,8 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 - **신호 = Docker `RestartCount`/exit-code/last-failed** — 코어가 컨테이너라 네이티브 카운터 보유(A 모델의 직접 귀결, per-service 자가-계측 불요). heartbeat-flap 추론 기각(EX 15s/heartbeat 5s라 빠른 재시작은 키 미만료 → flap 불가시).
 - **생산자 = Supervisor read-only inspect**(docker.sock 보유 → 코어든 확장이든 `Inspect`). **Supervisor 역할 = "확장 제어 평면" + "전 스택 컨테이너 read-only 관찰자"** — 코어는 inspect만(제어 권위는 compose 불변), docker.sock 내 read-only라 신뢰 경계 추가 0.
-- **전달 = on-demand RPC** `Supervisor.GetContainerStatus`(상시 채널·신규 Redis 키 없음, `ipc-contracts.md §8.3`). Gateway가 `/admin/system` 진단 서빙 시에만 호출, 열거=compose 프로젝트 라벨 ∪ ext 라벨.
+- **자기관찰 (watch-the-watcher) = Supervisor self-inspect + Gateway liveness 백스톱**: `RestartCount`는 컨테이너 프로세스가 아니라 **Docker 데몬이 유지**하는 메타데이터라, 갓 재시작한 Supervisor가 **자기 컨테이너를 `inspect`해 누적 카운트를 그대로 읽는다** → Supervisor는 **자기 포함 전 컨테이너**를 보고(열거에 자기 compose 라벨 자연 포함, 예외처리 0). 유일 사각=**Supervisor가 완전히 죽어 RPC를 못 줄 때**인데 이는 RestartCount가 아니라 **liveness 문제**라 ① `sys:health:supervisor` TTL(Supervisor도 코어 자가-heartbeat, §8.3) ② Gateway의 `GetContainerStatus` RPC 실패 → "Supervisor down/unreachable" 표면화로 커버. **두 번째 docker.sock 보유자(Gateway·워치독)는 두지 않는다** — docker.sock=root 인접 특권의 단일 감사 컴포넌트 국한 원칙(`extension-lifecycle §58`) 보존. 잔여=Supervisor 자기 RestartCount는 자기 생존 구간에만 갱신(약간 stale 가능)이나 그 구간은 liveness가 메움.
+- **전달 = on-demand RPC** `Supervisor.GetContainerStatus`(상시 채널·신규 Redis 키 없음, `ipc-contracts.md §8.3`). Gateway가 `/admin/system` 진단 서빙 시에만 호출, 열거=compose 프로젝트 라벨 ∪ ext 라벨(Supervisor 자기 포함).
 - **표면 = `/admin/system`**(admin·read-only, `frontend.md §11-8`): 재시작 횟수+마지막 실패+crash-loop 배지. liveness pill(resident)은 불변.
 - **회로차단기(eventual give-up)는 보류**(가시성만·자동 차단 없음 — 단일 세대엔 과설계). **구현은 후속 트랙**(Supervisor RPC + Gateway 엔드포인트 + 프론트 표현).
 
