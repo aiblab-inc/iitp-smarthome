@@ -46,7 +46,7 @@ DISCORD_BOT_TOKEN=MTraskj...
 메신저는 기본 비활성(leaf·profile gated) → 프로파일로 기동한다.
 
 ```bash
-docker compose -f docker-compose.full.yml --profile messenger up -d
+docker compose --profile messenger up -d
 ```
 
 > 토큰 부재 시 서비스는 **구조 부팅만**(health·manifest·consumer 등록) 하고 인바운드/발송은

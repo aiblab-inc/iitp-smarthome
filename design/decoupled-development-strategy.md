@@ -56,7 +56,7 @@ LangGraph 추론 워크플로우 분기, 3대 가드레일, HomeContext 인메�
 | :--- | :--- | :--- | :--- |
 | **Matter Service** | *독립 기동* | Agent 없이 Evans gRPC 클라이언트를 TCP 주소(`matter:50053`)에 다이렉트 연결하여 쿼리 날림 | 물리 Matter.js 제어 및 `matter.db` 영속성 |
 | **Agent Service** | `matter-sim` 경유(2026-06-22 `MOCK_MATTER` 제거) | control 실행은 `matter`+`matter-sim` 실 gRPC로 검증(인메모리 우회 폐기); 추론·툴 판정은 control 미실행 시 단독 | LangGraph 분기 신뢰도, 3대 가드레일, LLM 툴 판정 |
-| **Gateway Service** | `MOCK_AUTH=true` | 외부 aib-auth 서버 연동을 우회하고 `user-mock-001` 고정 세션을 생성하여 bypass | 내부 뼈대 gRPC 파이프라인 및 웹소켓 릴레이 |
+| **Gateway Service** | *격리 스위치 없음* | 인증은 항상 실 aib-auth+Tyk 경유(2026-06-24 `MOCK_AUTH` bypass 폐지). Gateway 검증은 풀스택(`docker-compose.yml`) 구동 필요 | 내부 뼈대 gRPC 파이프라인 및 웹소켓 릴레이 |
 | **Frontend Web** | *MSW 활성화* | 백엔드 포트를 호출하지 않고 브라우저 서비스 워커단에서 가상 REST/WS JSON 패킷 모사 | CSS Aesthetics, 와이드 그리드 렌더링 성능 |
 
 ### 3.1 dev/test 레이턴시 분석 (임시 도구 — 상주 미포함)

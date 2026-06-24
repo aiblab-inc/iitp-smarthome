@@ -369,27 +369,25 @@ func main() {
 	_ = grpcServer // kept in life span via context management inside StartGRPCServer
 
 	authServerURL := os.Getenv("AUTH_SERVER_URL")
-	if authServerURL == "" && !GlobalConfig.MockAuth {
+	if authServerURL == "" {
 		log.Error("CRITICAL: AUTH_SERVER_URL environment variable is required")
 		os.Exit(1)
 	}
-	// S2S 자격(gateway-s2s 클라이언트)은 비-mock에서 필수다. 과거의 silent 기본값
+	// S2S 자격(gateway-s2s 클라이언트)은 필수다. 과거의 silent 기본값
 	// (test-client-cc)은 env 누락을 조용히 통과시켜, seed의 gateway-s2s와 불일치한 채
-	// 토큰 발급/PIN 위임이 런타임 403으로 깨지고 MOCK 단위검증에선 미포착됐다
+	// 토큰 발급/PIN 위임이 런타임 403으로 깨졌다
 	// (gateway-code-review-2026-06-03 §S2S). AUTH_SERVER_URL 가드와 동형으로 fail-fast.
 	s2sClientID := os.Getenv("S2S_CLIENT_ID")
 	s2sClientSecret := os.Getenv("S2S_CLIENT_SECRET")
-	if !GlobalConfig.MockAuth && (s2sClientID == "" || s2sClientSecret == "") {
-		log.Error("CRITICAL: S2S_CLIENT_ID and S2S_CLIENT_SECRET are required when MOCK_AUTH is false (gateway-s2s client)")
+	if s2sClientID == "" || s2sClientSecret == "" {
+		log.Error("CRITICAL: S2S_CLIENT_ID and S2S_CLIENT_SECRET are required (gateway-s2s client)")
 		os.Exit(1)
 	}
 	s2sClient := NewAuthS2SClient(authServerURL, s2sClientID, s2sClientSecret)
 
-	if !GlobalConfig.MockAuth {
-		log.Info("Bootstrapping user profiles from auth-server")
-		if err := s2sClient.BootstrapProfiles(ctx); err != nil {
-			log.Warn("Failed to bootstrap user profiles from auth-server", "err", err)
-		}
+	log.Info("Bootstrapping user profiles from auth-server")
+	if err := s2sClient.BootstrapProfiles(ctx); err != nil {
+		log.Warn("Failed to bootstrap user profiles from auth-server", "err", err)
 	}
 
 	server := &GatewayServer{
@@ -722,28 +720,8 @@ func parseScopeHeader(s string) []string {
 	return fields
 }
 
-// mockAuthScopes returns the synthesized scopes for a MOCK_AUTH session (#10).
-// GlobalConfig.MockAuthScopes 가 비어 있으면(수동 생성 Config — 일부 단위테스트) defaultMockAuthScopes
-// 로 폴백한다. 점-사용 폴백이라 LoadConfig 를 거치지 않은 Config 도 안전하다.
-func mockAuthScopes() []string {
-	if GlobalConfig != nil && len(GlobalConfig.MockAuthScopes) > 0 {
-		return GlobalConfig.MockAuthScopes
-	}
-	return defaultMockAuthScopes
-}
-
 // authenticate extracts and verifies authorization tokens/headers injected by Tyk Gateway (auth.md)
 func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
-	if GlobalConfig.MockAuth {
-		return &UserSession{
-			ID:     "user-mock-001",
-			Name:   "Mock 아빠",
-			Email:  "system_admin@omnihub.local",
-			Groups: []string{"omnihub-residents"},
-			Scopes: mockAuthScopes(), // #10 — 기본 resident+critical+admin:* (MOCK_AUTH_SCOPES 재정의)
-		}, nil
-	}
-
 	// 월패드 baseline 신원-매핑 (auth.md §2.1, D26 #2):
 	// service 토큰만 role(단수) 클레임을 가지며 그 값은 SERVICE다(사용자 토큰은 roles 복수 →
 	// X-User-Role 빈 값, token.go:248 vs :509). 따라서 X-User-Role=="SERVICE"는 service 토큰
@@ -766,7 +744,7 @@ func (s *GatewayServer) authenticate(r *http.Request) (*UserSession, error) {
 	userEmail := r.Header.Get("X-User-Email")
 	userName := r.Header.Get("X-User-Name") // Optional name if resolved by Tyk
 
-	// Tyk-injected identity headers (mandatory path — non-MockAuth requests must pass through Tyk).
+	// Tyk-injected identity headers (mandatory path — all requests must pass through Tyk).
 	// 인가는 X-User-Scopes 단일근거이므로 role 헤더는 신원 판정에 쓰지 않는다(사용자 경로).
 	if userID != "" {
 		return &UserSession{
@@ -927,7 +905,6 @@ func (s *GatewayServer) handleWallpadChatAuth(w http.ResponseWriter, r *http.Req
 //	configured = bootstrapped(aib-auth) ∧ address(household) ∧ spaces>0
 //
 // 웰패드/마법사는 1콜로 재개 지점을 안다. 로직은 Gateway에 두고 프론트는 얇게 유지한다.
-// MockAuth(dev)에선 실 aib-auth가 없으므로 admin은 bootstrapped로 가정하고 로컬 신호만 본다.
 func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
@@ -935,15 +912,11 @@ func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 
-	bootstrapped := true
-	if !GlobalConfig.MockAuth {
-		b, err := s.s2sClient.IsBootstrapped(ctx)
-		if err != nil {
-			log.Error("setup/status: aib-auth bootstrap check failed", "err", err)
-			http.Error(w, "503 Service Unavailable: cannot determine bootstrap status", http.StatusServiceUnavailable)
-			return
-		}
-		bootstrapped = b
+	bootstrapped, err := s.s2sClient.IsBootstrapped(ctx)
+	if err != nil {
+		log.Error("setup/status: aib-auth bootstrap check failed", "err", err)
+		http.Error(w, "503 Service Unavailable: cannot determine bootstrap status", http.StatusServiceUnavailable)
+		return
 	}
 
 	hh, err := GetHouseholdSnapshot(ctx, s)
@@ -1740,65 +1713,58 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 	var userScopes []string
 	var isWallpad bool // 월패드 baseline 기기 세션 여부 ([B]) — chat 게이트에 사용
 
-	if GlobalConfig.MockAuth {
-		userID = "user-mock-001"
-		userName = "Mock 아빠"
-		userScopes = mockAuthScopes()           // #10 — REST 와 동일 소스(기본 admin:* 포함)
-		_ = wsConn.SetReadDeadline(time.Time{}) // dev: 재인증 데드라인 없음
-	} else {
-		// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
-		if n := pendingAuthWSConns.Add(1); n > wsMaxUnauthConns.Load() {
+	// 미인증 동시연결 상한 (③ — 미인증 소켓 자원 소모 방어)
+	if n := pendingAuthWSConns.Add(1); n > wsMaxUnauthConns.Load() {
+		pendingAuthWSConns.Add(-1)
+		connLog.Warn("WebSocket rejected — too many unauthenticated connections", "pending", n)
+		closeWS(ws, websocket.ClosePolicyViolation, "too many unauthenticated connections")
+		return
+	}
+	pendingReleased := false
+	releasePending := func() {
+		if !pendingReleased {
+			pendingReleased = true
 			pendingAuthWSConns.Add(-1)
-			connLog.Warn("WebSocket rejected — too many unauthenticated connections", "pending", n)
-			closeWS(ws, websocket.ClosePolicyViolation, "too many unauthenticated connections")
-			return
 		}
-		pendingReleased := false
-		releasePending := func() {
-			if !pendingReleased {
-				pendingReleased = true
-				pendingAuthWSConns.Add(-1)
+	}
+	defer releasePending() // close-before-auth 백스톱
+
+	// 첫 in-band auth 메시지 (③ 5초 데드라인) → OTT verify (④ 2초 타임아웃, svc-gateway.md §277)
+	_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsAuthDeadlineNs.Load())))
+	_, msgBytes, rerr := wsConn.ReadMessage()
+	if rerr != nil {
+		connLog.Warn("WebSocket auth deadline/read error before authentication", "err", rerr)
+		closeWS(ws, websocket.ClosePolicyViolation, "auth required")
+		return
+	}
+	var authReq WSRequest
+	if jerr := json.Unmarshal(msgBytes, &authReq); jerr != nil || authReq.Type != "auth" || authReq.Token == "" {
+		connLog.Warn("WebSocket first message is not a valid auth message")
+		closeWS(ws, websocket.ClosePolicyViolation, "first message must be {type:auth,token}")
+		return
+	}
+	// upgrade 이후엔 r.Context() 사용 금지(hijack됨) — trace를 새 background ctx에 실어 S2S relay 보존.
+	vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
+	vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
+	sess, verr := s.resolveWSToken(vctx, authReq.Token)
+	vcancel()
+	if verr != nil {
+		connLog.Warn("WebSocket token verification failed", "err", verr)
+		closeWS(ws, websocket.ClosePolicyViolation, "invalid or expired token")
+		return
+	}
+	userID, userName, userScopes, isWallpad = sess.id, sess.name, sess.scopes, sess.isWallpad
+	releasePending()                                                                   // 인증 완료 — 미인증 카운트 해제
+	_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load()))) // ⑤ 재인증 창
+
+	// Proactively trigger profile caching — 실사용자만. 월패드 기기 세션(id=client_id)은
+	// aib-auth 프로필이 없으므로 prefetch를 건너뛴다([B]).
+	if !isWallpad {
+		go func() {
+			if s.s2sClient != nil {
+				_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
 			}
-		}
-		defer releasePending() // close-before-auth 백스톱
-
-		// 첫 in-band auth 메시지 (③ 5초 데드라인) → OTT verify (④ 2초 타임아웃, svc-gateway.md §277)
-		_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsAuthDeadlineNs.Load())))
-		_, msgBytes, rerr := wsConn.ReadMessage()
-		if rerr != nil {
-			connLog.Warn("WebSocket auth deadline/read error before authentication", "err", rerr)
-			closeWS(ws, websocket.ClosePolicyViolation, "auth required")
-			return
-		}
-		var authReq WSRequest
-		if jerr := json.Unmarshal(msgBytes, &authReq); jerr != nil || authReq.Type != "auth" || authReq.Token == "" {
-			connLog.Warn("WebSocket first message is not a valid auth message")
-			closeWS(ws, websocket.ClosePolicyViolation, "first message must be {type:auth,token}")
-			return
-		}
-		// upgrade 이후엔 r.Context() 사용 금지(hijack됨) — trace를 새 background ctx에 실어 S2S relay 보존.
-		vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
-		vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
-		sess, verr := s.resolveWSToken(vctx, authReq.Token)
-		vcancel()
-		if verr != nil {
-			connLog.Warn("WebSocket token verification failed", "err", verr)
-			closeWS(ws, websocket.ClosePolicyViolation, "invalid or expired token")
-			return
-		}
-		userID, userName, userScopes, isWallpad = sess.id, sess.name, sess.scopes, sess.isWallpad
-		releasePending()                                                                   // 인증 완료 — 미인증 카운트 해제
-		_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load()))) // ⑤ 재인증 창
-
-		// Proactively trigger profile caching — 실사용자만. 월패드 기기 세션(id=client_id)은
-		// aib-auth 프로필이 없으므로 prefetch를 건너뛴다([B]).
-		if !isWallpad {
-			go func() {
-				if s.s2sClient != nil {
-					_, _ = s.s2sClient.GetUserProfile(context.Background(), userID)
-				}
-			}()
-		}
+		}()
 	}
 
 	ws.userID = userID
@@ -1844,9 +1810,6 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		// 주기 재인증 (⑤): 동일 세션의 새 OTT로 name·scopes·신선도 갱신, 재인증 창 연장.
 		// 다른 메시지는 데드라인을 갱신하지 않으므로 창 만료 시 read timeout으로 close된다.
 		if req.Type == "auth" {
-			if GlobalConfig.MockAuth {
-				continue // dev: 재인증 불요
-			}
 			vctx := logger.ContextWithTrace(context.Background(), requestID, correlationID)
 			vctx, vcancel := context.WithTimeout(vctx, wsOTTVerifyTimeout)
 			sess, verr := s.resolveWSToken(vctx, req.Token)

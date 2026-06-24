@@ -92,7 +92,7 @@ func TestResolveWSToken_WallpadDeviceSession(t *testing.T) {
 	srv := wpAuthServer(t, &key.PublicKey)
 	defer srv.Close()
 
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient(srv.URL, "gateway-s2s", "secret")}
 
 	sess, err := server.resolveWSToken(context.Background(), mintClientToken(t, key, "wallpad-s2s"))
@@ -123,7 +123,7 @@ func TestResolveWSToken_NonWallpadRejected(t *testing.T) {
 	srv := wpAuthServer(t, &key.PublicKey)
 	defer srv.Close()
 
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient(srv.URL, "gateway-s2s", "secret")}
 
 	if _, err := server.resolveWSToken(context.Background(), mintClientToken(t, key, "ext-service-s2s")); err == nil {
@@ -146,7 +146,7 @@ func TestResolveWSToken_ForgedClientTokenRejected(t *testing.T) {
 		t.Fatalf("keygen: %v", err)
 	}
 
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient(srv.URL, "gateway-s2s", "secret")}
 
 	// signed by attacker under the published kid → bad signature → reject

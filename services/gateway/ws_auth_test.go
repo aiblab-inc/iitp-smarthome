@@ -41,7 +41,7 @@ func newWSAuthHarness(t *testing.T) (wsURL string, cleanup func()) {
 			http.NotFound(w, r)
 		}
 	}))
-	GlobalConfig = &Config{MockAuth: false}
+	GlobalConfig = &Config{}
 	srv := &GatewayServer{s2sClient: NewAuthS2SClient(mockAuth.URL, "id", "secret")}
 	ts := httptest.NewServer(http.HandlerFunc(srv.handleWebSocket))
 	wsURL = "ws" + strings.TrimPrefix(ts.URL, "http")

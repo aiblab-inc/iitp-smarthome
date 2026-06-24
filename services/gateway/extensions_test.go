@@ -56,8 +56,16 @@ func (f *fakeSupervisorClient) GetConfig(_ context.Context, _ *pbSupervisor.Name
 }
 
 func extTestServer(fake *fakeSupervisorClient) *GatewayServer {
-	GlobalConfig = &Config{MockAuth: true} // mock 세션(기본 resident+critical+admin:*, #10 폴백)
+	GlobalConfig = &Config{}
 	return &GatewayServer{supervisorClient: fake}
+}
+
+// extAuthed sets Tyk-injected identity headers carrying resident+critical scope so
+// authorize()-gated routes (remove=critical) pass in unit tests (실 인증 경로).
+func extAuthed(req *http.Request) *http.Request {
+	req.Header.Set("X-User-Id", "u-1")
+	req.Header.Set("X-User-Scopes", tykScopes("omnihub:resident", "omnihub:critical"))
+	return req
 }
 
 func TestExtItemRouting(t *testing.T) {
@@ -82,7 +90,7 @@ func TestExtItemRouting(t *testing.T) {
 		{http.MethodGet, "/api/extensions/kma/bogus", "", http.StatusNotFound},
 	}
 	for _, c := range cases {
-		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		req := extAuthed(httptest.NewRequest(c.method, c.path, strings.NewReader(c.body)))
 		rec := httptest.NewRecorder()
 		s.handleExtensionItem(rec, req)
 		if rec.Code != c.want {
@@ -95,11 +103,11 @@ func TestExtEnableDisableRoutesToCorrectRPC(t *testing.T) {
 	fake := &fakeSupervisorClient{}
 	s := extTestServer(fake)
 
-	s.handleExtensionItem(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/extensions/kma/enable", nil))
+	s.handleExtensionItem(httptest.NewRecorder(), extAuthed(httptest.NewRequest(http.MethodPost, "/api/extensions/kma/enable", nil)))
 	if fake.lastEnable != "kma" {
 		t.Fatalf("Enable name = %q, want kma", fake.lastEnable)
 	}
-	s.handleExtensionItem(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/extensions/door/disable", nil))
+	s.handleExtensionItem(httptest.NewRecorder(), extAuthed(httptest.NewRequest(http.MethodPost, "/api/extensions/door/disable", nil)))
 	if fake.lastDisable != "door" {
 		t.Fatalf("Disable name = %q, want door", fake.lastDisable)
 	}
@@ -112,7 +120,7 @@ func TestExtProvisionPassesEnvAndValidationMsg(t *testing.T) {
 		},
 	}
 	s := extTestServer(fake)
-	req := httptest.NewRequest(http.MethodPut, "/api/extensions/kma/config", strings.NewReader(`{"env":{"API_KEY":"x"}}`))
+	req := extAuthed(httptest.NewRequest(http.MethodPut, "/api/extensions/kma/config", strings.NewReader(`{"env":{"API_KEY":"x"}}`)))
 	rec := httptest.NewRecorder()
 	s.handleExtensionItem(rec, req)
 
@@ -142,7 +150,7 @@ func TestExtGRPCErrorMapping(t *testing.T) {
 		fake := &fakeSupervisorClient{err: status.Error(c.code, "x")}
 		s := extTestServer(fake)
 		rec := httptest.NewRecorder()
-		s.handleExtensionItem(rec, httptest.NewRequest(http.MethodGet, "/api/extensions/kma", nil))
+		s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/kma", nil)))
 		if rec.Code != c.want {
 			t.Errorf("code %v → HTTP %d, want %d", c.code, rec.Code, c.want)
 		}
@@ -150,11 +158,11 @@ func TestExtGRPCErrorMapping(t *testing.T) {
 }
 
 func TestExtRemoveRequiresCritical(t *testing.T) {
-	// MockAuth 세션은 critical 포함 → 통과(거부 경로는 비-mock 통합검증). 여기선 critical 경로가 Remove 로 라우팅되는지.
+	// critical scope 보유 세션 → 통과(거부 경로는 authorize 단위검증). 여기선 critical 경로가 Remove 로 라우팅되는지.
 	fake := &fakeSupervisorClient{}
 	s := extTestServer(fake)
 	rec := httptest.NewRecorder()
-	s.handleExtensionItem(rec, httptest.NewRequest(http.MethodDelete, "/api/extensions/kma", nil))
+	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodDelete, "/api/extensions/kma", nil)))
 	if rec.Code != http.StatusOK || fake.lastRemove != "kma" {
 		t.Fatalf("DELETE → code=%d remove=%q", rec.Code, fake.lastRemove)
 	}

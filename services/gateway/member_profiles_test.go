@@ -46,7 +46,7 @@ func newMemberProfileMock(t *testing.T) *memberProfileMock {
 
 func memberProfileServer(t *testing.T, m *memberProfileMock) *GatewayServer {
 	t.Helper()
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	GlobalRedis = &RedisService{client: nil} // mirror writes error→log, never panic (existing pattern)
 	return &GatewayServer{s2sClient: NewAuthS2SClient(m.srv.URL, "gateway-s2s", "secret")}
 }

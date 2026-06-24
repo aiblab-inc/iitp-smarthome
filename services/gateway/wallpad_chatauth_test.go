@@ -49,7 +49,7 @@ func newChatAuthMock(t *testing.T, pinStatus int, pinBody string) *chatAuthMock 
 
 func newChatAuthServer(t *testing.T, m *chatAuthMock) *GatewayServer {
 	t.Helper()
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	return &GatewayServer{s2sClient: NewAuthS2SClient(m.srv.URL, "gateway-s2s", "secret")}
 }
 

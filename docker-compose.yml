@@ -1,8 +1,114 @@
-# OmniHub 코어 스택 — OrbStack/Docker 통합 구동
-# gRPC 는 TCP 스위치(OMNIHUB_*_GRPC=<service>:port), Redis 는 REDIS_ADDR/REDIS_URL.
-# 주의: matter 커미셔닝(mDNS 멀티캐스트)은 기본 브리지에서 제한적 — Stage 2 별도.
+# OmniHub 풀스택 — aib-auth(Tyk+auth-server) + OmniHub 코어 통합
+#
+# Redis 분리(설계 D-네트워크 격리 반영):
+#   - auth-redis (auth-net)   : Tyk 세션 + auth-server 토큰 스토어 전용
+#   - omnihub-redis (core-net): OmniHub 제어망(이벤트/캐시) 전용
+# gateway 는 양 네트워크에 걸쳐 Tyk(auth-net)·auth-server(auth-net)·제어망(core-net)을 잇는다.
+# 진입점: Tyk http://localhost:8080  (→ gateway:8080 로 프록시)
+#
+# 전제: aib-auth 이미지 pull 권한(GitLab registry) — starter-kit 와 동일.
+
 services:
-  redis:
+  # ───────────────────────── 인증 평면 (auth-net) ─────────────────────────
+  auth-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    tmpfs: ["/data"]   # 영속화 off(--save ""·--appendonly no) → /data 미사용. RAM-backed로 이미지의 VOLUME /data 익명 볼륨 자동생성 방지.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      auth-net:
+        aliases: [redis]   # tyk.conf 가 host="redis" 를 참조하므로 별칭 제공
+
+  mailpit:
+    image: axllent/mailpit
+    ports: ["8025:8025"]
+    expose: ["1025"]
+    networks: [auth-net]
+
+  auth-server:
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.15.0
+    environment:
+      DATABASE_URL: "file:/app/data/dev.db"
+      PORT: "3000"
+      BASE_PATH: "/api"
+      SIGNUP_MODE: "approval"                           # v0.10.0 — AUTH_EDITION(enterprise) 개명(approval)
+      PORTAL_URL: "${PORTAL_URL:-http://www.aiblab.co.kr}"   # 변경가능 — 포털 URL(배포 의존)
+      JWT_ACCESS_EXPIRY: "15m"
+      JWT_REFRESH_EXPIRY: "7d"
+      JWT_ISSUER: "urn:aiblab:auth"
+      JWT_AUDIENCE: "myauthclient"
+      JWT_POLICY: "default-policy"
+      PRIVATE_KEY_PATH: "/app/keys/private.pem"
+      PUBLIC_KEY_PATH: "/app/keys/public.pem"
+      TOKEN_STORE: "redis"
+      REDIS_URL: "redis://auth-redis:6379/1"          # ← auth 전용 redis
+      MFA_TOTP_ENABLED: "true"
+      MFA_TOTP_REQUIRED: "false"
+      MFA_PASSKEY_ENABLED: "true"
+      # ── 변경가능(.env 주입, 미설정 시 dev 기본) — 도메인·인프라·브랜딩 의존 ──
+      TOTP_ISSUER: "${TOTP_ISSUER:-AIBLab}"                       # authenticator 표시 브랜딩
+      PASSKEY_RP_ID: "${PASSKEY_RP_ID:-localhost}"               # WebAuthn RP ID = 서비스 도메인(prod 필수 교체)
+      PASSKEY_ORIGIN: "${PASSKEY_ORIGIN:-http://localhost:8080}" # WebAuthn origin = 전체 URL(prod HTTPS 도메인)
+      SMTP_HOST: "${SMTP_HOST:-mailpit}"                          # 메일 인프라(dev mailpit→prod 실서버)
+      SMTP_PORT: "${SMTP_PORT:-1025}"
+      SMTP_SECURE: "${SMTP_SECURE:-false}"
+      SMTP_FROM: "${SMTP_FROM:-no-reply@aiblab.com}"
+      PROFILE_DEFINITIONS_PATH: "/app/config/profile-definitions.json"
+      SEED_FILE: "/app/config/omnihub-seed.json"
+      # seed(omnihub-seed.json) service_clients ${} 치환 소스 — 비밀은 .env 주입(미설정 시 dev 기본).
+      # seed = gateway-s2s + wallpad-s2s (9b8dd19 결정). messenger 는 scope=resident 하드코딩이라 S2S 미사용 → messenger-s2s 자체가 불요(2026-06-24).
+      GATEWAY_S2S_CLIENT_ID: "${GATEWAY_S2S_CLIENT_ID:-gateway-s2s}"
+      GATEWAY_S2S_CLIENT_SECRET: "${GATEWAY_S2S_CLIENT_SECRET:-dev-gateway-secret-change-in-prod}"
+      WALLPAD_S2S_CLIENT_ID: "${WALLPAD_S2S_CLIENT_ID:-wallpad-s2s}"
+      WALLPAD_S2S_CLIENT_SECRET: "${WALLPAD_S2S_CLIENT_SECRET:-dev-wallpad-secret-change-in-prod}"
+    volumes:
+      - ./starter-kit/keys:/app/keys
+      - dev-auth-db:/app/data
+      - ./starter-kit/config:/app/config
+    depends_on:
+      auth-redis: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "bash", "-c", "cat /dev/null > /dev/tcp/localhost/3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [auth-net]
+
+  tyk:
+    image: tykio/tyk-gateway:v5.8.14
+    ports: ["8080:8080"]   # 외부 진입점
+    volumes:
+      - ./starter-kit/tyk/tyk.conf:/opt/tyk-gateway/tyk.conf:ro
+      - ./deploy/tyk-apps:/opt/tyk-gateway/apps:ro          # ← 컨테이너 변형(gateway:8080 타깃)
+      - ./starter-kit/tyk/policies:/opt/tyk-gateway/policies:ro
+    depends_on:
+      auth-redis: { condition: service_healthy }
+      auth-server: { condition: service_healthy }
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
+
+  # 프론트 정적 진입(`/`) — Tyk omnihub-frontend 앱 타깃. SPA 폴백 + /wallpad/ + /assets/.
+  # 실제 빌드 전 placeholder(deploy/web/html). svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
+  web:
+    image: nginx:alpine
+    volumes:
+      - ./deploy/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/web/html:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/"]   # IPv4 고정(localhost→::1 회피)
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks: [auth-net]   # Tyk(auth-net) → web:80 도달
+
+  # ───────────────────── 제어 평면 (core-net) ─────────────────────
+  omnihub-redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     tmpfs: ["/data"]   # 영속화 off → /data 미사용. RAM-backed로 이미지의 VOLUME /data 익명 볼륨 자동생성 방지.
@@ -11,76 +117,190 @@ services:
       interval: 3s
       timeout: 2s
       retries: 10
+    networks: [core-net]
 
   gateway:
     build: { context: ., dockerfile: services/gateway/Dockerfile }
-    ports: ["8088:8080"]
     environment:
-      MOCK_AUTH: "true"
-      PORT: "8080"                             # 컨테이너 8080 고정(dev 기본 8081)
-      REDIS_ADDR: "redis:6379"
+      PORT: "8080"                                      # 컨테이너 8080(Tyk→gateway:8080 정합); dev 기본 8081
+      REDIS_ADDR: "omnihub-redis:6379"                  # ← 제어망 redis
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_AGENT_GRPC: "agent:50052"
       OMNIHUB_MATTER_GRPC: "matter:50053"
       DB_PATH: "/data/gateway.db"
-      AUTH_SERVER_URL: "http://auth.invalid"   # MOCK_AUTH 시 bootstrap 은 warn 후 진행
+      AUTH_SERVER_URL: "http://auth-server:3000/api"        # S2S 직접
+      S2S_CLIENT_ID: "${GATEWAY_S2S_CLIENT_ID:-gateway-s2s}"               # ← seed/auth-server와 동일 .env 소스
+      S2S_CLIENT_SECRET: "${GATEWAY_S2S_CLIENT_SECRET:-dev-gateway-secret-change-in-prod}"
+      KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"         # household 주소→lat/lon 파생(GAP A); 부재 시 파생 생략
     volumes: ["gateway-data:/data"]
     depends_on:
-      redis: { condition: service_healthy }
+      omnihub-redis: { condition: service_healthy }
+      auth-server: { condition: service_healthy }
+    networks: [auth-net, core-net]                   # 양 평면 브리지
 
   agent:
     build: { context: ., dockerfile: services/agent/Dockerfile }
     environment:
-      REDIS_ADDR: "redis:6379"
+      REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_AGENT_GRPC: "agent:50052"
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_MATTER_GRPC: "matter:50053"
       LLM_BASE_URL: "http://host.docker.internal:11434/v1"
+      LLM_MODEL: "${LLM_MODEL:-gemma4:26b-mlx}"        # 모델 선택(env 오버라이드, 기본=gemma4:26b-mlx — 4모델 벤치 종합 최우수: 최속+정확4/4+약국5/5)
       TZ: "Asia/Seoul"
     volumes: ["agent-data:/tmp/omnihub"]
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
-      redis: { condition: service_healthy }
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
 
   matter:
     build: { context: ., dockerfile: services/matter/Dockerfile }
     environment:
-      REDIS_ADDR: "redis:6379"
+      REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_MATTER_GRPC: "matter:50053"
       OMNIHUB_VAR_DIR: "/data"
       MATTER_DISABLE_BLE: "true"
     volumes: ["matter-data:/data"]
     depends_on:
-      redis: { condition: service_healthy }
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
 
   scheduler:
     build: { context: ., dockerfile: services/scheduler/Dockerfile }
     environment:
-      REDIS_ADDR: "redis:6379"
+      REDIS_ADDR: "omnihub-redis:6379"
       OMNIHUB_AGENT_GRPC: "agent:50052"
-      TZ: "Asia/Seoul"
+      # TZ env 폐기(S2) — 타임존 정본은 state:home:household.timezone
     depends_on:
-      redis: { condition: service_healthy }
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
 
-  kma:
-    build: { context: ., dockerfile: extensions/kma/Dockerfile }
+  ext-tools:
+    build: { context: ., dockerfile: services/ext-tools/Dockerfile }
     environment:
-      REDIS_URL: "redis://redis:6379"
-      TZ: "Asia/Seoul"
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_EXT_TOOLS_GRPC: "ext-tools:50054"   # 단품검증 TCP 오버라이드(기본 UDS)
+      KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"  # 운영자 제공(.env·미커밋). 부재 시 kakao 미등록
     depends_on:
-      redis: { condition: service_healthy }
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
 
-  # Stage 2 — Matter 시뮬레이터(기기 측). matter 서비스가 mDNS 로 발견·커미셔닝.
+  # 확장 제어 평면(D20) — 컨테이너 런타임 독점. docker.sock=root 인접 특권을 단일 감사 컴포넌트에 국한(§58).
+  # core-net 한정(웹·확장 미노출). 확장 컨테이너는 docker.sock 으로 ext-net 에 sibling 생성.
+  supervisor:
+    build: { context: ., dockerfile: services/supervisor/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_EXT_NET: "ext-net"             # 확장 부착 네트워크(literal name 정합)
+      OMNIHUB_VAR_DIR: "/var/lib/omnihub"    # supervisor.db durable 위치
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # 컨테이너 런타임 제어(특권 — 단일 컴포넌트 격리, §58)
+      - supervisor-data:/var/lib/omnihub            # supervisor.db(확장 정본 + Ed25519 서명키)
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
+
+  # 확장 데이터 평면(D20·§5) — 확장의 유일한 Redis 쓰기 경로(PublishState/EmitEvent/Heartbeat).
+  # 듀얼홈: ext-net(확장 호출 수신, 0.0.0.0:50055) + core-net(omnihub-redis 쓰기). Supervisor 공개키로 토큰 검증.
+  relay:
+    build: { context: ., dockerfile: services/relay/Dockerfile }
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net, ext-net]        # 듀얼홈 — 데이터평면(ext-net) + Redis 쓰기(core-net)
+
+  # dev 카탈로그 seed(§9 외부 카탈로그 서비스 대역) — 1회성. Gateway+카탈로그가 할 일을 흉내내 Supervisor
+  # gRPC(AddCatalogEntry→Provision→Enable)를 호출. 기본 up 제외(profiles) — `docker compose run --rm ext-seed`.
+  ext-seed:
+    profiles: [seed]
+    build: { context: ., dockerfile: tools/ext-seed/Dockerfile }
+    environment:
+      SUPERVISOR_GRPC: "supervisor:50056"
+      SEED_FILE: "/seeds/${SEED_NAME:-smoke}.json"
+    volumes:
+      - ./deploy/seeds:/seeds:ro
+    networks: [core-net]
+
+  # kma 는 Supervisor 가 카탈로그(deploy/seeds/kma.json)로 ext-net 에 실행한다 → compose 는 이미지 빌드 타깃만.
+  # 기본 up 제외(profiles) — 이중 writer 방지(Supervisor 실행 인스턴스와 충돌 금지). env(KMA_API_KEY)·relay 엔드포인트·
+  # 토큰·네트워크는 모두 Supervisor 가 생성 시 주입(여기서 안 줌). 빌드: `docker compose --profile extbuild build kma`.
+  kma:
+    profiles: [extbuild]
+    image: omnihub-ext-kma:dev
+    build: { context: ., dockerfile: extensions/kma/Dockerfile }
+
+  # 메신저 어댑터 — 공유 코어 + provider별 서비스 2개(D22-8b). 봇 토큰·S2S 자격=운영자 제공(.env·미커밋),
+  # 부재 시 구조 부팅만(health/manifest/consumer)·인바운드/발송 라이브 이연. auth-net 브리지(S2S getUserScopes).
+  messenger-telegram:
+    profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
+    build: { context: ., dockerfile: services/messenger/Dockerfile }
+    command: ["python", "telegram_bot/main.py"]
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"               # TCP(컨테이너 간)
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"     # 운영자 제공, 부재 시 구조 부팅만
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]                             # auth-net 불요 — scope=resident 하드코딩(S2S 제거), redis·agent 는 core-net
+
+  messenger-discord:
+    profiles: [messenger]                            # 기본 up 제외 — `docker compose --profile messenger up`. leaf 서비스(타 서비스 비의존)·시드 비대상
+    build: { context: ., dockerfile: services/messenger/Dockerfile }
+    command: ["python", "discord_bot/main.py"]
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"       # 운영자 제공 + Message Content Intent(N7)
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]                             # auth-net 불요 — scope=resident 하드코딩(S2S 제거), redis·agent 는 core-net
+
   matter-sim:
     build: { context: tools/matter-sim, dockerfile: Dockerfile }
     environment:
-      MATTER_SIM_SPACES: "living"
+      MATTER_SIM_SPACES: "living,bedroom,kitchen,entrance,bathroom"   # home-seed home.json sim_space 합집합 정렬(#9)
       DATA_DIR: "/data"
-    ports: ["5600:5600"]   # pairing code 조회용 HTTP
+    ports: ["5600:5600"]
     volumes: ["sim-data:/data"]
+    networks: [core-net]
+
+  # 통합/E2E 부트스트랩 시드(#9) — 1회성. setup 마법사(D19 §4)의 헤드리스 쌍둥이 + 테스트 fixture
+  # (전원 PIN·presence·매터 기기 커미셔닝→공간 할당). 순수 외부 REST 클라이언트(Tyk + sim).
+  # 기본 up 제외(profiles) — `docker compose --profile seed run --rm home-seed`. 정본 design/test-bootstrap-tool.md.
+  home-seed:
+    profiles: [seed]
+    build: { context: ., dockerfile: tools/home-seed/Dockerfile }
+    environment:
+      SEED_FILE: "/seeds/home.json"
+      TYK_URL: "http://tyk:8080"                        # auth-net 도달(/idp/* + /api/*)
+      SIM_URL: "http://matter-sim:5600"                 # core-net 도달
+    volumes: ["./deploy/seeds:/seeds:ro"]
+    depends_on:                                          # 기동 순서만 — 실 readiness는 P0 health-wait 폴링
+      tyk: { condition: service_started }
+      auth-server: { condition: service_healthy }
+      gateway: { condition: service_started }            # gateway엔 healthcheck 없음 → started + P0 폴링
+      matter: { condition: service_started }
+      matter-sim: { condition: service_started }
+    networks: [auth-net, core-net]                       # Tyk(auth-net) + matter-sim(core-net) 브리지(gateway 동형)
 
 volumes:
+  dev-auth-db:
   gateway-data:
   agent-data:
   matter-data:
   sim-data:
+  supervisor-data:
+
+networks:
+  auth-net:
+    driver: bridge
+  core-net:
+    driver: bridge
+  # 확장 격리망(D20) — 확장 컨테이너는 ext-net 전용이라 core-net 의 omnihub-redis 에 라우트 없음.
+  # name 고정: Supervisor 가 docker.sock 으로 만드는 sibling 확장 컨테이너가 literal "ext-net" 으로 부착하므로
+  # compose 프로젝트 프리픽스(nextomnihome_ext-net)가 아닌 고정 이름이어야 일치한다. (relay 듀얼홈은 relay 스텝)
+  ext-net:
+    name: ext-net
+    driver: bridge

@@ -35,7 +35,7 @@ func newSetupStatusServer(t *testing.T, authURL string) (*GatewayServer, func())
 	if err != nil {
 		t.Fatalf("tempdir: %v", err)
 	}
-	GlobalConfig = &Config{DBPath: filepath.Join(tempDir, "gw.db"), MockAuth: false}
+	GlobalConfig = &Config{DBPath: filepath.Join(tempDir, "gw.db")}
 	GlobalRedis = &RedisService{client: nil} // 결정론: core health = unknown(best-effort, nil-safe)
 	db, err := InitDatabase()
 	if err != nil {
@@ -186,27 +186,5 @@ func TestSetupStatus_IncludesCoreHealth(t *testing.T) {
 	// SECURITY: keyless setup/status must NOT enumerate per-service/extension names/states.
 	if _, leaked := core["services"]; leaked {
 		t.Errorf("keyless setup/status leaked per-service enumeration: %v", core)
-	}
-}
-
-// TestSetupStatus_MockAuthSkipsBootstrapCheck: in MockAuth dev, admin is assumed bootstrapped
-// (no real aib-auth) so only local signals (address/spaces) gate.
-func TestSetupStatus_MockAuthSkipsBootstrapCheck(t *testing.T) {
-	server, done := newSetupStatusServer(t, "http://auth.invalid")
-	defer done()
-	GlobalConfig.MockAuth = true
-	if _, err := server.db.Exec("INSERT INTO household (k,v) VALUES ('address','서울시')"); err != nil {
-		t.Fatalf("seed household: %v", err)
-	}
-	if _, err := server.db.Exec("INSERT INTO spaces (id,name) VALUES ('s1','거실')"); err != nil {
-		t.Fatalf("seed spaces: %v", err)
-	}
-
-	code, body := getSetupStatus(t, server)
-	if code != http.StatusOK {
-		t.Fatalf("got %d (MockAuth must not call aib-auth)", code)
-	}
-	if body["configured"] != true {
-		t.Errorf("expected configured=true in MockAuth with address+spaces, missing=%v", body["missing"])
 	}
 }

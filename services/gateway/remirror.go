@@ -55,7 +55,7 @@ func (s *GatewayServer) reMirrorAll() {
 	_ = GlobalRedis.client.Publish(ctx, householdUpdatedChannel, "{}").Err()
 
 	// aib-auth 미러(profiles·messenger_routing) = best-effort, 비블로킹(복구 중 aib-auth도 down 가능)
-	if !GlobalConfig.MockAuth && s.s2sClient != nil {
+	if s.s2sClient != nil {
 		go func() {
 			bctx, bcancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer bcancel()

@@ -3,13 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // Config holds all configurations for the Gateway service
 type Config struct {
 	Port        string
-	MockAuth    bool
 	DBPath      string
 	RedisSocket string
 	// gRPC 엔드포인트 target 문자열. "unix:/path"=UDS, "host:port"=TCP.
@@ -24,32 +22,6 @@ type Config struct {
 	// KakaoRESTKey 는 household 주소→lat/lon 파생용 Kakao Local 주소검색 키(GAP A 선택지 A).
 	// 비밀이라 env 전용·미로깅. 미설정 시 lat/lon 파생을 생략한다(graceful degrade).
 	KakaoRESTKey string
-	// MockAuthScopes 는 MOCK_AUTH=true 세션이 합성하는 scope 집합(#10, test-bootstrap-tool §8 (B)).
-	// MOCK_AUTH_SCOPES env(쉼표구분)로 재정의, 미설정 시 defaultMockAuthScopes(admin:* 포함 —
-	// mock 으로 admin 라우트도 검증 가능). 테스트별 축소 가능(예: "omnihub:resident").
-	MockAuthScopes []string
-}
-
-// defaultMockAuthScopes 는 MOCK_AUTH 세션 기본 scope. admin:* 포함이라 mock 으로 admin:* 게이트
-// 라우트(member-profiles 목록 등)도 통과·검증된다(#10). 비-mock·프로덕션엔 무관(MockAuth=false).
-var defaultMockAuthScopes = []string{"omnihub:resident", "omnihub:critical", "admin:*"}
-
-// parseMockAuthScopes parses MOCK_AUTH_SCOPES(쉼표구분, 공백 trim, 빈 토큰 제거). 미설정/빈 값은
-// defaultMockAuthScopes 복사본을 돌려준다.
-func parseMockAuthScopes(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return append([]string(nil), defaultMockAuthScopes...)
-	}
-	var out []string
-	for _, s := range strings.Split(raw, ",") {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
-		}
-	}
-	if len(out) == 0 {
-		return append([]string(nil), defaultMockAuthScopes...)
-	}
-	return out
 }
 
 // GlobalConfig is the global configuration instance
@@ -63,10 +35,6 @@ func LoadConfig() {
 		// 컨테이너는 PORT=8080 명시(Tyk→gateway:8080 타깃 정합).
 		port = "8081"
 	}
-
-	mockAuthEnv := os.Getenv("MOCK_AUTH")
-	// MOCK_AUTH must be explicitly set to "true" — unset defaults to false (secure)
-	mockAuth := strings.ToLower(mockAuthEnv) == "true"
 
 	// Systemd runtime directory is usually /var/run/omnihub
 	// In local dev without root privilege, we gracefully fallback to /tmp/omnihub
@@ -118,7 +86,6 @@ func LoadConfig() {
 
 	GlobalConfig = &Config{
 		Port:               port,
-		MockAuth:           mockAuth,
 		DBPath:             dbPath,
 		RedisSocket:        redisSocket,
 		GatewayGRPC:        gatewayGRPC,
@@ -127,13 +94,11 @@ func LoadConfig() {
 		SupervisorGRPC:     supervisorGRPC,
 		WallpadS2SClientID: wallpadClientID,
 		// 비밀 — 미로깅(아래 log.Info 에 미포함).
-		KakaoRESTKey:   os.Getenv("KAKAO_REST_API_KEY"),
-		MockAuthScopes: parseMockAuthScopes(os.Getenv("MOCK_AUTH_SCOPES")),
+		KakaoRESTKey: os.Getenv("KAKAO_REST_API_KEY"),
 	}
 
 	log.Info("Configurations loaded",
 		"port", GlobalConfig.Port,
-		"mock_auth", GlobalConfig.MockAuth,
 		"db_path", GlobalConfig.DBPath,
 		"redis_socket", GlobalConfig.RedisSocket,
 		"gateway_grpc", GlobalConfig.GatewayGRPC,

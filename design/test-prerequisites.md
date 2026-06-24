@@ -10,24 +10,24 @@
 
 | 티어 | 구동 | 인증·Matter | 준비 부담 |
 |---|---|---|---|
-| **A. 단품/모킹 dev** | `docker-compose.yml` | `MOCK_AUTH=true`(→고정 `user-mock-001` 세션) · `matter-sim`+`matter`(2026-06-22 `MOCK_MATTER` 제거 — 실 sim gRPC) | **거의 0** — mock 신원 + sim 자가 기기 |
-| **B. 풀 통합** | `docker-compose.full.yml` | 실제 aib-auth+Tyk(`MOCK_AUTH=false`) · 실 matter-sim 커미셔닝 | **§2 전체** 필요 |
+| **A. 단품 dev (서비스 격리)** | 서비스별 격리 스위치 | Matter/Agent/Frontend는 단독 검증(인증 불요) · `matter-sim`+`matter`(2026-06-22 `MOCK_MATTER` 제거 — 실 sim gRPC). **Gateway는 격리 스위치 없음 — 실 aib-auth+Tyk 필수**(2026-06-24 `MOCK_AUTH` 폐지) | 격리 서비스는 **거의 0**; Gateway/인증 경로는 §2 전체 |
+| **B. 풀 통합** | `docker-compose.yml` | 실제 aib-auth+Tyk · 실 matter-sim 커미셔닝 | **§2 전체** 필요 |
 
-> 출처: `decoupled-development-strategy.md §2`(표: `MOCK_AUTH`/`matter-sim`/MSW), `docker-compose.yml`(MOCK_AUTH=true), `docker-compose.full.yml`(MOCK_AUTH=false·`SEED_FILE`·`ext-seed`). `MOCK_MATTER`는 2026-06-22 제거(agent control=full-real, matter-sim 경유).
+> 출처: `decoupled-development-strategy.md §2`(표: 서비스별 격리 스위치 · `matter-sim`/MSW), `docker-compose.yml`(풀스택 — 실 aib-auth+Tyk·`SEED_FILE`·`ext-seed`). `MOCK_AUTH`는 2026-06-24 제거(Gateway는 항상 실 인증), `MOCK_MATTER`는 2026-06-22 제거(agent control=full-real, matter-sim 경유).
 
-**대부분의 로직(기기 제어·Agent·자동화·UI)은 티어 A에서 데이터 준비 없이 검증**한다. 실제 인증/멤버/월패드/프로필/메신저 플로우는 **티어 B**가 필요하다.
+**기기 제어·Agent·자동화·UI 로직은 단독 격리(티어 A)로 데이터 준비 없이 검증**한다. **Gateway 인증을 포함한 멤버/월패드/프로필/메신저 플로우는 실 aib-auth+Tyk 스택(티어 B)이 필요**하다(mock 신원 우회 폐지).
 
 ---
 
-## 1. 티어 A (모킹 dev) — 준비물
+## 1. 티어 A (서비스 격리 dev) — 준비물
 
 | 항목 | 준비 | 비고 |
 |---|---|---|
 | LLM 엔드포인트 | 호스트 **ollama** + `gemma4:latest` pull | `LLM_BASE_URL=http://host.docker.internal:11434/v1` (CLAUDE.md 기본 LLM) |
 | Matter 기기 | **`matter-sim`** (`MATTER_SIM_SPACES=living`) | 페어링 코드 HTTP `:5600` 조회. 데이터 준비 불요(sim 자가 제공) |
-| 신원 | 없음 — `MOCK_AUTH`가 `user-mock-001` 고정 세션 생성 | `decoupled-development-strategy.md §2` 표 |
+| 신원 | **Gateway 검증엔 실 aib-auth+Tyk 필수**(mock 신원 우회 폐지, 2026-06-24) | Matter/Agent/Frontend 단독 검증은 인증 불요 |
 
-→ Redis만 뜨면 끝. **기기 제어·Agent·자동화·UI 로직은 여기서 데이터 준비 없이 검증.**
+→ Matter/Agent/Frontend는 Redis(또는 단독)만으로 끝. **기기 제어·Agent·자동화·UI 로직은 여기서 데이터 준비 없이 검증.** Gateway 인증 경로는 티어 B.
 
 격리 스위치(단일 서비스 검증):
 
@@ -35,7 +35,7 @@
 |---|---|---|
 | Matter | 독립 기동 | Evans gRPC CLI 직접(`matter:50053`) |
 | Agent | `matter-sim` 경유(2026-06-22 `MOCK_MATTER` 제거) | control 실행=`matter`+`matter-sim` 실 gRPC; 추론·툴 판정은 control 미실행 시 단독 |
-| Gateway | `MOCK_AUTH=true` | aib-auth 우회, `user-mock-001` 고정 세션 |
+| Gateway | **격리 스위치 없음** | 실 aib-auth+Tyk 필수(`MOCK_AUTH` 폐지, 2026-06-24) — 풀스택 구동 |
 | Frontend | MSW | 백엔드 호출 차단, 가상 JSON 모사 |
 
 ---
@@ -104,7 +104,7 @@
 
 1. **B3 프로필 write는 아직 어떤 aib-auth 이미지에도 없음** — 신규 엔드포인트(핸드오프 전달분). 풀 통합에서 B3 경로 테스트는 **아이브랩 구현 선행** 필요.
 2. **월패드 신원-매핑·`/api/wallpad/chat-auth`·WS client-토큰 verify는 Gateway 코드 미구현**(이번 세션 설계분). 데이터는 준비해두되 플로우 테스트는 구현 후.
-3. **aib-auth 이미지 버전 ≠ 능력**: `docker-compose.full.yml`은 `auth-server:v0.10.0`, PIN 위임은 v0.11.0 능력. CLAUDE.md "버전 핀 없음 — **능력 기준 의존**" → 사용 이미지가 필요 능력(v0.11.0 wire·`IssuePinToken`·B3)을 충족하는지 확인.
+3. **aib-auth 이미지 버전 ≠ 능력**: `docker-compose.yml`은 `auth-server:v0.10.0`, PIN 위임은 v0.11.0 능력. CLAUDE.md "버전 핀 없음 — **능력 기준 의존**" → 사용 이미지가 필요 능력(v0.11.0 wire·`IssuePinToken`·B3)을 충족하는지 확인.
 4. **시크릿류 미커밋**: `KAKAO_REST_API_KEY`·`KMA_API_KEY`·봇 토큰·S2S secret은 env/.env로 별도 공급.
 5. **Redis 휘발성**: 테스트 후 재시작 시 미러 소실 → `self_heal()` 재호출(Agent 자동) 또는 재시드.
 
@@ -137,7 +137,7 @@
 |---|---|
 | 격리·mock 스위치 | `design/decoupled-development-strategy.md §2` |
 | dev 스택(모킹) | `docker-compose.yml` |
-| 풀 통합 스택 | `docker-compose.full.yml` |
+| 풀 통합 스택 | `docker-compose.yml` |
 | auth seed | `starter-kit/config/omnihub-seed.json` |
 | 프로필 정의(18필드) | `starter-kit/config/profile-definitions.json` · `design/member-profiles.md §2` |
 | 인증 흐름 | `design/auth.md §2.1·§2.9` |

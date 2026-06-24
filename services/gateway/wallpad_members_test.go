@@ -34,7 +34,7 @@ func TestWallpadMembers_ProjectsIdNameOnly(t *testing.T) {
 	srv := mockAuthSearchServer(t)
 	defer srv.Close()
 
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient(srv.URL, "gateway-s2s", "secret")}
 
 	// 월패드 baseline 세션(resident 매핑)으로 호출.
@@ -78,7 +78,7 @@ func TestWallpadMembers_ProjectsIdNameOnly(t *testing.T) {
 
 // TestWallpadMembers_MethodNotAllowed verifies non-GET methods are rejected (405).
 func TestWallpadMembers_MethodNotAllowed(t *testing.T) {
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient("http://unused", "cid", "secret")}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/wallpad/members", nil)
@@ -98,7 +98,7 @@ func TestWallpadMembers_MethodNotAllowed(t *testing.T) {
 // TestWallpadMembers_NonResidentForbidden verifies the resident gate: a request with no
 // omnihub:resident scope (neither a resident user nor the wallpad) is denied (403).
 func TestWallpadMembers_NonResidentForbidden(t *testing.T) {
-	GlobalConfig = &Config{MockAuth: false, WallpadS2SClientID: "wallpad-s2s"}
+	GlobalConfig = &Config{WallpadS2SClientID: "wallpad-s2s"}
 	server := &GatewayServer{s2sClient: NewAuthS2SClient("http://unused", "cid", "secret")}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/wallpad/members", nil)

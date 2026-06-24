@@ -2,7 +2,7 @@
 
 > **목적**: 풀 통합 테스트의 수동 선결 단계(`test-prerequisites.md §6`)를 **멱등 자동화**하는 백엔드 init 툴. 프론트엔드 무관(REST/WS만).
 > **본질 = setup 마법사의 헤드리스 재실행**: bootstrap·createUser(aib-auth)와 household·spaces(OmniHub Gateway)를 하나로 엮은 흐름은 이미 **DESIGN D19 §4 first-run 마법사 ①~⑤**(정본 오케스트레이션)로 설계돼 있고 `frontend §11-12`가 그 UI 실현이다. `home-seed`는 **그 마법사의 UI 없는 쌍둥이**(D19 ①~⑤ 재실행) + 테스트 fixture(다수 거주자·전원 PIN·presence). 새 흐름 발명이 아니다 → 마법사와 `home-seed`는 **D19 §4를 단일 정본**으로 공유(언어가 달라 코드 공유 불가하므로 동일 시퀀스를 각자 구현, 드리프트는 D19 참조로 방지).
-> **전략 = (B) 하이브리드**: MOCK_AUTH는 **단위 테스트용으로 잔존**(드리프트 보정), **통합/E2E는 본 툴이 실 aib-auth+Tyk 스택을 자동 부트스트랩**.
+> **전략 = (B) 하이브리드**: **단위 테스트는 Tyk 주입 신원 헤더(`X-User-*`)를 직접 모사**(MOCK_AUTH bypass는 2026-06-24 폐지 — 인증은 항상 실 경로), **통합/E2E는 본 툴이 실 aib-auth+Tyk 스택을 자동 부트스트랩**.
 > **선례**: `tools/ext-seed`(확장 시드 init 컨테이너) — 동일 형태. 작성 2026-06-21 · **본문 전수 정정 2026-06-22**(Tyk `/idp/*` 토폴로지 반영 + P7 정본화 + 갭C 선결 추가).
 
 ---
@@ -26,7 +26,7 @@
 | 항목 | 값 |
 |---|---|
 | 경로 | `tools/home-seed/` (Go, `main.go` + `Dockerfile` — `ext-seed` 형제) |
-| 실행 | one-shot. ① `docker-compose.full.yml` `profiles:[seed]` 일회성 서비스(`depends_on` auth-server+gateway healthy) ② 또는 `SEED_FILE=… go run` (호스트/CI) |
+| 실행 | one-shot. ① `docker-compose.yml` `profiles:[seed]` 일회성 서비스(`depends_on` auth-server+gateway healthy) ② 또는 `SEED_FILE=… go run` (호스트/CI) |
 | 입력 | `SEED_FILE`(JSON, 선언형) + env(URL·옵션) |
 | 통신 | **Tyk 단일 ingress(`:8080`)로 REST만** — `TYK_URL` 단독 진입. `/internal` 미사용(공개 경로만, 순수 외부 클라이언트) |
 | 멱등 | 재실행 안전(check-then-create) |
@@ -155,13 +155,13 @@ P9 (범위 밖)          : 확장(ext-seed) → §6
 
 ---
 
-## 8. (B) 하이브리드 — MOCK_AUTH 보정 (툴과 별개, 소규모 코드 변경)
+## 8. (B) 하이브리드 — 단위 테스트 인증 = Tyk 헤더 직접 주입
 
-단위 테스트가 caregiver/admin 경로를 탈 수 있도록 mock 세션 드리프트 보정:
+단위 테스트가 resident/critical/admin 경로를 타도록, **Tyk가 주입하는 신원 헤더를 테스트가 직접 모사**한다(MOCK_AUTH bypass 폐지로 인증은 항상 실 경로):
 
-- **`MOCK_AUTH_SCOPES` env**(✅ 구현 완료, 커밋 f5c2312) — 기본 `omnihub:resident omnihub:critical admin:*`, 테스트별 축소 가능. mock 분기 단일 소스.
+- **`X-User-Id` + `X-User-Scopes`**(`tykScopes(...)` 헬퍼 = space-separated wire 포맷, `header_parse_test.go`) 를 요청에 set → `authenticate()`의 실 헤더 경로를 그대로 통과. S2S가 필요한 테스트는 **httptest 페이크 aib-auth 서버**(`auth_test.go`·`wallpad_members_test.go`·`setup_status_test.go`)로 대체.
 
-> MOCK_AUTH는 **제거하지 않음**(단위·격리 dev 유지, `decoupled-development-strategy.md §2`). 통합/E2E만 `home-seed` 실스택.
+> MOCK_AUTH는 **2026-06-24 제거**(`decoupled-development-strategy.md §3`: Gateway 격리 스위치 없음). 단위 격리는 Tyk 헤더 모사 + 페이크 auth 서버로, 통합/E2E는 `home-seed` 실스택으로 달성한다.
 
 ---
 
@@ -176,7 +176,7 @@ P9 (범위 밖)          : 확장(ext-seed) → §6
 
 > `AUTH_DIRECT_URL`·`SEED_PRESENCE_RESET` **삭제**(전자=`/idp/*` 노출로 불요, 후자=갭C 정본 upsert로 불요).
 
-`docker-compose.full.yml` 일회성 서비스(`profiles:[seed]`):
+`docker-compose.yml` 일회성 서비스(`profiles:[seed]`):
 ```yaml
 home-seed:
   profiles: [seed]                                   # ext-seed 선례 동형 — `docker compose run --rm home-seed`
@@ -252,7 +252,7 @@ sim `/devices`(= `[{id,label,space,type,port,pairing_code}]`) 순회, **기기�
 **근거(정본 반영 완료)**: critical=5분 단기 승급 토큰인데 커미셔닝은 느리고 재시도 빈번 → 토큰 만료 실패 모드. 커미셔닝은 additive(저위험)라 resident 적정. **나머지 4종(DELETE 기기·공간·게스트PIN·deprovision)은 critical 유지**. 정본: `auth.md §2.5`(매트릭스·§148 load-bearing·§196·§206·§234·§309 갱신) · `DESIGN.md D9 §2`(매트릭스+개정 노트). 여파: 월패드 *기기 추가* 허용(수용), 삭제·도어코드 제외 불변식 유지.
 
 ### 12-4. 동반 정리 — agent `MOCK_MATTER` 제거 ✅ 완료(2026-06-22)
-`MOCK_MATTER`(제어 InvokeCommand 드라이런 우회)는 **기기를 주입하지 않는다**(목록·클러스터는 matter가 채움) → "기기 없이 mock" 경로가 아니다. E2E는 **실 sim 기기 + 실 제어**로 통일하므로 분기를 제거했다. **제거 내역**: `core.py` `run_direct_item`·`control_device`의 mock 분기 + 그 분기 전용 `apply_optimistic_state` 함수(호출자 0) + `main.py` fast-path if/else 붕괴(실-매터 단일 경로) + `control_cl.py` docstring. py_compile·`test_fast_path.py` 통과. dev 전략 문서(`decoupled-development-strategy.md §2.2·§3`·`test-prerequisites.md`)도 **matter-sim+matter 경유**로 정합(tier-A compose가 이미 둘 다 보유). (auth의 MOCK_AUTH(§8)와 무관 — auth mock은 유지, matter만 full-real.)
+`MOCK_MATTER`(제어 InvokeCommand 드라이런 우회)는 **기기를 주입하지 않는다**(목록·클러스터는 matter가 채움) → "기기 없이 mock" 경로가 아니다. E2E는 **실 sim 기기 + 실 제어**로 통일하므로 분기를 제거했다. **제거 내역**: `core.py` `run_direct_item`·`control_device`의 mock 분기 + 그 분기 전용 `apply_optimistic_state` 함수(호출자 0) + `main.py` fast-path if/else 붕괴(실-매터 단일 경로) + `control_cl.py` docstring. py_compile·`test_fast_path.py` 통과. dev 전략 문서(`decoupled-development-strategy.md §2.2·§3`·`test-prerequisites.md`)도 **matter-sim+matter 경유**로 정합(tier-A compose가 이미 둘 다 보유). (auth와 별개 — MOCK_AUTH는 2026-06-24 제거(단위는 Tyk 헤더 주입, §8), 여기선 matter만 full-real 전환.)
 
 ### 12-5. 한계
 - 커미셔닝은 자연 멱등 아님(고정 페어링 코드 재커미셔닝 시 matter 충돌 가능) → §5의 라벨-skip로 회피. 크래시 orphan(commissioned-but-unassigned)은 좁은 창의 알려진 한계 → 볼륨 리셋으로 복구(테스트 툴 허용).
@@ -264,7 +264,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 ### 12-7. 구현 현황 (2026-06-22)
 - **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
 - **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠, 전원 PIN) · 5 공간(sim 5종 매핑) · presence 2 · profile_data(18필드 규칙 준수).
-- **`docker-compose.full.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
+- **`docker-compose.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
 - **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
 - 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.
 
@@ -282,4 +282,4 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 | aib-auth 라우트(Tyk `/idp/*`) | auth-server `/setup/bootstrap`·`/auth/login`·`/admin/users`·`/auth/me/pin`·`/setup/status` |
 | 프로필 18필드 | `starter-kit/config/profile-definitions.json` |
 | presence 정본(갭C) | `services/gateway/{presence.go, db.go}` · `design/svc-gateway.md` §186-187 · `design/db-schema.md` §2.4 |
-| MOCK_AUTH 처리 | `services/gateway/{config.go, main.go}` · `MOCK_AUTH_SCOPES`(커밋 f5c2312) |
+| 단위 테스트 인증(Tyk 헤더 주입) | `services/gateway/header_parse_test.go`(`tykScopes`) · `*_test.go`(`X-User-*` set) |

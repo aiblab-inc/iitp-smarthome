@@ -23,8 +23,7 @@ func TestAuthSpace_Unauthorized(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	GlobalConfig = &Config{
-		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth: false,
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
 	}
 
 	db, err := InitDatabase()
@@ -59,8 +58,7 @@ func TestAuthSpace_NonResidentForbidden(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	GlobalConfig = &Config{
-		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth: false,
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
 	}
 
 	db, err := InitDatabase()
@@ -99,8 +97,7 @@ func TestAuthSpace_ResidentPassesAuthorization(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	GlobalConfig = &Config{
-		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth: false,
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
 	}
 
 	db, err := InitDatabase()
@@ -141,8 +138,7 @@ func TestAuthSpace_ResidentAllowsRead(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	GlobalConfig = &Config{
-		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth: false,
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
 	}
 
 	db, err := InitDatabase()
@@ -182,8 +178,7 @@ func TestAuthSpace_ResidentDeniedOnCritical(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	GlobalConfig = &Config{
-		DBPath:   filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth: false,
+		DBPath: filepath.Join(tempDir, "gateway_test.db"),
 	}
 
 	db, err := InitDatabase()
@@ -222,7 +217,6 @@ func TestAuthWallpad_BaselineMapsToResident(t *testing.T) {
 
 	GlobalConfig = &Config{
 		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth:           false,
 		WallpadS2SClientID: "wallpad-s2s",
 	}
 
@@ -262,7 +256,6 @@ func TestAuthWallpad_NonWallpadServiceRejected(t *testing.T) {
 
 	GlobalConfig = &Config{
 		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth:           false,
 		WallpadS2SClientID: "wallpad-s2s",
 	}
 
@@ -300,7 +293,6 @@ func TestAuthWallpad_DeniedOnCritical(t *testing.T) {
 
 	GlobalConfig = &Config{
 		DBPath:             filepath.Join(tempDir, "gateway_test.db"),
-		MockAuth:           false,
 		WallpadS2SClientID: "wallpad-s2s",
 	}
 

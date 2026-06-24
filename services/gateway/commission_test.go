@@ -18,7 +18,7 @@ func newCommissionServer(t *testing.T) (*GatewayServer, func()) {
 	if err != nil {
 		t.Fatalf("tempdir: %v", err)
 	}
-	GlobalConfig = &Config{DBPath: filepath.Join(tempDir, "gw.db"), MockAuth: false}
+	GlobalConfig = &Config{DBPath: filepath.Join(tempDir, "gw.db")}
 	db, err := InitDatabase()
 	if err != nil {
 		t.Fatalf("db: %v", err)
