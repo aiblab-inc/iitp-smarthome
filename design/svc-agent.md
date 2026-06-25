@@ -578,7 +578,7 @@ AutomationState = {
 
 > 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-py` 구현 완료). 레벨 분포: info 92·warning 47·error 71·**debug 1**.
 >
-> 🔴 **서비스명 규약 위반(수정 필요)**: `service:"agent"` 단일 요구인데 `core.py`=`"agent-core"`·`fast_path.py`=`"agent.fast_path"` 3종 분기 → `get_logger("agent")` 통일.
+> ✅ **서비스명 통일 완료(2026-06-25)**: ① 바운드명 `core.py`=`"agent-core"`·`fast_path.py`=`"agent.fast_path"` → `get_logger("agent")` 단일. ② **더 깊은 위반 동시 해소** — 확장 처리 로그 ~16곳이 `service=<확장명>` kwarg로 바운드 `service:"agent"`를 **덮어쓰던**(예 `service:"kma-ext"` 출력, 1차 실측 확인) 충돌을 **`ext=<확장명>`로 리네임**(`service`는 항상 `"agent"`, 확장 신원은 `ext` 필드로 분리). 런타임 smoke 검증.
 
 **(1) debug 강등** (firehose/페이로드 트레이스):
 

@@ -64,12 +64,12 @@
 ## 5. 발견된 이슈 (분석 부수 산출)
 
 1. ✅ **PII 본문 로깅 제거 (2026-06-25 구현)**: gateway `WebSocket message received`는 메시지 본문 대신 `msg_len`만 기록(`main.go` WS read loop), agent `Chat requested`는 발화 본문 대신 `msg_len`(scopes=비-PII 보존), `Agent invoking tool`은 args 값 대신 `arg_keys`(키 목록)만. 빌드·gateway 전체 테스트·py_compile·tool-loop-guard 테스트 통과. (잔여: 이 줄들의 debug 강등은 별도 — 아래 §6-4.)
-2. ⚠️ **agent 서비스명 규약 위반**: `service:"agent"` 요구인데 `core.py`=`"agent-core"`, `fast_path.py`=`"agent.fast_path"` 3종 분기 → `service:"agent"` 통일 필요.
+2. ✅ **agent 서비스명 통일 (2026-06-25 구현)**: 바운드명(`agent-core`·`agent.fast_path`) → `agent`. **추가 발견·해소**: 확장 로그 ~16곳이 `service=<확장명>` kwarg로 바운드 `service:"agent"`를 덮어쓰던 충돌을 `ext=<확장명>`로 리네임(`service` 항상 `agent`). 정본 `svc-agent.md`.
 
 ## 6. 적용 시퀀스
 
 1. ✅ **선결 — 공유 로거 `LOG_LEVEL` env**(3패키지, §1): debug 강등의 전제. 전 서비스 공통 1회.
 2. **보안 — gateway WS 본문·agent 페이로드 축소**(PII, §5-1): firehose+프라이버시라 우선.
-3. **agent 서비스명 통일**(§5-2): 간단·독립.
+3. ✅ **agent 서비스명 통일**(§5-2): 완료(2026-06-25).
 4. **event 태그 + debug 강등 적용**: matter(설계 확정)→gateway→agent 순(firehose 큰 순). scheduler·supervisor는 event 태그만.
 5. supervisor `container.crash_loop` event는 **D12 구현 시** 신설.

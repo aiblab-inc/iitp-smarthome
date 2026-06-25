@@ -28,7 +28,7 @@ from omnihub_shared.proto import matter_pb2, matter_pb2_grpc
 from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
 from omnihub_shared.logger import get_logger
 
-log = get_logger("agent-core")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 SQLITE_DB_PATH = "/tmp/omnihub/agent.db"
 DUCKDB_PATH = "/tmp/omnihub/agent.duckdb"
@@ -278,10 +278,10 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
             return _build_ext_tool_message(resp.ok, _struct_to_pydict(resp.result), resp.error)
         except grpc.RpcError as e:
             # 전송 계층 오류(서비스 도달 불가, E6). Agent가 통상 health 게이팅하나 백스톱.
-            log.warning("ext-tool RPC 실패", service=service_name, tool=name, code=str(e.code()))
+            log.warning("ext-tool RPC 실패", ext=service_name, tool=name, code=str(e.code()))
             return _build_ext_tool_message(False, {"detail": f"{service_name}.{name} 호출 실패: {e.code().name}"}, "unavailable")
         except Exception as e:
-            log.warning("ext-tool 호출 예외", service=service_name, tool=name, err=str(e))
+            log.warning("ext-tool 호출 예외", ext=service_name, tool=name, err=str(e))
             return _build_ext_tool_message(False, {"detail": f"{service_name}.{name} 연결 오류: {str(e)}"}, "unavailable")
         finally:
             channel.close()
@@ -514,7 +514,7 @@ class HomeContext:
                     else:
                         self.extensions[svc_name]["manifest"] = manifest
                 except Exception as ex:
-                    log.error("Failed to parse extension manifest during self-heal", service=svc_name, err=str(ex))
+                    log.error("Failed to parse extension manifest during self-heal", ext=svc_name, err=str(ex))
             if services_raw:
                 log.info("Extension manifests recovered from Redis", count=len(services_raw))
         except Exception as e:
@@ -1514,16 +1514,16 @@ class AgentCore:
             return False
         socket_path = manifest.get("sockets", {}).get("grpc")
         if not socket_path:
-            log.warning("Extension has tools but no gRPC socket — skipping tool registration", service=service_name)
+            log.warning("Extension has tools but no gRPC socket — skipping tool registration", ext=service_name)
             return False
         new_tools = []
         for spec in tools_spec:
             try:
                 t = make_ext_tool(service_name, spec, socket_path)
                 new_tools.append(t)
-                log.info("Extension tool registered", service=service_name, tool=spec["name"])
+                log.info("Extension tool registered", ext=service_name, tool=spec["name"])
             except Exception as e:
-                log.error("Failed to create ext tool", service=service_name, tool=spec.get("name"), err=str(e))
+                log.error("Failed to create ext tool", ext=service_name, tool=spec.get("name"), err=str(e))
         if new_tools:
             self._ext_tools[service_name] = new_tools
         return bool(new_tools)
@@ -1532,7 +1532,7 @@ class AgentCore:
         """외부에서 호출 — manifest tools[] 등록. 도구 해소는 _action_node/_llm_node에서 lazy 수행."""
         if not self._load_ext_tools(service_name, manifest):
             return False
-        log.info("Extension tools loaded", service=service_name, total_tools=len(self._get_tools()))
+        log.info("Extension tools loaded", ext=service_name, total_tools=len(self._get_tools()))
         return True
 
     def unregister_ext_tools(self, service_name: str) -> int:

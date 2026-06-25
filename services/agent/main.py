@@ -1040,7 +1040,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:sys:service_manifest":
                     service_name = payload.decode("utf-8")
-                    log.info("Service manifest registered", service=service_name)
+                    log.info("Service manifest registered", ext=service_name)
                     try:
                         manifest_str = await redis.hget("omnihub:sys:services", service_name)
                         if manifest_str:
@@ -1058,7 +1058,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                     new_channels.append(_ch)
                             if new_channels:
                                 await pubsub.subscribe(*new_channels)
-                                log.info("Dynamically subscribed to extension events", service=service_name, channels=new_channels)
+                                log.info("Dynamically subscribed to extension events", ext=service_name, channels=new_channels)
 
                             # context_contributions[].redis_cache_key → cached_states 즉시 로딩
                             for contrib in manifest.get("context_contributions", []):
@@ -1069,30 +1069,30 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                     state, _ = await _read_ext_state(redis, cache_key)
                                     if state is not None:
                                         home.extensions[service_name]["cached_states"][cache_key] = state
-                                        log.info("Initial cached_states loaded for extension", service=service_name, key=cache_key)
+                                        log.info("Initial cached_states loaded for extension", ext=service_name, key=cache_key)
                                 except Exception as ex:
-                                    log.error("Failed to load initial cached_states", service=service_name, key=cache_key, err=str(ex))
+                                    log.error("Failed to load initial cached_states", ext=service_name, key=cache_key, err=str(ex))
 
                             # tools[]가 있는 manifest → LangGraph 동적 Tool 등록 + 그래프 재빌드
                             if manifest.get("tools"):
                                 agent_core.register_ext_tools(service_name, manifest)
                             if hasattr(agent_core, "fast_path"):
                                 agent_core.fast_path.hot_compile()
-                            log.info("Extension manifest processed", service=service_name)
+                            log.info("Extension manifest processed", ext=service_name)
                     except Exception as e:
-                        log.error("Failed to process extension manifest", service=service_name, err=str(e))
+                        log.error("Failed to process extension manifest", ext=service_name, err=str(e))
 
                 # 6.2. Service Extension Down — 도구 해제 및 컨텍스트 정리
                 # NOTE: graceful shutdown 가정. 구(舊)/신(新) 인스턴스가 겹치는 동시 재기동에서는
                 #       down 이 늦게 도착해 살아있는 서비스를 일시 해제할 수 있음(다음 manifest 재발행 시 복구).
                 elif channel == "omnihub:event:sys:service_down":
                     service_name = payload.decode("utf-8")
-                    log.info("Service down event received", service=service_name)
+                    log.info("Service down event received", ext=service_name)
                     removed = agent_core.unregister_ext_tools(service_name)
                     home.extensions.pop(service_name, None)
                     if hasattr(agent_core, "fast_path"):
                         agent_core.fast_path.hot_compile()
-                    log.info("Extension deregistered on service down", service=service_name, tools_removed=removed)
+                    log.info("Extension deregistered on service down", ext=service_name, tools_removed=removed)
 
                 # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
                 elif channel == "omnihub:event:request:fast_path_updated":
@@ -1161,7 +1161,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                     state, data_str = await _read_ext_state(redis, matched_key)
                                     if state is not None:
                                         home.extensions[svc_name]["cached_states"][matched_key] = state
-                                        log.info("Extension cached_states updated", service=svc_name, key=matched_key)
+                                        log.info("Extension cached_states updated", ext=svc_name, key=matched_key)
                                         if matched_contrib.get("analyze_log"):
                                             # event_type 은 위에서 parts[4]로 추출됨(채널 type)
                                             try:
@@ -1173,9 +1173,9 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                                 )
                                                 _conn.close()
                                             except Exception as le:
-                                                log.warning("Failed to insert extension_log", service=svc_name, err=str(le))
+                                                log.warning("Failed to insert extension_log", ext=svc_name, err=str(le))
                                 except Exception as e:
-                                    log.error("Failed to update extension cached_states", service=svc_name, key=matched_key, err=str(e))
+                                    log.error("Failed to update extension cached_states", ext=svc_name, key=matched_key, err=str(e))
 
         except Exception as e:
             log.error("Connection error in Redis Pub/Sub subscription loop, retrying in 5 seconds...", err=str(e))

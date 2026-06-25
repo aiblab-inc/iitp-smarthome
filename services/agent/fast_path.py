@@ -12,7 +12,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from omnihub_shared.logger import get_logger
 from control_cl import ACTION_CL  # action→cl 단일 정본(core 와 공유, D25 §25.5-c) — 경량 모듈
 
-log = get_logger("agent.fast_path")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 # 예약·조건·규칙 의도 가드: 이런 표현이 있으면 "지금 제어"가 아니라 "미래 자동 실행 규칙"
 # 이므로 fast-path bypass 를 하지 않고 LLM(create_*_rule)으로 폴백한다(라이브 E2E
