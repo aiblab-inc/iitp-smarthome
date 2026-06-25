@@ -1,0 +1,87 @@
+# ───────────────────────────────────────────────────────────────────────────
+# Matter 커미셔닝 모바일 개발 테스트 리그  (Linux 호스트 전용)
+#
+# 목적: 모바일 개발자가 Matter 커미셔닝 API를 인증 없이 테스트하도록 최소 구성.
+#   - nginx  : Tyk 대체. 고정 resident 신원 헤더 주입 → Gateway 통과.
+#   - gateway: REST API(POST /api/devices/commission 등). auth·agent·supervisor 미사용.
+#   - matter : network_mode: host → 실 WiFi LAN mDNS/IPv6로 실제 기기 커미셔닝.
+#   - redis  : 코어 이벤트/캐시(커미셔닝 결과 propagation).
+#
+# ⚠️ Linux 전용: network_mode: host는 macOS Docker/OrbStack에서 호스트 WiFi에
+#    안 붙고 Linux VM에만 붙어 실 기기 mDNS 커미셔닝이 불가하다(메모리: macOS lo0
+#    mDNS 미지원). macOS에선 matter-sim 기반 bridge 구성이 필요(별도 요청).
+#
+# ⚠️ 인증 우회 리그: Gateway는 X-User-* 를 무검증 신뢰한다. 폐쇄 개발망 전용,
+#    공개 노출 금지. nginx만 호스트 포트(8080)에 노출하고 gateway는 내부에 둔다.
+#
+# 실행:  docker compose -f docker-compose.matter-dev.yml up --build
+# 진입:  http://<호스트IP>:8080   (예: POST /api/devices/commission)
+# ───────────────────────────────────────────────────────────────────────────
+
+services:
+  # 코어 이벤트/캐시. host-net matter가 127.0.0.1:6379로 도달하도록 호스트 loopback에 publish.
+  omnihub-redis:
+    restart: unless-stopped
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs: ["/data"]
+    ports: ["127.0.0.1:6379:6379"]   # host-net matter → 127.0.0.1:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    networks: [core-net]
+
+  # 실 기기 커미셔닝을 위해 host 네트워크(실 LAN mDNS+IPv6 link-local). bridge와 상호배타라
+  # core-net 상실 → redis는 127.0.0.1:6379, gRPC는 0.0.0.0:50053(전 인터페이스) 바인딩.
+  matter:
+    restart: unless-stopped
+    network_mode: host
+    build: { context: ., dockerfile: services/matter/Dockerfile }
+    environment:
+      REDIS_ADDR: "127.0.0.1:6379"
+      OMNIHUB_MATTER_GRPC: "0.0.0.0:50053"   # index.js: host:port → bind 0.0.0.0:50053
+      OMNIHUB_VAR_DIR: "/data"
+      MATTER_DISABLE_BLE: "true"             # 온-네트워크(IP) 커미셔닝 전제. BLE 온보딩은 별도 호스트 장치 접근 필요
+    volumes: ["matter-data:/data"]
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+
+  # REST API. auth-server·agent·supervisor 미사용(gRPC dial은 lazy라 부재 무방).
+  # S2S/AUTH env는 기동 가드 통과용 더미(커미셔닝 경로는 S2S 미호출, BootstrapProfiles 실패는 Warn).
+  gateway:
+    restart: unless-stopped
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    environment:
+      PORT: "8080"
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_GATEWAY_GRPC: "gateway:50051"
+      OMNIHUB_MATTER_GRPC: "host.docker.internal:50053"   # host-net matter 도달
+      DB_PATH: "/data/gateway.db"
+      AUTH_SERVER_URL: "http://auth-disabled.invalid/api"  # 더미 — 미도달 시 Warn만(비치명적)
+      S2S_CLIENT_ID: "dev-stub"                            # 더미 — 기동 가드(빈 값 금지) 통과용
+      S2S_CLIENT_SECRET: "dev-stub"
+    extra_hosts: ["host.docker.internal:host-gateway"]     # host-net matter:50053 도달
+    volumes: ["gateway-data:/data"]
+    depends_on:
+      omnihub-redis: { condition: service_healthy }
+    networks: [core-net]
+
+  # Tyk 대체 — 고정 resident 신원 헤더 주입. 유일한 호스트 노출 지점.
+  nginx:
+    restart: unless-stopped
+    image: nginx:alpine
+    ports: ["8080:80"]
+    volumes:
+      - ./deploy/matter-dev/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [gateway]
+    networks: [core-net]
+
+volumes:
+  matter-data:
+  gateway-data:
+
+networks:
+  core-net:
+    driver: bridge
