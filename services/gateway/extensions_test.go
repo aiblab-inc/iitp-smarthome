@@ -23,6 +23,7 @@ type fakeSupervisorClient struct {
 	provisionEnv                        map[string]string
 	getConfigResp                       *pbSupervisor.GetConfigResponse
 	provisionResp                       *pbSupervisor.ProvisionResponse
+	containerStatusResp                 *pbSupervisor.GetContainerStatusResponse
 	err                                 error
 }
 
@@ -53,6 +54,12 @@ func (f *fakeSupervisorClient) GetConfig(_ context.Context, _ *pbSupervisor.Name
 		return nil, f.err
 	}
 	return f.getConfigResp, nil
+}
+func (f *fakeSupervisorClient) GetContainerStatus(_ context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*pbSupervisor.GetContainerStatusResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.containerStatusResp, nil
 }
 
 func extTestServer(fake *fakeSupervisorClient) *GatewayServer {

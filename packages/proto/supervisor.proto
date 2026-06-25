@@ -54,6 +54,14 @@ service SupervisorService {
   // 저장된 env 값 + 카탈로그(설명·env_schema·volume_spec·resource_limits) + 상태 반환(재조회·수정 prefill).
   //   env 값은 **일반 가정** — 그대로 반환(write-only/마스킹 없음, §7.1).
   rpc GetConfig(NameRequest) returns (GetConfigResponse);
+
+  // [관찰 — read-only] 전 스택 컨테이너(코어 compose + 확장)의 재시작 텔레메트리를 반환한다(DESIGN D12 §3).
+  //   crash-loop(thrashing) 가시성 — liveness(sys:health 이진)가 못 구분하는 "반복 재시작 중"을 Docker
+  //   RestartCount/exit-code/finished-at 로 표면화한다. on-demand(Gateway 가 /admin/system 진단 서빙 시에만
+  //   호출 — 상시 채널·신규 Redis 키 없음). **read-only**: Supervisor 는 코어를 inspect 만 한다(start/stop
+  //   안 함 — lifecycle 권위는 compose 불변). 열거 = compose 프로젝트 라벨 컨테이너 ∪ Supervisor 관리(ext)
+  //   라벨, **Supervisor 자기 포함**(watch-the-watcher — RestartCount 는 데몬 메타데이터라 self-inspect 가능).
+  rpc GetContainerStatus(google.protobuf.Empty) returns (GetContainerStatusResponse);
 }
 
 // 확장 라이프사이클 상태 (extension-lifecycle.md §8.2 상태머신). 상태 집합은 고정이라 enum(타입 안전).
@@ -104,4 +112,20 @@ message GetConfigResponse {
   map<string, string>    env_values     = 2;  // 저장된 사용자 env 값(일반·그대로 — write-only 아님, §7.1)
   ExtensionState         state          = 3;  // 현재 라이프사이클 상태
   int64                  config_version = 4;
+}
+
+// ContainerStatus — 1개 컨테이너의 재시작 텔레메트리(Docker inspect 원시값, 가공 없음 — 배지 판정은 소비자 몫).
+message ContainerStatus {
+  string name           = 1;  // 컨테이너 이름. 코어=com.docker.compose.service 라벨, 확장=omnihub.extension 라벨.
+  int64  restart_count  = 2;  // Docker RestartCount(데몬 유지 누적 카운터 — 프로세스 아닌 데몬 메타데이터).
+  int32  last_exit_code = 3;  // State.ExitCode(마지막 종료 코드 — 0=정상/미종료).
+  string last_failed_at = 4;  // State.FinishedAt(RFC3339; 미종료 시 zero-time "0001-01-01T..." 또는 빈 문자열).
+  string state          = 5;  // State.Status(running|restarting|exited|created|paused|dead|...). restarting=현재 thrashing.
+}
+
+// GetContainerStatusResponse — 전 스택 컨테이너 텔레메트리(코어 ∪ 확장, Supervisor 자기 포함).
+//   Supervisor 자신은 응답을 줄 수 있으므로 항상 포함된다. Supervisor 완전 다운(RPC 불가)은 RestartCount 가
+//   아니라 liveness 문제라 Gateway 측 RPC 실패 + sys:health:supervisor TTL 로 "Supervisor down" 표면화한다.
+message GetContainerStatusResponse {
+  repeated ContainerStatus containers = 1;
 }

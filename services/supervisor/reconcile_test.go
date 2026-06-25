@@ -24,6 +24,11 @@ type fakeContainer struct {
 	name    string
 	running bool
 	cv      int64
+	// ListAll 텔레메트리(GetContainerStatus 테스트용 — reconcile 경로는 미사용).
+	restartCount int64
+	lastExitCode int32
+	lastFailedAt string
+	state        string
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -86,6 +91,19 @@ func (f *fakeRuntime) List(context.Context) ([]ContainerInfo, error) {
 	var out []ContainerInfo
 	for _, c := range f.byName {
 		out = append(out, ContainerInfo{ID: c.id, Name: c.name, Running: c.running, ConfigVersion: c.cv})
+	}
+	return out, nil
+}
+
+func (f *fakeRuntime) ListAll(context.Context) ([]ContainerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []ContainerInfo
+	for _, c := range f.byName {
+		out = append(out, ContainerInfo{
+			ID: c.id, Name: c.name, Running: c.running, ConfigVersion: c.cv,
+			State: c.state, RestartCount: c.restartCount, LastExitCode: c.lastExitCode, LastFailedAt: c.lastFailedAt,
+		})
 	}
 	return out, nil
 }

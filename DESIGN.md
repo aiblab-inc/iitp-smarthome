@@ -656,7 +656,7 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 **패턴**: base = dev 기본값, `docker-compose.prod.yml`이 matter `network_mode: host`·Redis loopback 발행·`OMNIHUB_MATTER_GRPC` 재지정·sim/mailpit 제거·실 인프라 주입을 override. (override 파일 작성은 배포 트랙 — 본 절은 분기 규약 정본.)
 
-### crash-loop 가시성 (코어+확장 통합 — 설계 확정 2026-06-24·구현 후속)
+### crash-loop 가시성 (코어+확장 통합 — 설계 확정 2026-06-24 · read-only pull 구현 완료 2026-06-25)
 
 재시작 정책(`unless-stopped`)이 **반복 크래시(thrashing)** 가능성을 만든다. 깨끗한 다운은 liveness로 이미 보이지만(`ipc-contracts.md §8.3` `sys:health` → 헬스 pill·`/admin/system`), "반복 재시작 중"은 구분되지 않는 **코어·확장 공통 갭**이다.
 
@@ -665,7 +665,8 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 - **자기관찰 (watch-the-watcher) = Supervisor self-inspect + Gateway liveness 백스톱**: `RestartCount`는 컨테이너 프로세스가 아니라 **Docker 데몬이 유지**하는 메타데이터라, 갓 재시작한 Supervisor가 **자기 컨테이너를 `inspect`해 누적 카운트를 그대로 읽는다** → Supervisor는 **자기 포함 전 컨테이너**를 보고(열거에 자기 compose 라벨 자연 포함, 예외처리 0). 유일 사각=**Supervisor가 완전히 죽어 RPC를 못 줄 때**인데 이는 RestartCount가 아니라 **liveness 문제**라 ① `sys:health:supervisor` TTL(Supervisor도 코어 자가-heartbeat, §8.3) ② Gateway의 `GetContainerStatus` RPC 실패 → "Supervisor down/unreachable" 표면화로 커버. **두 번째 docker.sock 보유자(Gateway·워치독)는 두지 않는다** — docker.sock=root 인접 특권의 단일 감사 컴포넌트 국한 원칙(`extension-lifecycle §58`) 보존. 잔여=Supervisor 자기 RestartCount는 자기 생존 구간에만 갱신(약간 stale 가능)이나 그 구간은 liveness가 메움.
 - **전달 = on-demand RPC** `Supervisor.GetContainerStatus`(상시 채널·신규 Redis 키 없음, `ipc-contracts.md §8.3`). Gateway가 `/admin/system` 진단 서빙 시에만 호출, 열거=compose 프로젝트 라벨 ∪ ext 라벨(Supervisor 자기 포함).
 - **표면 = `/admin/system`**(admin·read-only, `frontend.md §11-8`): 재시작 횟수+마지막 실패+crash-loop 배지. liveness pill(resident)은 불변.
-- **회로차단기(eventual give-up)는 보류**(가시성만·자동 차단 없음 — 단일 세대엔 과설계). **구현은 후속 트랙**(Supervisor RPC + Gateway 엔드포인트 + 프론트 표현).
+- **회로차단기(eventual give-up)는 보류**(가시성만·자동 차단 없음 — 단일 세대엔 과설계).
+- **구현 현황(2026-06-25)**: **read-only pull 백엔드 완료** — ① `Supervisor.GetContainerStatus(Empty)→{repeated ContainerStatus{name,restart_count,last_exit_code,last_failed_at,state}}`(`supervisor.proto`, runtime `ListAll`: 자기 `com.docker.compose.project` 라벨 self-inspect 발견 → 코어 ∪ `omnihub.managed` 확장 합집합·자기 포함, Docker `RestartCount`/`State.{ExitCode,FinishedAt,Status}` 매핑) ② `GET /api/admin/system/containers`(Gateway, **admin:*** · `state=="restarting"` → `crash_loop` 배지 파생 · Supervisor RPC Unavailable → `supervisor_reachable:false` 표면화). 이름 출처=라벨 동적 발견(정적 코어목록 불요, 서비스 추가 시 코드 무변경). **잔여(별도 트랙)**: 프론트 `/admin/system` 표현(최하위 우선순위) · `container.crash_loop` **로그 event**(pull-only엔 감지순간 없음 → reconcile tick 확장 시, `logging.md §6-6`).
 
 ### 이중 Redis 구동 (네트워크 격리·비영속)
 

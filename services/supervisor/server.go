@@ -88,6 +88,27 @@ func (s *supervisorServer) Remove(ctx context.Context, req *pb.NameRequest) (*em
 	return &emptypb.Empty{}, nil
 }
 
+// GetContainerStatus 는 전 스택 컨테이너 재시작 텔레메트리를 가공 없이 매핑해 반환한다(D12 §3, read-only).
+//
+//	배지(thrashing) 판정은 소비자(Gateway/admin)가 state="restarting" 등으로 수행 — 여기선 원시값만.
+func (s *supervisorServer) GetContainerStatus(ctx context.Context, _ *emptypb.Empty) (*pb.GetContainerStatusResponse, error) {
+	infos, err := s.mgr.ContainerStatus(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "container status: %v", err)
+	}
+	out := make([]*pb.ContainerStatus, 0, len(infos))
+	for _, in := range infos {
+		out = append(out, &pb.ContainerStatus{
+			Name:         in.Name,
+			RestartCount: in.RestartCount,
+			LastExitCode: in.LastExitCode,
+			LastFailedAt: in.LastFailedAt,
+			State:        in.State,
+		})
+	}
+	return &pb.GetContainerStatusResponse{Containers: out}, nil
+}
+
 // mapErr 은 Manager 에러를 gRPC status code 로 매핑한다(supervisor.proto 에러 모델).
 func mapErr(err error) error {
 	var se *StructError

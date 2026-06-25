@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 
@@ -28,7 +29,25 @@ const (
 	labelManaged       = "omnihub.managed"        // = "true" (List 필터)
 	labelExtension     = "omnihub.extension"      // = canonical name
 	labelConfigVersion = "omnihub.config_version" // = strconv(config_version)
+
+	// compose 자동 부착 라벨 — 코어 컨테이너 열거(ListAll, D12 §3). compose 가 모든 컨테이너에 박으므로
+	// Supervisor 가 정적 코어 목록을 들 필요 없이 동적 발견한다(서비스 추가 시 코드 무변경).
+	labelComposeProject = "com.docker.compose.project" // 열거 필터(= 자기 프로젝트, self-inspect 로 발견)
+	labelComposeService = "com.docker.compose.service" // 코어 컨테이너 이름 출처(예 "gateway")
 )
+
+// envComposeProject — ListAll 프로젝트 필터 명시 오버라이드(미설정 시 self-inspect 발견, 하드코딩 회피).
+const envComposeProject = "OMNIHUB_COMPOSE_PROJECT"
+
+// containerDisplayName 은 컨테이너 표시 이름을 라벨에서 끌어온다(D12 §3 이름 출처):
+// 코어=com.docker.compose.service, 확장=omnihub.extension. 둘 다 없으면 ""(호출자가 컨테이너 이름 폴백).
+// 코어·확장 라벨은 구조상 배타지만 동시 존재 시 코어(compose service)를 우선한다.
+func containerDisplayName(labels map[string]string) string {
+	if v := labels[labelComposeService]; v != "" {
+		return v
+	}
+	return labels[labelExtension]
+}
 
 // dockerRuntime — Docker-compat Engine API 구현(Docker·Podman docker-compat 소켓 공통).
 // DOCKER_HOST(client.FromEnv)로 소켓 지정 → 제품 교체 시 코드 무변경(extension-lifecycle §57).
@@ -227,15 +246,92 @@ func (r *dockerRuntime) Inspect(ctx context.Context, nameOrID string) (Container
 		ID:            resp.ID,
 		Name:          strings.TrimPrefix(resp.Name, "/"),
 		ConfigVersion: -1,
+		RestartCount:  int64(resp.RestartCount), // top-level(데몬 메타데이터) — State 아래 아님
 	}
 	if resp.State != nil {
 		info.Running = resp.State.Running
-		info.State = resp.State.Status
+		info.State = string(resp.State.Status)
+		info.LastExitCode = int32(resp.State.ExitCode)
+		info.LastFailedAt = resp.State.FinishedAt
 	}
 	if resp.Config != nil {
 		info.ConfigVersion = parseConfigVersion(resp.Config.Labels)
 	}
 	return info, nil
+}
+
+// selfProject 는 Supervisor 자기 컨테이너를 inspect 해 com.docker.compose.project 라벨을 읽는다
+// (환경 무관 — -p/디렉터리명 변화에 견고, 하드코딩 회피). env OMNIHUB_COMPOSE_PROJECT 우선(결정성).
+// 발견 실패(compose 밖 dev 실행 등) = "" → ListAll 은 코어 열거를 생략하고 확장만 반환(graceful).
+func (r *dockerRuntime) selfProject(ctx context.Context) string {
+	if p := strings.TrimSpace(os.Getenv(envComposeProject)); p != "" {
+		return p
+	}
+	host, err := os.Hostname() // compose 컨테이너 hostname = 컨테이너 ID(hostname 오버라이드 없음)
+	if err != nil || host == "" {
+		log.Warn("compose project 자기식별 실패(hostname) — 코어 열거 생략·확장만 반환", "err", err)
+		return ""
+	}
+	resp, err := r.cli.ContainerInspect(ctx, host)
+	if err != nil || resp.Config == nil {
+		// 자기 inspect 실패 = "Supervisor up·열거 불가" 사각(진단이 healthy로 오인될 수 있음 — 가시화).
+		log.Warn("compose project 자기식별 실패(self-inspect) — 코어 열거 생략·확장만 반환", "host", host, "err", err)
+		return ""
+	}
+	project := resp.Config.Labels[labelComposeProject]
+	if project == "" {
+		// compose 밖 실행(dev bare) 등 — 정상 degrade지만 코어 미열거를 알 수 있게 남긴다.
+		log.Warn("com.docker.compose.project 라벨 부재 — 코어 열거 생략·확장만 반환", "host", host)
+	}
+	return project
+}
+
+// ListAll 은 전 스택 컨테이너(코어 compose 프로젝트 ∪ 관리 확장)를 재시작 텔레메트리와 함께 반환한다
+// (read-only — GetContainerStatus, D12 §3). union by container ID(코어·확장 배타지만 방어적 dedup),
+// Supervisor 자기 포함(자기 compose 프로젝트 라벨로 자연 포함). 열거-후-소멸 경합은 건너뛴다(부분 실패 회피).
+func (r *dockerRuntime) ListAll(ctx context.Context) ([]ContainerInfo, error) {
+	type listed struct {
+		id     string
+		labels map[string]string
+	}
+	seen := map[string]struct{}{}
+	var items []listed
+	collect := func(args filters.Args) error {
+		summaries, err := r.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: args})
+		if err != nil {
+			return err
+		}
+		for _, s := range summaries {
+			if _, ok := seen[s.ID]; ok {
+				continue
+			}
+			seen[s.ID] = struct{}{}
+			items = append(items, listed{id: s.ID, labels: s.Labels})
+		}
+		return nil
+	}
+
+	if project := r.selfProject(ctx); project != "" {
+		if err := collect(filters.NewArgs(filters.Arg("label", labelComposeProject+"="+project))); err != nil {
+			return nil, fmt.Errorf("list core containers: %w", err)
+		}
+	}
+	if err := collect(filters.NewArgs(filters.Arg("label", labelManaged+"=true"))); err != nil {
+		return nil, fmt.Errorf("list ext containers: %w", err)
+	}
+
+	out := make([]ContainerInfo, 0, len(items))
+	for _, it := range items {
+		info, err := r.Inspect(ctx, it.id)
+		if err != nil {
+			continue // 열거 직후 사라진 컨테이너 — 스킵
+		}
+		if n := containerDisplayName(it.labels); n != "" {
+			info.Name = n // 코어는 compose service 라벨명(컨테이너명 nextomnihome-gateway-1 아님)
+		}
+		out = append(out, info)
+	}
+	return out, nil
 }
 
 func (r *dockerRuntime) labels(spec ContainerSpec) map[string]string {

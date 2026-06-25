@@ -20,6 +20,9 @@ type Runtime interface {
 	RemoveVolume(ctx context.Context, name string) error
 	// List 는 Supervisor 관리(omnihub.managed) 확장 컨테이너만 반환한다(reconcile·재미러).
 	List(ctx context.Context) ([]ContainerInfo, error)
+	// ListAll 은 전 스택 컨테이너(코어 compose 프로젝트 ∪ 관리 확장)를 재시작 텔레메트리와 함께
+	// read-only 로 반환한다(crash-loop 가시성 — GetContainerStatus, DESIGN D12 §3). Supervisor 자기 포함.
+	ListAll(ctx context.Context) ([]ContainerInfo, error)
 	// Inspect 는 이름 또는 ID 로 1개 컨테이너 상태를 반환한다(없으면 ErrContainerNotFound).
 	Inspect(ctx context.Context, nameOrID string) (ContainerInfo, error)
 	Close() error
@@ -52,5 +55,8 @@ type ContainerInfo struct {
 	Name          string
 	Running       bool
 	ConfigVersion int64  // 라벨 omnihub.config_version 파싱(없으면 -1)
-	State         string // running|exited|created|...
+	State         string // running|exited|created|restarting|...
+	RestartCount  int64  // Docker RestartCount(데몬 유지 누적 — crash-loop 신호, D12 §3). List 경로는 0.
+	LastExitCode  int32  // State.ExitCode(마지막 종료 코드). List 경로는 0.
+	LastFailedAt  string // State.FinishedAt(RFC3339; 미종료 시 zero-time). List 경로는 빈 문자열.
 }

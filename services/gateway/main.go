@@ -458,8 +458,9 @@ func main() {
 	http.HandleFunc("/api/presence/device/register", loggingMiddleware(cors(server.handlePresenceDeviceRegister)))
 	http.HandleFunc("/api/presence/heartbeat", loggingMiddleware(cors(server.handlePresenceHeartbeat)))
 	http.HandleFunc("/api/health/services", loggingMiddleware(cors(server.handleHealthServices)))
-	http.HandleFunc("/api/extensions", loggingMiddleware(cors(server.handleExtensions)))     // GET 목록(sys:extensions 1-hop)
-	http.HandleFunc("/api/extensions/", loggingMiddleware(cors(server.handleExtensionItem))) // GET/PUT config/POST enable·disable/DELETE → Supervisor gRPC
+	http.HandleFunc("/api/admin/system/containers", loggingMiddleware(cors(server.handleAdminSystemContainers))) // GET 재시작 텔레메트리(admin:*, crash-loop 가시성 D12 §3)
+	http.HandleFunc("/api/extensions", loggingMiddleware(cors(server.handleExtensions)))                         // GET 목록(sys:extensions 1-hop)
+	http.HandleFunc("/api/extensions/", loggingMiddleware(cors(server.handleExtensionItem)))                     // GET/PUT config/POST enable·disable/DELETE → Supervisor gRPC
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))

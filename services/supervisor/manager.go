@@ -376,6 +376,12 @@ func (m *Manager) GetConfig(name string) (*Extension, error) {
 	return m.store.Get(name)
 }
 
+// ContainerStatus 는 전 스택 컨테이너(코어 ∪ 확장)의 재시작 텔레메트리를 read-only 로 반환한다
+// (GetContainerStatus, D12 §3 crash-loop 가시성). 컨테이너 lifecycle 은 건드리지 않는다(inspect 만).
+func (m *Manager) ContainerStatus(ctx context.Context) ([]ContainerInfo, error) {
+	return m.rt.ListAll(ctx)
+}
+
 // MirrorRedis 는 supervisor.db 의 전 확장을 sys:extensions·sys:services 에 재발행한다
 // (부팅·X2 재연결 재미러 — supervisor.db 가 정본, redis-keys §11.6). 컨테이너는 건드리지 않는다.
 func (m *Manager) MirrorRedis() {
