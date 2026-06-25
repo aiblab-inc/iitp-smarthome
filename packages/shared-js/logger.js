@@ -51,10 +51,22 @@ function wrap(pinoLogger) {
  * 서비스 이름을 바인딩한 로거를 생성한다.
  * @param {string} service
  */
+// levelFromEnv resolves the pino floor from LOG_LEVEL (design/logging.md §1).
+// Accepted (case-insensitive): debug/info/warn(=warning)/error. Unset or unrecognized → info.
+function levelFromEnv() {
+  switch (String(process.env.LOG_LEVEL || '').trim().toLowerCase()) {
+    case 'debug': return 'debug';
+    case 'warn':
+    case 'warning': return 'warn';
+    case 'error': return 'error';
+    default: return 'info'; // 'info', 미설정, 미인식
+  }
+}
+
 function createLogger(service) {
   return wrap(
     pino({
-      level: 'info',
+      level: levelFromEnv(),
       timestamp: () => `,"ts":"${new Date().toISOString()}"`,
       base: { service },
       messageKey: 'msg',
@@ -83,4 +95,4 @@ function withTrace(logger, requestId, correlationId) {
   });
 }
 
-module.exports = { createLogger, withTrace, runWithTrace };
+module.exports = { createLogger, withTrace, runWithTrace, levelFromEnv };

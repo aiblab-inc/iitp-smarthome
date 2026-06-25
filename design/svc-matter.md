@@ -303,6 +303,55 @@ gRPC 핸들러의 trace 전파는 **ambient ALS(AsyncLocalStorage) 래핑**으�
 
 이때 **child 바인딩(`withTrace`)은 사용하지 않는다**(중복 trace 제거 픽스, 커밋 `34d6dfb`). `traceLog(call)`(index.js:250-256)는 child를 바인딩하지 않고 plain `log`를 반환한다 — ambient mixin(동적)과 child(정적)를 병용하면 trace 필드가 이중으로 방출되기 때문이다(라이브 E2E 2026-06-23 관측).
 
+### 로그 레벨·이벤트 태그 정책 (2026-06-25 확정 — 설계, 구현 ⬜)
+
+> 정본 전역 규약 = `CLAUDE.md` 로깅 규격(`event`/`src` 필드). 본 절은 matter 서비스 적용. 레벨은 `info`/`warn`/`error`(+`debug`) 유지, **NOTICE 미도입** — 마일스톤은 레벨 불변 + `event` 필드, matter.js 라이브러리 로그는 pino로 브리지해 단일 스트림에 합친다. 메시지 식별자 기준(줄번호는 휘발).
+
+**(1) omnihub 자체 로그 — 3분류**
+
+- **debug 강등** (평시 firehose 제거 — 루틴 request/event 트레이스): `matter_event published`(이벤트마다 1회·Redis 스트림이 진실원천) · `gRPC GetNodeState called`(상태 폴링마다) · `gRPC GetNodes called` · `gRPC InvokeCommand` · `gRPC WriteAttribute` · `ICD command queued (pending)` · `ICD WriteAttribute queued (pending)` · `queued_result published` · `node online — delivering pending` · `gRPC Commission requested`(성공이 마일스톤 운반) · `gRPC OpenCommissioningWindow` · `gRPC GrantGuestAccess`(요청). ※ `publishAttributeChange`(=`device_state`, 최빈 트래픽)는 **이미 무로그**(실패만 error) — 유지.
+- **info 유지** (저빈도 정상): `availability changed`(⚠️플랩 잦으면 debug) · `Redis re-mirror complete (X2)` · `Redis reconnect detected (X2)` · `guest credential swept (expired)`.
+- **레벨 불변 + `event` 태그** (마일스톤):
+
+  | 메시지 | 레벨 | `event` |
+  |---|---|---|
+  | Commissioning succeeded | info | `device.commissioned` |
+  | RemoveNode(삭제) | info | `device.removed` |
+  | Commissioning window opened | info | `device.window_opened` |
+  | Restored commissioned node | info | `device.restored` |
+  | GrantGuestAccess ok | info | `guest.granted` |
+  | RevokeGuestAccess(성공) | info | `guest.revoked` |
+  | Matter Service starting | info | `service.starting` |
+  | CommissioningController started | info | `service.controller_ready` |
+  | Matter Hub Service running | info | `service.ready` |
+  | Manifest registered | info | `service.registered` |
+  | service:down 발행·종료 | info | `service.shutdown` |
+  | **Commissioning failed** | **error** | `device.commission_failed` |
+  | **RemoveNode failed** | **error** | `device.remove_failed` |
+
+  → `error` + `event` 조합(commission/remove 실패)이 "중요한 실패"를 레벨 격하 없이 표식(중요도 ⊥ 심각도).
+  나머지 warn/error(실패 경로)는 레벨 적정 — 재분류 없음.
+
+**(2) matter.js 라이브러리 로그 수용 — pino 브리지**
+
+matter 서비스 entry에서 matter.js `Logger.destinations.default`를 교체해 자체 plaintext 싱크 대신 공유 pino로 포워딩한다:
+`write(text, message) → log[mapLevel(message.level)](text, { src:'matter.js', facility: message.facility })`.
+
+- **레벨 매핑**: `DEBUG→debug` · `INFO→info` · **`NOTICE→info`**(NOTICE 레벨 없음 — `src:"matter.js"`로 구분) · `WARN→warn` · `ERROR→error` · `FATAL→fatal`.
+- **floor (필수)**: matter.js 기본이 `DEBUG` firehose(`@matter` `LogDestination` 기본값)이므로 바닥을 올린다 — `MATTER_LOG_LEVEL`(=matter.js `log.level`) env로 제어(**권장 기본 `info`**, 디버깅 시 `debug`). compose env 한 줄. ⚠️ 단발 대용량: matter.js NOTICE의 `Diagnostics follow`(전체 진단 트리 덤프)는 종료/크래시 시 큰 info 덩어리 → crash-loop(D12)에서 반복 가능, 필요 시 이 facility만 debug 강등 고려.
+- **trace 상관**: gRPC ALS 스코프 내(예: Commission 처리 중) matter.js 로그는 mixin이 trace 자동 부착. 자체 async(구독·타이머)는 스코프 밖 → trace 없음(수용 — 분리 스트림보다 우위).
+
+**(3) 통합 질의 (단일 JSON 스트림, 3축)**
+
+```
+jq 'select(.event)'                              # 마일스톤 서사(우리 큐레이트만)
+jq 'select(.event=="device.commission_failed")'  # 중요 실패(error+event)
+jq 'select(.src=="matter.js" and .facility=="InteractionServer")'  # 라이브러리 서브시스템
+jq 'select(.trace.request_id=="<id>")'           # 한 커미셔닝의 전 로그(우리+matter.js)
+```
+
+**적용 범위(구현 시)**: matter entry 1곳(브리지 + `MATTER_LOG_LEVEL` 소비) · omnihub 로그 ~24곳(debug 강등 13 + `event` 13) · compose `MATTER_LOG_LEVEL: info`. 전역 `event` 규약은 `CLAUDE.md` 정본.
+
 ### DM5.1 — ICD pending 큐 (D23-1 M3)
 
 > ⛔ **ICD 신뢰 제어 — 현재 미지원 (2026-06-18 결정).** 본 큐의 **재전달 트리거(wake)는 matter.js `PairedNode.stateChanged → Connected`**(재연결)에 묶여 있다. 그러나 실제 Matter에서 자는 ICD의 wake를 알리는 신호는 **Check-In 메시지(0x50)**이며, **matter.js(현 0.17.3)는 check-in을 client·server 양측 모두 미구현**(`MATTER_COMPATIBILITY.md:16` "ICD is not yet implemented on the client and server side"; `RegisterClient` 자동호출도 없음). 따라서 컨트롤러는 실제 ICD가 깬 순간을 **인지할 수 없고**, `Connected` 전이는 blind mDNS 재시도(15s→…→1h backoff)나 살아있는 구독 리포트 수신에만 의존한다 — **SIT-ICD(idle ≤15s)는 우연히 동작할 수 있으나, LIT-ICD(배터리 도어록 등, idle 분~시간)는 큐 전달이 보장되지 않는다**(대개 TTL 5분 만료).

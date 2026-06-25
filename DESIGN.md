@@ -128,6 +128,7 @@ graph TD
 ### 1. 코어 인프라 및 핵심 규약 (Core Infrastructure)
 *   **[ipc-contracts.md](design/ipc-contracts.md)**: gRPC(TCP `service-name:port`) 인터페이스 및 프로토콜 버퍼 직렬화 규약 정의
 *   **[db-schema.md](design/db-schema.md)**: Gateway/Agent의 SQLite 및 DuckDB 스키마, 데이터 소유권 분리 원칙
+*   **[logging.md](design/logging.md)**: 교차 서비스 로깅 분석·정책 — 레벨/`event`/`src` 필드, `LOG_LEVEL` env(3 공유 로거), 서비스별 firehose 맵·통합 `event` taxonomy (전역 규약은 `CLAUDE.md` 로깅 규격 정본)
 *   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
 *   **[extension-lifecycle.md](design/extension-lifecycle.md)** (D20): 확장 서비스 생명주기 — Supervisor·relay 코어, 컨테이너 패키징, enable/disable 인가, 데이터 격리
 

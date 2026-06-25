@@ -1,0 +1,68 @@
+# 로깅 설계 (Logging) — 교차 서비스 분석·정책
+
+> 정본 관계: 전역 규약(필드·레벨·`event`/`src`)은 `CLAUDE.md` 로깅 규격이 정본. 본 문서는 그 **교차 서비스 적용·분석·`LOG_LEVEL` env 설계**의 정본. matter 서비스 상세 3분류는 `svc-matter.md` "로그 레벨·이벤트 태그 정책".
+>
+> 작성 근거: 2026-06-25 5개 서비스(gateway·agent·matter·scheduler·supervisor) 로깅 병렬 분석(레벨 config·핫패스 빈도·3분류·`event` 태그).
+
+## 1. 레벨 정책 + `LOG_LEVEL` env
+
+- 레벨 = `debug`/`info`/`warn`/`error` — **NOTICE 미도입**(3-언어 enum 단순성). 운영 중요도는 `event` 필드로 표현(중요도 ⊥ 심각도, `CLAUDE.md`).
+- **`LOG_LEVEL` env (floor 제어)**: 3개 공유 로거 전부 `LOG_LEVEL` 환경변수로 출력 floor를 제어한다. 미설정·미인식 값은 **`info` 기본**.
+  - 허용값(대소문자 무시): `debug` · `info` · `warn`(별칭 `warning`) · `error`.
+  - 언어별 매핑: Go slog `Debug(-4)/Info(0)/Warn(4)/Error(8)` · Python `logging DEBUG(10)/INFO(20)/WARNING(30)/ERROR(40)` · pino `debug/info/warn/error`.
+  - 정본 코드: `packages/shared-go/logger`(`levelFromEnv`) · `packages/shared-py/omnihub_shared/logger.py`(`_level_from_env`) · `packages/shared-js/logger.js`(`levelFromEnv`).
+- **선결성**: 이 env가 없으면 floor=info 하드코딩이라 `log.Debug(...)`가 **통째로 드롭**(출력 불가). 따라서 `LOG_LEVEL`은 **모든 "debug 강등" 작업의 선결 조건**이며 공유 로거 1회 수정으로 전 서비스 공통 해결된다(2026-06-25 분석 결론).
+- **matter.js 라이브러리는 별도 노브**: matter.js 자체 로그 floor는 `MATTER_LOG_LEVEL`(=matter.js `log.level`)로 제어한다(`svc-matter.md`). 본 `LOG_LEVEL`은 **omnihub 코드 로그(pino)만** 제어 — 둘은 분리.
+
+## 2. `event` 필드 + 통합 taxonomy
+
+`event:"<도메인>.<동사>"` = 상태변경 마일스톤 태그(레벨 불변, `error`에도 병용). 운영 서사·감사·알람은 `event`로 질의(`msg` 산문 매칭 금지). 5개 서비스에서 **공통 코어 vocabulary가 수렴**한다:
+
+| 도메인 | 동사(예) | 발생 서비스 |
+|---|---|---|
+| **`service.*`** (코어 공통) | `startup_failed`(err)·`shutdown`·`remirror`·`registered`·`liveness_changed`·`ready` | 전 서비스 |
+| **`device.*`** (코어 공통) | `commissioned`·`commission_failed`(err)·`removed`·`assigned`·`event`·`availability_changed`·`mirrored` | matter·gateway·agent |
+| `member.*`/`profile.*`/`space.*` | `purged`·`mirrored`·`published` | gateway |
+| `presence.*`/`home.*` | `changed`·`expired` | gateway·agent |
+| `automation.*` | `rule_matched`·`trigger_fired`·`executed`·`execution_failed`(err)·`suggested`·`skipped`·`rule_created` | agent |
+| `chat.*` | `request`·`fast_path_hit`·`fast_path_reject`·`tool_loop_guard` | agent |
+| `tool.*`/`notify.*` | `control_executed`·`authz_denied`·`dispatched` | agent |
+| `extension.*`/`container.*` | `provisioned`·`removed`·`started`·`reconcile_failed`(err)·`crash_loop`(D12 미구현) | supervisor |
+| `trigger.*`/`schedule.*` | `fired`·`publish_failed`(err)·`timezone_reloaded` | scheduler |
+| `guest.*` | `granted`·`revoked`·`grant_failed`(err) | gateway·matter |
+
+→ `service.*`·`device.*`는 **코어 공유**(로깅 규격에 박을 후보), 나머지는 서비스 전용 확장.
+
+## 3. `src` 필드 + 외부 라이브러리 브리지
+
+외부 라이브러리(matter.js 등) 로그를 공유 로거로 브리지할 때 `src:"<lib>"` + `facility`(라이브러리 서브시스템) 태그를 단다. 상세 = `svc-matter.md`(matter.js → pino 브리지, 레벨 매핑 `NOTICE→info`, `MATTER_LOG_LEVEL` floor).
+
+## 4. 서비스별 분석 요약 (2026-06-25)
+
+**레벨 config — 5개 서비스·3개 공유 로거 전부 동일**: floor=`info` 하드코딩, `LOG_LEVEL` env 전무였음 → §1로 해소. 모든 서비스 `debug` 호출 사실상 0(agent 1건).
+
+| 서비스 | 언어 | 실 firehose | debug 강등 후보 | event 마일스톤 |
+|---|---|---|---|---|
+| **gateway** | Go | 🔴 `REST API Request Processed`(요청마다)·`WebSocket message received`(WS msg마다 **+본문**) | 5 | ~18 |
+| **agent** | Python | 🔴 `Extension cached_states updated`(확장 push마다) + 페이로드 verbosity 2 | 4 | ~26 |
+| **matter** | Node | 🔴 `matter_event published`(이벤트마다)·per-RPC·`GetNodeState`폴링 | 13 | 13 |
+| **scheduler** | Go | ✅ 없음(tick 루프 본문 무로그) | 3(약) | ~6 |
+| **supervisor** | Go | ✅ 없음(reconcile change-gated) | 0 | 11 |
+
+→ **실 firehose는 gateway·agent·matter에 집중**, Go 주기 루프(scheduler tick·supervisor reconcile)는 이미 firehose-free.
+
+### 이미 침묵한 핫패스 (모범 패턴 — 변경 불요)
+최고빈도 경로는 5개 서비스 모두 의도적으로 무로그다: gateway `writePump`/브로드캐스트/`attribute_changed` 구독 · agent LLM 토큰 스트리밍·`attribute_changed`·match-gated 룰평가·edge-trigger liveness · matter `publishAttributeChange`(device_state) · scheduler tick 본문 · supervisor change-gated 발행(`lastSnap`/`lastReg`). → 신규 로그 추가 시 이 패턴(전이/매칭/변화 게이트)을 따른다.
+
+## 5. 발견된 이슈 (분석 부수 산출)
+
+1. ⚠️ **gateway WS 본문 로깅 (PII)**: `WebSocket message received`가 **메시지 본문 통째**를 info로 기록(`main.go` WS read loop) → chat 내용·PII 노출. firehose이자 보안 이슈 → debug 강등 + 본문 제거/요약 권고. agent도 `Chat requested`(full user message+scopes)·`Agent invoking tool`(full args) 페이로드 축소 대상.
+2. ⚠️ **agent 서비스명 규약 위반**: `service:"agent"` 요구인데 `core.py`=`"agent-core"`, `fast_path.py`=`"agent.fast_path"` 3종 분기 → `service:"agent"` 통일 필요.
+
+## 6. 적용 시퀀스
+
+1. ✅ **선결 — 공유 로거 `LOG_LEVEL` env**(3패키지, §1): debug 강등의 전제. 전 서비스 공통 1회.
+2. **보안 — gateway WS 본문·agent 페이로드 축소**(PII, §5-1): firehose+프라이버시라 우선.
+3. **agent 서비스명 통일**(§5-2): 간단·독립.
+4. **event 태그 + debug 강등 적용**: matter(설계 확정)→gateway→agent 순(firehose 큰 순). scheduler·supervisor는 event 태그만.
+5. supervisor `container.crash_loop` event는 **D12 구현 시** 신설.

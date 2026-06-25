@@ -3,9 +3,24 @@ OmniHub 공유 로거. 서비스 시작 시 configure() 1회 호출 후 get_logg
 JSON 포맷: ts, level, service, trace.{request_id, correlation_id}, msg
 """
 import logging
+import os
 import sys
 
 import structlog
+
+_LEVELS = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warn": logging.WARNING,
+    "warning": logging.WARNING,  # 별칭
+    "error": logging.ERROR,
+}
+
+
+def _level_from_env() -> int:
+    """LOG_LEVEL env로 출력 floor를 결정한다 (design/logging.md §1).
+    허용(대소문자 무시): debug/info/warn(=warning)/error. 미설정·미인식 → INFO."""
+    return _LEVELS.get(os.environ.get("LOG_LEVEL", "").strip().lower(), logging.INFO)
 
 
 def _rename_event(logger, method, event_dict):
@@ -42,7 +57,7 @@ def configure() -> None:
     root = logging.getLogger()
     root.handlers = []
     root.addHandler(handler)
-    root.setLevel(logging.INFO)
+    root.setLevel(_level_from_env())
 
 
 def get_logger(service: str):

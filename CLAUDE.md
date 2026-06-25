@@ -40,6 +40,13 @@
 JSON 포맷: `ts`, `level`, `service`, `trace.{request_id, correlation_id}`, `msg`.
 trace 전파 키 — `x-request-id`(Tyk가 매 요청 발급), `x-correlation-id`(있으면 Tyk pass-through, **없으면 백엔드가 request_id로 폴백**). 브라우저 SDK는 correlation을 기본 미주입하고 `withTransaction()` 묶음에만 발급하므로(aib-auth v0.11.0), 평시 web/WS 경로의 correlation은 사실상 request_id다. Gateway가 ingress 헤더에서 읽어 downstream gRPC metadata로 전달.
 
+레벨 = `info`/`warn`/`error`(+ `debug`) — **NOTICE 레벨 미도입**(3-언어 enum 단순성 보존). "운영 중요도"는 레벨이 아니라 **선택 필드로 표현**한다(중요도 ⊥ 심각도):
+
+- **`event`** (`<도메인>.<동사>`, 예 `device.commissioned`·`member.deleted`): 상태변경 마일스톤 태그. 레벨과 직교 — `info`뿐 아니라 `error`에도 병용(`device.commission_failed`). 운영 서사·감사·알람은 **`event`로 질의**(`msg` 산문 문자열 매칭 금지 — 문구 변경에 깨짐). 이름은 서비스별 큐레이트(정본 = 각 서비스 설계 문서).
+- **`src`**: 외부 라이브러리 로그를 공유 logger로 **브리지**할 때 출처 태그(예 `src:"matter.js"` + `facility`). 외부 라이브러리(matter.js 등)는 자체 로거를 공유 logger로 브리지해 **단일 JSON 스트림**에 합치고, 레벨 floor는 env로 제어한다(matter.js `NOTICE→info` 매핑; 정본 = `svc-matter.md` 로그 레벨·이벤트 태그 정책).
+
+floor = env **`LOG_LEVEL`**(`debug`/`info`/`warn`/`error`, 기본 `info`) — 3개 공유 로거 공통. matter.js 라이브러리 floor는 별도 `MATTER_LOG_LEVEL`. 교차 서비스 분석·`event` 통합 taxonomy·`LOG_LEVEL` 설계 정본 = `design/logging.md`.
+
 ## 핵심 문서
 
 `DESIGN.md`(전체 설계, ✅/⬜ 구분) · `design/decoupled-development-strategy.md`(서비스별 독립 병렬 개발·단품 검증).

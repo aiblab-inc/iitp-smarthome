@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -46,10 +47,27 @@ func (h *traceHandler) WithGroup(name string) slog.Handler {
 	return &traceHandler{inner: h.inner.WithGroup(name)}
 }
 
+// levelFromEnv resolves the output floor from LOG_LEVEL (design/logging.md §1).
+// Accepted (case-insensitive): debug/info/warn(=warning)/error. Unset or unrecognized → info.
+func levelFromEnv() slog.Level {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOG_LEVEL"))) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default: // "info", 미설정, 미인식
+		return slog.LevelInfo
+	}
+}
+
 // New returns a JSON logger with the service name pre-bound.
 // Field names follow the OmniHub log spec: ts, level, service, trace.*, msg.
+// Output floor = LOG_LEVEL env (default info).
 func New(service string) *slog.Logger {
 	base := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: levelFromEnv(),
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if len(groups) == 0 && a.Key == slog.TimeKey {
 				a.Key = "ts"
