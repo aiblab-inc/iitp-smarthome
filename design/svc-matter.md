@@ -303,7 +303,7 @@ gRPC 핸들러의 trace 전파는 **ambient ALS(AsyncLocalStorage) 래핑**으�
 
 이때 **child 바인딩(`withTrace`)은 사용하지 않는다**(중복 trace 제거 픽스, 커밋 `34d6dfb`). `traceLog(call)`(index.js:250-256)는 child를 바인딩하지 않고 plain `log`를 반환한다 — ambient mixin(동적)과 child(정적)를 병용하면 trace 필드가 이중으로 방출되기 때문이다(라이브 E2E 2026-06-23 관측).
 
-### 로그 레벨·이벤트 태그 정책 (2026-06-25 — omnihub 로그 ✅ 구현·matter.js 브리지 ⬜)
+### 로그 레벨·이벤트 태그 정책 (2026-06-25 — ✅ 구현 완료, omnihub 로그 + matter.js 브리지)
 
 > 정본 전역 규약 = `CLAUDE.md` 로깅 규격(`event`/`src` 필드). 본 절은 matter 서비스 적용. 레벨은 `info`/`warn`/`error`(+`debug`) 유지, **NOTICE 미도입** — 마일스톤은 레벨 불변 + `event` 필드, matter.js 라이브러리 로그는 pino로 브리지해 단일 스트림에 합친다. 메시지 식별자 기준(줄번호는 휘발).
 
@@ -350,7 +350,7 @@ jq 'select(.src=="matter.js" and .facility=="InteractionServer")'  # 라이브�
 jq 'select(.trace.request_id=="<id>")'           # 한 커미셔닝의 전 로그(우리+matter.js)
 ```
 
-**적용 범위**: ✅ **omnihub 로그 구현 완료(2026-06-25)** — debug 강등 14 + `event` 태그 13(성공 마일스톤 2줄 신설 `node removed`·`guest access revoked` 포함), `matter_event` payload 키 리네임. `index.js` 단위 구문·`backfill.test.js` 4건 통과. ⬜ **잔여**: matter.js→pino 브리지(matter entry 1곳) + compose `MATTER_LOG_LEVEL: info`. 전역 `event` 규약은 `CLAUDE.md` 정본.
+**적용 범위**: ✅ **전체 구현 완료(2026-06-25)** — (1) omnihub 로그: debug 강등 14 + `event` 태그 13(성공 마일스톤 2줄 신설 `node removed`·`guest access revoked`), `matter_event` payload 키 리네임. (2) **matter.js→pino 브리지**(`index.js`): `Logger.destinations.default.{format=plain, write→log[mapLevel](text,{src:"matter.js",facility})}` + `Logger.level=MATTER_LOG_LEVEL`(기본 info) + compose `MATTER_LOG_LEVEL` env. 레벨 매핑 `DEBUG→debug·INFO/NOTICE→info·WARN→warn·ERROR→error·FATAL→fatal`. **⚠️ 2중 게이트(AND)**: `MATTER_LOG_LEVEL`=matter.js 발화 게이트(firehose 차단), omnihub `LOG_LEVEL`=pino 출력 게이트 — matter.js debug는 둘 다 debug여야 보임. 검증: `node --check`·런타임 smoke(matter.js `Logger.get().info/notice/error`→pino JSON `src:"matter.js"`·facility, debug 게이트 확인)·`backfill.test.js` 4건. 전역 `event` 규약은 `CLAUDE.md` 정본.
 
 ### DM5.1 — ICD pending 큐 (D23-1 M3)
 

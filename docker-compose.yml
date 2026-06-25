@@ -173,6 +173,7 @@ services:
       OMNIHUB_MATTER_GRPC: "matter:50053"
       OMNIHUB_VAR_DIR: "/data"
       MATTER_DISABLE_BLE: "true"
+      MATTER_LOG_LEVEL: "${MATTER_LOG_LEVEL:-info}"   # matter.js 라이브러리 로그 floor(→pino 브리지, svc-matter.md). DEBUG firehose 차단. omnihub 코드는 LOG_LEVEL.
     volumes: ["matter-data:/data"]
     depends_on:
       omnihub-redis: { condition: service_healthy }

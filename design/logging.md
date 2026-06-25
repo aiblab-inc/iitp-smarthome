@@ -69,7 +69,8 @@
 ## 6. 적용 시퀀스
 
 1. ✅ **선결 — 공유 로거 `LOG_LEVEL` env**(3패키지, §1): debug 강등의 전제. 전 서비스 공통 1회.
-2. **보안 — gateway WS 본문·agent 페이로드 축소**(PII, §5-1): firehose+프라이버시라 우선.
+2. ✅ **보안 — gateway WS 본문·agent 페이로드 축소**(PII, §5-1): 완료(2026-06-25).
 3. ✅ **agent 서비스명 통일**(§5-2): 완료(2026-06-25).
-4. ✅ **event 태그 + debug 강등 적용 — 5개 서비스 완료(2026-06-25)**: matter(debug 14·event 13)·gateway(debug 8·event 19)·agent(debug 3·event 39)·scheduler(event 7)·supervisor(event 13). scheduler·supervisor는 firehose 없어 event 태그만. (matter.js→pino 브리지는 별도 잔여.)
-5. supervisor `container.crash_loop` event는 **D12 구현 시** 신설.
+4. ✅ **event 태그 + debug 강등 적용 — 5개 서비스 완료(2026-06-25)**: matter(debug 14·event 13)·gateway(debug 8·event 19)·agent(debug 3·event 39)·scheduler(event 7)·supervisor(event 13). scheduler·supervisor는 firehose 없어 event 태그만.
+5. ✅ **matter.js→pino 브리지 완료(2026-06-25)**: matter.js 라이브러리 로그를 공유 pino 로 흡수(`index.js` `Logger.destinations.default` override) — `src:"matter.js"`+facility 태그, `NOTICE→info` 매핑, `MATTER_LOG_LEVEL` floor(기본 info, compose env). 단일 JSON 스트림 완성. 정본 `svc-matter.md`.
+6. ⬜ supervisor `container.crash_loop` event는 **D12 구현 시** 신설(로깅 트랙 외 — D12 의존).

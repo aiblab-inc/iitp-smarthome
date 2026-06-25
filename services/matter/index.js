@@ -6,7 +6,7 @@ import protoLoader from '@grpc/proto-loader';
 import Redis from 'ioredis';
 import protobuf from 'protobufjs';
 import { createLogger, runWithTrace } from 'omnihub-shared-js';
-import { Environment, RuntimeService } from '@matter/main';
+import { Environment, RuntimeService, Logger, LogLevel, LogFormat } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
 import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
 import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matter/main/types';
@@ -16,6 +16,33 @@ import { backfillColdStartState } from './backfill.js';
 
 const __dirname = import.meta.dirname;
 const log = createLogger('matter');
+
+// --- matter.js 라이브러리 로그 → 공유 pino 브리지 (svc-matter.md·logging.md §3) ---
+// matter.js 자체 로그(기본 plaintext/ANSI)를 omnihub pino 로 흡수해 단일 JSON 스트림
+// (ts/level/service/trace/msg)에 합친다. floor=MATTER_LOG_LEVEL(기본 info; matter.js DEBUG
+// firehose 차단) · NOTICE→info 매핑(pino 에 notice 없음) · src:"matter.js"+facility 태그.
+// ⚠️ 2중 게이트: MATTER_LOG_LEVEL 은 matter.js 발화를, omnihub LOG_LEVEL 은 pino 출력을 각각
+// 게이트한다(AND). matter.js debug 를 보려면 둘 다 debug 로 설정.
+const MATTER_TO_PINO = {
+  [LogLevel.DEBUG]: 'debug',
+  [LogLevel.INFO]: 'info',
+  [LogLevel.NOTICE]: 'info',
+  [LogLevel.WARN]: 'warn',
+  [LogLevel.ERROR]: 'error',
+  [LogLevel.FATAL]: 'fatal',
+};
+const MATTER_LEVEL_FLOOR = {
+  debug: LogLevel.DEBUG, info: LogLevel.INFO, notice: LogLevel.NOTICE,
+  warn: LogLevel.WARN, warning: LogLevel.WARN, error: LogLevel.ERROR, fatal: LogLevel.FATAL,
+};
+Logger.level = MATTER_LEVEL_FLOOR[String(process.env.MATTER_LOG_LEVEL || '').trim().toLowerCase()] ?? LogLevel.INFO;
+{
+  const dest = Logger.destinations.default;
+  dest.format = LogFormat.formats.plain; // ANSI 제거 — pino 가 JSON 으로 래핑
+  dest.write = (text, message) => {
+    log[MATTER_TO_PINO[message.level] ?? 'info'](text, { src: 'matter.js', facility: message.facility });
+  };
+}
 
 // ── ClusterType 조회 맵 (DM7) ─────────────────────────────────────────────────
 const clusterById = new Map();
