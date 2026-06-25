@@ -59,7 +59,7 @@ func main() {
 	// 2. supervisor.db (확장 정본 + 서명키, db-schema §8).
 	store, err := OpenStore(cfg.DBPath)
 	if err != nil {
-		log.Error("failed to open supervisor.db", "err", err)
+		log.Error("failed to open supervisor.db", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	defer store.Close()
@@ -68,14 +68,14 @@ func main() {
 	// 3. Ed25519 서명키 부트스트랩(자가생성 or 로드) + 공개키 Redis 발행(relay 검증용).
 	signer, err := BootstrapSigner(ctx, store, rdb, log)
 	if err != nil {
-		log.Error("failed to bootstrap signer", "err", err)
+		log.Error("failed to bootstrap signer", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 
 	// 4. 컨테이너 런타임(Docker-compat Engine API). 구성은 데몬 없이도 성공(버전 협상은 첫 호출 시).
 	rt, err := NewDockerRuntime()
 	if err != nil {
-		log.Error("failed to init container runtime", "err", err)
+		log.Error("failed to init container runtime", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	defer rt.Close()
@@ -105,7 +105,7 @@ func main() {
 	// 9. SupervisorService gRPC 서버(insecure — 코어-코어 네트워크 격리 단독, option 2).
 	lis, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
-		log.Error("failed to listen", "addr", cfg.ListenAddr, "err", err)
+		log.Error("failed to listen", "addr", cfg.ListenAddr, "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	grpcServer := grpc.NewServer()
@@ -113,7 +113,7 @@ func main() {
 	go func() {
 		log.Info("SupervisorService gRPC listening", "addr", cfg.ListenAddr)
 		if serveErr := grpcServer.Serve(lis); serveErr != nil {
-			log.Error("gRPC serve stopped", "err", serveErr)
+			log.Error("gRPC serve stopped", "err", serveErr, "event", "service.grpc_stopped")
 		}
 	}()
 

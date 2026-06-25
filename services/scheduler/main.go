@@ -122,7 +122,7 @@ func main() {
 
 	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		log.Error("CRITICAL: Failed to connect to Redis", "err", err)
+		log.Error("CRITICAL: Failed to connect to Redis", "err", err, "event", "service.fatal")
 		os.Exit(1)
 	}
 	pingCancel()
@@ -146,7 +146,7 @@ func main() {
 		log.Warn("Manifest HSET failed", "err", err)
 	} else {
 		_ = rdb.Publish(regCtx, "omnihub:event:sys:service_manifest", "scheduler").Err()
-		log.Info("Manifest registered", "store", "omnihub:sys:services", "field", "scheduler")
+		log.Info("Manifest registered", "store", "omnihub:sys:services", "field", "scheduler", "event", "service.registered")
 	}
 	regCancel()
 
@@ -174,7 +174,7 @@ func main() {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigChan
-		log.Info("Termination signal received, shutting down", "signal", sig)
+		log.Info("Termination signal received, shutting down", "signal", sig, "event", "service.shutdown")
 		cancel()
 		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = rdb.HDel(dctx, "omnihub:sys:services", "scheduler").Err()
@@ -197,7 +197,7 @@ func (s *Scheduler) reMirrorManifest(ctx context.Context) {
 	if ok, err := s.redisClient.HExists(c, "omnihub:sys:services", "scheduler").Result(); err == nil && ok {
 		return
 	}
-	log.Info("Redis re-mirror (X2): manifest absent, re-registering scheduler")
+	log.Info("Redis re-mirror (X2): manifest absent, re-registering scheduler", "event", "service.remirror")
 	if err := s.redisClient.HSet(c, "omnihub:sys:services", "scheduler", schedulerManifest).Err(); err != nil {
 		log.Warn("re-mirror manifest HSET failed", "err", err)
 		return
@@ -274,7 +274,7 @@ func (s *Scheduler) subscribeHouseholdUpdated(ctx context.Context) {
 			}
 			loc := s.loadLocation(ctx)
 			s.loc.Store(loc)
-			log.Info("household_updated received → timezone reloaded", "tz", loc.String())
+			log.Info("household_updated received → timezone reloaded", "tz", loc.String(), "event", "schedule.timezone_reloaded")
 		}
 	}
 }
@@ -423,11 +423,11 @@ func (s *Scheduler) tryFire(ctx context.Context, job *Job, occ time.Time, firedC
 		return
 	}
 	if err := s.redisClient.Publish(ctx, triggerChannel, b).Err(); err != nil {
-		log.Error("trigger_fired PUBLISH failed — marking deferred, retry next tick", "rule_id", job.RuleID, "err", err)
+		log.Error("trigger_fired PUBLISH failed — marking deferred, retry next tick", "rule_id", job.RuleID, "err", err, "event", "trigger.publish_failed")
 		return // firedCache 미마킹 → 같은 창에서 재시도
 	}
 	firedCache[cacheKey] = true
-	log.Info("Trigger fired", "rule_id", job.RuleID, "type", job.Type, "occurrence", occ.Format(time.RFC3339), "trace", rootTrace, "channel", triggerChannel)
+	log.Info("Trigger fired", "rule_id", job.RuleID, "type", job.Type, "occurrence", occ.Format(time.RFC3339), "trace", rootTrace, "channel", triggerChannel, "event", "trigger.fired")
 }
 
 // cleanExpiredCache evicts firedCache entries older than the horizon (키 = rule@<instant UTC>).

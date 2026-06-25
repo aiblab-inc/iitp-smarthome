@@ -144,7 +144,7 @@ func (m *Manager) AddCatalogEntry(entry *structpb.Struct) error {
 		}
 		return err
 	}
-	m.log.Info("catalog entry added", "name", ext.Name, "version", ext.Version)
+	m.log.Info("catalog entry added", "name", ext.Name, "version", ext.Version, "event", "extension.cataloged")
 	m.syncRedis(ext.Name)
 	return nil
 }
@@ -281,7 +281,7 @@ func (m *Manager) Provision(name string, submitted map[string]string) (*Provisio
 	if err != nil {
 		return nil, err
 	}
-	m.log.Info("provisioned", "name", name, "state", state, "config_version", cv)
+	m.log.Info("provisioned", "name", name, "state", state, "config_version", cv, "event", "extension.provisioned")
 	m.syncRedis(name)
 	return &ProvisionResult{State: state, ConfigVersion: cv, Msg: validationMsg}, nil
 }
@@ -511,7 +511,7 @@ func (m *Manager) Remove(name string) error {
 		m.pub.UnpublishExtension(ctx, name)
 		m.pub.DeregisterService(ctx, name)
 	}
-	m.log.Info("removed (deprovisioned)", "name", name)
+	m.log.Info("removed (deprovisioned)", "name", name, "event", "extension.removed")
 	return nil
 }
 
@@ -528,7 +528,7 @@ func (m *Manager) ReconcileAll(ctx context.Context) {
 	}
 	for _, e := range exts {
 		if rerr := m.reconcileOne(ctx, e.Name); rerr != nil {
-			m.log.Error("reconcile failed", "name", e.Name, "err", rerr)
+			m.log.Error("reconcile failed", "name", e.Name, "err", rerr, "event", "container.reconcile_failed")
 		}
 		m.syncRedis(e.Name)
 	}
@@ -570,7 +570,7 @@ func (m *Manager) reconcileOne(ctx context.Context, name string) error {
 		case info.ConfigVersion != ext.ConfigVersion:
 			// 라벨 ≠ supervisor.db → stale, 재생성(reconcile 무결성 백스톱, §8.4).
 			m.log.Info("config_version stale, recreating", "name", name,
-				"actual", info.ConfigVersion, "want", ext.ConfigVersion)
+				"actual", info.ConfigVersion, "want", ext.ConfigVersion, "event", "container.recreating")
 			if rerr := m.rt.Remove(ctx, info.ID); rerr != nil {
 				return rerr
 			}
@@ -617,7 +617,7 @@ func (m *Manager) createAndStart(ctx context.Context, ext *Extension) error {
 		_ = m.store.SetState(ext.Name, "failed")
 		return err
 	}
-	m.log.Info("extension container started", "name", ext.Name, "config_version", ext.ConfigVersion)
+	m.log.Info("extension container started", "name", ext.Name, "config_version", ext.ConfigVersion, "event", "container.started")
 	return m.store.SetState(ext.Name, "running")
 }
 

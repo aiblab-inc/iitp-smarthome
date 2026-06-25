@@ -352,7 +352,7 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | notify audience 역할 타깃팅 | audience 지원값은 **`household \| user:{user_id}`** 로 확정(둘 다 `profiles` 캐시만으로 해석 — DESIGN.md D21 §21.1-6). **역할 타깃팅(예: owner만)** 은 role이 `profiles`에 없고 auth scope에 있어 보류 — Agent가 role을 알 경로(HomeContext에 role 적재 vs scope 조회) 확정 후 `role:{x}` 값 추가 — `automation-engine.md §1.5`·`DESIGN.md` line 402·565 |
 | crash-loop 가시성 — **정본=`DESIGN.md D12`** (코어+확장 통합, 2026-06-24·구현 후속) | **확장 고유 각도(여기서 다루는 부분)**: 확장은 Docker `unless-stopped`(§57)와 Supervisor 10s reconcile(`Start`/recreate)의 **2중 재시작 경로**라 코어(compose 단일 경로)보다 재시작 churn 여지가 크다. 하드 크래시(`service:down` 불발)는 health TTL 만료가 liveness 신호(§8.3·X4). **통합 가시성 설계의 정본은 `DESIGN.md D12`(배포·프로세스 관리)** — 생산자=Supervisor read-only inspect(docker.sock, 코어+확장 통합 관찰)·신호=Docker `RestartCount`(heartbeat-flap 기각)·전달=on-demand `Supervisor.GetContainerStatus` RPC(`ipc-contracts.md §8.3`)·표면=`/admin/system`(`frontend.md §11-8`)·회로차단기 보류·Supervisor 역할 "확장 제어 + 전 스택 read-only 관찰자". 구현은 후속 트랙. |
 
-## 10. Supervisor 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+## 10. Supervisor 로그 레벨·이벤트 태그 정책 (2026-06-25 — ✅ 구현 완료, event 태그 13·debug 강등 0)
 
 > 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-go` 구현 완료). 레벨 분포: info 14·warn 13·error 5·**debug 0**. **firehose 없음 — reconcile 루프(10s)가 이미 무로그**: `reconcileOne`은 전이(stale recreate·container start)·에러 시에만 로그, `syncRedis`/`PublishExtension`/`RegisterService`는 `lastSnap`/`lastReg` **변화 게이트**(평시 발행·로그 0). matter와 달리 주기 루프 내부 happy-path 로그가 설계상 부재.
 

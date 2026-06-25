@@ -313,7 +313,7 @@ Agent 재시작 감지 (gRPC 연결 끊김):
 
 > **Liveness (D23-3 S6 반영):** Scheduler는 코어 서비스이므로 `sys:health:scheduler`를 **직접 self-heartbeat**(5s SET·TTL 15s, 확장의 relay 경유 아님)하고 종료 시 DEL한다. 이 heartbeat는 사람 표시용 `/api/health/services`(G6)와 Supervisor manifest reconcile(extension-contract §8)의 liveness 진실원이다 — 게이팅용 아님. heartbeat 5s×3 = TTL 15s 규격은 redis-keys §229 정본을 따른다.
 
-## 11. 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+## 11. 로그 레벨·이벤트 태그 정책 (2026-06-25 — ✅ 구현 완료, event 태그 7·debug 강등 0)
 
 > 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-go` 구현 완료). 레벨 분포: info 15·warn 5·error 6·**debug 0**. **firehose 없음 — tick 루프 본문이 이미 무로그**(`runTickerLoop`의 `case <-ticker.C:`에 무조건 info 0개).
 

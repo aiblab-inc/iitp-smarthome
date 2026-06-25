@@ -53,7 +53,7 @@ func BootstrapSigner(ctx context.Context, store *Store, rdb *redis.Client, log *
 		}); serr != nil {
 			return nil, fmt.Errorf("persist signing key: %w", serr)
 		}
-		log.Info("generated new Ed25519 signing key", "kid", kid)
+		log.Info("generated new Ed25519 signing key", "kid", kid, "event", "signer.key_generated")
 		cur = &SigningKey{Kid: kid, PrivateKey: priv, PublicKey: pub}
 	case err != nil:
 		return nil, fmt.Errorf("load current signing key: %w", err)
@@ -86,7 +86,7 @@ func (s *Signer) PublishPublicKey(ctx context.Context, rdb *redis.Client) error 
 	if err := rdb.Set(ctx, signingKeyRedisKey, payload, 0).Err(); err != nil {
 		return err
 	}
-	s.log.Info("published Ed25519 public key", "kid", s.kid, "redis_key", signingKeyRedisKey)
+	s.log.Info("published Ed25519 public key", "kid", s.kid, "redis_key", signingKeyRedisKey, "event", "signer.key_published")
 	return nil
 }
 
