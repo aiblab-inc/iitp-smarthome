@@ -27,7 +27,7 @@
 | `automation.*` | `rule_matched`·`trigger_fired`·`executed`·`execution_failed`(err)·`suggested`·`skipped`·`rule_created` | agent |
 | `chat.*` | `request`·`fast_path_hit`·`fast_path_reject`·`tool_loop_guard` | agent |
 | `tool.*`/`notify.*` | `control_executed`·`authz_denied`·`dispatched` | agent |
-| `extension.*`/`container.*` | `provisioned`·`removed`·`started`·`reconcile_failed`(err)·`crash_loop`(D12 미구현) | supervisor |
+| `extension.*`/`container.*` | `provisioned`·`removed`·`started`·`reconcile_failed`(err)·`crash_loop`(err, reconcile tick 관찰자) | supervisor |
 | `trigger.*`/`schedule.*` | `fired`·`publish_failed`(err)·`timezone_reloaded` | scheduler |
 | `guest.*` | `granted`·`revoked`·`grant_failed`(err) | gateway·matter |
 
@@ -73,4 +73,4 @@
 3. ✅ **agent 서비스명 통일**(§5-2): 완료(2026-06-25).
 4. ✅ **event 태그 + debug 강등 적용 — 5개 서비스 완료(2026-06-25)**: matter(debug 14·event 13)·gateway(debug 8·event 19)·agent(debug 3·event 39)·scheduler(event 7)·supervisor(event 13). scheduler·supervisor는 firehose 없어 event 태그만.
 5. ✅ **matter.js→pino 브리지 완료(2026-06-25)**: matter.js 라이브러리 로그를 공유 pino 로 흡수(`index.js` `Logger.destinations.default` override) — `src:"matter.js"`+facility 태그, `NOTICE→info` 매핑, `MATTER_LOG_LEVEL` floor(기본 info, compose env). 단일 JSON 스트림 완성. 정본 `svc-matter.md`.
-6. ⬜ supervisor `container.crash_loop` **event**(로그 라인)는 **계속 이연** — D12 §3 가시성은 구현됐으나(아래) event 는 별개. **사유**: D12 §3 의 `GetContainerStatus` 는 **on-demand pull**(Gateway 가 `/admin/system` 서빙 시에만 1회 inspect)이라 **event 를 emit 할 "감지 순간"이 구조적으로 없다**. pull 경로에서 emit 하면 `/admin/system` 로드마다 재발화(알람 아닌 노이즈)된다. crash_loop **event** 는 **주기적 관찰자**가 RestartCount 증가 델타를 감지하는 순간이 필요하다 → 자연스러운 미래 위치 = **Supervisor reconcile tick**(이미 주기 실행·관리 컨테이너 inspect 중)을 코어 RestartCount 추적으로 확장. 이는 D12 §3(pull-only) 범위 밖 설계 확장이므로 **별도 트랙**. **반면 D12 §3 read-only 가시성(pull)은 2026-06-25 구현 완료**: `Supervisor.GetContainerStatus` RPC + `GET /api/admin/system/containers`(admin:*, `state=="restarting"` 배지) — `DESIGN D12 §3`·`ipc-contracts §8.3` 참조.
+6. ✅ supervisor `container.crash_loop` **event**(로그 라인) 구현 완료(2026-06-25). pull-only(`GetContainerStatus`)엔 emit 감지순간이 없다는 이전 분석대로, **Supervisor reconcile tick**(10s 주기)에 **주기 관찰자**(`crashLoopDetector`, `crashloop.go`)를 얹어 해소했다: 매 타이머 틱 `ListAll` 로 전 스택 RestartCount 를 read-only 관찰 → 컨테이너별 **델타** 추적(절대 누적값 아님 — 부팅 전 분 무시) → **연속 K틱(env `SUPERVISOR_CRASHLOOP_TICKS`, 기본 3) 매 틱 증가** 시 `error`+`event:"container.crash_loop"` 를 **edge-trigger 1회** 발화(안정 틱에 재무장 — 코드베이스 전이-게이트 규범, 로드마다 재발화하던 pull-emit 노이즈 회피). recreate(카운트 역행)·소멸 컨테이너는 자동 리셋·정리. 한계: backoff-cap 초저속 루프는 연속틱 미트립 → `/admin/system` pull 누적 카운트가 커버(이중화). **D12 §3 read-only pull 가시성**(`GetContainerStatus` RPC + `GET /api/admin/system/containers`, admin:*, `state=="restarting"` 배지)도 2026-06-25 구현 완료 — `DESIGN D12 §3`·`ipc-contracts §8.3` 참조.

@@ -378,5 +378,5 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 **(4) 일반 warn/error** 재분류 없음 — ⚠️ 단 redispub best-effort warn 10종(`sys:extensions HSET/HDEL failed`·`extensions_changed publish failed` 등)은 `syncRedis`를 통해 **사이클·확장당** 경로에 있어, **Redis 지속 장애 시 warn 증폭**(평시 0) → rate-limit/dedup 여지(운영 판단).
 
 **미구현·누락 주의**:
-- **crash-loop 텔레메트리 read-only pull 구현 완료(2026-06-25)**: `ContainerInfo`에 `RestartCount`/`LastExitCode`/`LastFailedAt` 가산 + runtime `ListAll`(코어 compose 프로젝트 ∪ 관리 확장 열거, 자기 포함) + `Supervisor.GetContainerStatus` RPC + Gateway `GET /api/admin/system/containers`(admin:*). **`error`+`event:"container.crash_loop"` 로그 event 는 계속 이연** — pull-only엔 emit 감지순간 없음(reconcile tick 확장 시, `logging.md §6-6`).
+- **crash-loop 텔레메트리 read-only pull 구현 완료(2026-06-25)**: `ContainerInfo`에 `RestartCount`/`LastExitCode`/`LastFailedAt` 가산 + runtime `ListAll`(코어 compose 프로젝트 ∪ 관리 확장 열거, 자기 포함) + `Supervisor.GetContainerStatus` RPC + Gateway `GET /api/admin/system/containers`(admin:*). **`error`+`event:"container.crash_loop"` 로그 event 구현 완료(2026-06-25)** — reconcile tick(10s) 주기 관찰자(`crashLoopDetector`)가 전 스택 RestartCount 델타를 추적, 연속 K틱(env `SUPERVISOR_CRASHLOOP_TICKS` 기본 3) 증가 시 edge-trigger 1회 발화(`logging.md §6-6`).
 - **Enable/Disable·Disable→stop 전이 무로그**(`SetDesired`+`kickReconcile`만) → `container.stopped` event 신설 고려(현재 누락).

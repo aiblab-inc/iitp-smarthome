@@ -24,13 +24,18 @@ type Manager struct {
 	rt     Runtime
 	signer *Signer
 	log    *slog.Logger
-	extNet string        // 확장 부착 네트워크명(미설정 시 "ext-net")
-	pub    extPublisher  // sys:extensions/sys:services 발행(nil=미발행, 테스트)
-	kick   chan struct{} // reconcile 즉시 트리거(Enable/Disable → 다음 tick 대기 없이 수렴)
+	extNet string             // 확장 부착 네트워크명(미설정 시 "ext-net")
+	pub    extPublisher       // sys:extensions/sys:services 발행(nil=미발행, 테스트)
+	kick   chan struct{}      // reconcile 즉시 트리거(Enable/Disable → 다음 tick 대기 없이 수렴)
+	crash  *crashLoopDetector // 코어+확장 RestartCount 관찰자(crash-loop edge 발화, D12 §3)
 }
 
 func NewManager(bgCtx context.Context, store *Store, rt Runtime, signer *Signer, log *slog.Logger) *Manager {
-	return &Manager{bgCtx: bgCtx, store: store, rt: rt, signer: signer, log: log, kick: make(chan struct{}, 1)}
+	return &Manager{
+		bgCtx: bgCtx, store: store, rt: rt, signer: signer, log: log,
+		kick:  make(chan struct{}, 1),
+		crash: newCrashLoopDetector(crashLoopTicksFromEnv()),
+	}
 }
 
 // kickReconcile 은 reconcile 루프에 즉시 수렴을 요청한다(논블로킹 — 이미 대기 중이면 무시).
@@ -551,9 +556,28 @@ func (m *Manager) RunReconcileLoop(ctx context.Context, interval time.Duration) 
 			return
 		case <-t.C:
 			m.ReconcileAll(ctx)
+			m.observeCrashLoops(ctx) // 타이머 틱에만 — "연속 틱" 의미 보존(kick/boot 제외)
 		case <-m.kick:
 			m.ReconcileAll(ctx)
 		}
+	}
+}
+
+// observeCrashLoops 는 전 스택(코어 ∪ 확장) RestartCount 를 read-only 로 관찰해 crash-loop 진입을
+// edge-로그한다(D12 §3, logging.md §6-6). 타이머 틱마다 1회 호출 — 컨테이너 lifecycle 은 안 건드린다.
+func (m *Manager) observeCrashLoops(ctx context.Context) {
+	infos, err := m.rt.ListAll(ctx)
+	if err != nil {
+		m.log.Warn("crash-loop 관찰용 ListAll 실패", "err", err)
+		return
+	}
+	for _, ev := range m.crash.observe(infos) {
+		m.log.Error("컨테이너 반복 재시작 감지(crash-loop)",
+			"name", ev.Name,
+			"restart_count", ev.RestartCount,
+			"consecutive_ticks", ev.ConsecutiveTicks,
+			"last_exit_code", ev.LastExitCode,
+			"event", "container.crash_loop")
 	}
 }
 
