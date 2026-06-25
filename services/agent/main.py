@@ -283,7 +283,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                      session_id=session_id,
                      user_id=user.id,
                      user_scopes=list(user.scopes),
-                     msg_len=len(message))
+                     msg_len=len(message), event="chat.request")
 
             # [D18 Fast-Path Bypass Parser 연동]
             # 사용자 단순 기기 제어 발화에 대해 LLM 추론을 거치지 않는 0.05ms대 초고속 바이패스 홉
@@ -301,7 +301,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 value = fast_path_result["value"]
                 target_label = fast_path_result["target_label"]
 
-                log.info("Fast-Path Bypass MATCHED. Executing direct control.", node_id=node_id, ep=ep, action=action, value=value)
+                log.info("Fast-Path Bypass MATCHED. Executing direct control.", node_id=node_id, ep=ep, action=action, value=value, event="chat.fast_path_hit")
 
                 control_success = False
                 control_msg = ""
@@ -723,7 +723,7 @@ async def run_automation_rule(rule: dict, trigger: dict):
     """control 분기 실행기 — 룰 액션을 stateless LangGraph LLM으로 기동(temperature=0.0, R06).
     이력 기록은 호출자(AutomationEngine.process_rule_execution)가 단일 경로로 수행하므로,
     여기서는 (result_status, detail) 만 반환한다."""
-    log.info("Stateless execution of automation action", rule_id=rule["id"], action=rule["action"])
+    log.info("Stateless execution of automation action", rule_id=rule["id"], action=rule["action"], event="automation.executed")
 
     # 1. global core singleton 획득
     from core import _get_global_agent_core
@@ -748,11 +748,11 @@ async def run_automation_rule(rule: dict, trigger: dict):
 
         # AI 응답 파싱
         ai_reply = response["messages"][-1].content
-        log.info("Automation rule execution completed", rule_id=rule["id"], reply=ai_reply)
+        log.info("Automation rule execution completed", rule_id=rule["id"], reply=ai_reply, event="automation.executed")
         return "success", ai_reply
 
     except Exception as e:
-        log.error("Critical error running automation action", rule_id=rule["id"], err=str(e))
+        log.error("Critical error running automation action", rule_id=rule["id"], err=str(e), event="automation.execution_failed")
         return "failed", f"에러: {str(e)}"
 
 
@@ -828,7 +828,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
 
             async def _do():
                 try:
-                    log.info("Redis reconnect detected (X2) — self-healing HomeContext")
+                    log.info("Redis reconnect detected (X2) — self-healing HomeContext", event="service.redis_reconnect")
                     await run_self_heal_and_recompile()
                 finally:
                     self._pending = False
@@ -979,7 +979,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             source="device", entity_id=f"{event.node_id}:{event.ep}",
                             attribute=f"evt:{event.event}", triggered_by="matter_event",
                             payload=payload_dict))
-                        log.info("matter_event processed", node_id=event.node_id, event=event.event)
+                        log.info("matter_event processed", node_id=event.node_id, matter_event=event.event, event="device.event")
                     except Exception as e:
                         log.error("Failed to parse MatterEventMsg Protobuf", err=str(e))
 
@@ -990,7 +990,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         event.ParseFromString(payload)
                         n = home.update_availability(event.node_id, event.ep, event.state)
                         log.info("availability updated", node_id=event.node_id, ep=event.ep,
-                                 state=event.state, endpoints=n)
+                                 state=event.state, endpoints=n, event="device.availability_changed")
                     except Exception as e:
                         log.error("Failed to parse AvailabilityChangedEvent Protobuf", err=str(e))
 
@@ -1002,7 +1002,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         present = bool(rec.get("present", False))
                         # 갱신-먼저-집계: household = any(present) (마지막 1인 외출 트랜지션 정합)
                         household = home.set_presence(uid, present)
-                        log.info("presence updated", user_id=uid, present=present, household=household)
+                        log.info("presence updated", user_id=uid, present=present, household=household, event="home.presence_changed")
                         # source:home 평가 — 개인(user_id) + household 집계 양쪽
                         _spawn(engine._evaluate_event(
                             source="home", entity_id=uid, attribute="present",
@@ -1021,7 +1021,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         caller = event.caller or ""
                         log.warning("queued command failed", node_id=event.node_id, ep=event.ep,
                                     command=event.command, reason=event.reason, caller=caller,
-                                    tx=event.transaction_id)
+                                    tx=event.transaction_id, event="device.queued_failed")
                         # 이력보정: caller=rule:{id} 만 귀속 룰이 있어 execution_history 보정 가능.
                         # caller=user 는 귀속 룰 없음 → log-only(NOT NULL rule_id/rule_name 위조 금지).
                         # 사용자 통지는 Phase 4(direct_control 결과통지)에서.
@@ -1040,7 +1040,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 # 5. Service Extension Manifest Registered
                 elif channel == "omnihub:event:sys:service_manifest":
                     service_name = payload.decode("utf-8")
-                    log.info("Service manifest registered", ext=service_name)
+                    log.info("Service manifest registered", ext=service_name, event="service.ext_registered")
                     try:
                         manifest_str = await redis.hget("omnihub:sys:services", service_name)
                         if manifest_str:
@@ -1078,7 +1078,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 agent_core.register_ext_tools(service_name, manifest)
                             if hasattr(agent_core, "fast_path"):
                                 agent_core.fast_path.hot_compile()
-                            log.info("Extension manifest processed", ext=service_name)
+                            log.info("Extension manifest processed", ext=service_name, event="service.ext_registered")
                     except Exception as e:
                         log.error("Failed to process extension manifest", ext=service_name, err=str(e))
 
@@ -1087,12 +1087,12 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                 #       down 이 늦게 도착해 살아있는 서비스를 일시 해제할 수 있음(다음 manifest 재발행 시 복구).
                 elif channel == "omnihub:event:sys:service_down":
                     service_name = payload.decode("utf-8")
-                    log.info("Service down event received", ext=service_name)
+                    log.info("Service down event received", ext=service_name, event="service.ext_down")
                     removed = agent_core.unregister_ext_tools(service_name)
                     home.extensions.pop(service_name, None)
                     if hasattr(agent_core, "fast_path"):
                         agent_core.fast_path.hot_compile()
-                    log.info("Extension deregistered on service down", ext=service_name, tools_removed=removed)
+                    log.info("Extension deregistered on service down", ext=service_name, tools_removed=removed, event="service.ext_down")
 
                 # 6.5. Redis Fast-Path Custom Word Override Changed (D18 Hot-Compile 무중단 합성)
                 elif channel == "omnihub:event:request:fast_path_updated":
@@ -1108,7 +1108,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                     event = events_pb2.TriggerFiredEvent()
                     try:
                         event.ParseFromString(payload)
-                        log.info("Time trigger fired by Scheduler", rule_id=event.rule_id, triggered_by=event.triggered_by)
+                        log.info("Time trigger fired by Scheduler", rule_id=event.rule_id, triggered_by=event.triggered_by, event="automation.trigger_fired")
                         # 통합 디스패처로 위임 — 룰 로드 + action_type 분기 + 타이밍 게이트는 엔진이 일원화.
                         # (S4 datetime DELETE-게이트 원자 소비는 D22-6 Phase 4에서 추가)
                         rule = engine._load_rule_by_id(event.rule_id)
@@ -1161,7 +1161,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                     state, data_str = await _read_ext_state(redis, matched_key)
                                     if state is not None:
                                         home.extensions[svc_name]["cached_states"][matched_key] = state
-                                        log.info("Extension cached_states updated", ext=svc_name, key=matched_key)
+                                        log.debug("Extension cached_states updated", ext=svc_name, key=matched_key)
                                         if matched_contrib.get("analyze_log"):
                                             # event_type 은 위에서 parts[4]로 추출됨(채널 type)
                                             try:
@@ -1362,7 +1362,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                         )
                     conn.commit()
                     conn.close()
-                    log.info("Automation suggestions created", user_id=user_id, count=len(suggestions))
+                    log.info("Automation suggestions created", user_id=user_id, count=len(suggestions), event="automation.suggested")
                 except Exception as e:
                     log.error("Failed to analyze user", user_id=user_id, err=str(e))
 
@@ -1386,7 +1386,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                             )
                         )
                     conn.commit()
-                    log.info("Device pattern suggestions created", count=len(device_suggestions))
+                    log.info("Device pattern suggestions created", count=len(device_suggestions), event="automation.suggested")
                 finally:
                     conn.close()
         except Exception as e:
@@ -1485,7 +1485,7 @@ async def serve():
                 results = await pipe.execute()
                 new_health = {d: bool(r) for d, r in zip(deps, results)}
                 if new_health != agent_core.service_health:
-                    log.info("Dependency liveness changed", health=new_health)
+                    log.info("Dependency liveness changed", health=new_health, event="service.liveness_changed")
                 agent_core.service_health = new_health
                 home.service_health = new_health  # X4 — context_contributions 게이팅 미러
             except Exception as e:

@@ -574,7 +574,7 @@ AutomationState = {
 
 프로세스 관리 모델은 **docker-compose 단일**(2026-06-24 확정, A). agent는 compose 서비스(`services/agent/Dockerfile`)로 구동 — **재시작 `restart: unless-stopped`**, **기동 의존성 `depends_on: {omnihub-redis: service_healthy}`**(구 systemd `Requires=`/`After=` 대체). 구 systemd unit 구성은 폐기. 상세 정본 = `DESIGN.md D12 — 배포 및 프로세스 관리`.
 
-## 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+## 로그 레벨·이벤트 태그 정책 (2026-06-25 — ✅ 구현 완료)
 
 > 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-py` 구현 완료). 레벨 분포: info 92·warning 47·error 71·**debug 1**.
 >
@@ -625,4 +625,6 @@ AutomationState = {
 
 **(4) 일반 warning/error**(실패 경로) 재분류 없음 — Protobuf 파싱·Redis 로드·RPC 실패·DuckDB write 실패 등 적정.
 
-**이미 침묵(모범)**: LLM 스트리밍 토큰 yield·`attribute_changed` 채널(최빈 센서)·`update_device_state`/DuckDB write·`_evaluate_event`(매칭 시에만 로그)·edge-trigger liveness·heartbeat 전부 happy-path 무로그. **최대 잠재 firehose(LLM 스트리밍)가 이미 봉쇄됨.** ✅ 프라이버시(2026-06-25): `Chat requested` 발화 본문→`msg_len`(scopes 보존)·`Agent invoking tool` args→`arg_keys`(키만) 축소 완료. debug 강등은 별도 잔여(위 표 (1)).
+**이미 침묵(모범)**: LLM 스트리밍 토큰 yield·`attribute_changed` 채널(최빈 센서)·`update_device_state`/DuckDB write·`_evaluate_event`(매칭 시에만 로그)·edge-trigger liveness·heartbeat 전부 happy-path 무로그. **최대 잠재 firehose(LLM 스트리밍)가 이미 봉쇄됨.**
+
+**✅ 구현 완료(2026-06-25)**: 프라이버시=`Chat requested` 본문→`msg_len`(scopes 보존)·`Agent invoking tool` args→`arg_keys`. debug 강등 3(`Extension cached_states updated`·`Fast-Path match candidate identified`·`Agent invoking tool`; `duplicate matter_event ignored`는 기존 debug)·event 태그 39 사이트(28 distinct). `matter_event processed`는 `event=event.event`→`matter_event=`로 리네임 후 `event="device.event"` 부여(taxonomy 충돌 회피). py_compile·tool-loop-guard 테스트 통과.

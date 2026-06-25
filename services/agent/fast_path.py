@@ -166,7 +166,7 @@ class FastPathParser:
             self.compiled_regex = re.compile(full_pattern, re.IGNORECASE)
             log.info("Fast-Path Bypass Regex compiled successfully")
         except Exception as e:
-            log.error("Critically failed to compile Fast-Path Bypass Regex pattern", err=str(e))
+            log.error("Critically failed to compile Fast-Path Bypass Regex pattern", err=str(e), event="chat.fast_path_compile_failed")
 
     def parse(self, utterance: str) -> Optional[Dict[str, Any]]:
         """
@@ -217,7 +217,7 @@ class FastPathParser:
                         break
 
                 if matched_action:
-                    log.info("Fast-Path Bypass CONFIRMED via Exact Label Containment", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value)
+                    log.info("Fast-Path Bypass CONFIRMED via Exact Label Containment", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value, event="chat.fast_path_hit")
                     return {
                         "node_id": node_id,
                         "ep": ep,
@@ -242,7 +242,7 @@ class FastPathParser:
         if not device_name or not action_verb:
             return None
 
-        log.info("Fast-Path match candidate identified", space=space_name, device=device_name, action=action_verb, value=value_str)
+        log.debug("Fast-Path match candidate identified", space=space_name, device=device_name, action=action_verb, value=value_str)
 
         # [버그 수정 2] 동사가 여러 카테고리에 속할 수 있으므로, 매칭 가능한 모든 (category, action) 후보군 수집
         possible_actions = []
@@ -304,19 +304,19 @@ class FastPathParser:
         # 3.4 [가드레일 1: 다중 매칭 모호성 차단]
         # 타겟팅 대상 기기가 2개 이상 조밀 매칭되면 direct 홉을 포기하고 LLM Fallback
         if len(matched_candidates) > 1:
-            log.warning("Fast-Path rejected due to multi-device ambiguity", candidates_count=len(matched_candidates))
+            log.warning("Fast-Path rejected due to multi-device ambiguity", candidates_count=len(matched_candidates), event="chat.fast_path_reject")
             return None
 
         # 3.5 [가드레일 2: 매칭 대상 기기 없음]
         if not matched_candidates:
-            log.info("Fast-Path rejected: No physical device capability matches.")
+            log.info("Fast-Path rejected: No physical device capability matches.", event="chat.fast_path_reject")
             return None
 
         # 4. 단일 제어 타겟 획득 성공 (Bypass 확정)
         node_id, ep, dev, (matched_category, matched_action, matched_cl) = matched_candidates[0]
         value = int(value_str) if value_str else None
 
-        log.info("Fast-Path Bypass CONFIRMED", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value)
+        log.info("Fast-Path Bypass CONFIRMED", target_label=dev['label'], node_id=node_id, ep=ep, action=matched_action, value=value, event="chat.fast_path_hit")
 
         return {
             "node_id": node_id,

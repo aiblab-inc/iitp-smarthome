@@ -392,7 +392,7 @@ class HomeContext:
                 self.devices = temp_devices
                 log.info("Successfully loaded profile from Redis cache", spaces_count=len(self.spaces), devices_count=len(self.devices))
             except Exception as e:
-                log.error("Critically failed to load home profile from Redis cache", err=str(e))
+                log.error("Critically failed to load home profile from Redis cache", err=str(e), event="service.context_load_failed")
 
         # 2. Fetch Unassigned Devices
         try:
@@ -852,7 +852,7 @@ class AutomationEngine:
                 if matched:
                     log.info("event rule matched", rule_id=rule["id"], rule_name=rule["name"],
                              source=source, entity_id=entity_id, attribute=attribute,
-                             action_type=rule["action_type"])
+                             action_type=rule["action_type"], event="automation.rule_matched")
                     evt = dict(payload)
                     if value is not None and "value" not in evt:
                         evt["value"] = value
@@ -942,7 +942,7 @@ class AutomationEngine:
                     continue  # 이미 발화한 에피소드
                 self._absence_fired[rule["id"]] = episode
                 log.info("absence rule fired", rule_id=rule["id"], entity_id=entity_id,
-                         elapsed_min=round(elapsed_min, 1), window_min=window_min)
+                         elapsed_min=round(elapsed_min, 1), window_min=window_min, event="automation.absence_fired")
                 evt = {"source": source, "entity_id": entity_id, "attribute": attribute,
                        "elapsed_min": round(elapsed_min, 1)}
                 await self.process_rule_execution(rule, "absence", event=evt)
@@ -1003,7 +1003,7 @@ class AutomationEngine:
 
         # control — 60s Cooldown + LangGraph automation_graph (LLM)
         if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
-            log.info("control rule skipped due to 60s cooldown", rule_id=rule_id)
+            log.info("control rule skipped due to 60s cooldown", rule_id=rule_id, event="automation.skipped")
             self._log_execution_history(rule, triggered_by, "skipped_cooldown")
             return
         self._cooldown_map[rule_id] = now  # set-before-await
@@ -1060,7 +1060,7 @@ class AutomationEngine:
             except Exception as e:
                 log.error("notify dispatch failed", rule_id=rule["id"], user_id=uid, severity=severity, err=str(e))
         log.info("notify dispatched", rule_id=rule["id"], severity=severity, sent=sent, total=len(user_ids),
-                 correlation_id=trace["correlation_id"])
+                 correlation_id=trace["correlation_id"], event="notify.dispatched")
         return (sent, len(user_ids))
 
     async def _dispatch_notify(self, rule: dict, triggered_by: str, payload: dict, inherited_trace: Optional[dict]):
@@ -1707,7 +1707,7 @@ class AgentCore:
             if repeated is None:
                 repeated = seen_this_round.get(sig)
             if repeated is not None:
-                log.warning("Tool-loop 가드 발동: 중복 호출 차단", tool=tool_name, count=tool_call_count)
+                log.warning("Tool-loop 가드 발동: 중복 호출 차단", tool=tool_name, count=tool_call_count, event="chat.tool_loop_guard")
                 res = ("[중복 호출 차단] 동일한 인자로 이미 호출한 도구입니다. 같은 도구를 반복 호출하지 말고, "
                        "아래 이전 결과를 바탕으로 사용자에게 최종 답변을 작성하세요.\n이전 결과: " + repeated[:1500])
                 tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
@@ -1715,10 +1715,10 @@ class AgentCore:
 
             # PII 보호: tool 인자 값(사용자 데이터 가능)은 로깅하지 않는다 — 키 목록만(logging.md §5-1).
             arg_keys = list(tool_args.keys()) if isinstance(tool_args, dict) else None
-            log.info("Agent invoking tool", name=tool_name, arg_keys=arg_keys, count=tool_call_count)
+            log.debug("Agent invoking tool", name=tool_name, arg_keys=arg_keys, count=tool_call_count)
             required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
             if required_scope and current_user_id and required_scope not in user_scopes:
-                log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)
+                log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope, event="tool.authz_denied")
                 res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
                        f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
             else:
@@ -1739,7 +1739,7 @@ class AgentCore:
 
     def _handle_limit_exceeded_node(self, state: ChatState):
         from langchain_core.messages import AIMessage
-        log.warning("Tool call limit reached, terminating graph (R12)", count=state.get("tool_call_count", 0))
+        log.warning("Tool call limit reached, terminating graph (R12)", count=state.get("tool_call_count", 0), event="chat.tool_loop_guard")
         return {
             "messages": [AIMessage(content="죄송합니다. 내부 제어 명령 재시도 횟수가 초과되어 요청을 완수할 수 없습니다. 다시 시도해 주세요.")],
             "tool_call_count": state.get("tool_call_count", 0),
@@ -1815,7 +1815,7 @@ class AgentCore:
                 log.error("Matter RPC error in control_device", node_id=node_id, err=str(e))
                 fails.append(f"'{label}'(통신 오류: {e})")
 
-        log.info("control_device executed", action=action, ok=len(oks), fail=len(fails))
+        log.info("control_device executed", action=action, ok=len(oks), fail=len(fails), event="tool.control_executed")
         parts = []
         if oks:
             parts.append(f"성공({len(oks)}): {', '.join(oks)} 에 '{action}' 명령을 수행했습니다.")
@@ -1853,7 +1853,7 @@ class AgentCore:
         except Exception as e:
             log.error("create_control_rule failed", err=str(e))
             return f"에러: 규칙 저장에 실패했습니다: {e}"
-        log.info("create_control_rule created", rule_id=rule_id, name=name)
+        log.info("create_control_rule created", rule_id=rule_id, name=name, event="automation.rule_created")
         return f"'{name}' 제어 규칙이 등록되었습니다. (ID: {rule_id}){_scheduler_gate_note(core, trigger_events)}"
 
     @tool
@@ -1887,7 +1887,7 @@ class AgentCore:
         except Exception as e:
             log.error("create_notify_rule failed", err=str(e))
             return f"에러: 규칙 저장에 실패했습니다: {e}"
-        log.info("create_notify_rule created", rule_id=rule_id, name=name, severity=severity)
+        log.info("create_notify_rule created", rule_id=rule_id, name=name, severity=severity, event="automation.rule_created")
         return f"'{name}' 알림 규칙이 등록되었습니다. (ID: {rule_id}){_scheduler_gate_note(core, trigger_events)}"
 
     @tool
@@ -1917,7 +1917,7 @@ class AgentCore:
         except Exception as e:
             log.error("create_direct_rule failed", err=str(e))
             return f"에러: 규칙 저장에 실패했습니다: {e}"
-        log.info("create_direct_rule created", rule_id=rule_id, name=name, commands=len(commands))
+        log.info("create_direct_rule created", rule_id=rule_id, name=name, commands=len(commands), event="automation.rule_created")
         return f"'{name}' 직접제어 규칙이 등록되었습니다. (ID: {rule_id}, 명령 {len(commands)}개){_scheduler_gate_note(core, trigger_events)}"
 
     # ── 규칙 관리 도구 — list/update/toggle/delete (svc-agent.md §309) ─────────
@@ -2077,7 +2077,7 @@ class AgentCore:
                 sent += 1
             except Exception as e:
                 log.error("send_notification publish failed", user_id=uid, err=str(e))
-        log.info("send_notification dispatched", target=target, sent=sent, total=len(user_ids))
+        log.info("send_notification dispatched", target=target, sent=sent, total=len(user_ids), event="notify.dispatched")
         if sent == 0:
             return "에러: 메시지 발송에 실패했습니다."
         return f"{sent}명에게 메시지를 전달했습니다."
@@ -2109,7 +2109,7 @@ class AgentCore:
             log.error("assign_device RPC failed", node_id=node_id, err=str(e))
             return f"에러: 기기 할당 통신 오류: {e}"
         if resp.ok:
-            log.info("assign_device done", node_id=node_id, label=label, space_id=space_id)
+            log.info("assign_device done", node_id=node_id, label=label, space_id=space_id, event="device.assigned")
             return f"'{label}' 기기를 등록했습니다. (잠시 후 집안 현황에 반영됩니다)"
         return f"기기 할당 실패: {resp.error}"
 
@@ -2144,7 +2144,7 @@ class AgentCore:
             log.error("grant_guest_access RPC failed", node_id=node_id, err=str(e))
             return f"에러: 게스트 PIN 발급 통신 오류: {e}"
         if resp.ok:
-            log.info("grant_guest_access granted", node_id=node_id, guest=guest_name)
+            log.info("grant_guest_access granted", node_id=node_id, guest=guest_name, event="device.guest_granted")
             return f"'{guest_name}' 방문자용 임시 PIN 이 발급되었습니다: {resp.pin} (유효 기간 내에만 동작합니다)"
         return f"게스트 출입 부여 실패: {resp.error}"
 
@@ -2277,7 +2277,7 @@ class AgentCore:
             if affected == 0:
                 log.warning("Suggestion dismiss matched no rows", suggestion_id=suggestion_id)
                 return f"에러: 제안 ID '{suggestion_id}'를 찾을 수 없습니다."
-            log.info("Suggestion dismissed", suggestion_id=suggestion_id)
+            log.info("Suggestion dismissed", suggestion_id=suggestion_id, event="automation.suggestion_resolved")
             return "제안을 거부 처리했습니다."
         except Exception as e:
             log.error("Failed to dismiss suggestion", suggestion_id=suggestion_id, err=str(e))
