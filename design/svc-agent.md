@@ -573,3 +573,56 @@ AutomationState = {
 ## 배포·프로세스 관리 (정본=DESIGN.md D12)
 
 프로세스 관리 모델은 **docker-compose 단일**(2026-06-24 확정, A). agent는 compose 서비스(`services/agent/Dockerfile`)로 구동 — **재시작 `restart: unless-stopped`**, **기동 의존성 `depends_on: {omnihub-redis: service_healthy}`**(구 systemd `Requires=`/`After=` 대체). 구 systemd unit 구성은 폐기. 상세 정본 = `DESIGN.md D12 — 배포 및 프로세스 관리`.
+
+## 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+
+> 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-py` 구현 완료). 레벨 분포: info 92·warning 47·error 71·**debug 1**.
+>
+> 🔴 **서비스명 규약 위반(수정 필요)**: `service:"agent"` 단일 요구인데 `core.py`=`"agent-core"`·`fast_path.py`=`"agent.fast_path"` 3종 분기 → `get_logger("agent")` 통일.
+
+**(1) debug 강등** (firehose/페이로드 트레이스):
+
+| 메시지 | 위치 | 비고 |
+|---|---|---|
+| `Extension cached_states updated` | `_subscribe_to_control_redis` | **확장 push마다**(폴링형 weather/sensor = firehose) |
+| `Agent invoking tool` | `_tool_node` | tool 트레이스 + **full `args` 페이로드**(빈도 낮으나 페이로드가 강등 결정타) |
+| `Fast-Path match candidate identified` | `fast_path.parse` | 최종 해소 전 중간 트레이스 |
+| `duplicate matter_event ignored` | main | **이미 debug**(유지) |
+
+**(2) info 유지** (lifecycle·CRUD·cleanup 저빈도): `Connecting to Gateway/Matter Service` · `Initializing LangChain ChatOpenAI client` · `Async gRPC Agent Service started` · `AsyncSqliteSaver checkpointer initialized` · `Initializing Agent databases`/`Connecting to SQLite/DuckDB` · `Applying/Applied SQLite migration` · `Cleaned up …` · `Periodic … scheduled/Running` · `update/toggle/delete_automation_rule` · `query_sensor_history` · `Loaded household timezone` · `Fast-Path Bypass Regex compiled`.
+
+**(3) 레벨 불변 + `event` 태그** (마일스톤):
+
+| 메시지 | 레벨 | `event` |
+|---|---|---|
+| `Chat requested` | info | `chat.request` (페이로드=user message+scopes **축소 권고**) |
+| `Fast-Path Bypass MATCHED`/`CONFIRMED` | info | `chat.fast_path_hit` |
+| `Fast-Path rejected (ambiguity/no-capability)` | info/warn | `chat.fast_path_reject` |
+| `event rule matched` | info | `automation.rule_matched` |
+| `absence rule fired` | info | `automation.absence_fired` |
+| `control rule skipped (cooldown)` | info | `automation.skipped` |
+| `Time trigger fired by Scheduler` | info | `automation.trigger_fired` |
+| `Stateless execution of automation action`/`completed` | info | `automation.executed` |
+| `Automation/Device pattern suggestions created` | info | `automation.suggested` |
+| `Suggestion dismissed/approved/rejected` | info | `automation.suggestion_resolved` |
+| `create_control/notify/direct_rule created` | info | `automation.rule_created` |
+| `notify dispatched`/`send_notification dispatched` | info | `notify.dispatched` |
+| `control_device executed` | info | `tool.control_executed` |
+| `assign_device done`/`grant_guest_access granted` | info | `device.assigned`/`device.guest_granted` |
+| `matter_event processed` | info | `device.event` (프로토콜 이산 사건 — reading firehose 아님) |
+| `availability updated` | info | `device.availability_changed` (ICD wake 미감지로 flap 없음, R26) |
+| `presence updated` | info | `home.presence_changed` |
+| `Service manifest registered`/`Extension manifest processed` | info | `service.ext_registered` |
+| `Service down event received`/`Extension deregistered` | info | `service.ext_down` |
+| `Dependency liveness changed` | info | `service.liveness_changed` |
+| `Redis reconnect detected — self-healing` | info | `service.redis_reconnect` |
+| `Critically failed to load home profile from Redis` | **error** | `service.context_load_failed` |
+| `Critical error running automation action` | **error** | `automation.execution_failed` |
+| `Critically failed to compile Fast-Path Bypass Regex` | **error** | `chat.fast_path_compile_failed` |
+| `Tool-loop 가드 발동`/`Tool call limit reached` | **warning** | `chat.tool_loop_guard` |
+| `Tool authorization denied` | **warning** | `tool.authz_denied` |
+| `queued command failed` | **warning** | `device.queued_failed` |
+
+**(4) 일반 warning/error**(실패 경로) 재분류 없음 — Protobuf 파싱·Redis 로드·RPC 실패·DuckDB write 실패 등 적정.
+
+**이미 침묵(모범)**: LLM 스트리밍 토큰 yield·`attribute_changed` 채널(최빈 센서)·`update_device_state`/DuckDB write·`_evaluate_event`(매칭 시에만 로그)·edge-trigger liveness·heartbeat 전부 happy-path 무로그. **최대 잠재 firehose(LLM 스트리밍)가 이미 봉쇄됨.** ⚠️ `Chat requested`·`Agent invoking tool` 페이로드 축소는 프라이버시 우선 처리(`logging.md §5-1`).

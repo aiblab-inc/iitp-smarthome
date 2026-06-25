@@ -51,6 +51,13 @@
 
 → **실 firehose는 gateway·agent·matter에 집중**, Go 주기 루프(scheduler tick·supervisor reconcile)는 이미 firehose-free.
 
+**계층 규칙(locality)**: per-서비스 **상세 3분류·event 사전**은 각 서비스 설계 문서에 둔다(본 표는 교차 비교 요약). 본 문서는 교차 정책·비교·`LOG_LEVEL`만. 상세 정본:
+- gateway → `svc-gateway.md` "로그 레벨·이벤트 태그 정책"
+- agent → `svc-agent.md` "로그 레벨·이벤트 태그 정책"
+- scheduler → `svc-scheduler.md` §11
+- supervisor → `extension-lifecycle.md` §10
+- matter → `svc-matter.md` "로그 레벨·이벤트 태그 정책"(+ matter.js→pino 브리지)
+
 ### 이미 침묵한 핫패스 (모범 패턴 — 변경 불요)
 최고빈도 경로는 5개 서비스 모두 의도적으로 무로그다: gateway `writePump`/브로드캐스트/`attribute_changed` 구독 · agent LLM 토큰 스트리밍·`attribute_changed`·match-gated 룰평가·edge-trigger liveness · matter `publishAttributeChange`(device_state) · scheduler tick 본문 · supervisor change-gated 발행(`lastSnap`/`lastReg`). → 신규 로그 추가 시 이 패턴(전이/매칭/변화 게이트)을 따른다.
 

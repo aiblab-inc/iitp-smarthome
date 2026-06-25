@@ -351,3 +351,32 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 | ~~코드 후속: events[] string→object~~ → **구현 완료(2026-06-23, 0cc13ab)** | 확장 manifest `events[]` = 객체 배열(`{type,…}`)·`context_contributions[].events` = 타입 참조(`extension-contract.md §3`·§8.5 게이트). Agent 소비자 `derive_manifest_event_channels`(`services/agent/main.py`)가 **두 형식 분기** — 확장 `{type}`→`omnihub:event:ext:{name}:{type}` 도출 / **코어(matter·scheduler)는 완성형 전체 채널 verbatim**. (9803abf 가 `{type}` 도출 전용으로 좁혀 코어 `trigger_fired`·`device:*` 구독이 누락된 회귀를 라이브 E2E 로 적발·정정 — `svc-agent.md §3`.) `payload_schema` 있는 항목은 파싱 핸들러(자동화 Matcher), 없는 항목은 무파싱 캐시 갱신 |
 | notify audience 역할 타깃팅 | audience 지원값은 **`household \| user:{user_id}`** 로 확정(둘 다 `profiles` 캐시만으로 해석 — DESIGN.md D21 §21.1-6). **역할 타깃팅(예: owner만)** 은 role이 `profiles`에 없고 auth scope에 있어 보류 — Agent가 role을 알 경로(HomeContext에 role 적재 vs scope 조회) 확정 후 `role:{x}` 값 추가 — `automation-engine.md §1.5`·`DESIGN.md` line 402·565 |
 | crash-loop 가시성 — **정본=`DESIGN.md D12`** (코어+확장 통합, 2026-06-24·구현 후속) | **확장 고유 각도(여기서 다루는 부분)**: 확장은 Docker `unless-stopped`(§57)와 Supervisor 10s reconcile(`Start`/recreate)의 **2중 재시작 경로**라 코어(compose 단일 경로)보다 재시작 churn 여지가 크다. 하드 크래시(`service:down` 불발)는 health TTL 만료가 liveness 신호(§8.3·X4). **통합 가시성 설계의 정본은 `DESIGN.md D12`(배포·프로세스 관리)** — 생산자=Supervisor read-only inspect(docker.sock, 코어+확장 통합 관찰)·신호=Docker `RestartCount`(heartbeat-flap 기각)·전달=on-demand `Supervisor.GetContainerStatus` RPC(`ipc-contracts.md §8.3`)·표면=`/admin/system`(`frontend.md §11-8`)·회로차단기 보류·Supervisor 역할 "확장 제어 + 전 스택 read-only 관찰자". 구현은 후속 트랙. |
+
+## 10. Supervisor 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+
+> 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-go` 구현 완료). 레벨 분포: info 14·warn 13·error 5·**debug 0**. **firehose 없음 — reconcile 루프(10s)가 이미 무로그**: `reconcileOne`은 전이(stale recreate·container start)·에러 시에만 로그, `syncRedis`/`PublishExtension`/`RegisterService`는 `lastSnap`/`lastReg` **변화 게이트**(평시 발행·로그 0). matter와 달리 주기 루프 내부 happy-path 로그가 설계상 부재.
+
+**(1) debug 강등**: **없음**(강등할 firehose info 0개 — 이미 조용).
+
+**(2) info 유지** (lifecycle 1회): `Starting OmniHub Supervisor` · `config loaded` · `supervisor.db opened (WAL)` · `container runtime initialized` · `SupervisorService gRPC listening` · `supervisor bootstrap complete` · `shutdown signal received, stopping` · `loaded existing Ed25519 signing key`.
+
+**(3) 레벨 불변 + `event` 태그** (마일스톤):
+
+| 메시지 | 레벨 | `event` |
+|---|---|---|
+| `catalog entry added` | info | `extension.cataloged` |
+| `provisioned` | info | `extension.provisioned` |
+| `extension container started` | info | `container.started` |
+| `removed (deprovisioned)` | info | `extension.removed` |
+| `config_version stale, recreating` | info | `container.recreating` |
+| `generated new Ed25519 signing key` | info | `signer.key_generated` |
+| `published Ed25519 public key` | info | `signer.key_published` |
+| `reconcile failed` | **error** | `container.reconcile_failed` |
+| `gRPC serve stopped` | **error** | `service.grpc_stopped` |
+| 부팅 fatal(open-db/bootstrap-signer/runtime-init/listen) | **error**→exit | `service.startup_failed` |
+
+**(4) 일반 warn/error** 재분류 없음 — ⚠️ 단 redispub best-effort warn 10종(`sys:extensions HSET/HDEL failed`·`extensions_changed publish failed` 등)은 `syncRedis`를 통해 **사이클·확장당** 경로에 있어, **Redis 지속 장애 시 warn 증폭**(평시 0) → rate-limit/dedup 여지(운영 판단).
+
+**미구현·누락 주의**:
+- **crash-loop 텔레메트리 미구현**(`ContainerInfo`에 `RestartCount` 없음, crash-loop 판정 로직 부재) → D12 구현 시 `error`+`event:"container.crash_loop"` 신설.
+- **Enable/Disable·Disable→stop 전이 무로그**(`SetDesired`+`kickReconcile`만) → `container.stopped` event 신설 고려(현재 누락).

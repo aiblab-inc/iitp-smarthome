@@ -312,3 +312,31 @@ Agent 재시작 감지 (gRPC 연결 끊김):
 ```
 
 > **Liveness (D23-3 S6 반영):** Scheduler는 코어 서비스이므로 `sys:health:scheduler`를 **직접 self-heartbeat**(5s SET·TTL 15s, 확장의 relay 경유 아님)하고 종료 시 DEL한다. 이 heartbeat는 사람 표시용 `/api/health/services`(G6)와 Supervisor manifest reconcile(extension-contract §8)의 liveness 진실원이다 — 게이팅용 아님. heartbeat 5s×3 = TTL 15s 규격은 redis-keys §229 정본을 따른다.
+
+## 11. 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+
+> 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, `shared-go` 구현 완료). 레벨 분포: info 15·warn 5·error 6·**debug 0**. **firehose 없음 — tick 루프 본문이 이미 무로그**(`runTickerLoop`의 `case <-ticker.C:`에 무조건 info 0개).
+
+**(1) debug 강등** (진짜 firehose 아님 — 규칙 수 종속):
+
+| 메시지 | 위치 | 비고 |
+|---|---|---|
+| `Registered cron/rrule/datetime trigger` | `rebuildRulesMap` for 루프 | O(N rules) × `rules_updated`·cold-start마다 — N 클 때만 유의미 |
+
+**(2) info 유지** (cold-start·sync 저빈도): `Starting … Scheduler Service` · `Connecting to Redis via UDS`/`Agent Service` · `Fetching initial active rules` · `gRPC Agent Client inactive, skipping initial sync` · `Configured timezone loaded` · `Fetched rules for initial map`/`Rules map successfully rebuilt` · `Received rules_updated event, resyncing` · `Ticker loop initialized`.
+
+**(3) 레벨 불변 + `event` 태그** (마일스톤):
+
+| 메시지 | 레벨 | `event` |
+|---|---|---|
+| `Trigger fired` | info | `trigger.fired` (firedCache 게이트 = occurrence당 1회, **debug 아님**) |
+| `Manifest registered` | info | `service.registered` |
+| `household_updated received → timezone reloaded` | info | `schedule.timezone_reloaded` |
+| `Redis re-mirror (X2): manifest absent, re-registering` | info | `service.remirror` |
+| `Termination signal received, shutting down` | info | `service.shutdown` |
+| `CRITICAL: Failed to connect to Redis` | **error** | `service.fatal` |
+| `trigger_fired PUBLISH failed — marking deferred` | **error** | `trigger.publish_failed` |
+
+**(4) 일반 warn/error**(실패 경로) 재분류 없음 — UDS fallback·Manifest HSET 실패·rrule 파싱 실패·datetime 파싱 실패·marshal 실패 등 적정.
+
+**서비스 특이**: tick 10초 고정·occurrence-instant 창 모델(§8). `firedCache` 키=`rule@<occurrence UTC>`(mark-after-success). household timezone 구독으로 `loc` 재로드. tick 본문 무로그가 설계적 모범 — 신규 로그도 전이/발화 게이트를 따른다.
