@@ -1891,7 +1891,8 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			req.SessionID = "sess-default-ws"
 		}
 
-		connLog.Info("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "message", req.Message)
+		// PII 보호: 메시지 본문(chat 내용)은 로깅하지 않는다 — type·길이 메타데이터만(logging.md §5-1).
+		connLog.Info("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "msg_len", len(req.Message))
 
 		// Sync: send current device state snapshot to this client only
 		if req.Type == "sync" {

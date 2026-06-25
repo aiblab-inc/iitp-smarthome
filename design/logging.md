@@ -63,7 +63,7 @@
 
 ## 5. 발견된 이슈 (분석 부수 산출)
 
-1. ⚠️ **gateway WS 본문 로깅 (PII)**: `WebSocket message received`가 **메시지 본문 통째**를 info로 기록(`main.go` WS read loop) → chat 내용·PII 노출. firehose이자 보안 이슈 → debug 강등 + 본문 제거/요약 권고. agent도 `Chat requested`(full user message+scopes)·`Agent invoking tool`(full args) 페이로드 축소 대상.
+1. ✅ **PII 본문 로깅 제거 (2026-06-25 구현)**: gateway `WebSocket message received`는 메시지 본문 대신 `msg_len`만 기록(`main.go` WS read loop), agent `Chat requested`는 발화 본문 대신 `msg_len`(scopes=비-PII 보존), `Agent invoking tool`은 args 값 대신 `arg_keys`(키 목록)만. 빌드·gateway 전체 테스트·py_compile·tool-loop-guard 테스트 통과. (잔여: 이 줄들의 debug 강등은 별도 — 아래 §6-4.)
 2. ⚠️ **agent 서비스명 규약 위반**: `service:"agent"` 요구인데 `core.py`=`"agent-core"`, `fast_path.py`=`"agent.fast_path"` 3종 분기 → `service:"agent"` 통일 필요.
 
 ## 6. 적용 시퀀스

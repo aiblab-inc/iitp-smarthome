@@ -1713,7 +1713,9 @@ class AgentCore:
                 tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
                 continue
 
-            log.info("Agent invoking tool", name=tool_name, args=tool_args, count=tool_call_count)
+            # PII 보호: tool 인자 값(사용자 데이터 가능)은 로깅하지 않는다 — 키 목록만(logging.md §5-1).
+            arg_keys = list(tool_args.keys()) if isinstance(tool_args, dict) else None
+            log.info("Agent invoking tool", name=tool_name, arg_keys=arg_keys, count=tool_call_count)
             required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
             if required_scope and current_user_id and required_scope not in user_scopes:
                 log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope)

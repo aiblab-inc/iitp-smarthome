@@ -278,11 +278,12 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             session_id = request.session_id
             user = request.user
 
+            # PII 보호: 사용자 발화 본문은 로깅하지 않는다 — 길이만(logging.md §5-1). scopes=authz 메타(비-PII) 보존.
             log.info("Chat requested",
                      session_id=session_id,
                      user_id=user.id,
                      user_scopes=list(user.scopes),
-                     message=message)
+                     msg_len=len(message))
 
             # [D18 Fast-Path Bypass Parser 연동]
             # 사용자 단순 기기 제어 발화에 대해 LLM 추론을 거치지 않는 0.05ms대 초고속 바이패스 홉

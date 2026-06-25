@@ -403,4 +403,4 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 
 **(4) 일반 warn/error**(실패 경로) 재분류 없음 — 인증/인가 거부·`*Tx failed`·`Redis mirror … failed after commit`·decode 실패·geocode degrade 등 적정 레벨.
 
-**이미 침묵(모범)**: `writePump` 단일-writer 송신 루프·브로드캐스트·per-token write·`attribute_changed` 구독·presence heartbeat(전환 게이트) 전부 happy-path 무로그. 신규 로그는 이 게이트 패턴을 따른다. **⚠️ 보안: `WebSocket message received` 본문 로깅은 firehose이자 PII 노출 — 우선 처리 대상**(`logging.md §5-1`).
+**이미 침묵(모범)**: `writePump` 단일-writer 송신 루프·브로드캐스트·per-token write·`attribute_changed` 구독·presence heartbeat(전환 게이트) 전부 happy-path 무로그. 신규 로그는 이 게이트 패턴을 따른다. **✅ 보안(2026-06-25): `WebSocket message received` 본문 제거 완료** — `msg_len`만 기록(chat 내용·PII 미로깅). 빈도 측면(per-WS-msg)의 debug 강등은 별도 잔여(위 표 (1)).

@@ -625,4 +625,4 @@ AutomationState = {
 
 **(4) 일반 warning/error**(실패 경로) 재분류 없음 — Protobuf 파싱·Redis 로드·RPC 실패·DuckDB write 실패 등 적정.
 
-**이미 침묵(모범)**: LLM 스트리밍 토큰 yield·`attribute_changed` 채널(최빈 센서)·`update_device_state`/DuckDB write·`_evaluate_event`(매칭 시에만 로그)·edge-trigger liveness·heartbeat 전부 happy-path 무로그. **최대 잠재 firehose(LLM 스트리밍)가 이미 봉쇄됨.** ⚠️ `Chat requested`·`Agent invoking tool` 페이로드 축소는 프라이버시 우선 처리(`logging.md §5-1`).
+**이미 침묵(모범)**: LLM 스트리밍 토큰 yield·`attribute_changed` 채널(최빈 센서)·`update_device_state`/DuckDB write·`_evaluate_event`(매칭 시에만 로그)·edge-trigger liveness·heartbeat 전부 happy-path 무로그. **최대 잠재 firehose(LLM 스트리밍)가 이미 봉쇄됨.** ✅ 프라이버시(2026-06-25): `Chat requested` 발화 본문→`msg_len`(scopes 보존)·`Agent invoking tool` args→`arg_keys`(키만) 축소 완료. debug 강등은 별도 잔여(위 표 (1)).
