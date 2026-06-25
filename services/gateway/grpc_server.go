@@ -25,7 +25,7 @@ func NewGatewayGRPCServer(db *sql.DB) *GatewayGRPCServer {
 
 // GetHomeProfile handles Agent's self-healing synchronization requests
 func (s *GatewayGRPCServer) GetHomeProfile(ctx context.Context, req *pbGateway.GetHomeProfileRequest) (*pbGateway.HomeProfileResponse, error) {
-	log.Info("gRPC GetHomeProfile called by downstream service")
+	log.Debug("gRPC GetHomeProfile called by downstream service")
 
 	snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
 	if err != nil {
@@ -38,7 +38,7 @@ func (s *GatewayGRPCServer) GetHomeProfile(ctx context.Context, req *pbGateway.G
 
 // AssignDevice handles mapping of labels and spaces to unregistered/unassigned devices
 func (s *GatewayGRPCServer) AssignDevice(ctx context.Context, req *pbGateway.AssignDeviceRequest) (*pbGateway.AssignDeviceResponse, error) {
-	log.Info("gRPC AssignDevice called",
+	log.Debug("gRPC AssignDevice called",
 		"node_id", req.NodeId,
 		"ep", req.Ep,
 		"label", req.Label,

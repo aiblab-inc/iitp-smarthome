@@ -133,7 +133,7 @@ func (r *RedisService) HSetSpace(ctx context.Context, spaceID, spaceName string)
 	if r == nil || r.client == nil {
 		return fmt.Errorf("control network Redis client is not initialized or offline")
 	}
-	log.Info("HSET Redis spaces mirror", "space_id", spaceID, "name", spaceName)
+	log.Info("HSET Redis spaces mirror", "space_id", spaceID, "name", spaceName, "event", "space.mirrored")
 	return r.client.HSet(ctx, RedisKeySpaces, spaceID, spaceName).Err()
 }
 
@@ -142,7 +142,7 @@ func (r *RedisService) HDelSpace(ctx context.Context, spaceID string) error {
 	if r == nil || r.client == nil {
 		return fmt.Errorf("control network Redis client is not initialized or offline")
 	}
-	log.Info("HDEL Redis spaces mirror", "space_id", spaceID)
+	log.Info("HDEL Redis spaces mirror", "space_id", spaceID, "event", "space.unmirrored")
 	return r.client.HDel(ctx, RedisKeySpaces, spaceID).Err()
 }
 
@@ -170,7 +170,7 @@ func (r *RedisService) HSetDeviceReg(ctx context.Context, nodeID string, ep int3
 		return fmt.Errorf("failed to marshal device registration: %w", err)
 	}
 
-	log.Info("HSET Redis device_regs mirror", "key", regKey, "val", string(val))
+	log.Info("HSET Redis device_regs mirror", "key", regKey, "val", string(val), "event", "device.mirrored")
 	return r.client.HSet(ctx, RedisKeyDeviceRegs, regKey, val).Err()
 }
 
@@ -220,7 +220,7 @@ func (r *RedisService) HDelDeviceReg(ctx context.Context, nodeID string, ep int3
 		return fmt.Errorf("control network Redis client is not initialized or offline")
 	}
 	regKey := fmt.Sprintf("%s:%d", nodeID, ep)
-	log.Info("HDEL Redis device_regs mirror", "key", regKey)
+	log.Info("HDEL Redis device_regs mirror", "key", regKey, "event", "device.unmirrored")
 	return r.client.HDel(ctx, RedisKeyDeviceRegs, regKey).Err()
 }
 
@@ -243,6 +243,6 @@ func (r *RedisService) PublishProfileUpdated(ctx context.Context, profile *pbGat
 		return fmt.Errorf("failed to marshal HomeProfileResponse: %w", err)
 	}
 
-	log.Info("PUBLISH profile_updated event", "channel", RedisChannelProfileUpdated, "binary_size", len(data))
+	log.Info("PUBLISH profile_updated event", "channel", RedisChannelProfileUpdated, "binary_size", len(data), "event", "profile.published")
 	return r.client.Publish(ctx, RedisChannelProfileUpdated, data).Err()
 }

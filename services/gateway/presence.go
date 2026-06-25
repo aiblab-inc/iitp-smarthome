@@ -164,7 +164,7 @@ func (s *GatewayServer) writePresence(ctx context.Context, userID string, presen
 		if err := GlobalRedis.client.Publish(ctx, presenceUpdatedChannel, payload).Err(); err != nil {
 			log.Warn("presence_updated publish failed", "user", userID, "err", err)
 		}
-		log.Info("presence transition", "user", userID, "present", present)
+		log.Info("presence transition", "user", userID, "present", present, "event", "presence.changed")
 	}
 }
 
@@ -204,6 +204,6 @@ func (s *GatewayServer) sweepPresence(ctx context.Context) {
 		}
 		// stale present=true → 외출 전환(backstop)
 		s.writePresence(c, userID, false)
-		log.Info("presence backstop expired → absent", "user", userID, "last_seen", pr.LastSeen)
+		log.Info("presence backstop expired → absent", "user", userID, "last_seen", pr.LastSeen, "event", "presence.expired")
 	}
 }

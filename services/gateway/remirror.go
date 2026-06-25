@@ -19,7 +19,7 @@ func (s *GatewayServer) reMirrorAll() {
 	if n, err := GlobalRedis.client.Exists(ctx, RedisKeySpaces).Result(); err == nil && n > 0 {
 		return
 	}
-	log.Info("Redis re-mirror (X2): empty control cache detected, re-populating Gateway-owned keys")
+	log.Info("Redis re-mirror (X2): empty control cache detected, re-populating Gateway-owned keys", "event", "service.remirror_started")
 
 	snapshot, err := GetHomeProfileSnapshot(ctx, s.db)
 	if err != nil {
@@ -65,7 +65,7 @@ func (s *GatewayServer) reMirrorAll() {
 		}()
 	}
 
-	log.Info("Redis re-mirror complete", "spaces", len(snapshot.Spaces), "regs", len(snapshot.DeviceRegistrations))
+	log.Info("Redis re-mirror complete", "spaces", len(snapshot.Spaces), "regs", len(snapshot.DeviceRegistrations), "event", "service.remirror_complete")
 }
 
 // startReMirror registers the reconnect callback and runs the cold-start mirror once.

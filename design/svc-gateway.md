@@ -366,7 +366,7 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 
 프로세스 관리 모델은 **docker-compose 단일**(2026-06-24 확정, A). gateway는 compose 서비스(`services/gateway/Dockerfile`)로 구동 — **재시작 `restart: unless-stopped`**, **기동 의존성 `depends_on: {omnihub-redis: service_healthy, auth-server: service_healthy}`**(구 systemd `Requires=`/`After=` 대체). 구 systemd unit 구성은 폐기. 상세 정본 = `DESIGN.md D12 — 배포 및 프로세스 관리`.
 
-## 로그 레벨·이벤트 태그 정책 (2026-06-25 분석 — 설계, 구현 ⬜)
+## 로그 레벨·이벤트 태그 정책 (2026-06-25 — ✅ 구현 완료)
 
 > 전역 규약 = `CLAUDE.md` 로깅 규격 · 교차 서비스 비교 = `design/logging.md`. 레벨 floor = `LOG_LEVEL` env(기본 info, 공유 로거 구현 완료). 레벨 분포: info 46·warn 44·error 53·**debug 0**. 메시지 식별자 기준(줄번호 휘발).
 
@@ -379,6 +379,7 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 | `gRPC GetHomeProfile called by downstream service` · `gRPC AssignDevice called` | grpc_server | RPC 엔트리 트레이스 |
 | `gRPC stream completed` · `gRPC Chat stream canceled externally or timed out` | stream relay | chat 턴마다 경계 |
 | `WebSocket re-authenticated` | WS | 주기 재인증마다 |
+| `Successfully mirrored user profileData` | auth_s2s mirror | read-path 루틴 미러 트레이스 — milestone 아님(프로필 변경은 `profile.published`가 포착), 강등(구현 시 정제·event표서 제외) |
 
 **(2) info 유지** (lifecycle·연결 저빈도): `Configurations loaded` · `Gateway database initialized` · `Connecting to Agent/Matter/Supervisor Service` · `Bootstrapping/Successfully bootstrapped user profiles` · `Gateway HTTP/WS server listening` · `Starting/Stopping Gateway gRPC server` · `Termination signal received`·`Gateway Service terminated safely` · Redis init/connected/closing · `WebSocket client connected`/`disconnected`(연결당 1회).
 
@@ -388,12 +389,11 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 |---|---|---|
 | `presence transition` | info | `presence.changed` |
 | `presence backstop expired → absent` | info | `presence.expired` |
-| `Commissioning result received` | info | `device.commissioned` |
+| `Commissioning result received` | info | `commissionEvent()` 조건부 — 성공 `device.commissioned`/실패 `device.commission_failed`(성공·실패 단일 로그라 분기) |
 | `Cleaned up reg fields for removed node` | info | `device.removed` |
 | `HSET/HDEL Redis spaces mirror` | info | `space.mirrored`/`space.unmirrored` |
 | `HSET/HDEL Redis device_regs mirror` | info | `device.mirrored`/`device.unmirrored` |
 | `PUBLISH profile_updated event` | info | `profile.published` |
-| `Successfully mirrored user profileData` | info | `member.mirrored` |
 | `purged member mirror after account delete` | info | `member.purged` |
 | `ws_active transition` | info | `service.ws_active_changed` |
 | `Redis re-mirror complete`/`re-populating Gateway-owned keys` | info | `service.remirror_complete`/`service.remirror_started` |
@@ -403,4 +403,6 @@ Matter는 자기 소유 키(`attr`·`attr:index`·`unassigned`)만 정리한 뒤
 
 **(4) 일반 warn/error**(실패 경로) 재분류 없음 — 인증/인가 거부·`*Tx failed`·`Redis mirror … failed after commit`·decode 실패·geocode degrade 등 적정 레벨.
 
-**이미 침묵(모범)**: `writePump` 단일-writer 송신 루프·브로드캐스트·per-token write·`attribute_changed` 구독·presence heartbeat(전환 게이트) 전부 happy-path 무로그. 신규 로그는 이 게이트 패턴을 따른다. **✅ 보안(2026-06-25): `WebSocket message received` 본문 제거 완료** — `msg_len`만 기록(chat 내용·PII 미로깅). 빈도 측면(per-WS-msg)의 debug 강등은 별도 잔여(위 표 (1)).
+**이미 침묵(모범)**: `writePump` 단일-writer 송신 루프·브로드캐스트·per-token write·`attribute_changed` 구독·presence heartbeat(전환 게이트) 전부 happy-path 무로그. 신규 로그는 이 게이트 패턴을 따른다.
+
+**✅ 구현 완료(2026-06-25)**: 보안=`WebSocket message received` 본문 제거(`msg_len`). debug 강등 8(표 (1) 전부, `Successfully mirrored user profileData` 포함)·event 태그 18 + 조건부 1(`commissionEvent`). `LOG_LEVEL` 기본 info에서 강등분 평시 미출력(per-request·per-WS-msg firehose 억제). 빌드·vet·gofmt·전체 gateway 테스트 통과.

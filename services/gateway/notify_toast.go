@@ -42,7 +42,7 @@ func setWSActive(userID string, active bool) {
 	if err := GlobalRedis.client.Publish(ctx, wsActiveChangedChan, payload).Err(); err != nil {
 		log.Warn("ws_active_changed publish failed", "user", userID, "err", err)
 	}
-	log.Info("ws_active transition", "user", userID, "active", active)
+	log.Info("ws_active transition", "user", userID, "active", active, "event", "service.ws_active_changed")
 }
 
 // startWSActiveRefresh extends ws_active TTL for connected users (연결 유지 중 갱신).

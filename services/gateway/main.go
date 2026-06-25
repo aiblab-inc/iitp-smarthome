@@ -299,7 +299,7 @@ func main() {
 	// 2. Initialize SQLite Database and apply migrations (db.go)
 	db, err := InitDatabase()
 	if err != nil {
-		log.Error("CRITICAL: Failed to initialize database", "err", err)
+		log.Error("CRITICAL: Failed to initialize database", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -307,7 +307,7 @@ func main() {
 	// 3. Initialize Control Network Redis UDS Connection (redis.go)
 	rdb, err := InitRedis()
 	if err != nil {
-		log.Error("CRITICAL: Failed to initialize Redis", "err", err)
+		log.Error("CRITICAL: Failed to initialize Redis", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	defer rdb.Close()
@@ -363,7 +363,7 @@ func main() {
 	// 6. Start UDS gRPC Server (grpc_server.go)
 	grpcServer, err := StartGRPCServer(ctx, db)
 	if err != nil {
-		log.Error("CRITICAL: Failed to start gRPC Server", "err", err)
+		log.Error("CRITICAL: Failed to start gRPC Server", "err", err, "event", "service.startup_failed")
 		os.Exit(1)
 	}
 	_ = grpcServer // kept in life span via context management inside StartGRPCServer
@@ -427,7 +427,7 @@ func main() {
 			rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			h(rw, r.WithContext(ctx))
 			duration := time.Since(start)
-			log.InfoContext(ctx, "REST API Request Processed",
+			log.DebugContext(ctx, "REST API Request Processed",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.statusCode,
@@ -533,7 +533,7 @@ func main() {
 					log.Warn("Failed to decode CommissioningResultEvent, skipping broadcast", "err", err)
 					continue
 				}
-				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason)
+				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason, "event", commissionEvent(evt.Success))
 				// 커미셔닝 성공 시 미할당 기기 목록이 바뀌므로 devicesCache 무효화 — 60s TTL 동안
 				// GET /api/devices 가 stale(신규 노드 미반영)을 서빙하는 것을 막는다(node_removed 8.2와 대칭).
 				if evt.Success {
@@ -589,7 +589,7 @@ func main() {
 					if err := GlobalRedis.client.HDel(cctx, RedisKeyDeviceRegs, toDel...).Err(); err != nil {
 						log.Warn("HDEL state:device:reg failed during node_removed cleanup", "node_id", evt.NodeId, "err", err)
 					} else {
-						log.Info("Cleaned up reg fields for removed node", "node_id", evt.NodeId, "ep_count", len(toDel))
+						log.Info("Cleaned up reg fields for removed node", "node_id", evt.NodeId, "ep_count", len(toDel), "event", "device.removed")
 					}
 				}
 				ccancel()
@@ -1110,7 +1110,16 @@ func (s *GatewayServer) purgeMemberMirror(ctx context.Context, userID string) {
 			log.Warn("purge presence_devices failed", "user", userID, "err", err)
 		}
 	}
-	log.Info("purged member mirror after account delete", "user", userID)
+	log.Info("purged member mirror after account delete", "user", userID, "event", "member.purged")
+}
+
+// commissionEvent maps a commissioning result to the canonical event tag (logging.md taxonomy):
+// success → device.commissioned, failure → device.commission_failed (event ⊥ level).
+func commissionEvent(success bool) string {
+	if success {
+		return "device.commissioned"
+	}
+	return "device.commission_failed"
 }
 
 // writeProfileError maps an aib-auth S2S upstream error to a faithful HTTP response (e.g.
@@ -1423,7 +1432,7 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 
 	resp, err := s.matterClient.Commission(ctx, &pbMatter.CommissionRequest{PairingCode: body.PairingCode})
 	if err != nil {
-		log.Error("MatterService.Commission gRPC call failed", "err", err)
+		log.Error("MatterService.Commission gRPC call failed", "err", err, "event", "device.commission_failed")
 		http.Error(w, fmt.Sprintf("Matter Commission call failed: %v", err), http.StatusBadGateway)
 		return
 	}
@@ -1539,7 +1548,7 @@ func (s *GatewayServer) handleGuestAccess(w http.ResponseWriter, r *http.Request
 			NodeId: nodeID, Ep: body.EP, GuestName: body.GuestName, StartTs: body.StartTs, EndTs: body.EndTs,
 		})
 		if err != nil {
-			log.Error("GrantGuestAccess failed", "node_id", nodeID, "err", err)
+			log.Error("GrantGuestAccess failed", "node_id", nodeID, "err", err, "event", "guest.grant_failed")
 			http.Error(w, fmt.Sprintf("GrantGuestAccess failed: %v", err), matterErrToHTTP(err))
 			return
 		}
@@ -1566,7 +1575,7 @@ func (s *GatewayServer) handleGuestAccess(w http.ResponseWriter, r *http.Request
 			NodeId: nodeID, Ep: ep, UserIndex: userIndex,
 		})
 		if err != nil {
-			log.Error("RevokeGuestAccess failed", "node_id", nodeID, "err", err)
+			log.Error("RevokeGuestAccess failed", "node_id", nodeID, "err", err, "event", "guest.revoke_failed")
 			http.Error(w, fmt.Sprintf("RevokeGuestAccess failed: %v", err), matterErrToHTTP(err))
 			return
 		}
@@ -1883,7 +1892,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			userName, userScopes, isWallpad = sess.name, sess.scopes, sess.isWallpad
 			user = &pbTypes.User{Id: userID, Name: userName, Scopes: userScopes}
 			_ = wsConn.SetReadDeadline(time.Now().Add(time.Duration(wsReAuthWindowNs.Load())))
-			connLog.Info("WebSocket re-authenticated", "user_id", userID)
+			connLog.Debug("WebSocket re-authenticated", "user_id", userID)
 			continue
 		}
 
@@ -1892,7 +1901,7 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// PII 보호: 메시지 본문(chat 내용)은 로깅하지 않는다 — type·길이 메타데이터만(logging.md §5-1).
-		connLog.Info("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "msg_len", len(req.Message))
+		connLog.Debug("WebSocket message received", "session_id", req.SessionID, "type", req.Type, "msg_len", len(req.Message))
 
 		// Sync: send current device state snapshot to this client only
 		if req.Type == "sync" {
@@ -1976,12 +1985,12 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 			for {
 				select {
 				case <-activeCtx.Done():
-					connLog.Info("gRPC Chat stream canceled externally or timed out")
+					connLog.Debug("gRPC Chat stream canceled externally or timed out")
 					return
 				default:
 					resp, err := stream.Recv()
 					if err == io.EOF {
-						connLog.Info("gRPC stream completed")
+						connLog.Debug("gRPC stream completed")
 						return
 					}
 					if err != nil {

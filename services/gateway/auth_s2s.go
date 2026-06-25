@@ -109,7 +109,7 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	if err != nil {
 		log.Error("Failed to mirror user profileData into Redis cache state:home:profiles", "userID", userID, "err", err)
 	} else {
-		log.Info("Successfully mirrored user profileData to Redis cache", "userID", userID)
+		log.Debug("Successfully mirrored user profileData to Redis cache", "userID", userID)
 	}
 
 	// N1: messenger_routing 투영(민감정보 제외) — Messenger 무상태 소비(역색인·아웃바운드·quiet)
