@@ -26,8 +26,8 @@ var ErrContainerNotFound = errors.New("container not found")
 // 관리 라벨(reconcile·List 필터·무결성 백스톱).
 const (
 	labelManaged       = "omnihub.managed"        // = "true" (List 필터)
-	labelExtension     = "omnihub.extension"       // = canonical name
-	labelConfigVersion = "omnihub.config_version"  // = strconv(config_version)
+	labelExtension     = "omnihub.extension"      // = canonical name
+	labelConfigVersion = "omnihub.config_version" // = strconv(config_version)
 )
 
 // dockerRuntime — Docker-compat Engine API 구현(Docker·Podman docker-compat 소켓 공통).

@@ -35,8 +35,8 @@ const (
 	// 미설정 시 Agent gRPC 기본값 (개발환경 UDS 경로)
 	defaultAgentGRPC = "unix:/tmp/omnihub/agent-grpc.sock"
 	householdKey     = "omnihub:state:home:household"
-	triggerChannel   = "omnihub:event:automation:trigger_fired"      // 정본(redis-keys §4·svc-scheduler §5)
-	rulesUpdatedChan = "omnihub:event:automation:rules_updated"      // 정본(redis-keys §4)
+	triggerChannel   = "omnihub:event:automation:trigger_fired" // 정본(redis-keys §4·svc-scheduler §5)
+	rulesUpdatedChan = "omnihub:event:automation:rules_updated" // 정본(redis-keys §4)
 	// events-only manifest (gRPC 서버 없음 → sockets 생략, extension-contract §3.2)
 	schedulerManifest = `{"name":"scheduler","version":"0.0.0-dev","tools":[],"events":["omnihub:event:automation:trigger_fired"],"context_contributions":{}}`
 )
@@ -114,7 +114,7 @@ func main() {
 		}
 		log.Warn("Redis UDS socket not found, falling back to TCP", "socket", redisSocket, "tcp", addr)
 		rdb = redis.NewClient(&redis.Options{
-			Addr: addr,
+			Addr:      addr,
 			OnConnect: func(_ context.Context, _ *redis.Conn) error { fireReconnect(); return nil },
 		})
 	}

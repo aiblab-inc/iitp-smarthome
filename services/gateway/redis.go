@@ -40,8 +40,8 @@ func fireReconnect() {
 
 // Redis keys — 정본: design/redis-keys.md (단일 출처)
 const (
-	RedisKeySpaces           = "omnihub:state:home:spaces"      // §2 Hash {space_id→name}
-	RedisKeyDeviceRegs       = "omnihub:state:device:reg"       // §3 Hash {node:ep→{label,space_id}}
+	RedisKeySpaces           = "omnihub:state:home:spaces"       // §2 Hash {space_id→name}
+	RedisKeyDeviceRegs       = "omnihub:state:device:reg"        // §3 Hash {node:ep→{label,space_id}}
 	RedisKeyUnassignedDevice = "omnihub:state:device:unassigned" // §3 Hash {node→catalog} (Matter 소유)
 
 	RedisChannelProfileUpdated = "omnihub:event:home:profile_updated" // redis-keys §2 → Agent self-heal
@@ -104,14 +104,14 @@ func InitRedis() (*RedisService, error) {
 
 		// Calculate backoff: min 100ms, max 2s, exponential multiplier 2.0
 		backoff := time.Duration(math.Min(float64(2000*time.Millisecond), float64(100*time.Millisecond)*math.Pow(2, float64(attempt-1))))
-		
-		log.Warn("Failed to ping Redis, retrying...", 
-			"attempt", attempt, 
-			"backoff", backoff, 
-			"elapsed", elapsed, 
+
+		log.Warn("Failed to ping Redis, retrying...",
+			"attempt", attempt,
+			"backoff", backoff,
+			"elapsed", elapsed,
 			"err", err,
 		)
-		
+
 		time.Sleep(backoff)
 	}
 
@@ -246,5 +246,3 @@ func (r *RedisService) PublishProfileUpdated(ctx context.Context, profile *pbGat
 	log.Info("PUBLISH profile_updated event", "channel", RedisChannelProfileUpdated, "binary_size", len(data))
 	return r.client.Publish(ctx, RedisChannelProfileUpdated, data).Err()
 }
-
-

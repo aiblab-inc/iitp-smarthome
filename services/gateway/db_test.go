@@ -27,7 +27,7 @@ func TestInitDatabaseAndMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first InitDatabase failed: %v", err)
 	}
-	
+
 	// Verify WAL mode setting
 	var journalMode string
 	err = db.QueryRow("PRAGMA journal_mode;").Scan(&journalMode)
