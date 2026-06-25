@@ -186,8 +186,10 @@ func (c *AuthS2SClient) ListMembers(ctx context.Context) ([]Member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to list household members via Go S2S SDK: %w", err)
 	}
-	members := make([]Member, 0, len(res.Data))
-	for _, u := range res.Data {
+	// (b) status 게이트 — DELETED 익명화 묘비는 선택기에서 제외(D19 §7 "멤버선택 UI" 불변식).
+	live := filterLiveProfiles(res.Data)
+	members := make([]Member, 0, len(live))
+	for _, u := range live {
 		members = append(members, Member{ID: u.ID, Name: u.Name})
 	}
 	return members, nil
@@ -197,9 +199,10 @@ func (c *AuthS2SClient) ListMembers(ctx context.Context) ([]Member, error) {
 const wsOTTScope = "tmp:auth:ws:execute"
 
 // IssueChatAuthOTT runs the wallpad PIN delegation → WS OTT exchange (auth.md §2.9 ③④, D26 #4):
-//   ③ IssuePinToken(gateway-s2s S2S) mints a short-lived UserAccessToken in the TARGET user's
-//      name (PIN server-verified, no retry — lockout 보호).
-//   ④ that PIN token (as a user Bearer) issues a tmp:auth:ws:execute OTT.
+//
+//	③ IssuePinToken(gateway-s2s S2S) mints a short-lived UserAccessToken in the TARGET user's
+//	   name (PIN server-verified, no retry — lockout 보호).
+//	④ that PIN token (as a user Bearer) issues a tmp:auth:ws:execute OTT.
 //
 // The PIN token never leaves this method — it is used only to mint the OTT and discarded here
 // (never returned to the wallpad, never cached, §2.9 ephemeral PIN-identity). Only the OTT escapes.
@@ -261,7 +264,28 @@ func (c *AuthS2SClient) ListMemberProfiles(ctx context.Context) ([]auth_s2s.S2sU
 	if err != nil {
 		return nil, fmt.Errorf("failed to list member profiles via Go S2S SDK: %w", err)
 	}
-	return res.Data, nil
+	return filterLiveProfiles(res.Data), nil
+}
+
+// statusDeleted is aib-auth's soft-delete tombstone status (UserStatusDeleted). M7 delete
+// (admin.deleteUser) anonymizes in place — the row persists with this status.
+const statusDeleted = "DELETED"
+
+// filterLiveProfiles drops anonymized DELETED tombstones from a SearchUsers result, the (b)
+// re-mirror/roster status gate (svc-gateway §299, DESIGN D19 §7). aib-auth's SearchUsers/ListUsers
+// do NOT filter by status (WHERE-less Find), so soft-deleted members would otherwise resurrect
+// in state:home:profiles and the admin roster as `deleted-{id}@deleted` ghosts. Denylist (drop
+// only DELETED) — non-DELETED including empty/unknown status is retained to avoid hiding live
+// members on a status-absent response.
+func filterLiveProfiles(in []auth_s2s.S2sUserProfile) []auth_s2s.S2sUserProfile {
+	out := make([]auth_s2s.S2sUserProfile, 0, len(in))
+	for _, u := range in {
+		if u.Status == statusDeleted {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
 }
 
 // injectTrace relays the dual trace IDs from the canonical logger context onto a non-S2S
@@ -324,7 +348,8 @@ func (c *AuthS2SClient) BootstrapProfiles(ctx context.Context) error {
 
 	pipe := GlobalRedis.client.Pipeline()
 	count := 0
-	for _, u := range res.Data {
+	// (b) status 게이트 — DELETED 익명화 묘비는 재미러하지 않는다(부활 차단, svc-gateway §299).
+	for _, u := range filterLiveProfiles(res.Data) {
 		pdBytes := []byte("{}")
 		if len(u.ProfileData) > 0 {
 			if b, err := json.Marshal(u.ProfileData); err == nil {

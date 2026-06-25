@@ -399,17 +399,7 @@ func main() {
 	}
 
 	// 7. Register REST / WS API Handlers
-	cors := func(h http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id,X-Correlation-Id")
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			h(w, r)
-		}
-	}
+	cors := withCORS
 
 	loggingMiddleware := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -962,6 +952,23 @@ func (s *GatewayServer) handleSetupStatus(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// withCORS wraps a handler with the gateway's permissive CORS headers and short-circuits the
+// OPTIONS preflight. Access-Control-Allow-Methods MUST list every non-simple method the SPA uses
+// (PUT·DELETE trigger a preflight; absence blocks them in the browser even though direct-handler
+// unit tests pass). GET/POST are simple but listed for completeness.
+func withCORS(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id,X-Correlation-Id")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		h(w, r)
+	}
+}
+
 // handleMemberProfiles serves the household member-profile routes (D26 #6 · svc-gateway.md 프로필):
 //
 //	GET     /api/member-profiles            admin:*           전 세대원 프로필 목록(caregiver B)
@@ -1055,9 +1062,55 @@ func (s *GatewayServer) handleMemberProfiles(w http.ResponseWriter, r *http.Requ
 				log.Warn("profile_updated publish after member-profile update failed", "target", targetID, "err", err)
 			}
 		}
+	case http.MethodDelete:
+		// (a) M7 계정 삭제 후 미러 정리 — admin:* 전용. admin.deleteUser(SDK 직접)는 Gateway 미관측이라
+		// 웹이 이 멱등 purge로 state:home:profiles·messenger_routing·presence + presence_devices 고아를
+		// 정리한다(DESIGN D19 §5·§7). aib-auth 계정 삭제 자체가 아님(미러 정리 backstop) → self(비-admin)
+		// 거부: 계정 삭제 정리는 caregiver(admin:*) 권한이다.
+		if !isAdmin {
+			http.Error(w, "403 Forbidden: admin:* required", http.StatusForbidden)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		s.purgeMemberMirror(ctx, targetID)
+		// L2 정합 — messenger_routing HDEL은 역색인 재구성을 자동 트리거하지 않는다(소비자 routing.py는
+		// profile_updated 에만 HGETALL REPLACE). PUT 경로와 동형으로 발행해 삭제된 user의
+		// (provider,external_id)→user 역색인 엔트리를 드롭(고스트 라우팅 차단). best-effort·db nil 가드.
+		if s.db != nil {
+			if err := TriggerProfileUpdateEvent(ctx, s.db); err != nil {
+				log.Warn("profile_updated publish after member delete failed", "target", targetID, "err", err)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// purgeMemberMirror removes every per-user mirror Gateway holds for a deleted household member
+// (a, DESIGN D19 §5·§7): state:home:profiles · messenger_routing · presence Hash 필드 +
+// presence_devices 행. 멱등 — 대상 부재 시 HDEL=0·DELETE=0 rows, 에러 아님. nil Redis/db는
+// degraded skip(방어적). aib-auth 정본 삭제(anonymize)는 web Browser SDK 직접이고, 이건 그 뒤
+// Gateway 캐시 정합을 맞추는 promptness purge(정합 backstop=재미러 status 게이트 (b)).
+func (s *GatewayServer) purgeMemberMirror(ctx context.Context, userID string) {
+	if GlobalRedis != nil && GlobalRedis.client != nil {
+		for _, key := range []string{
+			"omnihub:state:home:profiles",
+			"omnihub:state:home:messenger_routing",
+			presenceStateKey,
+		} {
+			if err := GlobalRedis.client.HDel(ctx, key, userID).Err(); err != nil {
+				log.Warn("purge member mirror HDEL failed", "key", key, "user", userID, "err", err)
+			}
+		}
+	}
+	if s.db != nil {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM presence_devices WHERE user_id = ?`, userID); err != nil {
+			log.Warn("purge presence_devices failed", "user", userID, "err", err)
+		}
+	}
+	log.Info("purged member mirror after account delete", "user", userID)
 }
 
 // writeProfileError maps an aib-auth S2S upstream error to a faithful HTTP response (e.g.
