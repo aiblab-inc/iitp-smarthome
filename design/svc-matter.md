@@ -303,24 +303,24 @@ gRPC 핸들러의 trace 전파는 **ambient ALS(AsyncLocalStorage) 래핑**으�
 
 이때 **child 바인딩(`withTrace`)은 사용하지 않는다**(중복 trace 제거 픽스, 커밋 `34d6dfb`). `traceLog(call)`(index.js:250-256)는 child를 바인딩하지 않고 plain `log`를 반환한다 — ambient mixin(동적)과 child(정적)를 병용하면 trace 필드가 이중으로 방출되기 때문이다(라이브 E2E 2026-06-23 관측).
 
-### 로그 레벨·이벤트 태그 정책 (2026-06-25 확정 — 설계, 구현 ⬜)
+### 로그 레벨·이벤트 태그 정책 (2026-06-25 — omnihub 로그 ✅ 구현·matter.js 브리지 ⬜)
 
 > 정본 전역 규약 = `CLAUDE.md` 로깅 규격(`event`/`src` 필드). 본 절은 matter 서비스 적용. 레벨은 `info`/`warn`/`error`(+`debug`) 유지, **NOTICE 미도입** — 마일스톤은 레벨 불변 + `event` 필드, matter.js 라이브러리 로그는 pino로 브리지해 단일 스트림에 합친다. 메시지 식별자 기준(줄번호는 휘발).
 
 **(1) omnihub 자체 로그 — 3분류**
 
-- **debug 강등** (평시 firehose 제거 — 루틴 request/event 트레이스): `matter_event published`(이벤트마다 1회·Redis 스트림이 진실원천) · `gRPC GetNodeState called`(상태 폴링마다) · `gRPC GetNodes called` · `gRPC InvokeCommand` · `gRPC WriteAttribute` · `ICD command queued (pending)` · `ICD WriteAttribute queued (pending)` · `queued_result published` · `node online — delivering pending` · `gRPC Commission requested`(성공이 마일스톤 운반) · `gRPC OpenCommissioningWindow` · `gRPC GrantGuestAccess`(요청). ※ `publishAttributeChange`(=`device_state`, 최빈 트래픽)는 **이미 무로그**(실패만 error) — 유지.
+- **debug 강등** (평시 firehose 제거 — 루틴 request/event 트레이스, **14개 ✅**): `matter_event published`(이벤트마다 1회·Redis 스트림이 진실원천; 로그 payload 키 `event`→**`matter_event`**로 리네임해 taxonomy `event`와 충돌 회피) · `gRPC GetNodeState called`(상태 폴링마다) · `gRPC GetNodes called` · `gRPC InvokeCommand` · `gRPC WriteAttribute` · `ICD command queued (pending)` · `ICD WriteAttribute queued (pending)` · `queued_result published` · `node online — delivering pending` · `gRPC Commission requested` · `gRPC OpenCommissioningWindow` · `gRPC GrantGuestAccess` · `gRPC RemoveNode` · `gRPC RevokeGuestAccess`(요청). **불변식: 모든 gRPC 진입 트레이스는 debug, 성공 마일스톤만 info+event**(성공이 마일스톤 운반). ※ `publishAttributeChange`(=`device_state`, 최빈 트래픽)는 **이미 무로그**(실패만 error) — 유지.
 - **info 유지** (저빈도 정상): `availability changed`(⚠️플랩 잦으면 debug) · `Redis re-mirror complete (X2)` · `Redis reconnect detected (X2)` · `guest credential swept (expired)`.
 - **레벨 불변 + `event` 태그** (마일스톤):
 
   | 메시지 | 레벨 | `event` |
   |---|---|---|
   | Commissioning succeeded | info | `device.commissioned` |
-  | RemoveNode(삭제) | info | `device.removed` |
+  | `node removed`(RemoveNode 성공 — 신설 라인) | info | `device.removed` |
   | Commissioning window opened | info | `device.window_opened` |
   | Restored commissioned node | info | `device.restored` |
   | GrantGuestAccess ok | info | `guest.granted` |
-  | RevokeGuestAccess(성공) | info | `guest.revoked` |
+  | `guest access revoked`(RevokeGuestAccess 성공 — 신설 라인) | info | `guest.revoked` |
   | Matter Service starting | info | `service.starting` |
   | CommissioningController started | info | `service.controller_ready` |
   | Matter Hub Service running | info | `service.ready` |
@@ -350,7 +350,7 @@ jq 'select(.src=="matter.js" and .facility=="InteractionServer")'  # 라이브�
 jq 'select(.trace.request_id=="<id>")'           # 한 커미셔닝의 전 로그(우리+matter.js)
 ```
 
-**적용 범위(구현 시)**: matter entry 1곳(브리지 + `MATTER_LOG_LEVEL` 소비) · omnihub 로그 ~24곳(debug 강등 13 + `event` 13) · compose `MATTER_LOG_LEVEL: info`. 전역 `event` 규약은 `CLAUDE.md` 정본.
+**적용 범위**: ✅ **omnihub 로그 구현 완료(2026-06-25)** — debug 강등 14 + `event` 태그 13(성공 마일스톤 2줄 신설 `node removed`·`guest access revoked` 포함), `matter_event` payload 키 리네임. `index.js` 단위 구문·`backfill.test.js` 4건 통과. ⬜ **잔여**: matter.js→pino 브리지(matter entry 1곳) + compose `MATTER_LOG_LEVEL: info`. 전역 `event` 규약은 `CLAUDE.md` 정본.
 
 ### DM5.1 — ICD pending 큐 (D23-1 M3)
 

@@ -45,7 +45,7 @@
 |---|---|---|---|---|
 | **gateway** | Go | 🔴 `REST API Request Processed`(요청마다)·`WebSocket message received`(WS msg마다 **+본문**) | 5 | ~18 |
 | **agent** | Python | 🔴 `Extension cached_states updated`(확장 push마다) + 페이로드 verbosity 2 | 4 | ~26 |
-| **matter** | Node | 🔴 `matter_event published`(이벤트마다)·per-RPC·`GetNodeState`폴링 | 13 | 13 |
+| **matter** | Node | 🔴 `matter_event published`(이벤트마다)·per-RPC·`GetNodeState`폴링 | 14 ✅ | 13 ✅ |
 | **scheduler** | Go | ✅ 없음(tick 루프 본문 무로그) | 3(약) | ~6 |
 | **supervisor** | Go | ✅ 없음(reconcile change-gated) | 0 | 11 |
 
@@ -71,5 +71,5 @@
 1. ✅ **선결 — 공유 로거 `LOG_LEVEL` env**(3패키지, §1): debug 강등의 전제. 전 서비스 공통 1회.
 2. **보안 — gateway WS 본문·agent 페이로드 축소**(PII, §5-1): firehose+프라이버시라 우선.
 3. ✅ **agent 서비스명 통일**(§5-2): 완료(2026-06-25).
-4. **event 태그 + debug 강등 적용**: matter(설계 확정)→gateway→agent 순(firehose 큰 순). scheduler·supervisor는 event 태그만.
+4. **event 태그 + debug 강등 적용**: matter(✅ omnihub 로그 구현 2026-06-25 — debug 강등 14·event 13, `svc-matter.md`)→gateway→agent 순(firehose 큰 순). scheduler·supervisor는 event 태그만. (matter.js→pino 브리지는 별도 잔여.)
 5. supervisor `container.crash_loop` event는 **D12 구현 시** 신설.

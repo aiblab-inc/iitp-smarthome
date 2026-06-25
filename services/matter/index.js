@@ -120,7 +120,7 @@ const GRPC_ENDPOINT = resolveGrpcEndpoint(process.env.OMNIHUB_MATTER_GRPC || `un
 const timeout = (ms, label) =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms));
 
-log.info('Matter Service starting', { runtimeDir: RUNTIME_DIR, storageDir: STORAGE_DIR });
+log.info('Matter Service starting', { runtimeDir: RUNTIME_DIR, storageDir: STORAGE_DIR, event: 'service.starting' });
 
 // ── Redis ─────────────────────────────────────────────────────────────────────
 const redis = fs.existsSync(REDIS_SOCKET)
@@ -334,7 +334,7 @@ async function publishMatterEvent(nodeId, ep, cl, eventName, ev) {
   });
   const buf = MatterEventMsg.encode(msg).finish();
   await redis.publish('omnihub:event:device:matter_event', buf);
-  log.info('matter_event published', { nodeId, ep, cl, event: eventName });
+  log.debug('matter_event published', { nodeId, ep, cl, matter_event: eventName });
 }
 
 async function publishCommissioningResult(success, nodeId, reason) {
@@ -483,7 +483,7 @@ async function publishQueuedFailed(nodeId, item, reason) {
     caller: item.caller || '', reason,
   })).finish();
   await redis.publish('omnihub:event:device:queued_result', buf);
-  log.info('queued_result published', { nodeId, reason, ep: item.ep, cl: item.cl });
+  log.debug('queued_result published', { nodeId, reason, ep: item.ep, cl: item.cl });
 }
 
 // 만료 sweep — EXPIRED 발행 후 제거.
@@ -523,7 +523,7 @@ async function onNodeOnline(node, nodeId) {
   const arr = pendingQueue.get(nodeId);
   if (!arr?.length) return;
   pendingQueue.delete(nodeId);
-  log.info('node online — delivering pending', { nodeId, count: arr.length });
+  log.debug('node online — delivering pending', { nodeId, count: arr.length });
   for (const item of arr) {
     if (Date.now() > item.expires_at) { await publishQueuedFailed(nodeId, item, 'EXPIRED'); continue; }
     // FIFO 재주입(caller 추적) → 이후 attributeReport가 triggered_by와 결합(ICD도 user/rule 추적 성립)
@@ -695,7 +695,7 @@ const controller = new CommissioningController({
   adminFabricLabel: 'OmniHub',
 });
 await controller.start();
-log.info('CommissioningController started', { storageDir: STORAGE_DIR });
+log.info('CommissioningController started', { storageDir: STORAGE_DIR, event: 'service.controller_ready' });
 
 // 기존 commissioned 노드 복원 (서비스 재시작 시)
 for (const matterNodeId of controller.getCommissionedNodes()) {
@@ -703,7 +703,7 @@ for (const matterNodeId of controller.getCommissionedNodes()) {
   setupNodeSubscription(node, matterNodeId);
   if (!node.isConnected) node.connect();
   await hsetClusterMeta(node).catch(e => log.warn('cluster_meta restore failed', { err: e.message }));
-  log.info('Restored commissioned node', { nodeId: toOmniNodeId(matterNodeId) });
+  log.info('Restored commissioned node', { nodeId: toOmniNodeId(matterNodeId), event: 'device.restored' });
 }
 
 // ── gRPC 핸들러 ───────────────────────────────────────────────────────────────
@@ -711,7 +711,7 @@ const matterServiceHandlers = {
 
   GetNodes: async (call, callback) => {
     const reqLog = traceLog(call);
-    reqLog.info('gRPC GetNodes called');
+    reqLog.debug('gRPC GetNodes called');
     try {
       const nodes = await Promise.all(
         controller.getCommissionedNodes().map(async matterNodeId => {
@@ -737,7 +737,7 @@ const matterServiceHandlers = {
   GetNodeState: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep } = call.request;
-    reqLog.info('gRPC GetNodeState called', { node_id, ep });
+    reqLog.debug('gRPC GetNodeState called', { node_id, ep });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
       const avail = nodeAvailability(node_id, node);
@@ -765,7 +765,7 @@ const matterServiceHandlers = {
   InvokeCommand: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep, cl, command, params, transaction_id } = call.request;
-    reqLog.info('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id });
+    reqLog.debug('gRPC InvokeCommand', { node_id, ep, cl, command, transaction_id });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
 
@@ -790,7 +790,7 @@ const matterServiceHandlers = {
       // ICD 슬리핑 장치: pending 큐 적재 — 즉시 queued 응답, wake 시 전달(M3 DM5.1)
       if (isIcdNode(node) && !node.isConnected) {
         enqueuePending(node_id, { kind: 'invoke', ep, cl, command, cmdArg, transaction_id, caller });
-        reqLog.info('ICD command queued (pending)', { node_id, command });
+        reqLog.debug('ICD command queued (pending)', { node_id, command });
         return callback(null, { ok: true, queued: true });
       }
 
@@ -810,7 +810,7 @@ const matterServiceHandlers = {
   WriteAttribute: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep, cl, attribute, value: valueField, transaction_id } = call.request;
-    reqLog.info('gRPC WriteAttribute', { node_id, ep, cl, attribute, transaction_id });
+    reqLog.debug('gRPC WriteAttribute', { node_id, ep, cl, attribute, transaction_id });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
 
@@ -832,7 +832,7 @@ const matterServiceHandlers = {
       // ICD 슬리핑 장치: pending 큐 적재 — 즉시 응답, wake 시 전달(M3 DM5.1)
       if (isIcdNode(node) && !node.isConnected) {
         enqueuePending(node_id, { kind: 'write', ep, cl, attribute, rawValue, transaction_id, caller });
-        reqLog.info('ICD WriteAttribute queued (pending)', { node_id, attribute });
+        reqLog.debug('ICD WriteAttribute queued (pending)', { node_id, attribute });
         return callback(null, { ok: true });
       }
 
@@ -853,7 +853,7 @@ const matterServiceHandlers = {
   Commission: (call, callback) => {
     const reqLog = traceLog(call);
     const { pairing_code } = call.request;
-    reqLog.info('gRPC Commission requested');
+    reqLog.debug('gRPC Commission requested');
 
     callback(null, { ok: true }); // 즉시 ACK
 
@@ -878,7 +878,7 @@ const matterServiceHandlers = {
         ]);
 
         const nodeId = toOmniNodeId(matterNodeId);
-        reqLog.info('Commissioning succeeded', { nodeId });
+        reqLog.info('Commissioning succeeded', { nodeId, event: 'device.commissioned' });
 
         const node = await controller.getNode(matterNodeId);
         setupNodeSubscription(node, matterNodeId);
@@ -893,7 +893,7 @@ const matterServiceHandlers = {
         await redis.publish('omnihub:event:device:catalog', JSON.stringify(catalog));
 
       } catch (err) {
-        reqLog.error('Commissioning failed', { reason: err.message });
+        reqLog.error('Commissioning failed', { reason: err.message, event: 'device.commission_failed' });
         await publishCommissioningResult(false, '', err.message).catch(() => {});
       }
     })();
@@ -902,7 +902,7 @@ const matterServiceHandlers = {
   RemoveNode: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id } = call.request;
-    reqLog.info('gRPC RemoveNode', { node_id });
+    reqLog.debug('gRPC RemoveNode', { node_id });
     try {
       const matterNodeId = toMatterNodeId(node_id);
       const node = await controller.getNode(matterNodeId);
@@ -932,9 +932,10 @@ const matterServiceHandlers = {
       const buf = NodeRemovedEvent.encode(NodeRemovedEvent.create({ node_id })).finish();
       await redis.publish('omnihub:event:device:node_removed', buf);
 
+      reqLog.info('node removed', { node_id, event: 'device.removed' });
       callback(null, { ok: true });
     } catch (err) {
-      reqLog.error('RemoveNode failed', { node_id, err: err.message });
+      reqLog.error('RemoveNode failed', { node_id, err: err.message, event: 'device.remove_failed' });
       callback(null, { ok: false, error: err.message });
     }
   },
@@ -943,14 +944,14 @@ const matterServiceHandlers = {
   OpenCommissioningWindow: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, timeout_seconds } = call.request;
-    reqLog.info('gRPC OpenCommissioningWindow', { node_id, timeout_seconds });
+    reqLog.debug('gRPC OpenCommissioningWindow', { node_id, timeout_seconds });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
       if (!node.isConnected) node.connect();
       if (!node.initialized) await node.events.initialized;
 
       const { manualPairingCode } = await node.openEnhancedCommissioningWindow(timeout_seconds || 300);
-      reqLog.info('Commissioning window opened', { node_id });
+      reqLog.info('Commissioning window opened', { node_id, event: 'device.window_opened' });
       callback(null, { ok: true, pairing_code: manualPairingCode });
     } catch (err) {
       reqLog.error('OpenCommissioningWindow failed', { node_id, err: err.message });
@@ -962,7 +963,7 @@ const matterServiceHandlers = {
   GrantGuestAccess: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep, guest_name, start_ts, end_ts } = call.request;
-    reqLog.info('gRPC GrantGuestAccess', { node_id, ep, guest_name });
+    reqLog.debug('gRPC GrantGuestAccess', { node_id, ep, guest_name });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
       const device = node.getDeviceById(EndpointNumber(ep));
@@ -1011,7 +1012,7 @@ const matterServiceHandlers = {
       // ⑥ 레지스트리 기록(PIN 평문 제외) + PIN 응답 반환
       await redis.hset(GUEST_REGISTRY, `${node_id}:${ep}:${userIndex}`,
         JSON.stringify({ node_id, ep, user_index: userIndex, guest_name, end_ts: Number(end_ts) }));
-      reqLog.info('GrantGuestAccess ok', { node_id, ep, userIndex });
+      reqLog.info('GrantGuestAccess ok', { node_id, ep, userIndex, event: 'guest.granted' });
       callback(null, { ok: true, pin, user_index: userIndex, credential_index: credentialIndex, year_day_index: yearDayIndex });
     } catch (err) {
       reqLog.error('GrantGuestAccess failed', { node_id, err: err.message });
@@ -1023,13 +1024,14 @@ const matterServiceHandlers = {
   RevokeGuestAccess: async (call, callback) => {
     const reqLog = traceLog(call);
     const { node_id, ep, user_index } = call.request;
-    reqLog.info('gRPC RevokeGuestAccess', { node_id, ep, user_index });
+    reqLog.debug('gRPC RevokeGuestAccess', { node_id, ep, user_index });
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
       const cc = node.getDeviceById(EndpointNumber(ep))?.getClusterClientById(ClusterId(DOORLOCK_CL));
       if (!cc) return callback(null, { ok: false, error: `DoorLock(257) not on endpoint ${ep}` });
       await cc.clearUser({ userIndex: user_index });
       await redis.hdel(GUEST_REGISTRY, `${node_id}:${ep}:${user_index}`);
+      reqLog.info('guest access revoked', { node_id, ep, user_index, event: 'guest.revoked' });
       callback(null, { ok: true });
     } catch (err) {
       reqLog.error('RevokeGuestAccess failed', { node_id, err: err.message });
@@ -1072,11 +1074,11 @@ function startServer() {
       if (GRPC_ENDPOINT.uds) {
         try { fs.chmodSync(GRPC_ENDPOINT.path, 0o770); } catch { /* ignore */ }
       }
-      log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind });
+      log.info('Matter Hub Service running', { bind: GRPC_ENDPOINT.bind, event: 'service.ready' });
       // 정규 매니페스트 등록(redis-keys §8.1). 정의·순서는 registerManifest()로 일원화
       // (X2 재미러와 단일 출처 공유).
       registerManifest()
-        .then(() => log.info('Manifest registered', { store: 'omnihub:sys:services', field: 'matter' }))
+        .then(() => log.info('Manifest registered', { store: 'omnihub:sys:services', field: 'matter', event: 'service.registered' }))
         .catch(e => log.error('Manifest registration failed', { err: e.message }));
       startHealthHeartbeat(); // 서버 기동 완료 후 heartbeat 시작
       startPendingSweep();    // M3 pending 큐 TTL 만료 sweep(EXPIRED 발행)
@@ -1099,5 +1101,5 @@ Environment.default.get(RuntimeService).stopped.on(async () => {
   await redis.publish('omnihub:event:sys:service_down', 'matter').catch(() => {});
   await new Promise(res => server.tryShutdown(res));
   await redis.quit();
-  log.info('Manifest/health 정리 및 service:down 발행, gRPC·Redis 연결 종료');
+  log.info('Manifest/health 정리 및 service:down 발행, gRPC·Redis 연결 종료', { event: 'service.shutdown' });
 });
