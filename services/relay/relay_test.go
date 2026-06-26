@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	paseto "aidanwoods.dev/go-paseto"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -155,5 +160,69 @@ func TestVerifyKidMissFailClosed(t *testing.T) {
 	token := signToken(t, priv, "k2", "supervisor", "kma", "relay") // kid=k2 미보유
 	if _, err := v.Verify(context.Background(), token); err != ErrNoKey {
 		t.Fatalf("kid-miss: err=%v, want ErrNoKey", err)
+	}
+}
+
+// getCounter — signingKeyRedisKey 에 대한 GET 명령을 세는 go-redis 훅(테스트 전용, 프로덕션 무변경).
+type getCounter struct {
+	key string
+	n   atomic.Int64
+}
+
+func (h *getCounter) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *getCounter) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "get" && len(cmd.Args()) > 1 {
+			if k, ok := cmd.Args()[1].(string); ok && k == h.key {
+				h.n.Add(1)
+			}
+		}
+		return next(ctx, cmd)
+	}
+}
+func (h *getCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+// TestMaybeReloadDebounceAtomic 은 kid-miss 디바운스의 원자성을 검증한다. 디바운스는 pre-auth 라
+// service_name 별 레이트리밋이 불가 → 위조 kid 폭주가 Redis 읽기로 증폭되는 걸 막는 유일 방어다.
+// 구 RLock→Unlock→Reload 는 다수 goroutine 이 같은 stale lastReload 를 읽고 모두 통과하는 TOCTOU 라
+// 디바운스가 무력화됐다(폭주 = N Redis GET). 한 디바운스 창에서 동시 호출이 정확히 1회만 읽어야 한다.
+// 수정 전엔 ~N GET 으로 실패, 수정 후엔 1 GET 으로 통과.
+func TestMaybeReloadDebounceAtomic(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis: %v", err)
+	}
+	defer mr.Close()
+
+	pub, _, _ := ed25519.GenerateKey(nil)
+	pkJSON, _ := json.Marshal(publishedKey{Kid: "k1", Pubkey: hex.EncodeToString(pub)})
+	mr.Set(signingKeyRedisKey, string(pkJSON))
+
+	counter := &getCounter{key: signingKeyRedisKey}
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+	rdb.AddHook(counter)
+
+	v := NewVerifier(rdb, slog.Default())
+	v.lastReload = time.Time{} // 영점 = 매우 stale → 첫 호출은 반드시 reload
+
+	const N = 50
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range N {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start // 동시 방출
+			v.maybeReload(context.Background())
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := counter.n.Load(); got != 1 {
+		t.Fatalf("동시 maybeReload(디바운스 창 1개): Redis GET %d회, want 1 (디바운스 원자성)", got)
 	}
 }

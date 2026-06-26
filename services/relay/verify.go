@@ -126,13 +126,18 @@ func (v *Verifier) lookup(kid string) (paseto.V4AsymmetricPublicKey, bool) {
 }
 
 // maybeReload 는 디바운스(reloadDebounce) 내 중복 재읽기를 막는다(위조 kid 폭주 → Redis 증폭 차단).
+// check 와 슬롯 선점(lastReload 갱신)을 동일 배타락 안에서 원자로 수행한다 — 구 RLock→Unlock→Reload 간극은
+// 다수 goroutine 이 같은 stale lastReload 를 읽고 모두 Reload 로 통과하는 TOCTOU 라 디바운스(유일 pre-auth
+// 방어)가 무력화됐다. 선점 후엔 Reload 가 락 밖에서 돌아 Verify 의 RLock(lookup)을 막지 않는다.
+// 실패해도 lastReload 는 갱신된 채 유지 → 실패 폭주도 1초 디바운스(방어 일관, 구코드는 실패 시 미갱신).
 func (v *Verifier) maybeReload(ctx context.Context) {
-	v.mu.RLock()
-	recent := time.Since(v.lastReload) < reloadDebounce
-	v.mu.RUnlock()
-	if recent {
+	v.mu.Lock()
+	if time.Since(v.lastReload) < reloadDebounce {
+		v.mu.Unlock()
 		return
 	}
+	v.lastReload = time.Now() // 슬롯 선점 — 동시 호출은 이 시점부터 디바운스됨
+	v.mu.Unlock()
 	if err := v.Reload(ctx); err != nil {
 		v.log.Warn("kid-miss reload failed", "err", err)
 	}
