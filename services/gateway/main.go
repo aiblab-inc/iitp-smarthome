@@ -221,7 +221,9 @@ func parseRedisValue(raw string) any {
 	if f, err := strconv.ParseFloat(raw, 64); err == nil {
 		return f
 	}
-	return nil
+	// 문자열 attr(라벨·버전 등)은 raw 그대로 전달 — live 경로(AttributeChangedEvent_StringVal)와 정합.
+	// 과거 nil 반환은 sync 스냅샷에서만 string attr 를 null 로 떨궈 live 와 불일치했다.
+	return raw
 }
 
 func marshalDeviceState(msg DeviceStateMsg) []byte {
@@ -290,6 +292,7 @@ type GatewayServer struct {
 	spacesCache      responseCache
 	devicesCache     responseCache
 	s2sClient        *AuthS2SClient
+	presenceMu       sync.Map // userID → *sync.Mutex (writePresence read-modify-publish 직렬화, 세대 규모라 무한증가 무관)
 }
 
 func main() {
@@ -1223,6 +1226,10 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		}
 
 		err := UpdateSpaceTx(ctx, s.db, spaceID, body.Name)
+		if errors.Is(err, ErrSpaceNotFound) {
+			http.Error(w, "Not Found: space does not exist", http.StatusNotFound)
+			return
+		}
 		if err != nil {
 			log.Error("UpdateSpaceTx failed", "space_id", spaceID, "err", err)
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)

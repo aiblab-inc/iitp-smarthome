@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -47,6 +48,12 @@ func (s *GatewayServer) handlePresenceDeviceRegister(w http.ResponseWriter, r *h
 	}
 	session, ok := s.authorize(w, r, "omnihub:resident")
 	if !ok {
+		return
+	}
+	// 월패드 서비스 세션(user_id="")은 presence 소유자가 될 수 없다 — 빈 user_id 행·heartbeat 방지
+	// (타 핸들러와 동일 가드, main.go IsWallpad 패턴). 월패드는 이 엔드포인트 비호출자 — 방어.
+	if session.IsWallpad || session.ID == "" {
+		http.Error(w, "Forbidden: presence registration requires a user session", http.StatusForbidden)
 		return
 	}
 	var body struct {
@@ -144,6 +151,13 @@ func (s *GatewayServer) handlePresenceHeartbeat(w http.ResponseWriter, r *http.R
 
 // writePresence is the single-writer update of state:home:presence + transition-only event.
 func (s *GatewayServer) writePresence(ctx context.Context, userID string, present bool) {
+	// per-user 직렬화 — "단일 writer"는 단일 프로세스지 단일 goroutine 이 아니다. 동일 유저 동시 heartbeat 가
+	// HGet→changed→HSet→Publish 를 인터리브하면 중복 presence_updated 가 나간다. userID 별 뮤텍스로 차단.
+	muAny, _ := s.presenceMu.LoadOrStore(userID, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
 	// 전환 판정을 위해 직전 값을 읽는다.
 	changed := true
 	if prior, err := GlobalRedis.client.HGet(ctx, presenceStateKey, userID).Result(); err == nil && prior != "" {

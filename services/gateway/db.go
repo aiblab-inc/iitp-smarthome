@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -298,16 +299,24 @@ func CreateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 }
 
 // UpdateSpaceTx updates a space in SQLite and mirrors it to Redis with transactional safety
+// ErrSpaceNotFound — UpdateSpaceTx 가 일치하는 space row 가 없을 때 반환(핸들러가 404 매핑).
+var ErrSpaceNotFound = errors.New("space not found")
+
 func UpdateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to start tx: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx, "UPDATE spaces SET name = ? WHERE id = ?", name, id)
+	res, err := tx.ExecContext(ctx, "UPDATE spaces SET name = ? WHERE id = ?", name, id)
 	if err != nil {
 		tx.Rollback()
 		return fmt.Errorf("sqlite update space failed: %w", err)
+	}
+	// RowsAffected==0 = 없는 space 에 PUT → 과거엔 commit 성공으로 200 silent no-op 였다. 404 로 구분.
+	if n, aerr := res.RowsAffected(); aerr == nil && n == 0 {
+		tx.Rollback()
+		return ErrSpaceNotFound
 	}
 
 	if err := tx.Commit(); err != nil {
