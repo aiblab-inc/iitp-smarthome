@@ -13,6 +13,7 @@ import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matt
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
 import { backfillColdStartState } from './backfill.js';
+import { makeKeyedSerializer } from './serialize.js';
 
 const __dirname = import.meta.dirname;
 const log = createLogger('matter');
@@ -458,6 +459,14 @@ async function setNodeAvailability(node, nodeId, nodeState) {
   if (becameOnline) await onNodeOnline(node, nodeId).catch(e => log.warn('onNodeOnline failed', { nodeId, err: e.message }));
 }
 
+// per-node availability 직렬화 — setNodeAvailability 는 ep 마다 await 가 있어, 동시 stateChanged 두 개가
+// 멀티-ep(브리지) 노드에서 인터리브하면 늦게 끝난 옛 전이가 endpoint N≥2 에 stale 값을 쓴다. nodeId 별로
+// 순차 실행해 차단(다른 노드는 독립). 직렬화 프리미티브는 serialize.js(단위 검증 가능).
+const runNodeAvailability = makeKeyedSerializer();
+function enqueueNodeAvailability(node, nodeId, nodeState) {
+  return runNodeAvailability(nodeId, () => setNodeAvailability(node, nodeId, nodeState));
+}
+
 // 브리지 하위 ep의 cl57 reachable 읽기 (브리지 Connected 전제). 읽기 실패 시 online 가정.
 async function bridgedChildReachable(node, device) {
   try {
@@ -702,7 +711,7 @@ function setupNodeSubscription(node, matterNodeId) {
 
   // M4: NodeStates → availability 3-상태(Reconnecting debounce·ICD sleeping·브리지 캐스케이드)
   node.events.stateChanged.on(info => {
-    setNodeAvailability(node, nodeId, info)
+    enqueueNodeAvailability(node, nodeId, info) // per-node 직렬화(동시 전이 인터리브 stale-write 방지)
       .catch(err => log.error('stateChanged handler error', { nodeId, err: err.message }));
   });
 
