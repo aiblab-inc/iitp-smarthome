@@ -100,7 +100,14 @@ func main() {
 	defer hbStop()
 
 	// 8. reconcile 루프(desired↔actual 수렴 + Redis 미러). 부팅 1회 + 주기 + Enable/Disable kick.
-	go mgr.RunReconcileLoop(ctx, cfg.ReconcileInterval)
+	// WaitGroup 으로 종료 시 join — store.SetState 는 ctx 미수용이라 cancel() 만으로 in-flight 쓰기를
+	// 끊지 못한다. join 없이 main 이 반환하면 deferred store.Close() 가 진행 중 SetState 와 레이스한다.
+	var reconcileWg sync.WaitGroup
+	reconcileWg.Add(1)
+	go func() {
+		defer reconcileWg.Done()
+		mgr.RunReconcileLoop(ctx, cfg.ReconcileInterval)
+	}()
 
 	// 9. SupervisorService gRPC 서버(insecure — 코어-코어 네트워크 격리 단독, option 2).
 	lis, err := net.Listen("tcp", cfg.ListenAddr)
@@ -129,6 +136,7 @@ func main() {
 		log.Info("shutdown signal received, stopping")
 		grpcServer.GracefulStop()
 		cancel()
+		reconcileWg.Wait() // in-flight reconcile 완료 대기 후 반환 → deferred store.Close() 레이스 방지
 	case serveErr := <-serveErrCh:
 		// Serve 가 죽었는데 main 이 <-sigCh 로 영구 블록하면 heartbeat 가 healthy 를 계속 보고하는 silent
 		// service-down 이 된다(제어플레인 무응답·관측 불가). 비정상 종료로 띄워 오케스트레이터가 재시작하게.
