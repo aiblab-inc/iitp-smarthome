@@ -97,6 +97,18 @@ async def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
+
+    # 워치독: client.start() Task 가 예외/조기종료로 끝나면(LoginFailure·intents 거부·WS 단절 등)
+    # stop 을 set 해 메인 루프(await stop.wait())의 영구 hang(좀비 — heartbeat 는 정상 보고하나
+    # inbound 불능·critical 알림 PEL 무한 누적)을 막는다. 종료 후 프로세스 재시작(compose)에 위임.
+    if client_task is not None:
+        def _on_client_done(t: "asyncio.Task"):
+            if not t.cancelled() and t.exception() is not None:
+                log.error("discord client task terminated — triggering shutdown",
+                          err=str(t.exception()), event="messenger.discord_client_down")
+            stop.set()
+        client_task.add_done_callback(_on_client_done)
+
     try:
         await stop.wait()
     finally:
