@@ -385,8 +385,7 @@ func (s *Scheduler) runTickerLoop(ctx context.Context) {
 					if err != nil {
 						return true
 					}
-					occ := sched.Next(lastScan) // (lastScan, now] — exclusive start
-					if !occ.After(now) {        // fire-once: 창당 최대 1회
+					if occ, fire := decideCron(sched, lastScan, now); fire { // (lastScan, now] + zero-value 가드
 						s.tryFire(ctx, job, occ, firedCache)
 					}
 				case "rrule":
@@ -406,6 +405,15 @@ func (s *Scheduler) runTickerLoop(ctx context.Context) {
 			s.cleanExpiredCache(firedCache, now)
 		}
 	}
+}
+
+// decideCron 은 cron 발화 여부를 판정한다(창 (lastScan, now]). 불가능 표현(예 "0 0 30 2 *" = 2월 30일)은
+// robfig/cron 이 5년 탐색 후 zero-value time.Time{} 을 반환하는데, zero(서기 1년)는 !zero.After(now)=true 라
+// IsZero 가드가 없으면 garbage 1회 발화한다(rrule 경로엔 !occ.IsZero() 가드가 있으나 cron 경로엔 누락이 버그).
+// zero 를 명시 가드해 rrule 과 동형으로 맞춘다.
+func decideCron(sched cron.Schedule, lastScan, now time.Time) (time.Time, bool) {
+	occ := sched.Next(lastScan)
+	return occ, !occ.IsZero() && !occ.After(now)
 }
 
 // tryFire publishes TriggerFiredEvent and marks firedCache only on PUBLISH success (S5).
