@@ -41,10 +41,10 @@
 **matter**
 - ✅ **수정 완료(fb9c1e8)** `index.js:913,978` `Commission`/`OpenCommissioningWindow` `node.events.initialized` **타임아웃 누락 → 무한 hang**·콜백 미호출·누수 → InvokeCommand(828)/WriteAttribute(870) canonical 과 byte-identical 하게 `Promise.race([..., timeout(COMMAND_TIMEOUT_MS, 'initialized')])` 적용. 정적 가드 `commission_init_timeout.test.js`(bare await 금지, 수정 전 실패·후 통과)
 
-**scheduler**
-- rrule을 **세대 타임존 무시 UTC 계산**(rrule-go 하드코딩) → "매일 08:00"이 17:00 서울 발화
-- cron `sched.Next()` zero-value 미가드 → 불가능 표현(2/30) 1회 garbage 발화 후 정지(rrule은 가드, cron 누락)
-- pubsub goroutine 채널 close 시 영구 종료 → 규칙/타임존 변경에 **귀머거리**(재시작 루프 부재)
+**scheduler** — 1차 소스 검증 결과 **3건 중 1건만 실버그**(2건 false positive, 라이브러리 의미론 오해)
+- ✅ **수정 완료(e405c25)** cron `sched.Next()` zero-value 미가드 → 불가능 표현(2/30) 1회 garbage 발화 후 정지(rrule은 `!occ.IsZero()` 가드, cron 누락) → `decideCron` 헬퍼 추출 + IsZero 가드(rrule 동형). 회귀 가드 `TestDecideCronImpossibleSpecNoFire`(수정 전 occ=0001-01-01 garbage 로 실패·후 통과)
+- ❌ **false positive(미수정)** ~~rrule 세대 타임존 무시 UTC 계산~~ — **틀린 발견**. probe 실측: `StrToRRule("DTSTART;TZID=Asia/Seoul:…\nRRULE:…")` 은 임베드 TZID 를 **존중** → DTSTART loc=Asia/Seoul, 08:00 KST 정상 발화. 정본 포맷(svc-scheduler.md:59·agent core.py:1845)이 DTSTART;TZID 강제 → scheduler 무버그. UTC 는 DTSTART 없는 RRULE-only 일 때만(계약 위반). **잔여(agent 소관)**: scheduler 는 rrule 파싱만 검증(303)·DTSTART 존재 미검증 → agent 가 DTSTART 누락분을 내면 UTC 발화. agent 계약(프롬프트 예시)으로 보장, 별도 트랙
+- ❌ **false positive(미수정)** ~~pubsub goroutine 채널 close 시 영구 종료~~ — **틀린 발견**. go-redis `Channel()` 소스(pubsub.go:730) 실측: 메시지 채널은 `Receive` 가 `pool.ErrClosed`(클라이언트/pubsub 종료) 반환 시에만 close, 그 외 모든 에러는 `continue` 로 **내부 자동 재연결·재구독**. 평시 단절에 귀머거리 안 됨 → `if !ok { return }` 은 종료 경로와 일치, 무버그(재구독 루프 추가는 teardown 중 재구독 위험)
 
 **supervisor**
 - ✅ **수정 완료(e367565)** `runtime_docker.go` ensureImage reconcile 루프가 **이미지 풀 중 무기한 블록**(루트 ctx 데드라인 없음·단일 goroutine) → 전 확장 수렴·crash-loop 관찰 정지 → pull 호출에만 `context.WithTimeout(OMNIHUB_PULL_TIMEOUT, 기본 5분)`, 로컬 fallback ImageList 는 부모 ctx 유지
