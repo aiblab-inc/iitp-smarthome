@@ -47,8 +47,8 @@
 - pubsub goroutine 채널 close 시 영구 종료 → 규칙/타임존 변경에 **귀머거리**(재시작 루프 부재)
 
 **supervisor**
-- `runtime_docker.go:87` reconcile 루프가 **이미지 풀 중 무기한 블록**(bgCtx 데드라인 없음) → 전 확장 수렴·crash-loop 관찰 정지
-- `manager.go:500/585` `Remove` vs `reconcileOne` **TOCTOU → 고아 컨테이너**(삭제된 확장이 관리불가 UnlessStopped로 부활)
+- ✅ **수정 완료(e367565)** `runtime_docker.go` ensureImage reconcile 루프가 **이미지 풀 중 무기한 블록**(루트 ctx 데드라인 없음·단일 goroutine) → 전 확장 수렴·crash-loop 관찰 정지 → pull 호출에만 `context.WithTimeout(OMNIHUB_PULL_TIMEOUT, 기본 5분)`, 로컬 fallback ImageList 는 부모 ctx 유지
+- ✅ **수정 완료(e367565)** `manager.go:500/585` `Remove` vs `reconcileOne` **TOCTOU → 고아 컨테이너**(삭제된 확장이 관리불가 UnlessStopped로 부활) → coarse `lifeMu` 단일 뮤텍스로 두 본문 상호배제 + reconcileOne ErrNotFound benign. 회귀 가드 `TestRemoveReconcileNoOrphan`(수정 전 실패·후 통과, -race)
 
 **relay**
 - `verify.go:129` `maybeReload` **TOCTOU**(RLock→Unlock→call 간극) → 디바운스 무력화 = 위조 kid 폭주 Redis 읽기 증폭(유일 방어 우회)
