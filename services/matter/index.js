@@ -998,49 +998,67 @@ const matterServiceHandlers = {
       const cc = device.getClusterClientById(ClusterId(DOORLOCK_CL));
       if (!cc) return callback(null, { ok: false, error: `DoorLock(257) not on endpoint ${ep}` });
 
+      // 모든 DoorLock 호출은 COMMAND_TIMEOUT_MS race(InvokeCommand 동형) — 무응답 락에
+      // bare await 가 영구 hang 되어 콜백 미호출·고아 슬롯이 남던 것을 차단한다.
+      const race = (p, label) => Promise.race([p, timeout(COMMAND_TIMEOUT_MS, label)]);
+
       // ① 슬롯 할당
-      const total = await cc.getNumberOfTotalUsersSupportedAttribute();
+      const total = await race(cc.getNumberOfTotalUsersSupportedAttribute(), 'getTotalUsers');
       if (!total) return callback(null, { ok: false, error: 'lock supports no user slots (numberOfTotalUsersSupported=0)' });
-      const userIndex = await findFreeUserSlot(cc, total);
+      const userIndex = await race(findFreeUserSlot(cc, total), 'findFreeUserSlot');
       const credentialIndex = userIndex;
       const yearDayIndex = 1;
 
       // ② PIN 생성(락 Min/MaxPINCodeLength 범위, 가능하면 6자리)
-      const minLen = (await cc.getMinPinCodeLengthAttribute().catch(() => 4)) || 4;
-      const maxLen = (await cc.getMaxPinCodeLengthAttribute().catch(() => minLen)) || minLen;
+      const minLen = (await race(cc.getMinPinCodeLengthAttribute(), 'getMinPin').catch(() => 4)) || 4;
+      const maxLen = (await race(cc.getMaxPinCodeLengthAttribute(), 'getMaxPin').catch(() => minLen)) || minLen;
       const pinLen = Math.min(Math.max(minLen, 6), maxLen);
       const pin = genPin(pinLen);
 
       // ③ SetUser(Add, YearDayScheduleUser)
-      await cc.setUser({
+      await race(cc.setUser({
         operationType: DoorLock.DataOperationType.Add, userIndex,
         userName: guest_name || `guest-${userIndex}`, userUniqueId: null,
         userStatus: DoorLock.UserStatus.OccupiedEnabled,
         userType: DoorLock.UserType.YearDayScheduleUser,
         credentialRule: DoorLock.CredentialRule.Single,
-      });
-      // ④ SetCredential(Add, Pin)
-      const credResp = await cc.setCredential({
-        operationType: DoorLock.DataOperationType.Add,
-        credential: { credentialType: DoorLock.CredentialType.Pin, credentialIndex },
-        credentialData: Buffer.from(pin, 'ascii'),
-        userIndex, userStatus: null, userType: null,
-      });
-      if (credResp?.status != null && credResp.status !== DoorLock.DlStatus?.Success && credResp.status !== 0) {
-        await cc.clearUser({ userIndex }).catch(() => {});  // 롤백
-        return callback(null, { ok: false, error: `setCredential status=${credResp.status}` });
-      }
-      // ⑤ SetYearDaySchedule(시간 윈도우 — 락이 윈도우 밖 PIN 거부)
-      await cc.setYearDaySchedule({
-        yearDayIndex, userIndex,
-        localStartTime: Number(start_ts), localEndTime: Number(end_ts),
-      });
+      }), 'setUser');
 
-      // ⑥ 레지스트리 기록(PIN 평문 제외) + PIN 응답 반환
-      await redis.hset(GUEST_REGISTRY, `${node_id}:${ep}:${userIndex}`,
-        JSON.stringify({ node_id, ep, user_index: userIndex, guest_name, end_ts: Number(end_ts) }));
-      reqLog.info('GrantGuestAccess ok', { node_id, ep, userIndex, event: 'guest.granted' });
-      callback(null, { ok: true, pin, user_index: userIndex, credential_index: credentialIndex, year_day_index: yearDayIndex });
+      // setUser 성공 = 슬롯 점유됨 → 이후 단계 실패/타임아웃 시 고아 슬롯·자격증명을 반드시
+      // 롤백(clearUser)한다. 롤백 없이 setYearDaySchedule 가 hang 하면 시간 윈도우 없는
+      // 자격증명이 락에 남고 레지스트리 미기록으로 sweep 회수도 안 돼 영구 잔류할 수 있다.
+      let rollback = true;
+      try {
+        // ④ SetCredential(Add, Pin)
+        const credResp = await race(cc.setCredential({
+          operationType: DoorLock.DataOperationType.Add,
+          credential: { credentialType: DoorLock.CredentialType.Pin, credentialIndex },
+          credentialData: Buffer.from(pin, 'ascii'),
+          userIndex, userStatus: null, userType: null,
+        }), 'setCredential');
+        if (credResp?.status != null && credResp.status !== DoorLock.DlStatus?.Success && credResp.status !== 0) {
+          rollback = false;
+          await race(cc.clearUser({ userIndex }), 'clearUser').catch(() => {});  // 롤백
+          return callback(null, { ok: false, error: `setCredential status=${credResp.status}` });
+        }
+        // ⑤ SetYearDaySchedule(시간 윈도우 — 락이 윈도우 밖 PIN 거부)
+        await race(cc.setYearDaySchedule({
+          yearDayIndex, userIndex,
+          localStartTime: Number(start_ts), localEndTime: Number(end_ts),
+        }), 'setYearDaySchedule');
+
+        // ⑥ 레지스트리 기록(PIN 평문 제외) + PIN 응답 반환 — 여기까지 와야 sweep 회수 책임 성립
+        await redis.hset(GUEST_REGISTRY, `${node_id}:${ep}:${userIndex}`,
+          JSON.stringify({ node_id, ep, user_index: userIndex, guest_name, end_ts: Number(end_ts) }));
+        rollback = false;
+        reqLog.info('GrantGuestAccess ok', { node_id, ep, userIndex, event: 'guest.granted' });
+        callback(null, { ok: true, pin, user_index: userIndex, credential_index: credentialIndex, year_day_index: yearDayIndex });
+      } finally {
+        if (rollback) {
+          await race(cc.clearUser({ userIndex }), 'clearUser').catch(() => {});
+          reqLog.warn('GrantGuestAccess rolled back orphaned user slot', { node_id, ep, userIndex, event: 'guest.rollback' });
+        }
+      }
     } catch (err) {
       reqLog.error('GrantGuestAccess failed', { node_id, err: err.message });
       callback(null, { ok: false, error: err.message });
