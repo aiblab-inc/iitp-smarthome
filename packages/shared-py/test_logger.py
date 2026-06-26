@@ -1,9 +1,49 @@
 """LOG_LEVEL env가 공유 로거 floor를 제어하는지 검증 (design/logging.md §1). pytest 미설치 → unittest."""
+import contextlib
+import io
+import json
 import logging
 import os
 import unittest
 
-from omnihub_shared.logger import _level_from_env, configure
+import structlog
+
+from omnihub_shared.logger import _level_from_env, configure, get_logger
+
+
+class TestEventField(unittest.TestCase):
+    """CLAUDE.md 로깅 정본: `event=`(<도메인>.<동사>)는 핵심 질의 필드.
+    structlog 메시지 파라미터 이름이 'event' 라 `log.X("메시지", event=...)`가 충돌(TypeError)하던
+    회귀를 가드한다 — 공유 로거가 event= 를 필드로 수용하고 출력 JSON에 event/msg 둘 다 내야 한다."""
+
+    def _emit(self, fn):
+        buf = io.StringIO()
+        structlog.reset_defaults()
+        with contextlib.redirect_stdout(buf):
+            configure()
+            fn(get_logger("test"))
+        line = buf.getvalue().strip().splitlines()[-1]
+        return json.loads(line)
+
+    def test_event_kwarg_does_not_collide(self):
+        rec = self._emit(lambda log: log.info(
+            "some message", node_id="n1", event="device.commissioned"))
+        self.assertEqual(rec["msg"], "some message")
+        self.assertEqual(rec["event"], "device.commissioned")   # 필드로 보존
+        self.assertEqual(rec["node_id"], "n1")
+
+    def test_event_kwarg_on_warning_and_error(self):
+        for meth in ("warning", "error"):
+            rec = self._emit(lambda log, m=meth: getattr(log, m)(
+                "msg", event=f"x.{m}"))
+            self.assertEqual(rec["msg"], "msg")
+            self.assertEqual(rec["event"], f"x.{meth}")
+
+    def test_plain_message_without_event_still_works(self):
+        rec = self._emit(lambda log: log.info("plain", foo="bar"))
+        self.assertEqual(rec["msg"], "plain")
+        self.assertEqual(rec["foo"], "bar")
+        self.assertNotIn("event", rec)   # event 미지정 시 필드 없음(msg만)
 
 
 class TestLevelFromEnv(unittest.TestCase):

@@ -23,8 +23,47 @@ def _level_from_env() -> int:
     return _LEVELS.get(os.environ.get("LOG_LEVEL", "").strip().lower(), logging.INFO)
 
 
+def _remap_event(kw: dict) -> dict:
+    """사용자 `event` 필드를 `_event` 로 옮겨 structlog 메시지 파라미터(이름이 'event')와의
+    인자 충돌을 피한다. `_rename_event` 가 출력 시 다시 `event` 로 환원한다."""
+    if "event" in kw:
+        kw["_event"] = kw.pop("event")
+    return kw
+
+
+class _EventFieldBoundLogger(structlog.stdlib.BoundLogger):
+    """`log.X("메시지", event="<도메인>.<동사>")` 를 지원한다(CLAUDE.md 로깅 정본 — event 는
+    핵심 질의 필드). structlog 의 메시지 파라미터 이름이 'event' 라 사용자 event 필드와 충돌하므로
+    (`got multiple values for argument 'event'`), 메서드 첫 인자를 `msg` 로 받고 event kwarg 를
+    `_event` 로 리맵한다. 출력 환원은 `_rename_event` 가 담당."""
+
+    def debug(self, msg="", *args, **kw):
+        return super().debug(msg, *args, **_remap_event(kw))
+
+    def info(self, msg="", *args, **kw):
+        return super().info(msg, *args, **_remap_event(kw))
+
+    def warning(self, msg="", *args, **kw):
+        return super().warning(msg, *args, **_remap_event(kw))
+
+    warn = warning
+
+    def error(self, msg="", *args, **kw):
+        return super().error(msg, *args, **_remap_event(kw))
+
+    def critical(self, msg="", *args, **kw):
+        return super().critical(msg, *args, **_remap_event(kw))
+
+    def exception(self, msg="", *args, **kw):
+        return super().exception(msg, *args, **_remap_event(kw))
+
+
 def _rename_event(logger, method, event_dict):
+    # structlog 는 메시지를 키 'event' 로 저장 → 'msg' 로 환원(JSON 포맷 정본).
     event_dict["msg"] = event_dict.pop("event", "")
+    # 사용자가 event= 로 넘긴 마일스톤 태그(_remap_event 가 _event 로 옮긴 것)를 event 로 복원.
+    if "_event" in event_dict:
+        event_dict["event"] = event_dict.pop("_event")
     return event_dict
 
 
@@ -41,7 +80,7 @@ def configure() -> None:
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         logger_factory=structlog.stdlib.LoggerFactory(),
-        wrapper_class=structlog.stdlib.BoundLogger,
+        wrapper_class=_EventFieldBoundLogger,
         cache_logger_on_first_use=True,
     )
     formatter = structlog.stdlib.ProcessorFormatter(
@@ -61,7 +100,16 @@ def configure() -> None:
 
 
 def get_logger(service: str):
-    """서비스 이름을 바인딩한 structlog 로거를 반환한다."""
+    """서비스 이름을 바인딩한 structlog 로거를 반환한다.
+
+    structlog 는 `.bind()` 시점에 즉시 wrapper_class 를 고정한다. 그런데 모듈 레벨
+    `log = get_logger(...)` 패턴은 서비스가 configure() 를 호출하기 *전*(import 시점)에
+    실행되므로, 미구성이면 structlog 기본 wrapper(BoundLoggerFiltering…)로 굳어
+    `log.X("메시지", event=...)` 가 충돌(`got multiple values for argument 'event'`)한다.
+    따라서 미구성이면 여기서 configure() 를 보장해 `_EventFieldBoundLogger` 를 적용한다.
+    (configure() 는 멱등 — 서비스가 이후 다시 호출해도 무해.)"""
+    if not structlog.is_configured():
+        configure()
     return structlog.get_logger().bind(service=service)
 
 
