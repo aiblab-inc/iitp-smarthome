@@ -910,7 +910,9 @@ const matterServiceHandlers = {
         const node = await controller.getNode(matterNodeId);
         setupNodeSubscription(node, matterNodeId);
         if (!node.isConnected) node.connect();
-        if (!node.initialized) await node.events.initialized;
+        // InvokeCommand/WriteAttribute 동형 — bare await 면 노드 미초기화(오프라인) 시 영구 hang →
+        // publishCommissioningResult 미발행으로 호출자가 pub/sub 결과를 무한 대기 + 구독 누수.
+        if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
 
         await publishCommissioningResult(true, nodeId, '');
 
@@ -975,7 +977,8 @@ const matterServiceHandlers = {
     try {
       const node = await controller.getNode(toMatterNodeId(node_id));
       if (!node.isConnected) node.connect();
-      if (!node.initialized) await node.events.initialized;
+      // InvokeCommand/WriteAttribute 동형 — bare await 면 노드 미초기화 시 영구 hang → callback 미호출·핸들러 누수.
+      if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
 
       const { manualPairingCode } = await node.openEnhancedCommissioningWindow(timeout_seconds || 300);
       reqLog.info('Commissioning window opened', { node_id, event: 'device.window_opened' });
