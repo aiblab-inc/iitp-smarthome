@@ -1327,9 +1327,11 @@ def _cleanup_duckdb(now: datetime) -> None:
     # 1. device_state_log: 1년 초과 레코드 제거
     try:
         conn = _duckdb.connect(DUCKDB_PATH)
-        conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
-        conn.commit()
-        conn.close()
+        try:
+            conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
+            conn.commit()
+        finally:
+            conn.close()
         log.info("Cleaned up expired DuckDB device state logs")
     except _duckdb.TransactionException:
         raise   # duckdb_mutate가 재시도
@@ -1339,9 +1341,11 @@ def _cleanup_duckdb(now: datetime) -> None:
     # 2. extension_log: 6개월 초과 레코드 제거
     try:
         conn = _duckdb.connect(DUCKDB_PATH)
-        conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
-        conn.commit()
-        conn.close()
+        try:
+            conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
+            conn.commit()
+        finally:
+            conn.close()
         log.info("Cleaned up expired DuckDB extension logs")
     except _duckdb.TransactionException:
         raise   # duckdb_mutate가 재시도

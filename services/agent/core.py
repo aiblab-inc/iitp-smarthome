@@ -294,14 +294,16 @@ def _mirror_regs_to_duckdb(devices: dict):
     """B2 — DuckDB device_registrations_cache 전체 재구축 (DELETE+INSERT mutate).
     db.duckdb_mutate 경유(재시도 래퍼) 전용 sync 헬퍼."""
     conn = duckdb.connect(DUCKDB_PATH)
-    conn.execute("DELETE FROM device_registrations_cache;")
-    for (node_id, ep), dev in devices.items():
-        conn.execute(
-            "INSERT OR REPLACE INTO device_registrations_cache (node_id, endpoint_id, label, space_id) VALUES (?, ?, ?, ?);",
-            (node_id, ep, dev["label"], dev["space_id"])
-        )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute("DELETE FROM device_registrations_cache;")
+        for (node_id, ep), dev in devices.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO device_registrations_cache (node_id, endpoint_id, label, space_id) VALUES (?, ?, ?, ?);",
+                (node_id, ep, dev["label"], dev["space_id"])
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _insert_state_log(node_id: str, ep: int, cl: int, attribute: str, value: str, source: str):
