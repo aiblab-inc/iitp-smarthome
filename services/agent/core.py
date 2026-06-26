@@ -928,7 +928,7 @@ class AutomationEngine:
         에피소드 억제: (rule_id, 마지막 이벤트 ts)당 1회(새 이벤트 도착 시 리셋, cooldown/dedup과 별개)."""
         now_utc = datetime.now(timezone.utc)
         now_local = now_utc.astimezone(self.home.household_tz)
-        for rule in self._load_active_rules():
+        for rule in await asyncio.to_thread(self._load_active_rules):
             for trig in rule["trigger_events"]:
                 if trig.get("type") != "absence":
                     continue
@@ -938,7 +938,7 @@ class AutomationEngine:
                 source = trig.get("source", "device")
                 entity_id = trig.get("entity_id")
                 attribute = trig.get("attribute")
-                last_ts = self._duckdb_last_event_ts(source, entity_id, attribute)
+                last_ts = await asyncio.to_thread(self._duckdb_last_event_ts, source, entity_id, attribute)
                 baseline = last_ts
                 active_window = trig.get("active_window")
                 if active_window:
@@ -979,7 +979,7 @@ class AutomationEngine:
             dkey = (rule_id, dedup_val)
             window = rule.get("dedup_window") or 60
             if now - self._notify_dedup_map.get(dkey, 0.0) < window:
-                self._log_execution_history(rule, triggered_by, "skipped_dedup")
+                await asyncio.to_thread(self._log_execution_history, rule, triggered_by, "skipped_dedup")
                 return
             self._notify_dedup_map[dkey] = now  # set-before-await
             await self._dispatch_notify(rule, triggered_by, event or {}, trace)
@@ -988,7 +988,7 @@ class AutomationEngine:
         # direct_control — 60s Cooldown, 무LLM 결정론 실행(D5 검증 → Matter gRPC 직접)
         if action_type == "direct_control":
             if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
-                self._log_execution_history(rule, triggered_by, "skipped_cooldown")
+                await asyncio.to_thread(self._log_execution_history, rule, triggered_by, "skipped_cooldown")
                 return
             self._cooldown_map[rule_id] = now  # set-before-await
             caller = f"rule:{rule_id}"
@@ -1011,13 +1011,13 @@ class AutomationEngine:
                 payload = {"result": result, "ok": sum(1 for o in outcomes if o), "total": len(outcomes)}
                 sent, total = await self._send_notification(rule, payload, trace)
                 detail = f"{result} notice[{sent}/{total}]"
-            self._log_execution_history(rule, triggered_by, detail)
+            await asyncio.to_thread(self._log_execution_history, rule, triggered_by, detail)
             return
 
         # control — 60s Cooldown + LangGraph automation_graph (LLM)
         if now - self._cooldown_map.get(rule_id, 0.0) < 60.0:
             log.info("control rule skipped due to 60s cooldown", rule_id=rule_id, event="automation.skipped")
-            self._log_execution_history(rule, triggered_by, "skipped_cooldown")
+            await asyncio.to_thread(self._log_execution_history, rule, triggered_by, "skipped_cooldown")
             return
         self._cooldown_map[rule_id] = now  # set-before-await
         trigger = {"type": triggered_by}
@@ -1026,7 +1026,7 @@ class AutomationEngine:
         except Exception as e:
             log.error("control automation execution raised", rule_id=rule_id, err=str(e))
             result_status, detail = "error", str(e)
-        self._log_execution_history(rule, triggered_by, f"[{result_status}] {detail}")
+        await asyncio.to_thread(self._log_execution_history, rule, triggered_by, f"[{result_status}] {detail}")
 
     @staticmethod
     def _resolve_trace(inherited: Optional[dict]) -> dict:
@@ -1081,9 +1081,9 @@ class AutomationEngine:
         sent, total = await self._send_notification(rule, payload, inherited_trace)
         if total == 0:
             log.warning("notify rule resolved no audience", rule_id=rule["id"], audience=rule.get("audience"))
-            self._log_execution_history(rule, triggered_by, "notified_no_audience")
+            await asyncio.to_thread(self._log_execution_history, rule, triggered_by, "notified_no_audience")
             return
-        self._log_execution_history(rule, triggered_by, f"notified[{sent}/{total}]")
+        await asyncio.to_thread(self._log_execution_history, rule, triggered_by, f"notified[{sent}/{total}]")
 
     async def run_direct_item(self, item: dict, caller: str) -> bool:
         """direct_control 단일 명령 — D5 검증(기기 실재 + 오프라인 차단; min/max/enum 등록시점
