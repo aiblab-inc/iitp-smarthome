@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
@@ -39,6 +40,25 @@ const (
 // envComposeProject — ListAll 프로젝트 필터 명시 오버라이드(미설정 시 self-inspect 발견, 하드코딩 회피).
 const envComposeProject = "OMNIHUB_COMPOSE_PROJECT"
 
+// 이미지 pull 데드라인(env OMNIHUB_PULL_TIMEOUT, Go duration). reconcile 은 단일 goroutine 순차 루프라
+// 무응답 레지스트리에서 io.Copy(pull 스트림 배수)가 무한 블록하면 전 확장 수렴·crash-loop 관찰이 정지한다.
+// pull 호출에만 데드라인을 씌워(로컬 fallback 의 ImageList 는 부모 ctx 유지) 멈춘 pull 을 끊고 다음 tick 재시도.
+// 기본 5분 — 대용량 이미지/저속 링크의 정상 pull 을 끊지 않게 넉넉히(무한 hang 만 방지).
+const (
+	envPullTimeout     = "OMNIHUB_PULL_TIMEOUT"
+	defaultPullTimeout = 5 * time.Minute
+)
+
+// pullTimeoutFromEnv 는 OMNIHUB_PULL_TIMEOUT 을 파싱한다(미설정·malformed·비양수 = 기본값).
+func pullTimeoutFromEnv() time.Duration {
+	if v := strings.TrimSpace(os.Getenv(envPullTimeout)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultPullTimeout
+}
+
 // containerDisplayName 은 컨테이너 표시 이름을 라벨에서 끌어온다(D12 §3 이름 출처):
 // 코어=com.docker.compose.service, 확장=omnihub.extension. 둘 다 없으면 ""(호출자가 컨테이너 이름 폴백).
 // 코어·확장 라벨은 구조상 배타지만 동시 존재 시 코어(compose service)를 우선한다.
@@ -52,7 +72,8 @@ func containerDisplayName(labels map[string]string) string {
 // dockerRuntime — Docker-compat Engine API 구현(Docker·Podman docker-compat 소켓 공통).
 // DOCKER_HOST(client.FromEnv)로 소켓 지정 → 제품 교체 시 코드 무변경(extension-lifecycle §57).
 type dockerRuntime struct {
-	cli *client.Client
+	cli         *client.Client
+	pullTimeout time.Duration
 }
 
 // NewDockerRuntime 은 환경(DOCKER_HOST 등)에서 클라이언트를 구성하고 API 버전을 협상한다.
@@ -61,7 +82,7 @@ func NewDockerRuntime() (Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("docker client: %w", err)
 	}
-	return &dockerRuntime{cli: cli}, nil
+	return &dockerRuntime{cli: cli, pullTimeout: pullTimeoutFromEnv()}, nil
 }
 
 func (r *dockerRuntime) Close() error { return r.cli.Close() }
@@ -85,7 +106,11 @@ func (r *dockerRuntime) EnsureNetwork(ctx context.Context, name string) error {
 // ensureImage 는 이미지 준비를 보장한다 — pull 시도 → 실패 시 로컬 존재 확인(dev 로컬 빌드 이미지) →
 // 둘 다 실패면 에러. prod(레지스트리 이미지)는 pull 성공으로 끝나고, dev(로컬 태그)는 로컬 fallback.
 func (r *dockerRuntime) ensureImage(ctx context.Context, ref string) error {
-	if err := r.PullImage(ctx, ref); err != nil {
+	// pull 에만 데드라인 — 무응답 레지스트리가 reconcile 루프를 무한 블록하지 못하게(envPullTimeout).
+	pullCtx, cancel := context.WithTimeout(ctx, r.pullTimeout)
+	defer cancel()
+	if err := r.PullImage(pullCtx, ref); err != nil {
+		// 로컬 fallback 은 부모 ctx 로 — pull 타임아웃이 pullCtx 를 소진해도 로컬 빌드 이미지 기동을 막지 않게.
 		imgs, lerr := r.cli.ImageList(ctx, image.ListOptions{
 			Filters: filters.NewArgs(filters.Arg("reference", ref)),
 		})

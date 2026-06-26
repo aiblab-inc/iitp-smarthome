@@ -1,0 +1,16 @@
+# Go Executable Binaries
+supervisor
+supervisor_test_build
+*.exe
+*.test
+*.prof
+
+# Local Development SQLite Database & Log files
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Unix Domain Sockets & Temp files (in case created locally)
+*.sock
+.omnihub_write_test

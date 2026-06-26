@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -28,6 +29,11 @@ type Manager struct {
 	pub    extPublisher       // sys:extensions/sys:services 발행(nil=미발행, 테스트)
 	kick   chan struct{}      // reconcile 즉시 트리거(Enable/Disable → 다음 tick 대기 없이 수렴)
 	crash  *crashLoopDetector // 코어+확장 RestartCount 관찰자(crash-loop edge 발화, D12 §3)
+	// lifeMu — 컨테이너 생성/삭제 임계구역 직렬화(reconcileOne ↔ Remove 의 TOCTOU 고아 방지).
+	// 둘만 컨테이너를 만들고/지운다 → 둘의 store.Get→…→컨테이너·store 변이 전 본문을 상호배제하면
+	// "reconcileOne 이 desired=enabled 로 읽은 뒤 Remove 가 행 삭제 → UnlessStopped 고아 생성"이 불가능해진다.
+	// 단일 세대 규모(Remove 희소·pull 데드라인 한정)라 coarse 단일 뮤텍스로 충분(per-name 키맵 footgun 회피).
+	lifeMu sync.Mutex
 }
 
 func NewManager(bgCtx context.Context, store *Store, rt Runtime, signer *Signer, log *slog.Logger) *Manager {
@@ -498,6 +504,9 @@ func (m *Manager) Disable(name string) error {
 
 // Remove 는 teardown + 저장소·관리볼륨 영구 삭제(deprovision, 동기). 인가(critical)는 Gateway 가 집행(§4).
 func (m *Manager) Remove(name string) error {
+	// reconcileOne 과 상호배제 — 동시 reconcile 이 막 생성한 컨테이너를 행 삭제 후 고아로 남기지 않게(TOCTOU).
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
 	ext, err := m.store.Get(name)
 	if err != nil {
 		return err
@@ -583,7 +592,13 @@ func (m *Manager) observeCrashLoops(ctx context.Context) {
 
 // reconcileOne 은 한 확장의 desired↔actual 을 수렴시킨다(step④ 주기 루프가 호출하는 단일 경로).
 func (m *Manager) reconcileOne(ctx context.Context, name string) error {
+	// Remove 와 상호배제 — 컨테이너 생성(createAndStart)이 동시 Remove 의 행 삭제와 교차해 고아를 만들지 않게.
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
 	ext, err := m.store.Get(name)
+	if errors.Is(err, ErrNotFound) {
+		return nil // 락 대기 중 동시 Remove 가 행 삭제 — 정상 종료(컨테이너 생성 안 함 → 고아 없음)
+	}
 	if err != nil {
 		return err
 	}

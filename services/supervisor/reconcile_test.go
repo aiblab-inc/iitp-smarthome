@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeRuntime — 인메모리 Runtime 구현(reconcile 로직 단위 검증용, Docker 데몬 불요).
@@ -17,6 +18,10 @@ type fakeRuntime struct {
 	createdSpecs []ContainerSpec
 	removedVols  []string
 	seq          int
+	// TOCTOU 테스트용 배리어(nil=무동작): Create 진입 시 createStarted 로 신호하고 createRelease 가 닫힐 때까지 블록.
+	// reconcileOne 이 lifeMu 를 쥔 채 Create 안에서 멈추도록 해 동시 Remove 의 락 경합을 결정적으로 재현한다.
+	createStarted chan struct{}
+	createRelease chan struct{}
 }
 
 type fakeContainer struct {
@@ -40,6 +45,13 @@ func (f *fakeRuntime) EnsureNetwork(context.Context, string) error { return nil 
 func (f *fakeRuntime) PullImage(context.Context, string) error { return nil }
 
 func (f *fakeRuntime) Create(_ context.Context, spec ContainerSpec) (string, error) {
+	// 배리어 — f.mu 획득 전(컨테이너 등록 전)에 블록해야 동시 Remove 의 Inspect 가 "부재"를 보게 된다(레이스 재현).
+	if f.createStarted != nil {
+		f.createStarted <- struct{}{}
+	}
+	if f.createRelease != nil {
+		<-f.createRelease
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seq++
@@ -243,6 +255,55 @@ func TestEnablePrecondition(t *testing.T) {
 	}
 	if e, _ := store.Get("kma"); e.Desired != "enabled" {
 		t.Fatalf("desired = %q, want enabled", e.Desired)
+	}
+}
+
+// TestRemoveReconcileNoOrphan 은 reconcileOne 컨테이너 생성과 동시 Remove 의 TOCTOU(고아 컨테이너)를
+// lifeMu 직렬화가 막는지 검증한다. 배리어로 reconcileOne 을 Create 한가운데(lifeMu 보유) 멈춘 뒤 Remove 를
+// 병행 기동 → 락 없으면 Remove 가 행만 지우고 reconcileOne 이 컨테이너를 만들어 고아가 남는다.
+// 불변식: store 행이 없으면 컨테이너도 없어야 한다(고아 부재). 수정 전엔 실패, 수정 후엔 통과(-race 권장).
+func TestRemoveReconcileNoOrphan(t *testing.T) {
+	m, fr, store := reconcileManager(t)
+	validatedExt(t, m, "kma")
+	_ = store.SetDesired("kma", "enabled")
+
+	fr.createStarted = make(chan struct{})
+	fr.createRelease = make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = m.reconcileOne(context.Background(), "kma") // Create 안에서 블록(lifeMu 보유)
+	}()
+	<-fr.createStarted // reconcileOne 이 Create 한가운데 — lifeMu 점유 확정
+
+	removeDone := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		removeDone <- m.Remove("kma") // 수정 후: lifeMu 대기 / 수정 전: 즉시 진행해 행 삭제
+	}()
+
+	// Remove 가 lifeMu 를 잡으려(수정 후) 또는 행을 지우려(수정 전) 시도할 시간을 준 뒤 Create 를 풀어준다.
+	time.Sleep(50 * time.Millisecond)
+	close(fr.createRelease)
+	wg.Wait()
+
+	if rerr := <-removeDone; rerr != nil {
+		t.Fatalf("Remove: %v", rerr)
+	}
+	// 불변식: 행이 없으면 컨테이너도 없어야 한다(고아 금지).
+	_, gerr := store.Get("kma")
+	rowGone := errors.Is(gerr, ErrNotFound)
+	_, ierr := fr.Inspect(context.Background(), "kma")
+	containerGone := errors.Is(ierr, ErrContainerNotFound)
+	if rowGone && !containerGone {
+		t.Fatal("orphan: store 행은 삭제됐는데 컨테이너가 남음(TOCTOU 미방지)")
+	}
+	// Remove 가 마지막에 직렬화됐으므로 둘 다 없어야 정상(행·컨테이너 모두 정리).
+	if !rowGone || !containerGone {
+		t.Fatalf("정리 미완: rowGone=%v containerGone=%v", rowGone, containerGone)
 	}
 }
 
