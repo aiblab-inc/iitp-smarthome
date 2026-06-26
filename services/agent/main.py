@@ -8,6 +8,7 @@ import contextlib
 import signal
 import uuid
 import grpc
+import duckdb
 from datetime import datetime, timedelta, timezone
 import redis.asyncio as aioredis
 from google.protobuf.struct_pb2 import Struct
@@ -81,6 +82,18 @@ async def _aclose_quietly(*closeables) -> None:
             await c.aclose()
         except Exception:
             pass
+
+
+def _insert_extension_log(svc_name: str, event_type: str, data_str: str) -> None:
+    """extension_log DuckDB 단건 INSERT (append-only, asyncio.to_thread 대상)."""
+    conn = duckdb.connect(DUCKDB_PATH)
+    try:
+        conn.execute(
+            "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
+            (svc_name, event_type, data_str),
+        )
+    finally:
+        conn.close()
 
 
 def _sync_load_analysis_inputs(now: datetime) -> tuple:
@@ -326,9 +339,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                             command=action,
                             params=params,
                         )
-                        # matter_stub 은 동기(grpc.insecure_channel) 스텁이므로 await 하지 않는다.
-                        # (await 시 'object InvokeCommandResponse can't be used in await' 오류)
-                        res = self.core.home.matter_stub.InvokeCommand(req, timeout=3.0)
+                        res = await asyncio.to_thread(self.core.home.matter_stub.InvokeCommand, req, timeout=3.0)
                         if res.ok:
                             control_success = True
                             if res.queued:
@@ -1027,9 +1038,10 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         # 사용자 통지는 Phase 4(direct_control 결과통지)에서.
                         if caller.startswith("rule:"):
                             rule_id = caller.split(":", 1)[1]
-                            rule = engine._load_rule_by_id(rule_id)
+                            rule = await asyncio.to_thread(engine._load_rule_by_id, rule_id)
                             if rule:
-                                engine._log_execution_history(
+                                await asyncio.to_thread(
+                                    engine._log_execution_history,
                                     rule, "queued_result", f"queued_failed:{event.reason}:{event.command}")
                             else:
                                 log.warning("queued_result for unknown/disabled rule — log only",
@@ -1111,7 +1123,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                         log.info("Time trigger fired by Scheduler", rule_id=event.rule_id, triggered_by=event.triggered_by, event="automation.trigger_fired")
                         # 통합 디스패처로 위임 — 룰 로드 + action_type 분기 + 타이밍 게이트는 엔진이 일원화.
                         # (S4 datetime DELETE-게이트 원자 소비는 D22-6 Phase 4에서 추가)
-                        rule = engine._load_rule_by_id(event.rule_id)
+                        rule = await asyncio.to_thread(engine._load_rule_by_id, event.rule_id)
                         if not rule:
                             log.warning("trigger_fired for inactive/missing rule, ignoring", rule_id=event.rule_id)
                             continue
@@ -1124,7 +1136,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                             }
                         # S4 — datetime(1회성) 원자 소비 게이트. 중복 trigger_fired 흡수(at-most-once).
                         if event.triggered_by == "datetime":
-                            if not engine._consume_datetime_rule(event.rule_id):
+                            if not await asyncio.to_thread(engine._consume_datetime_rule, event.rule_id):
                                 log.warning("datetime rule already consumed, ignoring dup", rule_id=event.rule_id)
                                 continue
                             # Scheduler 인메모리 맵에서 drop
@@ -1165,13 +1177,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                         if matched_contrib.get("analyze_log"):
                                             # event_type 은 위에서 parts[4]로 추출됨(채널 type)
                                             try:
-                                                import duckdb as _duckdb
-                                                _conn = _duckdb.connect(DUCKDB_PATH)
-                                                _conn.execute(
-                                                    "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
-                                                    (svc_name, event_type, data_str)
-                                                )
-                                                _conn.close()
+                                                await asyncio.to_thread(_insert_extension_log, svc_name, event_type, data_str)
                                             except Exception as le:
                                                 log.warning("Failed to insert extension_log", ext=svc_name, err=str(le))
                                 except Exception as e:

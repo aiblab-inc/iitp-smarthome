@@ -15,12 +15,12 @@ SYNC_HELPERS = {"_load_active_rules", "_log_execution_history",
 
 # (파일, async 함수명) — 수정 완료 시 제거. Task 7 후 빈 집합.
 KNOWN_PENDING = {
-    ("main.py", "Chat"), ("main.py", "GetScheduledRules"),
+    ("main.py", "GetScheduledRules"),
     ("main.py", "ListAutomationRules"), ("main.py", "CreateAutomationRule"),
     ("main.py", "ToggleAutomationRule"), ("main.py", "UpdateAutomationRule"),
     ("main.py", "DeleteAutomationRule"), ("main.py", "GetPendingSuggestions"),
     ("main.py", "ApproveSuggestion"), ("main.py", "RejectSuggestion"),
-    ("main.py", "RecordDeadLetter"), ("main.py", "start_redis_subscription"),
+    ("main.py", "RecordDeadLetter"),
     ("main.py", "startup_cleanup"), ("main.py", "run_periodic_analysis"),
 }
 
