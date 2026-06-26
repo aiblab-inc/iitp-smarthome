@@ -80,7 +80,7 @@ class KakaoLocalAdapter(BaseAdapter):
             "category": d.get("category_group_name") or d.get("category_name", ""),
             "phone": d.get("phone", ""),
             "address": d.get("road_address_name") or d.get("address_name", ""),
-            "distance_m": int(d["distance"]) if d.get("distance") else None,
+            "distance_m": int(float(d["distance"])) if d.get("distance") else None,
             "map_url": d.get("place_url", ""),
         } for d in body.get("documents", [])]
         return {"places": places, "total": body.get("meta", {}).get("total_count", 0)}
