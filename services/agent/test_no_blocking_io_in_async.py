@@ -13,10 +13,8 @@ SYNC_GRPC = {"InvokeCommand", "WriteAttribute", "GetHomeProfile",
 SYNC_HELPERS = {"_load_active_rules", "_log_execution_history",
                 "_duckdb_last_event_ts", "_load_rule_by_id", "_consume_datetime_rule"}
 
-# (파일, async 함수명) — 수정 완료 시 제거. Task 7 후 빈 집합.
-KNOWN_PENDING = {
-    ("main.py", "startup_cleanup"), ("main.py", "run_periodic_analysis"),
-}
+# Task 7 완료 — 빈 집합. 이제 순수 회귀 가드: 신규 async 위반 0 영구 강제.
+KNOWN_PENDING: set = set()
 
 
 def _own_body_nodes(fn):

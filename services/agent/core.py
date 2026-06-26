@@ -769,7 +769,7 @@ class AutomationEngine:
     # ── 규칙 로더 ────────────────────────────────────────────────────────────
     def _load_active_rules(self) -> List[dict]:
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cur = conn.cursor()
             cur.execute(f"SELECT {_RULE_COLS} FROM automation_rules WHERE enabled = 1;")
             rows = cur.fetchall()
@@ -781,7 +781,7 @@ class AutomationEngine:
 
     def _load_rule_by_id(self, rule_id: str) -> Optional[dict]:
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cur = conn.cursor()
             cur.execute(f"SELECT {_RULE_COLS} FROM automation_rules WHERE id = ? AND enabled = 1;", (rule_id,))
             row = cur.fetchone()
@@ -796,7 +796,7 @@ class AutomationEngine:
         이 호출이 소비권을 획득(중복 trigger_fired 흡수). rule_name 스냅샷은 호출자가 이미
         인메모리 보유(execution_history 기록에 사용)."""
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             rows = conn.execute(
                 "DELETE FROM automation_rules WHERE id = ? RETURNING id;", (rule_id,)).fetchall()
             conn.commit()
@@ -810,7 +810,7 @@ class AutomationEngine:
         """execution_history 1행 기록 — rule_name 스냅샷 동봉(S4·db-schema §3.2).
         모든 분기(control·direct_control·notify·skip)의 이력은 이 단일 경로로 기록한다."""
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             conn.execute(
                 "INSERT INTO execution_history (id, rule_id, rule_name, triggered_by, executed_at, result) "
                 "VALUES (?, ?, ?, ?, ?, ?);",
@@ -1334,7 +1334,7 @@ def _insert_automation_rule(action_type: str, name: str, trigger_events: list, *
     """automation_rules INSERT(source='user') + rules_updated PUBLISH. rule_id 반환."""
     rule_id = f"rule-{uuid.uuid4().hex[:8]}"
     now_str = datetime.now(timezone.utc).isoformat()
-    conn = sqlite3.connect(SQLITE_DB_PATH)
+    conn = db.connect_sqlite()
     try:
         conn.execute(
             "INSERT INTO automation_rules (id, name, trigger_events, action_type, action, severity, "
@@ -1658,7 +1658,7 @@ class AgentCore:
 
         # 대기 중 제안 조회 — 주 요청 완료 후 관련 있을 때만 자연스럽게 언급
         try:
-            _sconn = sqlite3.connect(SQLITE_DB_PATH)
+            _sconn = db.connect_sqlite()
             _srows = _sconn.execute(
                 "SELECT id, suggestion_text FROM pending_suggestions "
                 "WHERE status = 'pending' AND expires_at > ? LIMIT 5;",
@@ -1939,7 +1939,7 @@ class AgentCore:
         """등록된 모든 자동화 규칙 목록(활성·비활성 포함)을 반환합니다. 규칙을 수정·삭제·토글하려면
         먼저 이 도구로 rule_id 를 확인하세요. (사용자는 rule_id 를 모르므로 이름·내용으로 매칭)"""
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             rows = conn.execute(
                 "SELECT id, name, action_type, trigger_events, enabled FROM automation_rules "
                 "ORDER BY created_at DESC;").fetchall()
@@ -2002,7 +2002,7 @@ class AgentCore:
         sets.append("updated_at = ?"); params.append(datetime.now(timezone.utc).isoformat())
         params.append(rule_id)
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
             conn.commit()
             changed = cur.rowcount
@@ -2022,7 +2022,7 @@ class AgentCore:
         인수: rule_id · enabled(true=활성, false=비활성)
         """
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cur = conn.execute(
                 "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
                 (1 if enabled else 0, datetime.now(timezone.utc).isoformat(), rule_id))
@@ -2046,7 +2046,7 @@ class AgentCore:
         인수: rule_id
         """
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cur = conn.execute("DELETE FROM automation_rules WHERE id = ?;", (rule_id,))
             conn.commit()
             changed = cur.rowcount
@@ -2279,7 +2279,7 @@ class AgentCore:
         - suggestion_id: 거부할 제안 ID (예: 'sug-a1b2c3d4')
         """
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
+            conn = db.connect_sqlite()
             cursor = conn.execute(
                 "UPDATE pending_suggestions SET status = 'dismissed' WHERE id = ?;",
                 (suggestion_id,)

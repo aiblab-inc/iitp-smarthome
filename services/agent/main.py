@@ -101,7 +101,7 @@ def _insert_extension_log(svc_name: str, event_type: str, data_str: str) -> None
 def _sync_load_analysis_inputs(now: datetime) -> tuple:
     """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
     import duckdb as _duckdb
-    conn = sqlite3.connect(SQLITE_DB_PATH)
+    conn = db.connect_sqlite()
     try:
         cur = conn.cursor()
         cur.execute("SELECT name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
@@ -176,7 +176,7 @@ async def _read_ext_state(redis, key):
 
 
 def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
-    conn = sqlite3.connect(SQLITE_DB_PATH)
+    conn = db.connect_sqlite()
     try:
         conn.execute(
             "INSERT OR REPLACE INTO thread_registry (thread_id, last_active_at) VALUES (?, ?);",
@@ -200,7 +200,7 @@ def _detect_device_patterns(home, now: datetime) -> list:
     # 기존 device_log 유형 제안 dedup — (node_id, ep, hour) 키로 중복 방지
     existing_keys: set = set()
     try:
-        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn = db.connect_sqlite()
         rows = conn.execute(
             "SELECT pattern_json FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
             (now.isoformat(),)
@@ -1264,13 +1264,12 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
         await asyncio.sleep(5.0)
 
 
-async def startup_cleanup(extensions: dict):
-    """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
-    now = datetime.now(timezone.utc)
-
+def _cleanup_sqlite(now: datetime) -> None:
+    """startup_cleanup의 SQLite DELETE 블록 — asyncio.to_thread 대상.
+    busy_timeout은 db.connect_sqlite()가 보장(SQLITE_BUSY 흡수)."""
     # 1. pending_suggestions: 만료·거절된 제안 삭제
     try:
-        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn = db.connect_sqlite()
         conn.execute(
             "DELETE FROM pending_suggestions WHERE expires_at < ? OR status = 'rejected';",
             (now.isoformat(),)
@@ -1283,7 +1282,7 @@ async def startup_cleanup(extensions: dict):
 
     # 2. execution_history: 6개월 초과 실행 이력 제거
     try:
-        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn = db.connect_sqlite()
         conn.execute(
             "DELETE FROM execution_history WHERE executed_at < ?;",
             ((now - timedelta(days=RETENTION_EXEC_HISTORY_DAYS)).isoformat(),)
@@ -1294,32 +1293,10 @@ async def startup_cleanup(extensions: dict):
     except Exception as e:
         log.warning("Failed to clean up execution history", err=str(e))
 
-    # 3. device_state_log: 1년 초과 레코드 제거
-    try:
-        import duckdb
-        conn = duckdb.connect(DUCKDB_PATH)
-        conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
-        conn.commit()
-        conn.close()
-        log.info("Cleaned up expired DuckDB device state logs")
-    except Exception as e:
-        log.warning("Failed to clean up DuckDB device state logs", err=str(e))
-
-    # 4. extension_log: 6개월 초과 레코드 제거
-    try:
-        import duckdb
-        conn = duckdb.connect(DUCKDB_PATH)
-        conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
-        conn.commit()
-        conn.close()
-        log.info("Cleaned up expired DuckDB extension logs")
-    except Exception as e:
-        log.warning("Failed to clean up DuckDB extension logs", err=str(e))
-
-    # 5. LangGraph checkpoints: 1년 미활동 thread_id 삭제 (thread_registry 기반)
+    # 3. LangGraph checkpoints: 1년 미활동 thread_id 삭제 (thread_registry 기반)
     try:
         cutoff = (now - timedelta(days=RETENTION_CHECKPOINTS_DAYS)).isoformat()
-        conn = sqlite3.connect(SQLITE_DB_PATH)
+        conn = db.connect_sqlite()
         conn.execute("""
             DELETE FROM checkpoints
             WHERE thread_id IN (
@@ -1340,6 +1317,60 @@ async def startup_cleanup(extensions: dict):
         log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
     except Exception as e:
         log.warning("Failed to clean up LangGraph checkpoints", err=str(e))
+
+
+def _cleanup_duckdb(now: datetime) -> None:
+    """startup_cleanup의 DuckDB DELETE 블록 — db.duckdb_mutate 경유(재시도 보호) 대상.
+    TransactionException은 re-raise → duckdb_mutate 재시도 루프가 흡수.
+    broad except는 로그 후 계속(비치명적 cleanup 실패)."""
+    import duckdb as _duckdb
+    # 1. device_state_log: 1년 초과 레코드 제거
+    try:
+        conn = _duckdb.connect(DUCKDB_PATH)
+        conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired DuckDB device state logs")
+    except _duckdb.TransactionException:
+        raise   # duckdb_mutate가 재시도
+    except Exception as e:
+        log.warning("Failed to clean up DuckDB device state logs", err=str(e))
+
+    # 2. extension_log: 6개월 초과 레코드 제거
+    try:
+        conn = _duckdb.connect(DUCKDB_PATH)
+        conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
+        conn.commit()
+        conn.close()
+        log.info("Cleaned up expired DuckDB extension logs")
+    except _duckdb.TransactionException:
+        raise   # duckdb_mutate가 재시도
+    except Exception as e:
+        log.warning("Failed to clean up DuckDB extension logs", err=str(e))
+
+
+def _db_insert_suggestions(rows: list) -> None:
+    """pending_suggestions 일괄 INSERT — asyncio.to_thread 대상.
+    rows: list of (id, created_at, pattern_json_str, suggestion_text, expires_at)"""
+    conn = db.connect_sqlite()
+    try:
+        for row in rows:
+            conn.execute(
+                "INSERT INTO pending_suggestions "
+                "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
+                "VALUES (?, ?, ?, ?, 'pending', ?);",
+                row
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def startup_cleanup(extensions: dict):
+    """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
+    now = datetime.now(timezone.utc)
+    await asyncio.to_thread(_cleanup_sqlite, now)
+    await asyncio.to_thread(db.duckdb_mutate, _cleanup_duckdb, now)
 
 
 async def extract_messages_for_user(checkpointer, user_id: str) -> list:
@@ -1421,25 +1452,20 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                         log.info("No new suggestions for user", user_id=user_id)
                         continue
                     expires = now + timedelta(days=SUGGESTION_EXPIRY_DAYS)
-                    conn = sqlite3.connect(SQLITE_DB_PATH)
-                    for s in suggestions:
-                        conn.execute(
-                            "INSERT INTO pending_suggestions "
-                            "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
-                            "VALUES (?, ?, ?, ?, 'pending', ?);",
-                            (
-                                f"sug-{uuid.uuid4().hex[:8]}",
-                                now.isoformat(),
-                                json.dumps(
-                                    {"trigger": s.get("trigger", ""), "action": s.get("action", "")},
-                                    ensure_ascii=False
-                                ),
-                                s.get("suggestion_text", ""),
-                                expires.isoformat(),
-                            )
+                    _rows_b23 = [
+                        (
+                            f"sug-{uuid.uuid4().hex[:8]}",
+                            now.isoformat(),
+                            json.dumps(
+                                {"trigger": s.get("trigger", ""), "action": s.get("action", "")},
+                                ensure_ascii=False
+                            ),
+                            s.get("suggestion_text", ""),
+                            expires.isoformat(),
                         )
-                    conn.commit()
-                    conn.close()
+                        for s in suggestions
+                    ]
+                    await asyncio.to_thread(_db_insert_suggestions, _rows_b23)
                     log.info("Automation suggestions created", user_id=user_id, count=len(suggestions), event="automation.suggested")
                 except Exception as e:
                     log.error("Failed to analyze user", user_id=user_id, err=str(e))
@@ -1448,25 +1474,18 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
             device_suggestions = await asyncio.to_thread(_detect_device_patterns, home, now)
             if device_suggestions:
                 expires = now + timedelta(days=SUGGESTION_EXPIRY_DAYS)
-                conn = sqlite3.connect(SQLITE_DB_PATH)
-                try:
-                    for s in device_suggestions:
-                        conn.execute(
-                            "INSERT INTO pending_suggestions "
-                            "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
-                            "VALUES (?, ?, ?, ?, 'pending', ?);",
-                            (
-                                f"sug-{uuid.uuid4().hex[:8]}",
-                                now.isoformat(),
-                                json.dumps(s["pattern_json"], ensure_ascii=False),
-                                s["suggestion_text"],
-                                expires.isoformat(),
-                            )
-                        )
-                    conn.commit()
-                    log.info("Device pattern suggestions created", count=len(device_suggestions), event="automation.suggested")
-                finally:
-                    conn.close()
+                _rows_b24 = [
+                    (
+                        f"sug-{uuid.uuid4().hex[:8]}",
+                        now.isoformat(),
+                        json.dumps(s["pattern_json"], ensure_ascii=False),
+                        s["suggestion_text"],
+                        expires.isoformat(),
+                    )
+                    for s in device_suggestions
+                ]
+                await asyncio.to_thread(_db_insert_suggestions, _rows_b24)
+                log.info("Device pattern suggestions created", count=len(device_suggestions), event="automation.suggested")
         except Exception as e:
             log.error("Periodic analysis failed", err=str(e))
 
