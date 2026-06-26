@@ -63,14 +63,42 @@
 - `notify.py:263` XAUTOCLAIM `not claimed` 조기 break → min_idle 필터로 PEL 재청구 ~5초 지연
 - `runtime.py:68` pubsub 재연결마다 `aclose()` 누락 → **연결 누수**(장기 운영 Redis 풀 고갈)
 
-## 🟡 MEDIUM / LOW (요약)
+## 🟡 MEDIUM / LOW — **1차 소스 재검증 완료(2026-06-26, 병렬 4-에이전트)**
 
-- **gateway** MED: `UpdateSpaceTx` RowsAffected 미확인(없는 space PUT→200)·`DeleteSpaceTx`/`DeleteDeviceTx` 쿼리 실패 시 부분 커밋·WS `control` `context.Background()`(WS 종료 후 gRPC 10s 지속)·`writePresence` HGet→HSet 비원자(중복 presence_updated). LOW: `parseRedisValue` 문자열→`null`·`handlePresenceDeviceRegister` 월패드 가드 부재(user_id="" 행)
-- **matter** MED: sweep `setInterval` 미저장(종료 미정리)·동시 stateChanged 가용성 불일치·`WriteAttribute` oneof 미설정→undefined 세터·동시 Commission 리스너 이중등록(double-publish)
-- **supervisor** MED: 종료 시 reconcile goroutine join 부재. LOW: `Enable()` SetDesired+SetState 비원자(다음 tick 자가치유)
-- **relay** LOW: `TxPipelined` per-cmd 에러 폐기·재연결 이중 goroutine. (열림 Q: PASETO exp 무기한)
-- **scheduler** LOW: `os.Exit(0)` defer rdb.Close 우회. (열림 Q: datetime 재시작 중 at-most-once는 하위 S4 게이트 의존)
-- **ext-tools** MED: ssrf `safe_client` 비결정 IP 핀(현재 **dead code**·미호출). LOW: `int(d["distance"])` 소수점 ValueError
+> 검증 결과: 19건 중 **REAL & 수정 가치 9건**(전부 low/low-med), **FALSE/benign 무수정 8건**, **NEEDS-JUDGMENT 2건**. HIGH 트랙과 동일하게 false-positive 비율 높음(라이브러리·코드 의미론 오해).
+
+**gateway**
+- ✅REAL(low) `UpdateSpaceTx` RowsAffected 미확인 → 없는 space PUT→200 silent no-op. 수정 = RowsAffected==0 → 404
+- ❌FALSE `DeleteSpaceTx`/`DeleteDeviceTx` 부분 커밋 — 핵심 DELETE는 에러체크·롤백됨. swallow되는 건 reset UPDATE(`space_id=''`)뿐이고 dangling string은 마이그8에 무해 문서화(db.go:142-152)
+- ⚠️NEEDS-JUDGMENT WS `control` `context.Background()` 10s 지속 — **메커니즘 오귀속**: 원인은 inline-sync 호출이지 ctx 아님(chat은 goroutine이라 connCtx 작동). connCtx 교체는 no-op, 진짜 수정은 architectural(과함). accept-as-is 권장
+- ✅REAL(low) `writePresence` HGet→HSet 비원자 → 동일 유저 동시 heartbeat 시 중복 presence_updated(희소). 수정 = per-user mutex
+- ✅REAL(low) `parseRedisValue` 문자열→`null`(sync 스냅샷이 live 경로와 불일치, string attr). 수정 = `return raw`(trivial)
+- ✅REAL(low-med) `handlePresenceDeviceRegister` 월패드 가드 부재 → 월패드 서비스토큰이 user_id="" 행 기록. 타 핸들러는 가드(main.go:1013/1021). 수정 = `if IsWallpad || ID==""` → 403
+
+**matter**
+- ✅REAL(low) sweep `setInterval` 핸들 미저장 → 종료 시 미정리(healthTimer는 저장·정리, 비대칭). 수정 = 핸들 저장 + clearInterval(trivial)
+- ⚠️NEEDS-JUDGMENT 동시 stateChanged 가용성 불일치 — **브리지(멀티엔드포인트) 노드 한정**(단일노드 무관, 카스케이드 미검증). 수정 = per-node 직렬화
+- ❌FALSE `WriteAttribute` oneof — oneof getter **읽기**라 falsy값(false/0/"") 정상 전달, undefined 세터 분기 없음(잘못된 기술). 선택적 robustness 가드만
+- ✅REAL(low-med) 동시 Commission 리스너 이중등록 → 동일 기기 중복 Commission 시 double-publish. `setupNodeSubscription` 멱등 가드 없음. 수정 = subscribed-node Set 가드
+
+**supervisor**
+- ✅REAL(low-med) 종료 시 reconcile goroutine join 부재 → `store.Close()`가 in-flight `SetState`(무ctx) 레이스(sqlite use-after-close). WAL 크래시세이프·멱등이라 무손상이나 noisy. 수정 = WaitGroup join
+- ❌benign(무수정) `Enable()` SetDesired+SetState 비원자 — reconcileOne이 `Desired`만 보고 분기, State는 관측치 → 다음 tick 수렴(자가치유 **확인됨**)
+
+**relay**
+- ❌FALSE(이 호출처) `TxPipelined` per-cmd 에러 폐기 — go-redis가 `cmds[0].Err()`만 반환하는 메커니즘은 **사실**이나, DEL-then-HSET-동일키라 swallow될 후속 에러가 도달 불가. (범용 재사용 시 주의)
+- ❌benign(무수정) 재연결 이중 goroutine — nested `go`→`go` 1홉 잉여, Reload는 mu·멱등이라 무해
+
+**scheduler**
+- ❌benign(무수정) `os.Exit(0)`가 defer rdb.Close 우회 — 중요 정리(HDel·DEL health)는 exit 전 명시 수행, OS가 소켓 회수, go-redis 버퍼 없음
+
+**ext-tools**
+- ❌FALSE ssrf `safe_client` TOCTOU — **주장 거꾸로**: 검증된 IP를 연결에 고정(re-resolve 없음)해 rebinding 차단(ssrf.py:48-60). dead code(호출자 0)지만 의도된 미래 인프라(docstring). 무수정
+- ⚠️NEEDS-JUDGMENT `int(d["distance"])` — Kakao는 정수 미터 문자열 반환("1200") → 현재 미발화. 선택적 `int(float(...))`
+
+**messenger**
+- ✅REAL(low) `notify.py` XAUTOCLAIM `not claimed` 조기 break → 혼합 idle/대형 PEL에서 ~5s 재배달 지연(자가치유). 수정 = `not claimed` 분리절 제거, cursor만으로 종료
+- ✅REAL(low-med) `runtime.py` pubsub 재연결마다 `aclose()` 누락 → 재연결당 연결 1개 누수(장기 풀 고갈). 수정 = retry 전 finally에서 aclose
 
 ## 면역 (검토 제외 근거)
 - **Go 서비스 전반**: goroutine-per-RPC라 "단일 이벤트 루프 블로킹" 버그 클래스엔 구조적 면역(단 위 Go 발견은 동시성/에러처리 등 *다른* 클래스).
