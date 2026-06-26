@@ -25,8 +25,8 @@ func TestMirrorToRedis_StaleOverwriteGuard(t *testing.T) {
 	v2 := []byte(`{"profile_data":{"v":"new"},"updated_at":"2026-06-18T10:30:00Z"}`)
 	v1 := []byte(`{"profile_data":{"v":"old"},"updated_at":"2026-06-18T09:00:00Z"}`)
 
-	c.mirrorToRedis("u1", v2) // 최신 먼저
-	c.mirrorToRedis("u1", v1) // 더 옛것 — skip 되어야
+	c.mirrorToRedis(GlobalRedis, "u1", v2) // 최신 먼저
+	c.mirrorToRedis(GlobalRedis, "u1", v1) // 더 옛것 — skip 되어야
 
 	got, _ := GlobalRedis.client.HGet(ctx, "omnihub:state:home:profiles", "u1").Result()
 	if got != `{"v":"new"}` {
@@ -35,7 +35,7 @@ func TestMirrorToRedis_StaleOverwriteGuard(t *testing.T) {
 
 	// 더 최신은 정상 반영되어야
 	v3 := []byte(`{"profile_data":{"v":"newest"},"updated_at":"2026-06-18T11:00:00Z"}`)
-	c.mirrorToRedis("u1", v3)
+	c.mirrorToRedis(GlobalRedis, "u1", v3)
 	got2, _ := GlobalRedis.client.HGet(ctx, "omnihub:state:home:profiles", "u1").Result()
 	if got2 != `{"v":"newest"}` {
 		t.Fatalf("newer mirror not applied: got %q, want {\"v\":\"newest\"}", got2)

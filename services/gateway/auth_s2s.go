@@ -57,8 +57,9 @@ func (c *AuthS2SClient) GetUserProfile(ctx context.Context, userID string) (json
 		return nil, fmt.Errorf("failed to marshal S2S profile: %w", err)
 	}
 
-	// Mirror profile cache directly into Redis (비동기 병렬 전파)
-	go c.mirrorToRedis(userID, profileBytes)
+	// Mirror profile cache directly into Redis (비동기 병렬 전파). GlobalRedis 를 호출 시점에 캡처해
+	// detached goroutine 에 넘긴다 — goroutine 이 패키지 글로벌을 나중에 읽으면 (재)구성과 레이스한다.
+	go c.mirrorToRedis(GlobalRedis, userID, profileBytes)
 
 	return profileBytes, nil
 }
@@ -85,15 +86,15 @@ func (c *AuthS2SClient) UpdateUserProfile(ctx context.Context, userID string, pr
 
 	// Write-through: reflect the new profile into Redis synchronously so the mirror is
 	// consistent with the write before the caller responds (unlike the read path's async mirror).
-	c.mirrorToRedis(userID, profileBytes)
+	c.mirrorToRedis(GlobalRedis, userID, profileBytes)
 	return profileBytes, nil
 }
 
 // mirrorToRedis serializes profile data and pushes to control network Redis cache.
 // Runs both async (read path) and sync (write-through); guards against an unconfigured
 // Redis so a nil client degrades to skip-and-log instead of crashing the goroutine.
-func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
-	if GlobalRedis == nil || GlobalRedis.client == nil {
+func (c *AuthS2SClient) mirrorToRedis(rs *RedisService, userID string, rawProfile []byte) {
+	if rs == nil || rs.client == nil {
 		log.Warn("Redis mirror skipped — control-net Redis not configured", "userID", userID)
 		return
 	}
@@ -131,7 +132,7 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 		jsonString = "{}"
 	}
 
-	err := GlobalRedis.client.HSet(ctx, "omnihub:state:home:profiles", userID, jsonString).Err()
+	err := rs.client.HSet(ctx, "omnihub:state:home:profiles", userID, jsonString).Err()
 	if err != nil {
 		log.Error("Failed to mirror user profileData into Redis cache state:home:profiles", "userID", userID, "err", err)
 	} else {
@@ -144,7 +145,7 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 
 	// N1: messenger_routing 투영(민감정보 제외) — Messenger 무상태 소비(역색인·아웃바운드·quiet)
 	if routing := projectMessengerRouting(parsed.ProfileData); routing != "" {
-		if err := GlobalRedis.client.HSet(ctx, "omnihub:state:home:messenger_routing", userID, routing).Err(); err != nil {
+		if err := rs.client.HSet(ctx, "omnihub:state:home:messenger_routing", userID, routing).Err(); err != nil {
 			log.Warn("Failed to mirror messenger_routing projection", "userID", userID, "err", err)
 		}
 	}
