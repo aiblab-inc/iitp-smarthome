@@ -34,7 +34,7 @@
 공유 logger 패키지 필수 (`log.Printf`/`print()`/`console.log` 직접 사용 금지).
 
 - Go: `packages/shared-go/logger` (`log/slog`) — `gateway`, `scheduler`, `supervisor`, `relay`
-- Python: `packages/shared-py/omnihub_shared/logger.py` (`structlog>=24`) — `agent`
+- Python: `packages/shared-py/omnihub_shared/logger.py` (`structlog>=24`) — `agent`, `ext-tools`, `messenger`
 - Node.js: `packages/shared-js/logger.js` (`pino^9`) — `matter`
 
 JSON 포맷: `ts`, `level`, `service`, `trace.{request_id, correlation_id}`, `msg`.
