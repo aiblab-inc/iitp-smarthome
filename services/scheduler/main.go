@@ -312,10 +312,19 @@ func (s *Scheduler) rebuildRulesMap(rules []*pbAgent.ScheduledRule) {
 					log.Error("Failed to parse datetime at", "rule_id", r.RuleId, "at", ev.At, "err", perr)
 					continue
 				}
+				// grace floor: grace_period_minutes 가 0(JSON omitempty·미지정)이면 발화 창이
+				// [at, at]로 축소돼 10초 틱과 결코 일치하지 않아 datetime 규칙이 조용히 미발화한다.
+				// 최소 1분으로 바닥을 깔아 적어도 한 틱 창을 보장한다(S5).
+				graceMins := ev.GracePeriodMinutes
+				if graceMins <= 0 {
+					log.Warn("datetime grace_period_minutes ≤0 — flooring to 1 (avoid never-fire)",
+						"rule_id", r.RuleId, "raw", ev.GracePeriodMinutes, "event", "scheduler.grace_floored")
+					graceMins = 1
+				}
 				newMap.Store(r.RuleId+":datetime:"+ev.At, &Job{
-					RuleID: r.RuleId, Type: "datetime", At: ev.At, GracePeriodMinutes: ev.GracePeriodMinutes,
+					RuleID: r.RuleId, Type: "datetime", At: ev.At, GracePeriodMinutes: graceMins,
 				})
-				log.Info("Registered datetime trigger", "rule_id", r.RuleId, "at", ev.At, "grace_min", ev.GracePeriodMinutes)
+				log.Info("Registered datetime trigger", "rule_id", r.RuleId, "at", ev.At, "grace_min", graceMins)
 			}
 		}
 	}
