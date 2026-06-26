@@ -163,6 +163,9 @@ const redis = fs.existsSync(REDIS_SOCKET)
 const HEALTH_TTL_S = 15;
 const HEALTH_INTERVAL_MS = 5000;
 let healthTimer = null;
+// sweep 타이머 핸들 — 종료 시 clearInterval 로 정리(healthTimer 와 동일 패턴, 누수·이벤트루프 잔존 방지).
+let pendingSweepTimer = null;
+let guestSweepTimer = null;
 function startHealthHeartbeat() {
   const key = 'omnihub:sys:health:matter';
   const beat = () => redis.set(key, new Date().toISOString(), 'EX', HEALTH_TTL_S)
@@ -515,7 +518,7 @@ async function publishQueuedFailed(nodeId, item, reason) {
 
 // 만료 sweep — EXPIRED 발행 후 제거.
 function startPendingSweep() {
-  setInterval(() => {
+  pendingSweepTimer = setInterval(() => {
     const now = Date.now();
     for (const [nodeId, arr] of pendingQueue) {
       const live = [];
@@ -591,7 +594,7 @@ async function findFreeUserSlot(cc, total) {
 // 만료 게스트 회수 sweep(60s): end_ts 경과 → ClearUser + 레지스트리 HDEL. best-effort
 // (보안은 YearDaySchedule가 enforce). 레지스트리가 Redis라 matter 재시작에도 회수 책임 유지.
 function startGuestSweep() {
-  setInterval(async () => {
+  guestSweepTimer = setInterval(async () => {
     try {
       const all = await redis.hgetall(GUEST_REGISTRY);
       const now = Math.floor(Date.now() / 1000);
@@ -674,8 +677,15 @@ async function buildCatalog(node, nodeId) {
 }
 
 // ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
+// 구독 등록된 nodeId 집합 — setupNodeSubscription 멱등 가드. 부팅 루프와 Commission(동시·재호출 포함)이
+// 같은 노드에 리스너를 이중 등록하면 attributeChanged/stateChanged/eventTriggered 가 double-publish 된다.
+// RemoveNode 에서 delete 해 재커미셔닝 시 새 PairedNode 가 다시 구독되게 한다.
+const subscribedNodes = new Set();
+
 function setupNodeSubscription(node, matterNodeId) {
   const nodeId = toOmniNodeId(matterNodeId);
+  if (subscribedNodes.has(nodeId)) return; // 이미 구독됨 — 리스너 중복 등록(double-publish) 방지
+  subscribedNodes.add(nodeId);
 
   node.events.attributeChanged.on(({ path: { endpointId, clusterId, attributeName }, value }) => {
     // 브리지 하위 reachable(cl57) 변화 → 센서 속성이 아니라 availability 재산출(M4, Q3 코드만)
@@ -936,6 +946,7 @@ const matterServiceHandlers = {
       const matterNodeId = toMatterNodeId(node_id);
       const node = await controller.getNode(matterNodeId);
       removedNodes.add(node_id);  // 이후 in-flight report/전이 차단(레이스 방지)
+      subscribedNodes.delete(node_id);  // 재커미셔닝 시 새 PairedNode 가 다시 구독되게(멱등 가드 리셋)
       // ① matter.js decommission + pending 큐 폐기 (DM5.2)
       // node.isConnected === false 이면 tryDecommissioning=false 로 로컬만 제거
       await controller.removeNode(matterNodeId, node.isConnected);
@@ -1142,6 +1153,8 @@ const server = startServer();
 // matter.js runtime 종료 완료 시 gRPC 서버와 Redis 연결 정리
 Environment.default.get(RuntimeService).stopped.on(async () => {
   if (healthTimer) clearInterval(healthTimer);
+  if (pendingSweepTimer) clearInterval(pendingSweepTimer);
+  if (guestSweepTimer) clearInterval(guestSweepTimer);
   // graceful: manifest HDEL + health DEL(durable) → service_down PUBLISH(live notify).
   // 모든 서비스 동급 패턴(kma 와 동일). 영구 종료 시 omnihub:sys:services 의 stale matter 방지.
   await redis.hdel('omnihub:sys:services', 'matter').catch(() => {});
