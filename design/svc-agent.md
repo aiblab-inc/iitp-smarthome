@@ -567,6 +567,94 @@ AutomationState = {
 
 - **백엔드:** Ollama / vLLM / SGLang RadixAttention 중 구성 선택
 - **격리 경계:** 외부 LLM 엔진(HTTP/TCP)과의 통신은 `AgentService` 내부에서만 로컬 루프백(`127.0.0.1`)으로 제한. 타 서비스는 `agent:50052`(TCP)를 통해서만 접근.
+- **호출 클라이언트:** `langchain_openai.ChatOpenAI`(OpenAI 호환 API)로 Ollama 호출. base_url=`LLM_BASE_URL`(기본 `http://127.0.0.1:11434/v1`, compose에선 `host.docker.internal:11434/v1`), model=`LLM_MODEL`(기본 `gemma4:26b-mlx`). 인스턴스 3개 — `self.llm`(chat, temp 0.1)·`self.llm_auto`(automation, temp 0.0)·AnalysisGraph `self._llm`(temp 0.0). 정의 = `services/agent/core.py:1453`, `core.py:2342`.
+
+### 동시 요청 처리·처리량 (운영 참고)
+
+> **요지: 앱(agent) 계층은 동시 수신 가능, 실제 직렬화 지점은 LLM 백엔드(Ollama).** "아파트 한 세대" 전제(CLAUDE.md)상 동시 사용자 수가 적어 **현재는 별도 동시성 정책 없이 백엔드 자동 큐잉에 위임**한다. 본 항목은 확정 설계 결정이 아니라 **현 동작의 서술 + 세대주 튜닝 레버** 기록이다.
+
+**① 앱 계층 — 동시 수신은 막혀 있지 않음**
+- gRPC = `grpc.aio.server()`(asyncio), `Chat`은 `async def` + `astream_events` 스트리밍(`services/agent/main.py`). → 사용자 A의 응답을 기다리는 동안 B 요청을 못 받는 구조가 **아니다.**
+- **동시성 강제 장치 없음**: per-session lock·세마포어·단일 큐 미적용. 같은 `user:session_id`로 빠르게 중복 전송 시 race 여지 존재(현재 미보호).
+- **주의(잠재 병목):** LLM 노드(`_llm_node`, `core.py:1606`)가 동기 `.invoke()` 호출. LangGraph가 sync 노드를 스레드풀에서 돌려 event loop를 완전히 막지는 않으나, async 경로(`.ainvoke()`)로 명시 설계된 것은 아니다. → 본격 동시성이 필요하면 `.ainvoke()` 정합화가 선행 과제.
+
+**② Ollama 계층 — 멀티 요청 자체는 지원, 그러나 미설정**
+- Ollama는 `OLLAMA_NUM_PARALLEL`(모델당 병렬 슬롯)·`OLLAMA_MAX_LOADED_MODELS`(동시 로드 모델 수)로 동시 처리 지원.
+- **현재 우리는 두 변수 모두 미설정**(`docker-compose.yml`에 없음 — Ollama는 호스트 별도 실행). 미설정 시 Ollama가 가용 메모리 기준 자동 결정.
+- **26B 모델(`gemma4:26b-mlx`) 메모리 압박** 때문에 병렬 슬롯을 늘리면 KV 캐시가 슬롯 수만큼 곱해지고 단일 처리량을 나눠 쓴다 → 실질적으로 **순차에 가깝게** 처리됨.
+
+**③ 세대주 튜닝 레버 (필요 시)**
+| 목표 | 조치 | 트레이드오프 |
+|---|---|---|
+| 현 상태(권장, 단일 세대) | 무변경 — 자동 큐잉 위임 | 동시 요청은 사실상 순차 |
+| 동시 응답성↑ | Ollama 호스트에 `OLLAMA_NUM_PARALLEL=2~4` + 메모리 확보 | 메모리↑·요청당 처리량↓ |
+| 앱 병목 제거 | `_llm_node` `.invoke()`→`.ainvoke()` 정합화(코드 변경, 설계 결정 필요) | 검증 비용 |
+
+### ainvoke 전환 시 선결 조건 (왜 한 줄 치환이 아닌가)
+
+`.ainvoke()`는 노드를 `async def`로 올려야 하고, 그 순간 노드 실행이 **스레드풀 → event loop**로 이동한다. 현재는 노드가 sync `def`라 LangGraph가 **스레드풀에서** 돌려 내부 blocking I/O가 loop를 안 막는다(역설적으로 안전). async화하면 노드·툴 안의 **모든 동기 I/O가 event loop를 직접 블로킹** → 부분 전환은 동시성을 오히려 악화시킨다("반쪽 async 함정"). 전환하려면 아래 동기 I/O를 **전부 `asyncio.to_thread()` 래핑 또는 async 클라이언트(`grpc.aio`)로 교체**해야 한다. (선례: `run_direct_item`이 이미 `await asyncio.to_thread(stub.InvokeCommand, ...)` — `core.py:1101`.)
+
+| 종류 | 위치(core.py) | 호출 |
+|---|---|---|
+| sync gRPC | `control_device:1807`·`assign_device:2106`·`grant_guest_access:2140`·`make_ext_tool:277` | `stub.*()` (channel=`grpc.insecure_channel`, 비-aio) |
+| DuckDB | `query_sensor_history:2209~`·`_duckdb_last_event_ts:893` | `duckdb.connect/execute` |
+| SQLite | `_llm_node:1648`(제안 조회)·`_load_active_rules:760`·`create_*_rule`·`dismiss_suggestion:2269` | `sqlite3.connect/execute` |
+| sync Redis | `_sync_redis_publish:1251` | `_redis.Redis(...).publish()` |
+
+> **반대 논거(스레드풀 고갈):** 현 sync-노드 방식은 LLM이 느리면 요청당 워커 스레드를 길게 점유한다(anyio 기본 한도 ~40). 동시 사용자가 그 한도에 닿을 때만 ainvoke가 정당화되는데, 단일 세대 전제에선 사실상 도달하지 않는다.
+
+### 기존 잠재 버그 — async 함수 내 동기 I/O (ainvoke와 무관, **현재 active**) ⚠️
+
+`HomeContext`에 **이미 `async def`인데 동기 blocking I/O를 await/`to_thread` 없이 직접 호출**하는 3곳이 있다. 단일 event loop(async gRPC 서버)를 그 호출 시간만큼 정지시킨다 — 1차 소스 검증 완료(2026-06-26).
+
+| # | 위치(core.py) | 동기 호출 | 호출 빈도 | 블로킹 폭 | 심각도 |
+|---|---|---|---|---|---|
+| B1 | `self_heal:345` | `gateway_stub.GetHomeProfile(timeout=5.0)` (sync gRPC) | 기동 1회 + **Redis (재)연결마다**(`main.py:832/897/949`) | **최대 5초**(Gateway 지연/불가 시 timeout 전까지 loop 동결) | 🔴 HIGH |
+| B2 | `self_heal:449~457` | `duckdb.connect`+`DELETE`+기기수만큼 `INSERT`+`commit` | B1과 동일 시점 | 기기 수 비례(세대 규모 小) | 🟠 MED |
+| B3 | `_log_state_to_duckdb:568~574` | `duckdb.connect`+`INSERT`+`commit`+`close` | **firehose**(기기 attr 갱신·matter event마다, `create_task`로 발사: `core.py:555/563`) | 짧으나 빈발 → loop jitter 누적 | 🟠 MED |
+
+**핵심:** B1이 머리. 기동 시점(서버 미서빙)엔 무해하나, **연결 끊김→재연결**은 라이브 서빙 중 발생하고 그때 self_heal이 connect_callback에서 실행되어 **진행 중인 모든 Chat 스트림·하트비트가 최대 5초 정지**한다. B3는 짧지만 센서 firehose 빈도로 loop를 잘게 끊어 지연 변동(jitter)을 만든다.
+
+**수정 방향(저비용):** 세 곳 모두 `await asyncio.to_thread(...)`로 감싼다(라이브러리 교체 불요, `run_direct_item` 선례 동형). B1은 gRPC라 `grpc.aio` 전환도 대안이나 stub 계층 전반 변경이라 과함 — `to_thread`가 최소 변경. **단일 세대·저동시성이라 평시 체감은 작아 잠복**하지만, 재연결 폭주·센서 폭주 시 표면화 가능. ainvoke 전환과 **독립적으로** 고칠 가치가 있다(아직 미수정 — 설계 기록만, 구현은 별도 결정).
+
+#### 전수 조사 결과 — 동일 패턴 신규 21건 (B4~B24, 2026-06-26)
+
+`services/agent/`·`packages/shared-py/` 전 `async def` 전수 스윕 결과, B1~B3은 빙산의 일각이었고 **동일 안티패턴이 총 24건(B1~B24)**. 패턴이 단순·기계적이라(`sqlite3.connect`/`duckdb.connect`/sync stub을 async 함수 안에서 미래핑 호출) **gRPC 핸들러·자동화 엔진·배경 작업 전반에 퍼져 있다.** **B1~B24 전건 1차 소스 검증 완료(2026-06-26)** — 인클로징 함수의 `async def` 여부·동기 호출 라인·`to_thread` 부재를 코드에서 직접 확인. (sync 헬퍼 `_load_active_rules:758`·`_load_rule_by_id:770`·`_consume_datetime_rule:782`·`_log_execution_history:797`·`_duckdb_last_event_ts:879`는 모두 sync `def`인데 async 함수에서 await/`to_thread` 없이 호출됨.)
+
+> **결정적 정황(오발 vs 의도):** 24건 모두 **누락**이지 의도된 trade-off가 아니라는 직접 증거 2개.
+> - `run_periodic_analysis`(B23/B24)는 같은 함수 안에서 duckdb 읽기는 `await asyncio.to_thread(_detect_device_patterns, ...)`(`main.py:1370`)로 **올바르게** 감싸 놓고, 바로 뒤 sqlite INSERT(`:1373`)는 **맨 `sqlite3.connect`**. 한 함수 내 래핑 불일치.
+> - **B6 matter_stub 주석은 "참이지만 오도".** `main.py:329` 주석(`matter_stub 은 동기 스텁이므로 await 하지 않는다`)의 사실 주장(sync 스텁·`await` 시 `TypeError`)은 **둘 다 참**이나, 결론을 맨 동기 호출로 맺어 **블로킹 버그를 해법으로 포장**. 정답은 `await asyncio.to_thread(stub.InvokeCommand, ...)` — **동일 메서드를 `run_direct_item`(`core.py:1101`)이 이미 그렇게 래핑**. 즉 `await` 제거는 의식적이나 **블로킹 수용은 비의식적**(to_thread 선례를 빠뜨린 누락). → B6도 의도된 sync가 아님.
+
+**P0 — firehose / hot-path (단발 폭 또는 빈도 최대):**
+
+| # | 위치 | async 함수 | 동기 호출 | 빈도 |
+|---|---|---|---|---|
+| B4 | `core.py:839` | `_evaluate_event` | `_load_active_rules()`→`sqlite3`(`:760`) | 기기 attr 변경마다(firehose) |
+| B5 | `main.py:1169` | `start_redis_subscription` | `duckdb.connect`+INSERT(extension_log) | 확장 이벤트마다 |
+| B6 | `main.py:331` | `Chat` | `matter_stub.InvokeCommand(timeout=3.0)` (sync gRPC) | Fast-Path 직접 제어(채팅 hot-path) |
+
+**P1 — gRPC 핸들러 (요청마다, `sqlite3.connect` 직접):** B7 `GetScheduledRules:421` · B8 `ListAutomationRules:455` · B9 `CreateAutomationRule:479` · B10 `ToggleAutomationRule:502` · B11 `UpdateAutomationRule:565` · B12 `DeleteAutomationRule:593` · B13 `GetPendingSuggestions:608` · B14 `ApproveSuggestion:633` · B15 `RejectSuggestion:674` · B16 `RecordDeadLetter:691` (모두 `main.py`).
+
+**P2 — 자동화 엔진 (규칙 실행 후·주기 루프):** B17 `process_rule_execution`→`_log_execution_history()`(`sqlite3:801`, 5곳) · B18 `_dispatch_notify`→동(2곳) · B19 `scan_absence_rules:918`→`_load_active_rules()` · B20 `scan_absence_rules:928`→`_duckdb_last_event_ts()`(`duckdb:893`) · B21 `start_redis_subscription`→`_load_rule_by_id`/`_consume_datetime_rule`(`main.py:1114/1127`, scheduler trigger 수신). B19/B20은 **5분 주기 루프**.
+
+**P3 — 배경 작업 (저빈도):** B22 `startup_cleanup`(sqlite 5 + duckdb 2, 기동 1회) · B23/B24 `run_periodic_analysis`(sqlite, 일 1회 03:30) — 모두 `main.py`.
+
+> **정상(래핑됨):** `run_direct_item:1101/1107` — `await asyncio.to_thread(stub.InvokeCommand/WriteAttribute, ...)`. **제외:** `@tool` 함수(`control_device` 등)는 sync `def`라 LangGraph 스레드풀 실행 → loop 비블로킹(이번 대상 아님). `shared-py/logger.py`는 async 함수 없음.
+
+**통합 수정 방향:** 전건 `asyncio.to_thread()` 래핑이 최소·균일 해법(라이브러리 교체 불요). 본격적으로 가면 DB 접근을 `aiosqlite`/스레드풀 헬퍼로 일원화하는 게 정공법이나 범위가 큼. **현재 전건 미수정 — 설계 기록만.** 단일 세대 전제상 평시 영향은 작으나, 자동화 규칙·센서·핸들러 트래픽이 겹치면 누적 jitter로 표면화 가능. ainvoke 전환을 하든 안 하든 **이 24건은 독립 트랙으로 일괄 처리**가 합리적 — 구현 착수는 별도 설계 결정.
+
+#### DB 쓰기 동시성 정책 — 실측 확정 (2026-06-26)
+
+`to_thread` 병렬화는 현재 event loop가 강제하던 쓰기 직렬성을 **푼다** → DB 쓰기 경합이 새로 생길 수 있어 실측으로 정책 확정. (probe: duckdb 1.5.3=uv.lock 핀 일치, sqlite WAL+busy_timeout.)
+
+| 백엔드·패턴 | 정책 | 실측 근거 |
+|---|---|---|
+| **SQLite** 전체(핸들러·규칙·제안) | WAL(파일영속) + **`busy_timeout=5000`/커넥션**(`db.connect_sqlite` 일원화). **앱 락 없음** | SQLite가 writer를 내부 직렬화 + busy_timeout이 즉시-BUSY를 투명 대기로 전환. 트랜잭션=단문. asyncio.Lock은 **중복**(이미 직렬화됨)이라 불채택 |
+| **DuckDB append** = `_log_state_to_duckdb`(B3)·extension_log(B5) — **firehose** | **나이브 `to_thread`, 락·재시도 없음** | per-call connect 동시 32스레드×16000 INSERT **실패 0·전수 보존**. 전역 Lock은 throughput **7배 저하**(불채택) |
+| **DuckDB mutate** = self_heal `DELETE+INSERT`(B2)·cleanup `DELETE`(B22·정기 cleanup) | **`duckdb.TransactionException` 캐치 → 소폭 재시도(≤3, 짧은 backoff)** | 같은 테이블 동시 DELETE/같은 행 UPDATE는 `Conflict on tuple deletion!`/`Conflict on update!` 발생. 단 **희소 경로**(재연결·기동·일1회)라 재시도가 락보다 단순·견고. cleanup `DELETE device_state_log` ↔ firehose `INSERT` 교차충돌도 재시도로 흡수 |
+| **DuckDB read** = `_duckdb_last_event_ts`·sensor history | 그냥 `to_thread` | MVCC — 읽기는 쓰기와 비차단(혼합 RW 무경합) |
+
+> **핵심:** 동시성-임계 경로(firehose append)는 **무락이 정답**(락이 오히려 7× 해). 처리 대상은 **희소 mutate(DELETE/같은행 UPDATE)뿐**이며 거기에만 conflict-retry. "WAL이면 다 충분"은 **SQLite 한정** 표현이었고, DuckDB는 WAL과 무관하나 **append는 무락 안전·mutate만 retry**가 실측 결론. (probe 스크립트는 일회성 — 미커밋.)
 
 ---
 
