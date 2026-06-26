@@ -216,6 +216,12 @@ func GetHomeProfileSnapshot(ctx context.Context, db *sql.DB) (*pbGateway.HomePro
 		}
 		spaces = append(spaces, &s)
 	}
+	// rows.Next() 는 EOF 와 에러(컨텍스트 만료·WAL reader timeout 등) 모두에서 false 를
+	// 반환하므로, Err() 미확인 시 부분 결과가 success 로 전파돼 불완전 홈프로파일이
+	// 시스템 전체로 브로드캐스트된다(TriggerProfileUpdateEvent → PublishProfileUpdated).
+	if err := spaceRows.Err(); err != nil {
+		return nil, fmt.Errorf("spaces iteration error: %w", err)
+	}
 
 	// 2. Fetch device registrations
 	deviceRows, err := db.QueryContext(ctx, "SELECT node_id, ep, label, space_id, device_type FROM device_registrations")
@@ -231,6 +237,9 @@ func GetHomeProfileSnapshot(ctx context.Context, db *sql.DB) (*pbGateway.HomePro
 			return nil, fmt.Errorf("failed to scan device registration: %w", err)
 		}
 		regs = append(regs, &dr)
+	}
+	if err := deviceRows.Err(); err != nil {
+		return nil, fmt.Errorf("device registrations iteration error: %w", err)
 	}
 
 	return &pbGateway.HomeProfileResponse{

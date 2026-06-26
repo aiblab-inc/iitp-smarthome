@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,6 +25,11 @@ type AuthS2SClient struct {
 	// 사용자 Bearer로 부르는 경로라 SDK(S2S 전용) 밖에서 직접 처리한다(auth.md §2.9).
 	authServerURL string
 	userHTTP      *http.Client
+	// mirrorMu/lastMirrored: GET 비동기 미러와 PUT 동기 미러가 Redis 를 동시에 덮어쓸 때
+	// stale overwrite 방지. lastMirrored[userID] = 마지막 미러한 프로파일의 updated_at(서버 권위).
+	// 단일 게이트웨이 프로세스가 유일한 mirror writer 라 in-process 가드로 충분(Lua·새 키 불요).
+	mirrorMu     sync.Mutex
+	lastMirrored map[string]string
 }
 
 // NewAuthS2SClient initializes a new secure server-to-server client based on the aib-auth Go S2S SDK.
@@ -32,6 +38,7 @@ func NewAuthS2SClient(authServerURL, clientID, clientSecret string) *AuthS2SClie
 		sdkClient:     auth_s2s.NewClient(authServerURL, clientID, clientSecret),
 		authServerURL: strings.TrimRight(authServerURL, "/"),
 		userHTTP:      &http.Client{Timeout: 5 * time.Second},
+		lastMirrored:  make(map[string]string),
 	}
 }
 
@@ -72,6 +79,10 @@ func (c *AuthS2SClient) UpdateUserProfile(ctx context.Context, userID string, pr
 		return nil, fmt.Errorf("failed to marshal updated S2S profile: %w", err)
 	}
 
+	// 쓰기 후 SDK GET 캐시(60s TTL)를 무효화 — 이후 GetUserProfile 이 쓰기 이전 stale 프로파일을
+	// 반환해 새 stale 미러를 spawn 하는 것을 막는다(read-after-write 정합, SDK guide §3.5).
+	c.sdkClient.InvalidateUser(userID)
+
 	// Write-through: reflect the new profile into Redis synchronously so the mirror is
 	// consistent with the write before the caller responds (unlike the read path's async mirror).
 	c.mirrorToRedis(userID, profileBytes)
@@ -89,13 +100,28 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// Extract the profile_data inner node to keep Redis cache streamlined
+	// Extract the profile_data inner node + updated_at(서버 권위 버전) to keep Redis cache streamlined
 	var parsed struct {
 		ProfileData json.RawMessage `json:"profile_data"`
+		UpdatedAt   string          `json:"updated_at"`
 	}
 	if err := json.Unmarshal(rawProfile, &parsed); err != nil {
 		log.Warn("Failed to unmarshal user profile body for Redis mirroring", "userID", userID, "err", err)
 		return
+	}
+
+	// stale-overwrite 가드: 이미 같거나 더 최신 updated_at 을 미러했으면 skip. GET 비동기 미러가
+	// 동시 PUT 의 fresh 미러를 덮어쓰는 레이스 + 쓰기 후에도 60s SDK 캐시가 반환하는 stale GET 을
+	// 모두 차단한다(updated_at 은 서버 권위라 stale 데이터는 옛 값을 보유). 락을 HSET 까지 유지해
+	// 미러 순서를 직렬화한다(단일 게이트웨이·저빈도라 비용 무시 가능).
+	c.mirrorMu.Lock()
+	defer c.mirrorMu.Unlock()
+	if parsed.UpdatedAt != "" {
+		if last, ok := c.lastMirrored[userID]; ok && !profileAtLeastAsNew(parsed.UpdatedAt, last) {
+			log.Debug("Redis mirror skipped — not newer than last mirrored",
+				"userID", userID, "incoming", parsed.UpdatedAt, "last", last)
+			return
+		}
 	}
 
 	var jsonString string
@@ -110,6 +136,10 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 		log.Error("Failed to mirror user profileData into Redis cache state:home:profiles", "userID", userID, "err", err)
 	} else {
 		log.Debug("Successfully mirrored user profileData to Redis cache", "userID", userID)
+		// 미러 성공 시에만 최신 버전 기록 — 실패 시 다음(같은/더 최신) 미러가 재시도하도록 둔다.
+		if parsed.UpdatedAt != "" {
+			c.lastMirrored[userID] = parsed.UpdatedAt
+		}
 	}
 
 	// N1: messenger_routing 투영(민감정보 제외) — Messenger 무상태 소비(역색인·아웃바운드·quiet)
@@ -118,6 +148,17 @@ func (c *AuthS2SClient) mirrorToRedis(userID string, rawProfile []byte) {
 			log.Warn("Failed to mirror messenger_routing projection", "userID", userID, "err", err)
 		}
 	}
+}
+
+// profileAtLeastAsNew reports whether incoming updated_at (RFC3339) is >= last.
+// 파싱 불가 시 보수적으로 true 를 반환한다(미러를 막지 않음 — 데이터 가용성 우선).
+func profileAtLeastAsNew(incoming, last string) bool {
+	ti, err1 := time.Parse(time.RFC3339, incoming)
+	tl, err2 := time.Parse(time.RFC3339, last)
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	return !ti.Before(tl)
 }
 
 // projectMessengerRouting extracts the non-sensitive messenger routing projection from
