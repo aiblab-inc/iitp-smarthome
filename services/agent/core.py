@@ -1268,6 +1268,32 @@ def _sync_redis_publish(channel: str, message: str) -> None:
         rdb.close()
 
 
+def _validate_rrule_str(rr: Any) -> Optional[str]:
+    """rrule 문자열 구조 검증 — 타임존 앵커가 박힌 DTSTART + RRULE 행 강제(등록 시점 거부).
+
+    scheduler(rrule-go StrToRRule)는 임베드 DTSTART;TZID 를 존중해 현지 시각으로 발화하지만,
+    DTSTART 가 없거나 타임존(TZID/UTC 'Z')이 없으면 UTC 로 해석돼 "매일 08:00"이 17:00 KST 로
+    어긋난다(scheduler·agent 양쪽 파싱은 통과해 조용히 오발화). 정본 포맷 = svc-scheduler.md §59.
+    본문(FREQ 등) 완전 파싱은 scheduler StrToRRule 가 최종 게이트(여기선 구조 계약만 강제)."""
+    if not rr or not isinstance(rr, str):
+        return "rrule trigger 는 'rrule' 이 필요합니다."
+    # 정본 포맷은 대문자 프로퍼티(svc-scheduler.md §59) — 전부 대소문자 구분으로 엄격 검증한다.
+    # 소문자 변형(rrule:/tzid=)을 관대히 통과시키면 scheduler rrule-go StrToRRule 에서 조용히 탈락해
+    # (로깅 후 skip) 등록은 됐는데 영구 미발화하는, 이 게이트가 막으려는 바로 그 실패가 재현된다.
+    dt = re.search(r"DTSTART([^:\r\n]*):([0-9TZ]+)", rr)
+    if not dt:
+        return ("rrule 은 타임존이 박힌 DTSTART 행이 필요합니다 — "
+                "예: 'DTSTART;TZID=Asia/Seoul:20261224T090000\\nRRULE:FREQ=DAILY;COUNT=3'. "
+                "DTSTART 누락 시 UTC 로 발화돼 현지 시각과 어긋납니다.")
+    params, value = dt.group(1), dt.group(2)
+    if "TZID=" not in params and not value.endswith("Z"):
+        return ("rrule 의 DTSTART 는 타임존을 명시해야 합니다 — TZID=<타임존>(예 Asia/Seoul) "
+                "또는 UTC 'Z'. 누락 시 UTC 로 해석돼 현지 시각과 어긋납니다.")
+    if "RRULE:" not in rr:
+        return "rrule 은 'RRULE:FREQ=...' 행이 필요합니다 (대문자)."
+    return None
+
+
 def _validate_trigger_events(core, triggers: Any) -> Optional[str]:
     """trigger_events DSL 등록시점 검증(db-schema §3.1). 오류 메시지(str) 또는 None(통과)."""
     if not isinstance(triggers, list) or not triggers:
@@ -1282,8 +1308,10 @@ def _validate_trigger_events(core, triggers: Any) -> Optional[str]:
             return "cron trigger 는 'expression' 이 필요합니다."
         if ttype == "datetime" and not t.get("at"):
             return "datetime trigger 는 'at'(ISO8601) 이 필요합니다."
-        if ttype == "rrule" and not t.get("rrule"):
-            return "rrule trigger 는 'rrule' 이 필요합니다."
+        if ttype == "rrule":
+            rerr = _validate_rrule_str(t.get("rrule"))
+            if rerr:
+                return rerr
         if ttype == "absence" and not t.get("window_minutes"):
             return "absence trigger 는 'window_minutes' 가 필요합니다."
         if ttype in ("event", "absence"):
@@ -1645,7 +1673,7 @@ class AgentCore:
 - 조건 판단·환경 대응이 필요한 제어(예: '추우면 보일러 켜기', '매일 아침 거실등 켜기') → `create_control_rule` (action_text 자연어)
 - 알림 발송(예: '현관문 열리면 알려줘') → `create_notify_rule` (template·severity·audience)
 - 정해진 명령을 결정론적으로 즉시 실행(예: '취침 씬') → `create_direct_rule` (commands 시퀀스)
-세 도구 모두 trigger_events DSL 배열을 받습니다 — 시간형은 cron/datetime/rrule(무기한 반복=cron, 기간/횟수 한정=rrule, 1회=datetime 또는 rrule COUNT=1), 이벤트형은 event/absence. 시각은 현지 시각(타임존: {os.getenv('TZ', 'Asia/Seoul')})으로 입력하세요.
+세 도구 모두 trigger_events DSL 배열을 받습니다 — 시간형은 cron/datetime/rrule(무기한 반복=cron, 기간/횟수 한정=rrule, 1회=datetime 또는 rrule COUNT=1), 이벤트형은 event/absence. 시각은 현지 시각(타임존: {self.home.household_tz})으로 입력하세요. rrule 은 **반드시 타임존이 박힌 DTSTART 를 포함**하세요 — 형식 `DTSTART;TZID={self.home.household_tz}:<YYYYMMDDThhmmss>` 줄 + `RRULE:FREQ=...` 줄(예: `DTSTART;TZID={self.home.household_tz}:20261224T090000\nRRULE:FREQ=DAILY;COUNT=3`). DTSTART 의 TZID 를 빠뜨리면 UTC 로 해석돼 현지 시각과 어긋나며 등록이 거부됩니다.
 {user_line}
 현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
