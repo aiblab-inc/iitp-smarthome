@@ -66,6 +66,8 @@
 ## 🟡 MEDIUM / LOW — **1차 소스 재검증 완료(2026-06-26, 병렬 4-에이전트)**
 
 > 검증 결과: 19건 중 **REAL & 수정 가치 9건**(전부 low/low-med), **FALSE/benign 무수정 8건**, **NEEDS-JUDGMENT 2건**. HIGH 트랙과 동일하게 false-positive 비율 높음(라이브러리·코드 의미론 오해).
+>
+> **✅ REAL 9건 전부 수정·머지 완료(2026-06-26)**: gateway 4(`49d8349`) · matter 2(`b3373a6`) · supervisor 1(`7456c28`) · messenger 2(`fc816ac`). FALSE/benign 8 + NEEDS-JUDGMENT 2(matter 브리지 직렬화·ext-tools int(float))는 미수정.
 
 **gateway**
 - ✅REAL(low) `UpdateSpaceTx` RowsAffected 미확인 → 없는 space PUT→200 silent no-op. 수정 = RowsAffected==0 → 404
