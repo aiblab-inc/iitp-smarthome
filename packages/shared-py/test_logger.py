@@ -16,6 +16,12 @@ class TestEventField(unittest.TestCase):
     structlog 메시지 파라미터 이름이 'event' 라 `log.X("메시지", event=...)`가 충돌(TypeError)하던
     회귀를 가드한다 — 공유 로거가 event= 를 필드로 수용하고 출력 JSON에 event/msg 둘 다 내야 한다."""
 
+    def tearDown(self):
+        # configure() 가 root 핸들러를 StringIO 로 바꿔둔 잔재가 다른 테스트 클래스로
+        # 새지 않도록 정리(테스트 순서 의존 제거).
+        structlog.reset_defaults()
+        logging.getLogger().handlers = []
+
     def _emit(self, fn):
         buf = io.StringIO()
         structlog.reset_defaults()

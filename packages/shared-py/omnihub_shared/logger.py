@@ -54,8 +54,13 @@ class _EventFieldBoundLogger(structlog.stdlib.BoundLogger):
     def critical(self, msg="", *args, **kw):
         return super().critical(msg, *args, **_remap_event(kw))
 
+    fatal = critical
+
     def exception(self, msg="", *args, **kw):
         return super().exception(msg, *args, **_remap_event(kw))
+
+    def log(self, level, msg="", *args, **kw):
+        return super().log(level, msg, *args, **_remap_event(kw))
 
 
 def _rename_event(logger, method, event_dict):
@@ -107,7 +112,10 @@ def get_logger(service: str):
     실행되므로, 미구성이면 structlog 기본 wrapper(BoundLoggerFiltering…)로 굳어
     `log.X("메시지", event=...)` 가 충돌(`got multiple values for argument 'event'`)한다.
     따라서 미구성이면 여기서 configure() 를 보장해 `_EventFieldBoundLogger` 를 적용한다.
-    (configure() 는 멱등 — 서비스가 이후 다시 호출해도 무해.)"""
+    configure() 는 멱등: 서비스가 이후 명시 호출하면 핸들러를 재설정하고 LOG_LEVEL 을 다시
+    읽으므로(import 시점 이후 env 변경도 반영), 이른 자가구성이 서비스 설정을 가리지 않는다."""
+    # is_configured() 검사는 TOCTOU 이나, 모듈 레벨 로거 생성은 스레드 기동 전이고
+    # 중복 configure() 도 멱등이라(둘 다 동일 wrapper 설정) 경합은 무해하다.
     if not structlog.is_configured():
         configure()
     return structlog.get_logger().bind(service=service)
