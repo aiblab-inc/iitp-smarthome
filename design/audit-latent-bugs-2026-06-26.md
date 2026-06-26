@@ -67,7 +67,9 @@
 
 > 검증 결과: 19건 중 **REAL & 수정 가치 9건**(전부 low/low-med), **FALSE/benign 무수정 8건**, **NEEDS-JUDGMENT 2건**. HIGH 트랙과 동일하게 false-positive 비율 높음(라이브러리·코드 의미론 오해).
 >
-> **✅ REAL 9건 전부 수정·머지 완료(2026-06-26)**: gateway 4(`49d8349`) · matter 2(`b3373a6`) · supervisor 1(`7456c28`) · messenger 2(`fc816ac`). FALSE/benign 8 + NEEDS-JUDGMENT 2(matter 브리지 직렬화·ext-tools int(float))는 미수정.
+> **✅ REAL 9건 전부 수정·머지 완료(2026-06-26)**: gateway 4(`49d8349`) · matter 2(`b3373a6`) · supervisor 1(`7456c28`) · messenger 2(`fc816ac`).
+> **✅ NEEDS-JUDGMENT 2건도 수정**: matter 브리지 직렬화(`46a0929`) · ext-tools int(float)(`f05d8b2`). FALSE/benign 8건만 미수정(설계상 무해·확인됨).
+> **➕ 부수 수정**: gateway `-race` 테스트 레이스(mirrorToRedis GlobalRedis 캡처, `2432870`).
 
 **gateway**
 - ✅REAL(low) `UpdateSpaceTx` RowsAffected 미확인 → 없는 space PUT→200 silent no-op. 수정 = RowsAffected==0 → 404
@@ -79,7 +81,7 @@
 
 **matter**
 - ✅REAL(low) sweep `setInterval` 핸들 미저장 → 종료 시 미정리(healthTimer는 저장·정리, 비대칭). 수정 = 핸들 저장 + clearInterval(trivial)
-- ⚠️NEEDS-JUDGMENT 동시 stateChanged 가용성 불일치 — **브리지(멀티엔드포인트) 노드 한정**(단일노드 무관, 카스케이드 미검증). 수정 = per-node 직렬화
+- ✅수정 완료(`46a0929`, NEEDS-JUDGMENT) 동시 stateChanged 가용성 불일치 — **브리지(멀티엔드포인트) 노드 한정**(단일노드 무관). nodeId 별 promise 체인 직렬화(serialize.js `makeKeyedSerializer`, 단위 4종)
 - ❌FALSE `WriteAttribute` oneof — oneof getter **읽기**라 falsy값(false/0/"") 정상 전달, undefined 세터 분기 없음(잘못된 기술). 선택적 robustness 가드만
 - ✅REAL(low-med) 동시 Commission 리스너 이중등록 → 동일 기기 중복 Commission 시 double-publish. `setupNodeSubscription` 멱등 가드 없음. 수정 = subscribed-node Set 가드
 
@@ -96,7 +98,7 @@
 
 **ext-tools**
 - ❌FALSE ssrf `safe_client` TOCTOU — **주장 거꾸로**: 검증된 IP를 연결에 고정(re-resolve 없음)해 rebinding 차단(ssrf.py:48-60). dead code(호출자 0)지만 의도된 미래 인프라(docstring). 무수정
-- ⚠️NEEDS-JUDGMENT `int(d["distance"])` — Kakao는 정수 미터 문자열 반환("1200") → 현재 미발화. 선택적 `int(float(...))`
+- ✅수정 완료(`f05d8b2`, NEEDS-JUDGMENT) `int(d["distance"])` — Kakao는 정수 미터 문자열 반환("1200") → 현재 미발화나 계약 드리프트 대비 `int(float(...))` 방어 파싱
 
 **messenger**
 - ✅REAL(low) `notify.py` XAUTOCLAIM `not claimed` 조기 break → 혼합 idle/대형 PEL에서 ~5s 재배달 지연(자가치유). 수정 = `not claimed` 분리절 제거, cursor만으로 종료
