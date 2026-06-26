@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 import duckdb
@@ -94,6 +95,30 @@ MIGRATIONS = [
 ]
 
 
+def connect_sqlite(path: str = SQLITE_DB_PATH) -> sqlite3.Connection:
+    """모든 SQLite 커넥션의 단일 진입점. 커넥션별 PRAGMA(busy_timeout·foreign_keys)를
+    보장한다 — ad-hoc sqlite3.connect 는 이를 누락해, to_thread 병렬 쓰기에서 SQLITE_BUSY·
+    FK 미적용을 유발한다(svc-agent.md 동시성 §). WAL 은 파일 영속이라 재설정 불요."""
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def duckdb_mutate(fn, *args, retries: int = 3):
+    """DuckDB DELETE/UPDATE 등 mutate sync 함수를 TransactionException 재시도로 감싼다.
+    같은 테이블 동시 mutate(self_heal·cleanup ↔ firehose INSERT)가 'Conflict on tuple
+    deletion!' 를 낼 수 있으나 희소 경로라 소폭 재시도로 흡수(svc-agent.md 정책 실측 근거).
+    append/read 경로는 호출 금지(무락)."""
+    for attempt in range(retries):
+        try:
+            return fn(*args)
+        except duckdb.TransactionException:
+            if attempt == retries - 1:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
 def init_databases():
     log.info("Initializing Agent databases")
     os.makedirs(os.path.dirname(SQLITE_DB_PATH), exist_ok=True)
@@ -129,11 +154,9 @@ def _reset_durable_baseline(conn) -> None:
 
 def init_sqlite():
     log.info("Connecting to SQLite", path=SQLITE_DB_PATH)
-    conn = sqlite3.connect(SQLITE_DB_PATH)
+    conn = connect_sqlite()
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        conn.execute("PRAGMA foreign_keys=ON;")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS schema_migrations (

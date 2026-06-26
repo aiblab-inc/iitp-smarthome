@@ -656,6 +656,8 @@ AutomationState = {
 
 > **핵심:** 동시성-임계 경로(firehose append)는 **무락이 정답**(락이 오히려 7× 해). 처리 대상은 **희소 mutate(DELETE/같은행 UPDATE)뿐**이며 거기에만 conflict-retry. "WAL이면 다 충분"은 **SQLite 한정** 표현이었고, DuckDB는 WAL과 무관하나 **append는 무락 안전·mutate만 retry**가 실측 결론. (probe 스크립트는 일회성 — 미커밋.)
 
+> **구현 플랜:** `design/plan-async-blocking-remediation.md` (B1~B24 일괄 해소 + 회귀 가드).
+
 ---
 
 ## 배포·프로세스 관리 (정본=DESIGN.md D12)
