@@ -517,7 +517,7 @@ AutomationState = {
 **현재 시각 주입 (D21-2):** 프롬프트 맨 앞에 `현재 시각: YYYY-MM-DD(요일) HH:MM, {timezone}` 한 줄을 주입한다. 타임존 출처는 `household.timezone`(D19 — HomeContext 인메모리 캐시, Redis 왕복 0). cron/datetime 트리거 생성(`create_*_rule`)과 상대 시각 발화("내일 아침 8시") 해석의 전제다.
 
 ### 1. 시맨틱 필터링 (Prompt Token Saver)
-- **화이트리스트 클러스터만 노출**: 사용자가 음성/채팅으로 실제 제어해야 하는 클러스터(`cl: 6 (OnOff)`, `cl: 8 (LevelControl)`, `cl: 257 (DoorLock)` 등)와 환경 맥락 판단에 필요한 센싱 클러스터(`cl: 1026 (Temp)`, `cl: 1029 (Humid)`, `cl: 1024 (Occupancy)` 등)만 선별하여 시스템 프롬프트에 동적 노출합니다.
+- **화이트리스트 클러스터만 노출**: 사용자가 음성/채팅으로 실제 제어해야 하는 클러스터(`cl: 6 (OnOff)`, `cl: 8 (LevelControl)`, `cl: 257 (DoorLock)` 등)와 환경 맥락 판단에 필요한 센싱 클러스터(`cl: 1026 (Temp)`, `cl: 1029 (Humid)`, `cl: 1030 (Occupancy)` 등)만 선별하여 시스템 프롬프트에 동적 노출합니다.
 - **관리성 클러스터 원천 차단**: 배터리 상태(`cl: 91 - PowerSource`)나 기본 기기 메타데이터(`cl: 40 - BasicInformation`, `cl: 62 - OperationalCredentials` 등)는 토큰 낭비와 환각 방지를 위해 프롬프트 생성 시 전면 필터링하여 감춥니다. (단, 배터리가 10% 이하 등 긴급 방전 위기 시에만 자동화 룰 엔진을 통해 예외적으로 경고 주입)
 
 ### 2. 자연어 치환 역매핑 (Semantic Translation)
