@@ -15,8 +15,7 @@ SYNC_HELPERS = {"_load_active_rules", "_log_execution_history",
 
 # (파일, async 함수명) — 수정 완료 시 제거. Task 7 후 빈 집합.
 KNOWN_PENDING = {
-    ("core.py", "self_heal"), ("core.py", "_log_state_to_duckdb"),
-    ("core.py", "_evaluate_event"), ("core.py", "scan_absence_rules"),
+    ("core.py", "scan_absence_rules"),
     ("core.py", "process_rule_execution"), ("core.py", "_dispatch_notify"),
     ("main.py", "Chat"), ("main.py", "GetScheduledRules"),
     ("main.py", "ListAutomationRules"), ("main.py", "CreateAutomationRule"),

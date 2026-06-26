@@ -27,6 +27,7 @@ from omnihub_shared.proto import gateway_pb2, gateway_pb2_grpc
 from omnihub_shared.proto import matter_pb2, matter_pb2_grpc
 from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
 from omnihub_shared.logger import get_logger
+import db
 
 log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
@@ -289,6 +290,32 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     return StructuredTool.from_function(func=_fn, name=name, description=description, args_schema=ArgsModel)
 
 
+def _mirror_regs_to_duckdb(devices: dict):
+    """B2 — DuckDB device_registrations_cache 전체 재구축 (DELETE+INSERT mutate).
+    db.duckdb_mutate 경유(재시도 래퍼) 전용 sync 헬퍼."""
+    conn = duckdb.connect(DUCKDB_PATH)
+    conn.execute("DELETE FROM device_registrations_cache;")
+    for (node_id, ep), dev in devices.items():
+        conn.execute(
+            "INSERT OR REPLACE INTO device_registrations_cache (node_id, endpoint_id, label, space_id) VALUES (?, ?, ?, ?);",
+            (node_id, ep, dev["label"], dev["space_id"])
+        )
+    conn.commit()
+    conn.close()
+
+
+def _insert_state_log(node_id: str, ep: int, cl: int, attribute: str, value: str, source: str):
+    """B3 — DuckDB device_state_log append-only INSERT (firehose).
+    asyncio.to_thread 직접 경유 — mutate 래퍼 불요(lock/retry-free 정책)."""
+    conn = duckdb.connect(DUCKDB_PATH)
+    conn.execute(
+        "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
+        (datetime.now(timezone.utc), node_id, ep, cl, attribute, value, source)
+    )
+    conn.commit()
+    conn.close()
+
+
 class HomeContext:
     def __init__(self, redis_client):
         self.redis = redis_client
@@ -342,9 +369,9 @@ class HomeContext:
         if self.gateway_stub:
             try:
                 log.info("Fetching home profile from Gateway via gRPC...")
-                response = self.gateway_stub.GetHomeProfile(
-                    gateway_pb2.GetHomeProfileRequest(),
-                    timeout=5.0
+                response = await asyncio.to_thread(
+                    self.gateway_stub.GetHomeProfile,
+                    gateway_pb2.GetHomeProfileRequest(), timeout=5.0
                 )
                 self.spaces = [{"id": s.id, "name": s.name} for s in response.spaces]
                 
@@ -444,17 +471,9 @@ class HomeContext:
         except Exception as e:
             log.error("Failed to load real-time device states from Redis", err=str(e))
 
-        # 4. Mirror to DuckDB device_registrations_cache
+        # 4. Mirror to DuckDB device_registrations_cache (mutate: DELETE+INSERT → duckdb_mutate 재시도 래퍼)
         try:
-            conn = duckdb.connect(DUCKDB_PATH)
-            conn.execute("DELETE FROM device_registrations_cache;")
-            for (node_id, ep), dev in self.devices.items():
-                conn.execute(
-                    "INSERT OR REPLACE INTO device_registrations_cache (node_id, endpoint_id, label, space_id) VALUES (?, ?, ?, ?);",
-                    (node_id, ep, dev["label"], dev["space_id"])
-                )
-            conn.commit()
-            conn.close()
+            await asyncio.to_thread(db.duckdb_mutate, _mirror_regs_to_duckdb, self.devices)
             log.info("Successfully mirrored device registrations to DuckDB Cache")
         except Exception as e:
             log.error("Failed to mirror device registrations to DuckDB", err=str(e))
@@ -564,14 +583,7 @@ class HomeContext:
 
     async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str, source: str = "user"):
         try:
-            # DuckDB는 동시성 이슈를 최소화하기 위해 짧은 커넥션으로 수행
-            conn = duckdb.connect(DUCKDB_PATH)
-            conn.execute(
-                "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
-                (datetime.now(timezone.utc), node_id, ep, cl, attribute, str(value), source)
-            )
-            conn.commit()
-            conn.close()
+            await asyncio.to_thread(_insert_state_log, node_id, ep, cl, attribute, str(value), source)
         except Exception as e:
             log.error("Failed to write state log to DuckDB", node_id=node_id, ep=ep, cl=cl, err=str(e))
 
@@ -836,7 +848,8 @@ class AutomationEngine:
         `{type:"event", source, entity_id, attribute, comparison, value}` 트리거를 대조하고,
         매칭 룰을 process_rule_execution 으로 디스패치(배열=OR)."""
         payload = payload or {}
-        for rule in self._load_active_rules():
+        rules = await asyncio.to_thread(self._load_active_rules)
+        for rule in rules:
             for trig in rule["trigger_events"]:
                 if trig.get("type") != "event":
                     continue
