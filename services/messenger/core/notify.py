@@ -264,7 +264,10 @@ class OutboundDelivery:
                         dc = await self._delivery_count(stream_redis, entry_id)
                         await self._process_critical(stream_redis, entry_id, fields, dc)
                     cursor = next_cursor
-                    if not claimed or _to_str(cursor) in ("0-0", "0"):
+                    # cursor 만으로 종료(canonical XAUTOCLAIM drain). 구 `not claimed` 조기 break 는
+                    # min-idle 필터로 현재 슬라이스가 비었어도 뒤쪽에 자격 엔트리가 있을 때 ~5s(XREAD block)
+                    # 지연시켰다. cursor 는 매 호출 전진하다 keyspace 일주 시 "0-0" 반환 → 무한루프 없음.
+                    if _to_str(cursor) in ("0-0", "0"):
                         break
                 first_pass = False
                 # 2. 신규 엔트리

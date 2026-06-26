@@ -64,8 +64,8 @@ class Runtime:
 
         self._healer = ReconnectHealer(self.redis, self.provider, manifest, extra=_reindex)
         while True:
+            pubsub = self.ps_redis.pubsub()
             try:
-                pubsub = self.ps_redis.pubsub()
                 await pubsub.subscribe(
                     config.CHAN_PROFILE_UPDATED,
                     config.CHAN_WS_ACTIVE_CHANGED,
@@ -82,7 +82,12 @@ class Runtime:
                 raise
             except Exception as e:
                 log.warning("control pubsub loop error, retrying", err=str(e))
-                await asyncio.sleep(2.0)
+            finally:
+                # 재시도(또는 취소) 전 항상 pubsub 닫기 — 과거엔 매 재연결마다 새 pubsub 만 만들고
+                # 옛 것을 aclose 안 해 연결이 풀에 반환되지 않고 누수했다(장기 운영 풀 고갈).
+                with contextlib.suppress(Exception):
+                    await pubsub.aclose()
+            await asyncio.sleep(2.0)
 
     async def _dispatch(self, channel: str, data) -> None:
         if channel == config.CHAN_PROFILE_UPDATED:
