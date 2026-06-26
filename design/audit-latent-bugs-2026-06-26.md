@@ -1,0 +1,81 @@
+# 잠재 버그 전수 감사 — 8개 백엔드 서비스 (2026-06-26)
+
+> **성격:** 병렬 코드리뷰 에이전트(언어별)의 **고신뢰 정적 발견**. **아직 1차 소스로 재검증·수정하지 않음** — 수정 전 상위 항목부터 재현/검증 권장. frontend는 우선순위상 제외. agent의 async-blocking·event= 로깅 2건은 이미 수정됨(재보고 제외).
+
+## 종합 (severity × 서비스)
+
+| 서비스 | CRIT | HIGH/Imp | MED | LOW | 총 |
+|---|---|---|---|---|---|
+| agent | 1 | 4 | 2 | — | 7 |
+| gateway | — | 2 | 5 | 2 | 9 |
+| matter | — | 2 | 4 | — | 6 |
+| scheduler | 1 | 3 | — | 1 | 5(+1) |
+| supervisor | — | 2 | 1 | 1 | 4 |
+| relay | — | 2 | — | 2 | 4 |
+| ext-tools | — | 2 | 1 | 1 | 4 |
+| messenger | 1 | 2 | 1 | — | 4 |
+
+---
+
+## 🔴 최우선 — CRITICAL / 보안 — **1차 소스 검증 완료(2026-06-26)**
+
+| # | 서비스 | 검증 결과 | 정정 |
+|---|---|---|---|
+| C1 | **agent** | ⚠️ **방향·영향 오류** — 리뷰어가 거꾸로 봄 | matter.js 정본: CO2=`0x40d`=1037·PM2.5=`0x42a`=1066·PM10=`0x42d`=1069. **`db.py` sensor_view(1037/1066/1069)가 정답** → 쿼리는 정상(빈 결과 아님). **진짜 버그 = `core.py:107,112,113` CLUSTER_NAMES의 1067/681/682**. 영향 = `core.py:2337` `if cl_id in CLUSTER_NAMES` 필터에 걸려 **공기질 센서가 LLM 프롬프트에서 누락**(쿼리 무관). 수정 = CLUSTER_NAMES ID를 1037/1066/1069로. 심각도 = Important(쿼리는 정상이므로 Critical 아님) |
+| C2 | **scheduler** | ✅ **메커니즘 확정**(latent) | `main.go:370` 창=`[at,at+grace]`, 틱=10초(`:187`). grace=0이면 `now==at` 10초틱 정밀도 → 사실상 미발화. floor/기본값 **없음**(`rebuildRulesMap:316` 미적용·검증은 `at` 존재만). LIVE 조건 = grace 누락(LLM/API omitempty). 설계doc은 grace 설정을 예시하나 코드 미강제. 수정 = 등록시 floor≥1 + warn |
+| C3 | **messenger** | ✅ **확정** | `discord_bot/main.py:87` client_task에 done_callback 없음, try 본문은 `await stop.wait()`만(`:101`) → `client.start()` 예외 시 stop 미set → 영구 hang. 리뷰어 정확. 수정 = `client_task.add_done_callback(→stop.set())` |
+| S1 | **matter** | ✅ **핵심 확정**; ⚠️ "영구 무제한 PIN"은 불확실 | `index.js:1002-1037` DoorLock 6호출 전부 bare await(Promise.race 타임아웃 없음 — InvokeCommand와 불일치 확인). hang 시 **고아 슬롯+콜백 무한대기+레지스트리 미기록→sweep 미회수** 확정. 단 userType=`YearDayScheduleUser`라 스케줄 미설정 시 **거부될 수도**(잠금 구현 의존) → "무제한 PIN" 단정 불가. 수정 = 각 호출 Promise.race + 실패시 clearUser 롤백 |
+
+## 🟠 HIGH / Important
+
+**agent**
+- bare `asyncio.create_task` (core.py:576,583) GC 취약 — main.py `_spawn` 미적용 → DuckDB 로그 task 유실
+- `_insert_state_log`(core.py:312)·`_duckdb_last_event_ts`(908)·`_sync_load_analysis_inputs`(main.py:127) **try/finally 누락 → DuckDB 연결 누수**
+- `UpdateAutomationRule`(main.py:671) trigger_events JSON 파싱 abort 후 **`return` 누락 → NameError 위험**(Task6 수정과 별개 경로)
+- self_heal devices 전면 교체 중 이벤트 덮어쓰기(MED)·`split(":")` vs `rsplit`(MED, 콜론 포함 node_id ValueError)
+
+**gateway**
+- `auth_s2s.go:54` GET의 async `mirrorToRedis`가 stale(60s 캐시) 프로파일로 PUT fresh 미러 덮어씀
+- `db.go:218,234` `GetHomeProfileSnapshot` **`rows.Err()` 미확인 → 부분 DB 읽기가 성공으로 전파**(불완전 홈프로파일 브로드캐스트)
+
+**matter**
+- `index.js:913,978` `Commission`/`OpenCommissioningWindow` `node.events.initialized` **타임아웃 누락 → 무한 hang**·콜백 미호출·누수
+
+**scheduler**
+- rrule을 **세대 타임존 무시 UTC 계산**(rrule-go 하드코딩) → "매일 08:00"이 17:00 서울 발화
+- cron `sched.Next()` zero-value 미가드 → 불가능 표현(2/30) 1회 garbage 발화 후 정지(rrule은 가드, cron 누락)
+- pubsub goroutine 채널 close 시 영구 종료 → 규칙/타임존 변경에 **귀머거리**(재시작 루프 부재)
+
+**supervisor**
+- `runtime_docker.go:87` reconcile 루프가 **이미지 풀 중 무기한 블록**(bgCtx 데드라인 없음) → 전 확장 수렴·crash-loop 관찰 정지
+- `manager.go:500/585` `Remove` vs `reconcileOne` **TOCTOU → 고아 컨테이너**(삭제된 확장이 관리불가 UnlessStopped로 부활)
+
+**relay**
+- `verify.go:129` `maybeReload` **TOCTOU**(RLock→Unlock→call 간극) → 디바운스 무력화 = 위조 kid 폭주 Redis 읽기 증폭(유일 방어 우회)
+- `main.go:79` gRPC `Serve` 조기 종료 시 `<-sigCh` 영구 블로킹 → **조용한 서비스 불가**(heartbeat 정상 보고)
+
+**ext-tools**
+- `kakao.py:79` `d["place_name"]` 직접 접근(유일 비-`.get()`) → 한 문서 필드 누락 시 **장소 검색 결과 전체 KeyError 소실**
+- `main.py:238` 비주소 `household_updated`에서 지오코딩 일시 실패 시 `home.xy=None` 덮어씀 → **위치 맥락 영구 소실**(전국 검색)
+
+**messenger**
+- `notify.py:263` XAUTOCLAIM `not claimed` 조기 break → min_idle 필터로 PEL 재청구 ~5초 지연
+- `runtime.py:68` pubsub 재연결마다 `aclose()` 누락 → **연결 누수**(장기 운영 Redis 풀 고갈)
+
+## 🟡 MEDIUM / LOW (요약)
+
+- **gateway** MED: `UpdateSpaceTx` RowsAffected 미확인(없는 space PUT→200)·`DeleteSpaceTx`/`DeleteDeviceTx` 쿼리 실패 시 부분 커밋·WS `control` `context.Background()`(WS 종료 후 gRPC 10s 지속)·`writePresence` HGet→HSet 비원자(중복 presence_updated). LOW: `parseRedisValue` 문자열→`null`·`handlePresenceDeviceRegister` 월패드 가드 부재(user_id="" 행)
+- **matter** MED: sweep `setInterval` 미저장(종료 미정리)·동시 stateChanged 가용성 불일치·`WriteAttribute` oneof 미설정→undefined 세터·동시 Commission 리스너 이중등록(double-publish)
+- **supervisor** MED: 종료 시 reconcile goroutine join 부재. LOW: `Enable()` SetDesired+SetState 비원자(다음 tick 자가치유)
+- **relay** LOW: `TxPipelined` per-cmd 에러 폐기·재연결 이중 goroutine. (열림 Q: PASETO exp 무기한)
+- **scheduler** LOW: `os.Exit(0)` defer rdb.Close 우회. (열림 Q: datetime 재시작 중 at-most-once는 하위 S4 게이트 의존)
+- **ext-tools** MED: ssrf `safe_client` 비결정 IP 핀(현재 **dead code**·미호출). LOW: `int(d["distance"])` 소수점 ValueError
+
+## 면역 (검토 제외 근거)
+- **Go 서비스 전반**: goroutine-per-RPC라 "단일 이벤트 루프 블로킹" 버그 클래스엔 구조적 면역(단 위 Go 발견은 동시성/에러처리 등 *다른* 클래스).
+- **async-blocking I/O 클래스**: ext-tools·messenger·matter 전수 검토 결과 없음(별도 감사). agent만 해당했고 수정 완료.
+
+## 권장 다음 단계
+1. 🔴 C1~C3·S1 **1차 소스 재검증** 후 수정(검증 없이 수정 금지 — CLAUDE.md).
+2. 서비스별 HIGH는 담당 트랙에서 일괄.
+3. agent HIGH 중 `_insert_state_log` try/finally·`UpdateAutomationRule` return은 직전 async 작업과 동일 패턴 — 빠른 후속 가능.
