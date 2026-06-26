@@ -653,6 +653,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.error("ToggleAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
+            return
         if not row:
             await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
         try:
@@ -704,6 +705,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.error("UpdateAutomationRule failed", rule_id=request.rule_id, err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
+            return
         if changed == 0 or not row:
             await context.abort(grpc.StatusCode.NOT_FOUND, f"Rule {request.rule_id} not found")
         try:
@@ -753,6 +755,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.error("ApproveSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
+            return
         if result is None:
             await context.abort(grpc.StatusCode.NOT_FOUND,
                                 f"Suggestion {request.suggestion_id} not found or already processed")
