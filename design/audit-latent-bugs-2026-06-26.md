@@ -35,8 +35,8 @@
 - self_heal devices 전면 교체 중 이벤트 덮어쓰기(MED)·`split(":")` vs `rsplit`(MED, 콜론 포함 node_id ValueError)
 
 **gateway**
-- `auth_s2s.go:54` GET의 async `mirrorToRedis`가 stale(60s 캐시) 프로파일로 PUT fresh 미러 덮어씀
-- `db.go:218,234` `GetHomeProfileSnapshot` **`rows.Err()` 미확인 → 부분 DB 읽기가 성공으로 전파**(불완전 홈프로파일 브로드캐스트)
+- ✅ **수정 완료(c98ed77)** `auth_s2s.go:54` GET의 async `mirrorToRedis`가 stale(60s 캐시) 프로파일로 PUT fresh 미러 덮어씀 → in-proc `updated_at` 가드 + `InvalidateUser`
+- ✅ **수정 완료(c98ed77)** `db.go:218,234` `GetHomeProfileSnapshot` `rows.Err()` 미확인 → 부분 DB 읽기가 성공으로 전파 → 두 루프 Err() 확인 추가
 
 **matter**
 - `index.js:913,978` `Commission`/`OpenCommissioningWindow` `node.events.initialized` **타임아웃 누락 → 무한 hang**·콜백 미호출·누수
