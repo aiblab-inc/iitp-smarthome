@@ -100,7 +100,6 @@ def _insert_extension_log(svc_name: str, event_type: str, data_str: str) -> None
 
 def _sync_load_analysis_inputs(now: datetime) -> tuple:
     """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
-    import duckdb as _duckdb
     conn = db.connect_sqlite()
     try:
         cur = conn.cursor()
@@ -125,7 +124,7 @@ def _sync_load_analysis_inputs(now: datetime) -> tuple:
 
     extension_log_summary = []
     try:
-        _dconn = _duckdb.connect(DUCKDB_PATH)
+        _dconn = duckdb.connect(DUCKDB_PATH)
         _rows = _dconn.execute("""
             SELECT service, event_type, COUNT(*) AS event_count, MAX(ts)::TEXT AS last_seen
             FROM extension_log
@@ -189,8 +188,6 @@ def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
 
 def _detect_device_patterns(home, now: datetime) -> list:
     """device_state_log source='user' 에서 반복 제어 패턴을 감지해 제안 목록을 반환한다."""
-    import duckdb as _duckdb
-
     if now.tzinfo is None:
         raise ValueError("_detect_device_patterns: now는 timezone-aware datetime이어야 합니다.")
 
@@ -217,7 +214,7 @@ def _detect_device_patterns(home, now: datetime) -> list:
         pass
 
     try:
-        dconn = _duckdb.connect(DUCKDB_PATH)
+        dconn = duckdb.connect(DUCKDB_PATH)
         pattern_rows = dconn.execute("""
             SELECT node_id, endpoint_id, cluster_id, attribute, value,
                    CAST(EXTRACT(hour FROM ts) AS INTEGER) AS hour,
@@ -1323,31 +1320,30 @@ def _cleanup_duckdb(now: datetime) -> None:
     """startup_cleanup의 DuckDB DELETE 블록 — db.duckdb_mutate 경유(재시도 보호) 대상.
     TransactionException은 re-raise → duckdb_mutate 재시도 루프가 흡수.
     broad except는 로그 후 계속(비치명적 cleanup 실패)."""
-    import duckdb as _duckdb
     # 1. device_state_log: 1년 초과 레코드 제거
     try:
-        conn = _duckdb.connect(DUCKDB_PATH)
+        conn = duckdb.connect(DUCKDB_PATH)
         try:
             conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
             conn.commit()
         finally:
             conn.close()
         log.info("Cleaned up expired DuckDB device state logs")
-    except _duckdb.TransactionException:
+    except duckdb.TransactionException:
         raise   # duckdb_mutate가 재시도
     except Exception as e:
         log.warning("Failed to clean up DuckDB device state logs", err=str(e))
 
     # 2. extension_log: 6개월 초과 레코드 제거
     try:
-        conn = _duckdb.connect(DUCKDB_PATH)
+        conn = duckdb.connect(DUCKDB_PATH)
         try:
             conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
             conn.commit()
         finally:
             conn.close()
         log.info("Cleaned up expired DuckDB extension logs")
-    except _duckdb.TransactionException:
+    except duckdb.TransactionException:
         raise   # duckdb_mutate가 재시도
     except Exception as e:
         log.warning("Failed to clean up DuckDB extension logs", err=str(e))

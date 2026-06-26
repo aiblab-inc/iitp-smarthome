@@ -1,7 +1,15 @@
 """async def 본문의 미래핑 동기 blocking I/O 회귀 가드 (svc-agent.md 동시성 § B1~B24).
 ratchet: 현재 위반 == KNOWN_PENDING 정확 일치. 신규 위반 또는 stale 항목이면 실패.
 Task 3~7 이 수정 시 해당 함수를 KNOWN_PENDING 에서 제거 → 최종 빈 집합.
-실행: python test_no_blocking_io_in_async.py"""
+실행: python test_no_blocking_io_in_async.py
+
+탐지 어휘:
+  CONNECT_MODS  — sqlite3/duckdb/_duckdb 의 .connect() 직접 호출
+  SYNC_GRPC     — 동기 gRPC 메서드 이름
+  SYNC_HELPERS  — 동기 헬퍼 함수 이름
+  MUST_BE_THREADED — blocking I/O를 내부적으로 수행하므로 async def 안에서
+                     asyncio.to_thread 없이 직접 호출 금지인 함수 이름
+                     (connect_sqlite: SQLite 연결+PRAGMA, _sync_redis_publish: sync Redis publish)"""
 import ast
 import os
 import pathlib
@@ -12,6 +20,7 @@ SYNC_GRPC = {"InvokeCommand", "WriteAttribute", "GetHomeProfile",
              "AssignDevice", "GrantGuestAccess"}
 SYNC_HELPERS = {"_load_active_rules", "_log_execution_history",
                 "_duckdb_last_event_ts", "_load_rule_by_id", "_consume_datetime_rule"}
+MUST_BE_THREADED = {"connect_sqlite", "_sync_redis_publish"}
 
 # Task 7 완료 — 빈 집합. 이제 순수 회귀 가드: 신규 async 위반 0 영구 강제.
 KNOWN_PENDING: set = set()
@@ -52,8 +61,13 @@ def _is_violation(call):
             return True
         if f.attr in SYNC_HELPERS:
             return True
-    if isinstance(f, ast.Name) and f.id in SYNC_HELPERS:
-        return True
+        if f.attr in MUST_BE_THREADED:
+            return True
+    if isinstance(f, ast.Name):
+        if f.id in SYNC_HELPERS:
+            return True
+        if f.id in MUST_BE_THREADED:
+            return True
     return False
 
 
