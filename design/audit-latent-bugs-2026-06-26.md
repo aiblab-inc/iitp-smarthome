@@ -49,10 +49,11 @@
 **supervisor**
 - ✅ **수정 완료(e367565)** `runtime_docker.go` ensureImage reconcile 루프가 **이미지 풀 중 무기한 블록**(루트 ctx 데드라인 없음·단일 goroutine) → 전 확장 수렴·crash-loop 관찰 정지 → pull 호출에만 `context.WithTimeout(OMNIHUB_PULL_TIMEOUT, 기본 5분)`, 로컬 fallback ImageList 는 부모 ctx 유지
 - ✅ **수정 완료(e367565)** `manager.go:500/585` `Remove` vs `reconcileOne` **TOCTOU → 고아 컨테이너**(삭제된 확장이 관리불가 UnlessStopped로 부활) → coarse `lifeMu` 단일 뮤텍스로 두 본문 상호배제 + reconcileOne ErrNotFound benign. 회귀 가드 `TestRemoveReconcileNoOrphan`(수정 전 실패·후 통과, -race)
+- ⬜ **추가 발견(2026-06-26, 미수정)** `main.go:115/125` gRPC `Serve` 조기 종료 시 `<-sigCh` 영구 블로킹 → **조용한 서비스 불가**(relay 와 동일 패턴 — audit 원본이 relay 만 플래그). 수정 = relay 04af1aa 와 동형(serveErrCh + select + os.Exit(1)). 전 core main.go 점검 결과 silent-down 영향 = **relay(수정)·supervisor(잔존) 2개뿐**(gateway·scheduler 면역)
 
 **relay**
-- `verify.go:129` `maybeReload` **TOCTOU**(RLock→Unlock→call 간극) → 디바운스 무력화 = 위조 kid 폭주 Redis 읽기 증폭(유일 방어 우회)
-- `main.go:79` gRPC `Serve` 조기 종료 시 `<-sigCh` 영구 블로킹 → **조용한 서비스 불가**(heartbeat 정상 보고)
+- ✅ **수정 완료(04af1aa)** `verify.go` `maybeReload` **TOCTOU**(RLock→Unlock→call 간극) → 디바운스 무력화 = 위조 kid 폭주 Redis 읽기 증폭(유일 pre-auth 방어 우회) → check+슬롯선점(lastReload 갱신)을 동일 배타락 안 원자화. 회귀 가드 `TestMaybeReloadDebounceAtomic`(50 동시호출 → 수정 전 50 GET 실패·후 1 GET)
+- ✅ **수정 완료(04af1aa)** `main.go` gRPC `Serve` 조기 종료 시 `<-sigCh` 영구 블로킹 → **조용한 서비스 불가**(heartbeat 정상 보고) → buffered serveErrCh + select, 비정상 종료 시 os.Exit(1). ⚠️ **동일 패턴 supervisor main.go 잔존**(audit 미플래그분 — 아래 추가발견). gateway(goroutine 내 os.Exit)·scheduler(gRPC 서버 없음)는 면역
 
 **ext-tools**
 - `kakao.py:79` `d["place_name"]` 직접 접근(유일 비-`.get()`) → 한 문서 필드 누락 시 **장소 검색 결과 전체 KeyError 소실**
