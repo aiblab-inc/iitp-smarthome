@@ -110,10 +110,12 @@ func main() {
 	}
 	grpcServer := grpc.NewServer()
 	pb.RegisterSupervisorServiceServer(grpcServer, newSupervisorServer(mgr, log))
+	// Serve 가 예기치 않게 조기 종료하면 main 에 알려 프로세스를 시끄럽게 죽인다(GracefulStop 시엔 nil 반환→무송신).
+	serveErrCh := make(chan error, 1)
 	go func() {
 		log.Info("SupervisorService gRPC listening", "addr", cfg.ListenAddr)
 		if serveErr := grpcServer.Serve(lis); serveErr != nil {
-			log.Error("gRPC serve stopped", "err", serveErr, "event", "service.grpc_stopped")
+			serveErrCh <- serveErr
 		}
 	}()
 
@@ -122,8 +124,16 @@ func main() {
 	// graceful shutdown.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-	log.Info("shutdown signal received, stopping")
-	grpcServer.GracefulStop()
-	cancel()
+	select {
+	case <-sigCh:
+		log.Info("shutdown signal received, stopping")
+		grpcServer.GracefulStop()
+		cancel()
+	case serveErr := <-serveErrCh:
+		// Serve 가 죽었는데 main 이 <-sigCh 로 영구 블록하면 heartbeat 가 healthy 를 계속 보고하는 silent
+		// service-down 이 된다(제어플레인 무응답·관측 불가). 비정상 종료로 띄워 오케스트레이터가 재시작하게.
+		log.Error("gRPC serve stopped unexpectedly, exiting", "err", serveErr, "event", "service.grpc_stopped")
+		cancel()
+		os.Exit(1)
+	}
 }
