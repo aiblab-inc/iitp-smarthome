@@ -39,7 +39,7 @@
 - ✅ **수정 완료(c98ed77)** `db.go:218,234` `GetHomeProfileSnapshot` `rows.Err()` 미확인 → 부분 DB 읽기가 성공으로 전파 → 두 루프 Err() 확인 추가
 
 **matter**
-- `index.js:913,978` `Commission`/`OpenCommissioningWindow` `node.events.initialized` **타임아웃 누락 → 무한 hang**·콜백 미호출·누수
+- ✅ **수정 완료(fb9c1e8)** `index.js:913,978` `Commission`/`OpenCommissioningWindow` `node.events.initialized` **타임아웃 누락 → 무한 hang**·콜백 미호출·누수 → InvokeCommand(828)/WriteAttribute(870) canonical 과 byte-identical 하게 `Promise.race([..., timeout(COMMAND_TIMEOUT_MS, 'initialized')])` 적용. 정적 가드 `commission_init_timeout.test.js`(bare await 금지, 수정 전 실패·후 통과)
 
 **scheduler**
 - rrule을 **세대 타임존 무시 UTC 계산**(rrule-go 하드코딩) → "매일 08:00"이 17:00 서울 발화
