@@ -20,6 +20,8 @@ from omnihub_shared.proto import agent_pb2, agent_pb2_grpc
 from omnihub_shared.proto import events_pb2
 from omnihub_shared.logger import configure, get_logger, bind_trace, clear_trace
 
+import db
+
 from core import (
     HomeContext,
     AutomationEngine,
@@ -275,6 +277,161 @@ def _redis_tcp() -> tuple[str, int]:
     h, _, p = os.getenv("REDIS_ADDR", "127.0.0.1:6379").partition(":")
     return h or "127.0.0.1", int(p or 6379)
 
+
+# ---------------------------------------------------------------------------
+# SQLite sync helpers (B7~B16) — asyncio.to_thread 에서 호출. 순수 DB I/O만 담는다.
+# ---------------------------------------------------------------------------
+
+def _db_scheduled_rules():
+    """B7: 활성 자동화 룰 (id, trigger_events) 전체 반환. 필터링은 호출자(핸들러) 담당."""
+    conn = db.connect_sqlite()
+    cur = conn.cursor()
+    cur.execute("SELECT id, trigger_events FROM automation_rules WHERE enabled = 1;")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+
+def _db_list_rules():
+    """B8: 자동화 룰 전체 목록 반환."""
+    conn = db.connect_sqlite()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
+        "FROM automation_rules ORDER BY created_at DESC;"
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+
+def _db_create_rule(rule_id, name, trigger_events, action, now):
+    """B9: 자동화 룰 INSERT + commit."""
+    conn = db.connect_sqlite()
+    conn.execute(
+        "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 1, 'user', ?, ?);",
+        (rule_id, name, trigger_events, action, now, now)
+    )
+    conn.commit()
+    conn.close()
+
+
+def _db_toggle_rule(enabled, now, rule_id):
+    """B10: enabled 업데이트 + commit + SELECT. 룰 부재 시 None 반환."""
+    conn = db.connect_sqlite()
+    conn.execute(
+        "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
+        (1 if enabled else 0, now, rule_id)
+    )
+    conn.commit()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
+        "FROM automation_rules WHERE id = ?;", (rule_id,)
+    )
+    row = cur.fetchone()
+    conn.close()
+    return row  # None 이면 핸들러가 NOT_FOUND abort
+
+
+def _db_update_rule(sets, params, rule_id):
+    """B11: 동적 UPDATE + commit + SELECT. (changed, row) 반환. row=None 또는 changed=0 이면 NOT_FOUND."""
+    conn = db.connect_sqlite()
+    cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
+    conn.commit()
+    changed = cur.rowcount
+    row = conn.execute(
+        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at, "
+        "action_type, severity, audience, dedup_field, dedup_window, template, seed_key "
+        "FROM automation_rules WHERE id = ?;", (rule_id,)
+    ).fetchone()
+    conn.close()
+    return changed, row
+
+
+def _db_delete_rule(rule_id):
+    """B12: 자동화 룰 DELETE + commit."""
+    conn = db.connect_sqlite()
+    conn.execute("DELETE FROM automation_rules WHERE id = ?;", (rule_id,))
+    conn.commit()
+    conn.close()
+
+
+def _db_pending_suggestions(now_iso):
+    """B13: 만료되지 않은 pending 제안 목록 반환."""
+    conn = db.connect_sqlite()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, pattern_json, suggestion_text, created_at, expires_at "
+        "FROM pending_suggestions WHERE status = 'pending' AND expires_at > ? "
+        "ORDER BY created_at DESC;",
+        (now_iso,)
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+
+def _db_approve_suggestion(sug_id, rule_id, now):
+    """B14: 제안 승인 — SELECT + INSERT automation_rules + UPDATE status, 단일 트랜잭션.
+    제안 미존재 시 None 반환(핸들러가 NOT_FOUND abort). 성공 시 True 반환."""
+    conn = db.connect_sqlite()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT pattern_json, suggestion_text FROM pending_suggestions "
+        "WHERE id = ? AND status = 'pending';",
+        (sug_id,)
+    )
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        return None  # 핸들러가 NOT_FOUND abort
+    pattern = json.loads(row[0])
+    trigger_events = json.dumps(
+        [{"type": "description", "description": pattern.get("trigger", "")}],
+        ensure_ascii=False
+    )
+    action = pattern.get("action", row[1])
+    conn.execute(
+        "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 1, 'suggestion', ?, ?);",
+        (rule_id, row[1], trigger_events, action, now, now)
+    )
+    conn.execute(
+        "UPDATE pending_suggestions SET status = 'approved' WHERE id = ?;",
+        (sug_id,)
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def _db_reject_suggestion(sug_id):
+    """B15: 제안 status = 'rejected' 업데이트 + commit."""
+    conn = db.connect_sqlite()
+    conn.execute(
+        "UPDATE pending_suggestions SET status = 'rejected' WHERE id = ?;",
+        (sug_id,)
+    )
+    conn.commit()
+    conn.close()
+
+
+def _db_record_dead_letter(dl_id, stream_id, target_user_id, message, severity,
+                            delivery_count, reason, correlation_id, failed_at):
+    """B16: notification_dead_letter INSERT + commit."""
+    conn = db.connect_sqlite()
+    conn.execute(
+        "INSERT INTO notification_dead_letter "
+        "(id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        (dl_id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at),
+    )
+    conn.commit()
+    conn.close()
+
+
 class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     def __init__(self, core: AgentCore):
         self.core = core
@@ -426,13 +583,10 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
         try:
             log.info("GetScheduledRules called by scheduler")
-            
+
             rules_list = []
             try:
-                conn = sqlite3.connect(SQLITE_DB_PATH)
-                cursor = conn.cursor()
-                cursor.execute("SELECT id, trigger_events FROM automation_rules WHERE enabled = 1;")
-                rows = cursor.fetchall()
+                rows = await asyncio.to_thread(_db_scheduled_rules)
                 for r in rows:
                     raw = r[1]
                     # 시간형 트리거(cron/datetime/rrule)를 하나라도 가진 룰만 Scheduler에 반환한다
@@ -451,7 +605,6 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                             trigger_events=raw # raw JSON string
                         )
                     )
-                conn.close()
             except Exception as e:
                 log.error("Failed to load scheduled rules from SQLite", err=str(e))
 
@@ -463,14 +616,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def ListAutomationRules(self, request, context):
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
-                "FROM automation_rules ORDER BY created_at DESC;"
-            )
-            rows = cursor.fetchall()
-            conn.close()
+            rows = await asyncio.to_thread(_db_list_rules)
             rules = [
                 agent_pb2.AutomationRuleMsg(
                     rule_id=r[0], name=r[1], trigger_events=r[2], action=r[3],
@@ -487,14 +633,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         now = datetime.now(timezone.utc).isoformat()
         trigger_events = request.trigger_events or "[]"
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 1, 'user', ?, ?);",
-                (rule_id, request.name, trigger_events, request.action, now, now)
-            )
-            conn.commit()
-            conn.close()
+            await asyncio.to_thread(_db_create_rule, rule_id, request.name, trigger_events, request.action, now)
         except Exception as e:
             log.error("CreateAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -510,19 +649,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     async def ToggleAutomationRule(self, request, context):
         now = datetime.now(timezone.utc).isoformat()
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
-                (1 if request.enabled else 0, now, request.rule_id)
-            )
-            conn.commit()
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
-                "FROM automation_rules WHERE id = ?;", (request.rule_id,)
-            )
-            row = cursor.fetchone()
-            conn.close()
+            row = await asyncio.to_thread(_db_toggle_rule, request.enabled, now, request.rule_id)
         except Exception as e:
             log.error("ToggleAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -573,15 +700,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         sets.append("updated_at = ?"); params.append(datetime.now(timezone.utc).isoformat())
         params.append(request.rule_id)
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
-            conn.commit()
-            changed = cur.rowcount
-            row = conn.execute(
-                "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at, "
-                "action_type, severity, audience, dedup_field, dedup_window, template, seed_key "
-                "FROM automation_rules WHERE id = ?;", (request.rule_id,)).fetchone()
-            conn.close()
+            changed, row = await asyncio.to_thread(_db_update_rule, sets, params, request.rule_id)
         except Exception as e:
             log.error("UpdateAutomationRule failed", rule_id=request.rule_id, err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -601,10 +720,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def DeleteAutomationRule(self, request, context):
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute("DELETE FROM automation_rules WHERE id = ?;", (request.rule_id,))
-            conn.commit()
-            conn.close()
+            await asyncio.to_thread(_db_delete_rule, request.rule_id)
         except Exception as e:
             log.error("DeleteAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -616,16 +732,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def GetPendingSuggestions(self, request, context):
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, pattern_json, suggestion_text, created_at, expires_at "
-                "FROM pending_suggestions WHERE status = 'pending' AND expires_at > ? "
-                "ORDER BY created_at DESC;",
-                (datetime.now(timezone.utc).isoformat(),)
-            )
-            rows = cursor.fetchall()
-            conn.close()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            rows = await asyncio.to_thread(_db_pending_suggestions, now_iso)
             suggestions = [
                 agent_pb2.PendingSuggestionMsg(
                     id=r[0], pattern_json=r[1], suggestion_text=r[2],
@@ -641,39 +749,13 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         now = datetime.now(timezone.utc).isoformat()
         rule_id = f"rule-{uuid.uuid4().hex[:8]}"
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT pattern_json, suggestion_text FROM pending_suggestions "
-                "WHERE id = ? AND status = 'pending';",
-                (request.suggestion_id,)
-            )
-            row = cursor.fetchone()
-            if not row:
-                conn.close()
-                await context.abort(grpc.StatusCode.NOT_FOUND,
-                                    f"Suggestion {request.suggestion_id} not found or already processed")
-                return
-            pattern = json.loads(row[0])
-            trigger_events = json.dumps(
-                [{"type": "description", "description": pattern.get("trigger", "")}],
-                ensure_ascii=False
-            )
-            action = pattern.get("action", row[1])
-            conn.execute(
-                "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 1, 'suggestion', ?, ?);",
-                (rule_id, row[1], trigger_events, action, now, now)
-            )
-            conn.execute(
-                "UPDATE pending_suggestions SET status = 'approved' WHERE id = ?;",
-                (request.suggestion_id,)
-            )
-            conn.commit()
-            conn.close()
+            result = await asyncio.to_thread(_db_approve_suggestion, request.suggestion_id, rule_id, now)
         except Exception as e:
             log.error("ApproveSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        if result is None:
+            await context.abort(grpc.StatusCode.NOT_FOUND,
+                                f"Suggestion {request.suggestion_id} not found or already processed")
         try:
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
@@ -682,13 +764,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def RejectSuggestion(self, request, context):
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "UPDATE pending_suggestions SET status = 'rejected' WHERE id = ?;",
-                (request.suggestion_id,)
-            )
-            conn.commit()
-            conn.close()
+            await asyncio.to_thread(_db_reject_suggestion, request.suggestion_id)
         except Exception as e:
             log.error("RejectSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -699,25 +775,18 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         # Messenger는 이 응답 ok=true 수신 후에만 XACK → 여기서 실패(abort)하면 미-ack로 PEL 잔류·재청구.
         dl_id = f"dl-{uuid.uuid4().hex[:12]}"
         try:
-            conn = sqlite3.connect(SQLITE_DB_PATH)
-            conn.execute(
-                "INSERT INTO notification_dead_letter "
-                "(id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
-                (
-                    dl_id,
-                    request.stream_id or None,
-                    request.target_user_id,
-                    request.message,
-                    request.severity or "critical",
-                    int(request.delivery_count),
-                    request.reason,
-                    request.correlation_id or None,
-                    datetime.now(timezone.utc).isoformat(),
-                ),
+            await asyncio.to_thread(
+                _db_record_dead_letter,
+                dl_id,
+                request.stream_id or None,
+                request.target_user_id,
+                request.message,
+                request.severity or "critical",
+                int(request.delivery_count),
+                request.reason,
+                request.correlation_id or None,
+                datetime.now(timezone.utc).isoformat(),
             )
-            conn.commit()
-            conn.close()
         except Exception as e:
             log.error("RecordDeadLetter failed", err=str(e), target_user_id=request.target_user_id)
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
