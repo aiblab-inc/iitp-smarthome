@@ -4,6 +4,7 @@ Task 3~7 이 수정 시 해당 함수를 KNOWN_PENDING 에서 제거 → 최종 
 실행: python test_no_blocking_io_in_async.py"""
 import ast
 import os
+import pathlib
 
 FILES = ["core.py", "main.py"]
 CONNECT_MODS = {"sqlite3", "duckdb", "_duckdb"}
@@ -69,7 +70,7 @@ def _is_violation(call):
 
 def _violations_in(path):
     found = set()
-    tree = ast.parse(open(path, encoding="utf-8").read())
+    tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
     fname = os.path.basename(path)
     for node in ast.walk(tree):
         if not isinstance(node, ast.AsyncFunctionDef):
