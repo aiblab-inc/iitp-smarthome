@@ -1,189 +1,71 @@
-import { StrictMode, useEffect, useRef, useState, useCallback } from 'react';
+// frontend/wallpad/src/app.tsx (전체 교체 — prototype 폐기)
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ChatConsole } from './components/ChatConsole';
-import { HomeControl } from './components/HomeControl';
-import { FamilyState } from './components/FamilyState';
-import type { DeviceStateMap, Space, Device, WSIncoming, WSChatMsg, AutomationRule } from '@omnihub/ui';
+import { createDeviceStore, useDeviceStore, type WSRouter } from '@omnihub/ui';
+import { createBaselineWS } from './wallpadWS';
+import { apiGet } from './wallpadAuth';
+import { Header } from './components/Header';
+import { ControlCanvas } from './components/ControlCanvas';   // Task 7
+import { ChatDrawer } from './components/ChatDrawer';         // Task 9
 import './app.css';
 
-const GW_HTTP = (import.meta.env.VITE_GATEWAY_HTTP as string | undefined) ?? 'http://localhost:8080';
-const GW_WS   = (import.meta.env.VITE_GATEWAY_WS   as string | undefined) ?? 'ws://localhost:8080/ws';
+interface Space { id: string; name: string; }
+interface WallpadDevice { node_id: string; endpoint_id: number; label: string; space_id: string; device_type: number; }
 
 function App() {
-  const [spaces, setSpaces]       = useState<Space[]>([]);
-  const [devices, setDevices]     = useState<Device[]>([]);
-  const [states, setStates]       = useState<DeviceStateMap>({});
-  const [rules, setRules]         = useState<AutomationRule[]>([]);
+  const store = useMemo(() => createDeviceStore(), []);
+  const states = useDeviceStore(store);
   const [connected, setConnected] = useState(false);
-  const [now, setNow]             = useState(() => new Date());
-
-  const wsRef          = useRef<WebSocket | null>(null);
-  const chatHandlerRef = useRef<((msg: WSChatMsg) => void) | null>(null);
-  const statesRef      = useRef<DeviceStateMap>({});
-  statesRef.current    = states;
-  const pendingRef     = useRef(new Map<string, { prev: DeviceStateMap[string] | undefined; timer: ReturnType<typeof setTimeout> }>());
-  const [controlError, setControlError] = useState<string | null>(null);
-
-  // 평면도 geometry 보관(§13-6 live-bound 소비). post-MVP FloorplanView(§2 풀 캔버스)가 이 데이터를
-  // 렌더하며, floorplan_changed WS 신호 수신 시 refetch 로 타 단말 재오서링이 라이브 반영된다.
-  const floorplanRef = useRef<{ data: unknown; version: number } | null>(null);
-  const loadFloorplan = useCallback(() => {
-    fetch(`${GW_HTTP}/api/floorplan`)
-      .then(r => (r.ok ? r.json() : null)) // 404 = 미작성 → 그리드 폴백(null)
-      .then((fp: { data: unknown; version: number } | null) => { floorplanRef.current = fp; })
-      .catch(() => {});
-  }, []);
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [devices, setDevices] = useState<WallpadDevice[]>([]);
+  const [weather, setWeather] = useState<string | null>(null);
+  const [unassignedCount, setUnassignedCount] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const wsRef = useRef<WSRouter | null>(null);
 
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  useEffect(() => {
-    fetch(`${GW_HTTP}/api/spaces`)
-      .then(r => r.json())
-      .then((data: Space[]) => setSpaces(data))
-      .catch(console.error);
-
-    fetch(`${GW_HTTP}/api/devices`)
-      .then(r => r.json())
-      .then((data: { assigned: Device[] }) => setDevices(data.assigned ?? []))
-      .catch(console.error);
-
-    fetch(`${GW_HTTP}/api/automation/rules`)
-      .then(r => r.json())
-      .then((data: AutomationRule[]) => setRules(data ?? []))
-      .catch(console.error);
-
-    loadFloorplan(); // 초기 로드(§13-6)
-  }, [loadFloorplan]);
-
-  useEffect(() => {
-    let cancelled = false;
-    function connect() {
-      if (cancelled) return;
-      const ws = new WebSocket(GW_WS);
-      wsRef.current = ws;
-      ws.onopen  = () => {
-        setConnected(true);
-        ws.send(JSON.stringify({ type: 'sync' }));
-      };
-      ws.onclose = () => { setConnected(false); if (!cancelled) setTimeout(connect, 3000); };
-      ws.onerror = () => ws.close();
-      ws.onmessage = (e: MessageEvent) => {
-        const msg = JSON.parse(e.data as string) as WSIncoming;
-        if ('type' in msg && msg.type === 'device_state') {
-          const key = `${msg.node_id}:${msg.ep}:${msg.attribute}`;
-          const pending = pendingRef.current.get(key);
-          if (pending) {
-            clearTimeout(pending.timer);
-            pendingRef.current.delete(key);
-          }
-          setStates(prev => ({ ...prev, [key]: msg.value }));
-        } else if ('type' in msg && msg.type === 'floorplan_changed') {
-          // §13-6 live-bound: 타 단말 재오서링/핀이동 신호 → geometry refetch(다음 FloorplanView 가 반영).
-          loadFloorplan();
-        } else {
-          chatHandlerRef.current?.(msg as WSChatMsg);
-        }
-      };
-    }
-    connect();
-    return () => { cancelled = true; wsRef.current?.close(); };
-  }, []);
-
-  const sendWS = useCallback((payload: object) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(payload));
-    }
-  }, []);
-
-  const handleToggle = useCallback((device: Device, on: boolean) => {
-    // legacy mapping since Device type uses node_id or id based on matter spec
-    const deviceNodeId = (device as any).node_id || device.id;
-    const deviceEndpointId = (device as any).endpoint_id || 1;
-    const key = `${deviceNodeId}:${deviceEndpointId}:onOff`;
-    
-    const existing = pendingRef.current.get(key);
-    if (existing) {
-      clearTimeout(existing.timer);
-      pendingRef.current.delete(key);
-    }
-    const prev = statesRef.current[key];
-    setStates(s => ({ ...s, [key]: on ? 1 : 0 }));
-    const timer = setTimeout(() => {
-      setStates(s => ({ ...s, [key]: prev }));
-      setControlError(`${device.name} 응답 없음 — 이전 상태로 복원`);
-      pendingRef.current.delete(key);
-      setTimeout(() => setControlError(null), 3000);
-    }, 2000);
-    pendingRef.current.set(key, { prev, timer });
-    sendWS({ type: 'control', node_id: deviceNodeId, ep: deviceEndpointId, cl: 6, command: on ? 'on' : 'off', value: {} });
-  }, [sendWS]);
-
-  const handleToggleRule = useCallback(async (ruleId: string, enabled: boolean) => {
-    const res = await fetch(`${GW_HTTP}/api/automation/rules/${ruleId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
+    const ws = createBaselineWS(store, setConnected);
+    wsRef.current = ws;
+    // baseline WS 엔 chat 없음 → onChat 싱크를 시스템 이벤트(미할당·커미셔닝)에 전용.
+    const off = ws.onChat((m: any) => {
+      if (m?.type === 'unassigned_changed') setUnassignedCount(m.unassigned_count ?? 0);
+      else if (m?.type === 'commissioning_result') {
+        setToast(m.ok ? `새 기기 추가됨: ${m.name ?? ''}` : `커미셔닝 실패`);
+        setTimeout(() => setToast(null), 4000);
+      }
     });
-    if (res.ok) {
-      const updated = await res.json() as AutomationRule;
-      setRules(prev => prev.map(r => r.rule_id === ruleId ? updated : r));
-    }
+    return () => { off(); ws.close(); };
+  }, [store]);
+
+  useEffect(() => {
+    apiGet<Space[]>('/api/spaces').then((d) => setSpaces(d ?? [])).catch(console.error);
+    apiGet<{ assigned: WallpadDevice[]; unassigned?: unknown[] }>('/api/devices')
+      .then((d) => { setDevices(d.assigned ?? []); setUnassignedCount(d.unassigned?.length ?? 0); })
+      .catch(console.error);
+    apiGet<{ summary?: string }>('/api/weather').then((w) => setWeather(w.summary ?? null)).catch(() => {});
   }, []);
 
-  const handleDeleteRule = useCallback(async (ruleId: string) => {
-    const res = await fetch(`${GW_HTTP}/api/automation/rules/${ruleId}`, { method: 'DELETE' });
-    if (res.ok) setRules(prev => prev.filter(r => r.rule_id !== ruleId));
-  }, []);
-
-  const handleCreateRule = useCallback(async (name: string, action: string, triggerEvents: string) => {
-    const res = await fetch(`${GW_HTTP}/api/automation/rules`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, action, trigger_events: triggerEvents }),
+  const onControl = (d: WallpadDevice, on: boolean) => {
+    store.optimistic(d.node_id, d.endpoint_id, 6, 'onOff', on ? 1 : 0, 2000, () => {
+      setToast(`${d.label || d.node_id} 응답 없음 — 이전 상태로 복원`);
+      setTimeout(() => setToast(null), 3000);
     });
-    if (res.ok) {
-      const created = await res.json() as AutomationRule;
-      setRules(prev => [created, ...prev]);
-    }
-  }, []);
-
-  const timeStr = now.toLocaleString('ko-KR', {
-    month: 'numeric', day: 'numeric',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  });
+    wsRef.current?.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: 6, command: on ? 'on' : 'off' });
+  };
 
   return (
-    <div className="app-shell">
-      <header className="top-bar">
-        <span className="logo">OmniHub</span>
-        <span className="top-time">{timeStr}</span>
-        <span className={`ws-status ${connected ? 'on' : 'off'}`}>
-          {connected ? '● 연결됨' : '○ 끊김'}
-        </span>
-      </header>
-      {controlError && <div className="control-toast">{controlError}</div>}
-      <main className="canvas">
-        <ChatConsole sendWS={sendWS} chatHandlerRef={chatHandlerRef} />
-        <HomeControl spaces={spaces} devices={devices} states={states} onToggle={handleToggle} />
-        <FamilyState
-          devices={devices}
-          spaces={spaces}
-          rules={rules}
-          onToggleRule={handleToggleRule}
-          onDeleteRule={handleDeleteRule}
-          onCreateRule={handleCreateRule}
-        />
+    <div className="wp-shell">
+      <Header weather={weather} unassignedCount={unassignedCount} onOpenChat={() => setChatOpen(true)} />
+      {!connected && <div className="wp-banner">실시간 연결 중…</div>}
+      {toast && <div className="wp-toast">{toast}</div>}
+      <main className="wp-canvas">
+        <ControlCanvas spaces={spaces} devices={devices} states={states} onToggle={onControl} />
       </main>
+      <ChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
   );
 }
 
 const rootEl = document.getElementById('root');
-if (rootEl) {
-  createRoot(rootEl).render(
-    <StrictMode><App /></StrictMode>
-  );
-}
+if (rootEl) createRoot(rootEl).render(<StrictMode><App /></StrictMode>);
