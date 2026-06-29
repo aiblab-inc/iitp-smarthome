@@ -26,7 +26,7 @@
 | matter.js 소스 | `~/Documents/matter.js` |
 | 기본 LLM | `gemma4:26b-mlx` (env `LLM_MODEL` 오버라이드 가능 · 4모델 벤치 종합 최우수) |
 | 패키지 버전 | `0.0.0-dev` 고정 (릴리스 시 교체, `package-lock.json` 제외) |
-| 프론트엔드 | 최하위 우선순위. 점검·디버깅 기준은 Gateway 정적 서빙 `/debug`(`debug.html`) |
+| 프론트엔드 | 정본 = `frontend/web`(React Router SPA) + `frontend/wallpad`·`frontend/mobile` + 공유 `packages/ui`(워크스페이스). 점검·디버깅 기준 = 운영 SPA + 공유 logger 구조화 로그(구 Gateway `/debug`·`debug.html` WS 콘솔은 2026-06-29 제거 — innerHTML XSS 표면). 구 `services/frontend`는 제거됨 |
 | ext-tools Kakao | 라이브 운영 전제(운영자 제공): `KAKAO_REST_API_KEY`(카카오 developers REST 키, `.env`·미커밋) + 세대 주소(`PUT /api/household` → `state:home:household.address`). 부재 시 코드·단위검증만, 라이브 E2E 이연 |
 
 ## 로깅 규격
