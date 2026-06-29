@@ -12,6 +12,7 @@ import { Home } from './routes/Home';
 import { Automation, Profile, AdminHome } from './routes/placeholders';
 import { SpacesAdmin } from './routes/SpacesAdmin';
 import { HouseholdAdmin } from './routes/HouseholdAdmin';
+import { SystemAdmin } from './routes/SystemAdmin';
 import { StepUpModal } from './components/StepUpModal';
 import './app.css';
 
@@ -71,6 +72,7 @@ function App() {
               <Route path="/automation" element={<Automation />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/admin/household" element={<HouseholdAdmin />} />
+              <Route path="/admin/system" element={<SystemAdmin />} />
               <Route path="/admin/spaces" element={<SpacesAdmin />} />
               <Route path="/admin/spaces/:mode" element={<SpacesAdmin />} />
               <Route path="/admin/*" element={<AdminHome />} />

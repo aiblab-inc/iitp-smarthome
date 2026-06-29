@@ -26,7 +26,8 @@ export const AdminHome = () => (
     <ul className="admin-index">
       <li><a href="/admin/household">세대 설정</a> — 이름 · 주소 · 시간대 · 언어 (M2)</li>
       <li><a href="/admin/spaces">공간·기기</a> — 기기 배치 · 목록 · 평면도 편집 (M3+M4)</li>
-      <li><span className="admin-todo">구성원 (M6/7)</span> · <span className="admin-todo">확장 (M9)</span> · <span className="admin-todo">시스템 (M8)</span> — 후속</li>
+      <li><a href="/admin/system">시스템 상태</a> — 서비스 헬스 · 컨테이너 재시작 · S2S (M8)</li>
+      <li><span className="admin-todo">구성원 (M6/7)</span> · <span className="admin-todo">확장 (M9)</span> — 후속</li>
     </ul>
   </section>
 );

@@ -335,6 +335,32 @@ button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
 .admin-banner.err { background: rgba(229, 115, 115, 0.12); border: 1px solid rgba(229, 115, 115, 0.4); color: #e57373; }
 .btn-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 0.88rem; padding: 0; text-decoration: underline; }
 
+/* M8 시스템 상태·진단(§11-10, read-only) */
+.sys-section { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.sys-section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.sys-section-head h3 { margin: 0; font-size: 0.95rem; }
+.sys-degrade { margin: 0; color: var(--text-dim); font-size: 0.85rem; }
+.sys-degrade.err { color: #e57373; }
+.sys-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.sys-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; }
+.sys-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
+.sys-chip.up .sys-dot { background: #4ade80; }
+.sys-chip.down .sys-dot { background: #e57373; }
+.sys-chip.down { color: #e57373; border-color: rgba(229, 115, 115, 0.4); }
+.sys-badge { font-size: 0.7rem; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); color: var(--text-dim); }
+.sys-overall-healthy { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); }
+.sys-overall-degraded, .sys-overall-unknown { color: #f0b429; border-color: rgba(240, 180, 41, 0.4); }
+.sys-overall-down { color: #e57373; border-color: rgba(229, 115, 115, 0.4); }
+.sys-ext-running, .sys-ext-validated, .sys-ext-enabled { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); }
+.sys-ext-validation_failed, .sys-ext-failed { color: #e57373; border-color: rgba(229, 115, 115, 0.4); }
+.sys-badge-alert { margin-left: 8px; color: #e57373; border-color: rgba(229, 115, 115, 0.4); }
+.sys-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+.sys-table th { text-align: left; font-weight: 500; color: var(--text-dim); padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 0.78rem; }
+.sys-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.sys-table tr:last-child td { border-bottom: none; }
+.sys-num { font-variant-numeric: tabular-nums; text-align: right; }
+.sys-row-alert td { background: rgba(229, 115, 115, 0.06); }
+
 /* critical 승격 모달(§11-1) */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
