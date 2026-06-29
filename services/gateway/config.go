@@ -19,7 +19,9 @@ type Config struct {
 	// WallpadS2SClientID 는 월패드가 보유한 client_credentials 토큰의 client_id (공개 식별자, 비밀 아님).
 	// authenticate()가 Tyk 주입 X-Client-Id 와 대조해 월패드 SERVICE 신원→omnihub:resident 매핑을 게이트한다(auth.md §2.1, D26 #2).
 	WallpadS2SClientID string
-	// WallpadS2SSecret 는 월패드 client_credentials 자격(wallpad-s2s)의 비밀이다(WALLPAD_S2S_SECRET).
+	// WallpadS2SSecret 는 월패드 client_credentials 자격(wallpad-s2s)의 비밀이다(WALLPAD_S2S_CLIENT_SECRET).
+	// 변수명은 시스템 규약·시드 소스와 동일해야 한다 — aib-auth 가 이 값으로 wallpad-s2s 클라이언트를
+	// 시드(.env WALLPAD_S2S_CLIENT_SECRET)하므로, 브로커가 제시하는 secret 도 같은 값이어야 인증된다.
 	// 브라우저 번들엔 절대 들어가지 않으며 Gateway 브로커(/api/wallpad/bootstrap-token)가 서버측에서만
 	// 사용한다. 비밀이라 env 전용·미로깅(아래 log.Info 에 미포함).
 	WallpadS2SSecret string
@@ -102,7 +104,7 @@ func LoadConfig() {
 		SupervisorGRPC:     supervisorGRPC,
 		WallpadS2SClientID: wallpadClientID,
 		// 비밀 — 미로깅(아래 log.Info 에 미포함).
-		WallpadS2SSecret:            os.Getenv("WALLPAD_S2S_SECRET"),
+		WallpadS2SSecret:            os.Getenv("WALLPAD_S2S_CLIENT_SECRET"),
 		WallpadBootstrapTrustedCIDR: os.Getenv("WALLPAD_BOOTSTRAP_TRUSTED_CIDR"),
 		KakaoRESTKey:                os.Getenv("KAKAO_REST_API_KEY"),
 	}
