@@ -64,7 +64,7 @@
 | **재실(presence)** | presence 기기 토큰(`POST /api/presence/device/register`) + **홈 BSSID 집합**(메시 AP 2개+) | heartbeat = keyless + `X-Presence-Token` |
 | **Matter 기기** | matter-sim 기기 + **페어링 코드**(`:5600`) → 커미셔닝 → `/api/devices` 할당 | 23 클러스터 중 필요분(조명·온습도·도어락·블라인드·무선버튼) |
 | **확장(KMA·입차)** | `ext-seed`(`SEED_NAME=smoke`, `deploy/seeds/`) + **`KMA_API_KEY`** · ext-tools **`KAKAO_REST_API_KEY`**(.env·미커밋) | CLAUDE.md: Kakao=라이브 운영 전제(운영자 제공) |
-| **메신저** | **`TELEGRAM_BOT_TOKEN`**·**`DISCORD_BOT_TOKEN`** + 세대원 `profile_data.accounts` | 봇 발급 필요 |
+| **메신저** | **`TELEGRAM_BOT_TOKEN`**·**`DISCORD_BOT_TOKEN`** + 세대원 `profile_data.account_telegram`·`account_discord` | 봇 발급 필요 |
 
 ---
 
@@ -87,15 +87,15 @@
 
 | 레이어 | 키 |
 |---|---|
-| L1 신체 | `birthdate`(`YYYY-MM-DD`) · `gender`(male/female/other) · `mobility`(normal/limited/wheelchair) |
+| L1 신체 | `mobility`(normal/limited/wheelchair) ※ `birthdate`·`gender` 는 미소비 dead 필드로 2026-06-29 제거 |
 | L2 관계 | `role_in_family`(parent/child/grandparent/other) · `age_group`(infant/child/teen/adult/senior) · `dependency_level`(independent/assisted/dependent) · `primary_space`(space_id) |
 | L3 생활 | `wake_time`·`sleep_time`(`HH:MM`) |
-| L4 선호 | **`preferred_temp_min`·`preferred_temp_max`(NUMBER, flat)** · `preferred_lux`(NUMBER) · `notification_quiet_start`·`notification_quiet_end`(`HH:MM`) |
-| L5 건강안전 | `chronic_conditions`·`medications`·`emergency_contacts`(JSON 문자열) · `cognitive_level`(normal/mild/moderate) |
+| L4 선호 | **`preferred_temp_min`·`preferred_temp_max`(NUMBER, flat)** · `preferred_lux`(NUMBER) · `quiet_start`·`quiet_end`(`HH:MM`, 소비자 직독 키 — 구 `notification_quiet_*` 개명) |
+| L5 건강안전 | `chronic_conditions`·`medications`(STRING 자유텍스트) · `cognitive_level`(normal/mild/moderate) ※ `emergency_contacts` 는 미소비 dead 필드로 2026-06-29 제거 |
 
 주의:
 - **`preferred_temp`는 flat 2필드**(`_min`/`_max`)다. 중첩 `{min,max}`는 구형(폐기). 테스트 데이터는 flat으로.
-- **`accounts`(메신저 ID)는 profile-definitions에 없음** — 시스템 신원 바인딩(웹 self-assert)이라 정의 없이 `profile_data.accounts.{telegram,discord}`에 자유 저장(검증은 미정의 키를 거부하지 않음, aib-auth `helpers.go validateProfileData`). 갭 아님.
+- **메신저 ID = 평탄 정의 필드** `account_telegram`·`account_discord`(2026-06-29 평탄화, profile-definitions.json 정의됨 — 다른 필드와 동일). 구 중첩 `accounts.{telegram,discord}` 자유저장은 폐기(OBJECT fieldType 부재·S2S search flat 매칭 제약 해소). 테스트 데이터는 평탄 키로 저장하고, Gateway 가 `messenger_routing` 투영 시 nested `accounts:{telegram,discord}` 로 조립한다(소비 형태).
 - 검증 = `validateProfileData(profileData, false)`(부분 업데이트, 정규식만) — required 미강제.
 
 ---
@@ -123,7 +123,7 @@
 ⑥ POST /api/spaces ×N                                     → 공간(거실·안방…)
 ⑦ (모바일) POST /api/presence/device/register {home_bssids[]} → presence 토큰 + BSSID 집합
 ⑧ matter-sim 페어링 코드(:5600) → 기기 커미셔닝 → /api/devices 할당
-⑨ (선택) 거주자 profile_data.accounts.{telegram,discord} self-assert → 메신저 라우팅
+⑨ (선택) 거주자 profile_data.account_telegram·account_discord self-assert → 메신저 라우팅
 ⑩ (선택) ext-seed(SEED_NAME) + 확장 env(KMA_API_KEY 등) 입력 → 확장 enable
 ```
 

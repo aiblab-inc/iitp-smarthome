@@ -14,6 +14,7 @@ import { SpacesAdmin } from './routes/SpacesAdmin';
 import { HouseholdAdmin } from './routes/HouseholdAdmin';
 import { SystemAdmin } from './routes/SystemAdmin';
 import { ExtensionsAdmin } from './routes/ExtensionsAdmin';
+import { MembersAdmin } from './routes/MembersAdmin';
 import { StepUpModal } from './components/StepUpModal';
 import './app.css';
 
@@ -77,6 +78,7 @@ function App() {
               <Route path="/admin/extensions" element={<ExtensionsAdmin />} />
               <Route path="/admin/spaces" element={<SpacesAdmin />} />
               <Route path="/admin/spaces/:mode" element={<SpacesAdmin />} />
+              <Route path="/admin/members" element={<MembersAdmin />} />
               <Route path="/admin/*" element={<AdminHome />} />
             </Route>
           </Route>

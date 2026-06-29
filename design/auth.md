@@ -167,11 +167,11 @@ Content-Type: application/json
 
 #### ② 메신저 봇 페어링 — OTT 폐기, 프로필 self-assert (D23-4 N1 해소)
 
-> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth `profile_data.accounts`, 역조회는 §2.3.
+> ✅ **갭 해소 (D23-2 이월 → D23-4 N1):** `device_pairing`/`messenger_pairing`은 둘 다 aib-auth OTT scope enum에 없었다. **OTT 페어링 자체를 폐기**한다 — 메신저 봇 신원 바인딩은 OTT가 아니라 **로그인 사용자가 웹 프로필에 메신저 ID를 self-assert**하는 방식으로 만든다(`integration-messengers.md §2.3`). 따라서 메신저용 OTT scope는 불필요하다(WS 경로 OTT `tmp:auth:ws:execute`는 그대로 유효). 바인딩 정본=aib-auth 평탄 키 `account_telegram`·`account_discord`(2026-06-29 평탄화), 역조회는 §2.3.
 
 ### 2.3 메신저 봇 신원 조회 — aib-auth 프로필 바인딩 (D23-4 N1)
 
-메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)은 Messenger 자체 SQLite가 아니라 **aib-auth `profile_data.accounts`**가 정본이며, Gateway가 이를 **민감정보 제외 투영** `omnihub:state:home:messenger_routing`으로 미러링한다. Messenger는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=...&profileValue=...`(구현됨)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다. **단 이 search는 flat key 매칭만 보장**(2026-06-15 `swagger.json` 대조) — 폴백 사용 시 중첩 `accounts.telegram` 직접 역조회는 비보장이므로 provider별 flat profile key 저장 필요. 런타임 정상 경로는 `messenger_routing` 역색인이라 영향 없음.
+메신저 봇 경로는 Tyk를 거치지 않는다. 신원 바인딩(`externalId → user_id`)의 정본은 **aib-auth profile definition 의 평탄 스칼라 키 `account_telegram`·`account_discord`**다(2026-06-29 — 구 중첩 `profile_data.accounts` 객체에서 평탄화: profile-definitions.json 에 OBJECT fieldType 이 없어 다른 필드와 동일하게 STRING 정의로 다루고, S2S search 가 flat key 만 매칭하는 제약도 해소). Gateway 가 PUT write-through 시 이 평탄 키들을 **민감정보 제외 투영** `omnihub:state:home:messenger_routing` 의 nested `accounts:{telegram,discord}` 형태로 **조립**해 미러링한다(`auth_s2s.projectMessengerRouting`). Messenger 는 이 투영의 로컬 역색인으로 양방향을 해석하는 **무상태** 서비스다(`messenger_links` 폐기). 역조회가 S2S로 필요하면 aib-auth `GET /internal/users/search?profileKey=account_telegram&profileValue=...`(flat key 매칭, 이제 정합)도 가능하나, 평시엔 투영 미러로 per-message 호출을 피한다.
 
 상세 인바운드/아웃바운드(채널 선택·quiet)는 `integration-messengers.md §2.1·§2.2`.
 
@@ -180,7 +180,7 @@ Content-Type: application/json
 OmniHub Gateway SQLite에 `users` 테이블을 두지 않는다.
 
 - **인가**: Tyk 주입 헤더(`X-User-Scopes`, 공백 구분 문자열·verbatim — §2.5)를 신뢰하여 scope 기반으로 즉각 수행한다(§2.5). 별도 권한 테이블을 두지 않는다.
-- **메신저 페어링 정보** (`telegramId`, `discordId`): **aib-auth `profile_data.accounts`가 정본**(D23-4 N1). Gateway가 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
+- **메신저 페어링 정보**: **aib-auth profile 평탄 키 `account_telegram`·`account_discord`가 정본**(D23-4 N1, 2026-06-29 평탄화). Gateway가 nested `accounts`로 조립해 민감정보 제외 투영 `messenger_routing`으로 미러링하고 Messenger는 무상태로 소비. `gateway.db`·Messenger SQLite(`messenger_links`)에 두지 않는다.
 
 > **좁은 예외 (D23-2 G2):** 모바일 백그라운드 재실 하트비트용 **기기 presence 토큰**은 Gateway SQLite `presence_devices`(db-schema §2.4, 해시→user_id)에 보관한다. aib-auth에 장수명 기기 토큰 primitive가 없어 Gateway가 발급·검증(HA webhook식). 이는 **사용자 auth/권한 저장소가 아니라** presence 기록 전용·비보안·저위험 device 자격증명이며, 위 "권한 테이블 없음" 원칙의 명시적 한정 예외다.
 
@@ -250,20 +250,18 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
 
 #### ① 동적 프로필 정의 스펙 (`config/profile-definitions.json`)
 가입 및 개인정보 수정 단계의 사전 유효성 검증(Validation) 및 동적 UI 렌더링에 사용된다. 5초 주기로 파일 mtime을 대조하여 무중단(Hot-Reload)으로 투영된다.
-- **수집 필드 (총 18개 핵심 속성)**:
-  - **신원 및 역할**: 생년월일(`birthdate`), 성별(`gender`), 가족 역할(`role_in_family`), 연령대(`age_group`)
-  - **신체 제약 및 극비 민감**: 의존도 수준(`dependency_level`), 신체 이동성(`mobility`), 인지 수준(`cognitive_level`), 만성 질환 목록(`chronic_conditions`), 복약 스케줄(`medications`)
-  - **선호도 및 스케줄**: 최소 선호 온도(`preferred_temp_min`), 최대 선호 온도(`preferred_temp_max`), 선호 작업 조도(`preferred_lux`), 기상 시각(`wake_time`), 취침 시각(`sleep_time`), 방해금지 시작 시각(`notification_quiet_start`), 방해금지 종료 시각(`notification_quiet_end`), 비상 연락처 목록(`emergency_contacts`), 주거 공간 ID(`primary_space`)
+- **수집 필드 (핵심 속성)** — ⚠️ 2026-06-29 dead 필드 제거: `birthdate`·`gender`·`emergency_contacts`(어느 소비자도 미독)를 정의·폼에서 삭제. 재추가는 소비부 도입과 동시에.
+  - **역할 및 신체 제약**: 가족 역할(`role_in_family`), 연령대(`age_group`), 의존도 수준(`dependency_level`), 신체 이동성(`mobility`), 인지 수준(`cognitive_level`), 만성 질환 목록(`chronic_conditions`), 복약 스케줄(`medications`)
+  - **선호도 및 스케줄**: 최소 선호 온도(`preferred_temp_min`), 최대 선호 온도(`preferred_temp_max`), 선호 작업 조도(`preferred_lux`), 기상 시각(`wake_time`), 취침 시각(`sleep_time`), 방해금지 시작 시각(`quiet_start`), 방해금지 종료 시각(`quiet_end`), 주거 공간 ID(`primary_space`)
+  - **메신저 연동**: `account_telegram`·`account_discord` (STRING, provider별 외부 계정 ID) — **정의된 평탄 필드**(다른 필드와 동일). Gateway 가 PUT write-through 시 nested `accounts:{telegram,discord}` 로 조립해 `state:home:messenger_routing` 투영(민감정보 제외)→messenger 가 `(provider,external_id)→user` 역색인 재구성.
 - **주요 검증 및 정규식 제약**:
-  - `birthdate`: 정규식 `^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$` (YYYY-MM-DD 포맷) 및 `DATE` 형식 검증
   - `role_in_family`: 정규식 `^(parent|child|grandparent|other)$` 검증
   - `age_group`: 정규식 `^(infant|child|teen|adult|senior)$` 검증
-  - `gender`: 정규식 `^(male|female|other)$` 검증
   - `dependency_level`: 정규식 `^(independent|assisted|dependent)$` 검증
   - `mobility`: 정규식 `^(normal|limited|wheelchair)$` 검증
   - `cognitive_level`: 정규식 `^(normal|mild|moderate)$` 검증
-  - `wake_time` / `sleep_time` / `notification_quiet_start` / `notification_quiet_end`: 정규식 `^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$` (24시간제 HH:MM 형식 제한)
-  - `chronic_conditions` / `medications` / `emergency_contacts` (복합 JSON 배열/객체): `STRING` 데이터타입으로 지정하되, 클라이언트와 Agent 단에서 안전하게 JSON 직렬화/역직렬화하여 연동한다.
+  - `wake_time` / `sleep_time` / `quiet_start` / `quiet_end`: 정규식 `^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$` (24시간제 HH:MM 형식 제한). ⚠️ `quiet_start`/`quiet_end` 는 소비자(Gateway·messenger) 직독 키 — 구 `notification_quiet_*` 에서 개명(2026-06-29).
+  - `chronic_conditions` / `medications` (자유 텍스트): `STRING` 데이터타입. Agent `core.py` 가 프로필 블록에 직독.
 
 #### ② S2S 프로필 연동 및 Redis 공유 캐싱
 - **API Endpoints**: `GET /api/internal/users/{id}/profile` (S2S 전용, Client Credentials Bearer 토큰 인증 필수, Go Gateway 주도로만 호출)

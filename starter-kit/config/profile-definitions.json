@@ -1,21 +1,5 @@
 [
   {
-    "key": "birthdate",
-    "label": "생년월일",
-    "fieldType": "STRING",
-    "isRequired": false,
-    "isEnabled": true,
-    "validationRegex": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
-  },
-  {
-    "key": "gender",
-    "label": "성별",
-    "fieldType": "STRING",
-    "isRequired": false,
-    "isEnabled": true,
-    "validationRegex": "^(male|female|other)$"
-  },
-  {
     "key": "role_in_family",
     "label": "가족 역할",
     "fieldType": "STRING",
@@ -107,7 +91,7 @@
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "notification_quiet_start",
+    "key": "quiet_start",
     "label": "방해금지 시작 시각",
     "fieldType": "STRING",
     "isRequired": false,
@@ -115,7 +99,7 @@
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "notification_quiet_end",
+    "key": "quiet_end",
     "label": "방해금지 종료 시각",
     "fieldType": "STRING",
     "isRequired": false,
@@ -123,15 +107,22 @@
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "emergency_contacts",
-    "label": "비상 연락처 목록",
+    "key": "primary_space",
+    "label": "주거 공간 ID",
     "fieldType": "STRING",
     "isRequired": false,
     "isEnabled": true
   },
   {
-    "key": "primary_space",
-    "label": "주거 공간 ID",
+    "key": "account_telegram",
+    "label": "텔레그램 계정 ID",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "account_discord",
+    "label": "디스코드 계정 ID",
     "fieldType": "STRING",
     "isRequired": false,
     "isEnabled": true

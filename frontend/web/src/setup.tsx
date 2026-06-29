@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import './setup.css';
+import { authClient } from './auth';
 import { addRoom, renameRoom, deleteRoom, resizeRoom, roomDimensions } from './floorplanOps';
+
+// 임시 비밀번호 생성(8자+ 보장) — 관리자가 가족에 직접 핸드오프, 세대원이 /프로필에서 변경(설계 §11-12·§11-13).
+function genTempPassword(): string {
+  const buf = new Uint8Array(9);
+  crypto.getRandomValues(buf);
+  return 'Oh' + btoa(String.fromCharCode(...buf)).replace(/[+/=]/g, 'x').slice(0, 10);
+}
 import {
   Point,
   Wall,
@@ -120,50 +128,25 @@ export function SetupWizard() {
   const pxToMX = (px: number) => (px - offsetX) / scale;
   const pxToMY = (py: number) => (py - offsetY) / scale;
 
+  // 세대원 = 이름·역할·이메일만(setup 은 minimal 생성 — admin.createUser, §11-13 "신규 이메일만").
+  // 상세 5레이어 프로필은 운영 화면 M6(/admin/members)에서 편집한다(setup 에서 수집 안 함).
   interface MemberProfile {
     name: string;
     role: string;
     email?: string;             // Member's login email (required by aib-auth)
-    profileData?: {
-      gender?: string;
-      ageGroup?: string;
-      height?: string;
-      weight?: string;
-      preferredTemp?: string;
-      preferredLight?: string;
-      healthConditions?: string;
-      messengerId?: string;
-      messengerType?: 'telegram' | 'discord' | ''; // Added messengerType (telegram or discord)
-      assignedSpaceId?: string; // Assigned space ("my room" mapping)
-      relationship?: string;    // Relationship to household head (self/spouse/child/etc.)
-      callSign?: string;        // Name/Title the agent will use to address this person
-    };
   }
 
   // Step 5: Family Members (Default to including the registered Admin)
   const [members, setMembers] = useState<MemberProfile[]>(() => {
     const savedAdmin = localStorage.getItem('admin_username') || '관리자';
     const savedEmail = localStorage.getItem('admin_email') || 'admin@example.com';
-    return [{ name: `${savedAdmin} (나)`, email: savedEmail, role: 'admin', profileData: { relationship: 'self', callSign: '세대주' } }];
+    return [{ name: `${savedAdmin} (나)`, email: savedEmail, role: 'admin' }];
   });
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberRole, setNewMemberRole] = useState('resident');
-
-  // Modal states for editing a member's 5-layer profile
-  const [editingMemberIdx, setEditingMemberIdx] = useState<number | null>(null);
-  const [editGender, setEditGender] = useState('');
-  const [editAgeGroup, setEditAgeGroup] = useState('adult');
-  const [editHeight, setEditHeight] = useState('');
-  const [editWeight, setEditWeight] = useState('');
-  const [editTemp, setEditTemp] = useState('22');
-  const [editLight, setEditLight] = useState('70');
-  const [editHealth, setEditHealth] = useState('');
-  const [editMessengerId, setEditMessengerId] = useState('');
-  const [editMessengerType, setEditMessengerType] = useState<'telegram' | 'discord' | ''>('telegram');
-  const [editSpaceId, setEditSpaceId] = useState('');
-  const [editRelationship, setEditRelationship] = useState('self');
-  const [editCallSign, setEditCallSign] = useState('');
+  // step5 에서 SDK 로 생성한 세대원의 임시 자격 — step6(완료)에서 관리자에게 핸드오프용으로 표시.
+  const [createdCreds, setCreatedCreds] = useState<{ name: string; email: string; password: string }[]>([]);
 
   // Derive selected room metadata
   const selectedRoom = useMemo(() => {
@@ -244,48 +227,6 @@ export function SetupWizard() {
     setLayoutData(prev => deleteRoom(prev, roomId));
   };
 
-  const openProfileEditor = (idx: number) => {
-    const member = members[idx];
-    if (!member) return;
-    setEditingMemberIdx(idx);
-    setEditGender(member.profileData?.gender || 'male');
-    setEditAgeGroup(member.profileData?.ageGroup || 'adult');
-    setEditHeight(member.profileData?.height || '');
-    setEditWeight(member.profileData?.weight || '');
-    setEditTemp(member.profileData?.preferredTemp || '22');
-    setEditLight(member.profileData?.preferredLight || '70');
-    setEditHealth(member.profileData?.healthConditions || '');
-    setEditMessengerId(member.profileData?.messengerId || '');
-    setEditMessengerType(member.profileData?.messengerType || 'telegram');
-    setEditSpaceId(member.profileData?.assignedSpaceId || '');
-    setEditRelationship(member.profileData?.relationship || 'self');
-    setEditCallSign(member.profileData?.callSign || '');
-  };
-
-  const saveProfileData = () => {
-    if (editingMemberIdx === null) return;
-    setMembers(prev => prev.map((m, idx) => {
-      if (idx !== editingMemberIdx) return m;
-      return {
-        ...m,
-        profileData: {
-          gender: editGender,
-          ageGroup: editAgeGroup,
-          height: editHeight,
-          weight: editWeight,
-          preferredTemp: editTemp,
-          preferredLight: editLight,
-          healthConditions: editHealth,
-          messengerId: editMessengerId,
-          messengerType: editMessengerType,
-          assignedSpaceId: editSpaceId,
-          relationship: editRelationship,
-          callSign: editCallSign
-        }
-      };
-    }));
-    setEditingMemberIdx(null);
-  };
 
   // Detect setup status on mount
   useEffect(() => {
@@ -394,7 +335,7 @@ export function SetupWizard() {
         localStorage.setItem('omnihub_token', newToken);
         localStorage.setItem('admin_username', adminUsername);
         localStorage.setItem('admin_email', adminEmail);
-        setMembers([{ name: `${adminUsername} (나)`, email: adminEmail, role: 'admin', profileData: { relationship: 'self', callSign: '세대주' } }]);
+        setMembers([{ name: `${adminUsername} (나)`, email: adminEmail, role: 'admin' }]);
         setStep(2);
       } 
       else if (step === 2) {
@@ -451,12 +392,21 @@ export function SetupWizard() {
         setStep(5);
       } 
       else if (step === 5) {
+        // 세대원 생성 = SDK 직접(authClient.admin.createUser) — status 기본 ACTIVE 면 resident role/group
+        // 자동배정(seed assign_on_activation:true)→omnihub:resident 자동전파. 대표 관리자(role==='admin')는
+        // 이미 부트스트랩 생성됐으므로 건너뛴다. 설계 §11-13 "추가=신규 이메일만"대로 minimal 생성하고,
+        // 상세 5레이어 프로필은 운영 화면 M6(/admin/members)에서 편집한다.
+        const creds: { name: string; email: string; password: string }[] = [];
         for (const member of members) {
-          await request('/api/member-profiles', 'POST', {
-            name: member.name,
-            role: member.role
-          }, token || undefined);
+          if (member.role === 'admin' || !member.email) continue;
+          const password = genTempPassword();
+          const created = await authClient.admin.createUser({ email: member.email, name: member.name, password, profileData: {} });
+          // Gateway 미러 시드(state:home:profiles) — SearchUsers 는 라이브라 로스터엔 즉시 보이지만 Agent
+          // 미러는 PUT write-through 전까지 비어있다. best-effort(실패해도 M6 저장 시 정합).
+          await request(`/api/member-profiles/${created.id}`, 'PUT', { profile_data: {} }, token || undefined).catch(() => {});
+          creds.push({ name: member.name, email: member.email, password });
         }
+        setCreatedCreds(creds);
         await request('/api/setup/complete', 'POST', {}, token || undefined);
         setStep(6);
       }
@@ -505,10 +455,16 @@ export function SetupWizard() {
       setToken(newToken);
       localStorage.setItem('omnihub_token', newToken);
       localStorage.setItem('admin_email', loginEmail);
+
+      // SDK 세션도 확립 — step5 세대원 생성은 authClient.admin.createUser(SDK 직접, /admin/* service 토큰 거부)
+      // 경로라 SDK 스토리지에 관리자 토큰이 있어야 한다(이 마법사는 그 외 호출은 raw-fetch 잔존, §11-12).
+      await authClient.login({ email: loginEmail, passwordHash: loginPassword }).catch((e) => {
+        console.warn('[Setup] SDK login(admin ops) failed — step5 세대원 추가가 제한될 수 있음', e);
+      });
       
       const recoveredName = res.username || res.name || loginEmail.split('@')[0] || '관리자';
       localStorage.setItem('admin_username', recoveredName);
-      setMembers([{ name: `${recoveredName} (나)`, email: loginEmail, role: 'admin', profileData: { relationship: 'self', callSign: '세대주' } }]);
+      setMembers([{ name: `${recoveredName} (나)`, email: loginEmail, role: 'admin' }]);
       
       setStep(3);
     } catch (err: any) {
@@ -801,7 +757,6 @@ export function SetupWizard() {
             <div className="spaces-list">
               {members.map((member, idx) => {
                 const isAdmin = member.role === 'admin';
-                const hasProfile = !!member.profileData;
                 return (
                   <div
                     key={idx}
@@ -816,17 +771,9 @@ export function SetupWizard() {
                     }}
                   >
                     <span>
-                      {member.name} {isAdmin ? '(대표 관리자)' : `(${member.role === 'resident' ? '거주자' : '보호자'})`}
+                      {member.name} {isAdmin ? '(대표 관리자)' : '(거주자)'}
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginLeft: '6px' }}>({member.email})</span>
-                      {hasProfile && <span style={{ fontSize: '0.7rem', marginLeft: '6px', color: '#10b981' }}>✓ 프로필 설정됨</span>}
                     </span>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); openProfileEditor(idx); }}
-                      style={{ background: 'transparent', border: 'none', color: '#a855f7', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 'bold' }}
-                      title="세부 프로필 설정"
-                    >
-                      ⚙️ 프로필
-                    </button>
                     {!isAdmin && <button onClick={(e) => { e.stopPropagation(); removeMember(idx); }} style={{ marginLeft: '4px' }}>×</button>}
                   </div>
                 );
@@ -843,6 +790,16 @@ export function SetupWizard() {
               모든 기본 설정이 마무리되었습니다.<br />
               이제 OmniHub 대시보드로 이동하여 기기 연동과 자연어 AI 대화 제어를 시작해 보세요.
             </p>
+            {createdCreds.length > 0 && (
+              <div className="setup-creds">
+                <p className="setup-creds-note">아래 세대원 임시 비밀번호를 가족에게 직접 전달하세요. 본인이 로그인 후 <b>프로필 &gt; 계정·보안</b>에서 변경합니다. (이 화면을 벗어나면 다시 볼 수 없습니다.)</p>
+                <ul>
+                  {createdCreds.map((c) => (
+                    <li key={c.email}><b>{c.name}</b> · {c.email} · <code>{c.password}</code></li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -865,111 +822,6 @@ export function SetupWizard() {
         )}
       </div>
 
-      {/* 5-Layer Member Profile Editor Modal */}
-      {editingMemberIdx !== null && (
-        <div className="modal-backdrop" onClick={() => setEditingMemberIdx(null)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>👤 {members[editingMemberIdx]?.name} 프로필 구성</h3>
-              <button className="modal-close-btn" onClick={() => setEditingMemberIdx(null)}>×</button>
-            </div>
-
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>세대주와의 관계</label>
-                <select className="form-input" value={editRelationship} onChange={(e) => setEditRelationship(e.target.value)} style={{ background: '#100d23' }}>
-                  <option value="self">본인 (세대주)</option>
-                  <option value="spouse">배우자</option>
-                  <option value="father">부 (아버님)</option>
-                  <option value="mother">모 (어머님)</option>
-                  <option value="child">자녀</option>
-                  <option value="other">기타</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label>에이전트 호칭 (예: 아빠, 첫째)</label>
-                <input type="text" className="form-input" value={editCallSign} onChange={(e) => setEditCallSign(e.target.value)} placeholder="예: 아빠" />
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label>전용 주거 공간 ("내 방" 제어 매핑)</label>
-              <select className="form-input" value={editSpaceId} onChange={(e) => setEditSpaceId(e.target.value)} style={{ background: '#100d23' }}>
-                <option value="">지정 안 함</option>
-                {layoutData.rooms.map(room => (
-                  <option key={room.id} value={room.id}>{room.name}</option>
-                ))}
-              </select>
-            </div>
-            
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>성별</label>
-                <select className="form-input" value={editGender} onChange={(e) => setEditGender(e.target.value)} style={{ background: '#100d23' }}>
-                  <option value="male">남성</option>
-                  <option value="female">여성</option>
-                  <option value="other">기타 / 미선택</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label>연령대</label>
-                <select className="form-input" value={editAgeGroup} onChange={(e) => setEditAgeGroup(e.target.value)} style={{ background: '#100d23' }}>
-                  <option value="child">아동 (13세 미만)</option>
-                  <option value="youth">청소년 (13~18세)</option>
-                  <option value="adult">성인 (19~64세)</option>
-                  <option value="senior">고령자 (65세 이상)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>신장 (cm)</label>
-                <input type="number" className="form-input" value={editHeight} onChange={(e) => setEditHeight(e.target.value)} placeholder="예: 175" />
-              </div>
-              <div className="form-group">
-                <label>체중 (kg)</label>
-                <input type="number" className="form-input" value={editWeight} onChange={(e) => setEditWeight(e.target.value)} placeholder="예: 70" />
-              </div>
-            </div>
-
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>선호 온도 (°C)</label>
-                <input type="number" className="form-input" value={editTemp} onChange={(e) => setEditTemp(e.target.value)} placeholder="22" />
-              </div>
-              <div className="form-group">
-                <label>선호 조도 (%)</label>
-                <input type="number" className="form-input" value={editLight} onChange={(e) => setEditLight(e.target.value)} placeholder="70" />
-              </div>
-            </div>
-
-            <div className="form-grid-2">
-              <div className="form-group">
-                <label>메신저 플랫폼</label>
-                <select className="form-input" value={editMessengerType} onChange={(e) => setEditMessengerType(e.target.value as any)} style={{ background: '#100d23' }}>
-                  <option value="telegram">텔레그램 (Telegram)</option>
-                  <option value="discord">디스코드 (Discord)</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label>메신저 식별 ID (Username / Chat ID)</label>
-                <input type="text" className="form-input" value={editMessengerId} onChange={(e) => setEditMessengerId(e.target.value)} placeholder="예: chat_id 또는 사용자명 (선택사항)" />
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label>기저질환 / 알레르기 (건강안전 정보)</label>
-              <textarea className="form-input" value={editHealth} onChange={(e) => setEditHealth(e.target.value)} placeholder="예: 꽃가루 알레르기, 고혈압 등 (선택사항)" style={{ height: '70px', resize: 'none', fontFamily: 'inherit' }} />
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
-              <button className="btn btn-secondary" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setEditingMemberIdx(null)}>취소</button>
-              <button className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={saveProfileData}>저장하기</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

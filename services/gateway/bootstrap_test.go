@@ -26,7 +26,7 @@ func TestMirrorProfileToPipe_ProjectsMessengerRouting(t *testing.T) {
 	ctx := context.Background()
 
 	pipe := GlobalRedis.client.Pipeline()
-	pd := []byte(`{"accounts":{"telegram":"8999559820"},"role_in_family":"parent"}`)
+	pd := []byte(`{"account_telegram":"8999559820","role_in_family":"parent"}`)
 	mirrorProfileToPipe(ctx, pipe, "dad-id", pd)
 	if _, err := pipe.Exec(ctx); err != nil {
 		t.Fatalf("pipe exec: %v", err)

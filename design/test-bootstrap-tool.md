@@ -70,9 +70,9 @@
       "email": "mom@omnihub.test", "password": "Passw0rd!", "name": "엄마",
       "pin": "1234",
       "profile_data": {
-        "birthdate": "1985-03-01", "role_in_family": "parent", "age_group": "adult",
+        "role_in_family": "parent", "age_group": "adult",
         "preferred_temp_min": 21, "preferred_temp_max": 24, "wake_time": "06:30",
-        "accounts": { "telegram": "111111111" }
+        "account_telegram": "111111111"
       },
       "presence_device": { "device_id": "mom-phone", "home_bssids": ["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"] }
     }

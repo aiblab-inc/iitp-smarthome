@@ -321,30 +321,37 @@ func TestAuthWallpad_DeniedOnCritical(t *testing.T) {
 
 // TestProjectMessengerRouting verifies the N1 non-sensitive messenger_routing projection.
 func TestProjectMessengerRouting(t *testing.T) {
+	// 계정은 평탄 스칼라 키 account_telegram·account_discord 로 저장되고, 투영이 nested accounts
+	// {telegram,discord} 로 조립한다(messenger 소비 형태). provider 키는 routing.py lookup 과 일치해야 한다.
 	cases := []struct {
-		name    string
-		in      string
-		wantKey string // expected substring (or "" = empty projection)
+		name     string
+		in       string
+		wantSubs []string // 모두 포함되어야 할 부분문자열 (nil/빈 = 빈 투영 기대)
 	}{
-		{"accounts+quiet", `{"accounts":{"telegram":"tg-1","discord":"dc-1"},"quiet_start":"22:00","quiet_end":"07:00","secret":"x"}`, `"accounts"`},
-		{"no messenger info", `{"display_name":"홍길동"}`, ""},
-		{"null", `null`, ""},
-		{"empty", ``, ""},
+		{"both+quiet", `{"account_telegram":"tg-1","account_discord":"dc-1","quiet_start":"22:00","quiet_end":"07:00","secret":"x"}`, []string{`"accounts"`, `"telegram":"tg-1"`, `"discord":"dc-1"`, `"quiet_start"`}},
+		{"telegram only", `{"account_telegram":"tg-1"}`, []string{`"telegram":"tg-1"`}},
+		{"quiet only (no accounts)", `{"quiet_start":"22:00","quiet_end":"07:00"}`, []string{`"quiet_start"`}},
+		{"no messenger info", `{"display_name":"홍길동"}`, nil},
+		{"empty-string accounts", `{"account_telegram":"","account_discord":""}`, nil},
+		{"null", `null`, nil},
+		{"empty", ``, nil},
 	}
 	for _, c := range cases {
 		got := projectMessengerRouting([]byte(c.in))
-		if c.wantKey == "" {
+		if len(c.wantSubs) == 0 {
 			if got != "" {
 				t.Errorf("%s: expected empty projection, got %q", c.name, got)
 			}
 			continue
 		}
-		if !strings.Contains(got, c.wantKey) {
-			t.Errorf("%s: expected projection to contain %q, got %q", c.name, c.wantKey, got)
+		for _, sub := range c.wantSubs {
+			if !strings.Contains(got, sub) {
+				t.Errorf("%s: expected projection to contain %q, got %q", c.name, sub, got)
+			}
 		}
-		// 민감정보(secret)는 투영되지 않아야 한다
-		if strings.Contains(got, "secret") {
-			t.Errorf("%s: projection leaked sensitive field: %q", c.name, got)
+		// 민감정보(secret)·평탄 원본키(account_*)는 투영되지 않아야 한다(소비 형태 = nested accounts 만)
+		if strings.Contains(got, "secret") || strings.Contains(got, "account_telegram") {
+			t.Errorf("%s: projection leaked source/sensitive field: %q", c.name, got)
 		}
 	}
 }

@@ -71,7 +71,7 @@ docker compose --profile messenger up -d
 봇이 그 사람을 인식한다(`profileData.accounts` → `state:home:messenger_routing` 투영 →
 Messenger 로컬 역색인). 미등록 ID의 인바운드는 **거부**된다.
 
-- 웹 `/profile`에서 `accounts.telegram = <내 telegram_id>` / `accounts.discord = <내 discord_id>` 등록
+- 웹 구성원 관리(M6)·`/profile`에서 `account_telegram = <내 telegram_id>` / `account_discord = <내 discord_id>` 등록(평탄 정의 필드 — Gateway가 messenger_routing 투영 시 nested accounts로 조립)
 - **telegram_id 확인**: 봇에 아무 메시지나 보낸 뒤 로그 `external_id` 확인, 또는 `@userinfobot` 조회
 - **discord_id 확인**: 위 §2-5 (개발자 모드 → ID 복사)
 

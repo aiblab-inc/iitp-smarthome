@@ -14,55 +14,62 @@ OmniHub 스마트홈 Agent가 맥락 있는 판단을 내리기 위해 집 안 �
 
 ## 2. 필요한 프로필 정보 계층
 
+> **⚠️ 정본 = `starter-kit/config/profile-definitions.json`** (aib-auth `PROFILE_DEFINITIONS_PATH` 로 로드, enabled 정의의 regex 를 createUser/PUT 시 **검증**하고 Agent `core.py` 가 **바로 이 키를 읽는다**: `role_in_family`·`age_group`·`dependency_level`·`mobility`·`cognitive_level`·`chronic_conditions`·`medications`·`preferred_temp_min/max`·`preferred_lux`·`wake_time`·`sleep_time` 는 Agent `core.py` 직독, `quiet_start`·`quiet_end`·`account_telegram`·`account_discord` 는 Gateway→`messenger_routing` 투영(Gateway 가 account_* 평탄 키를 nested `accounts:{telegram,discord}` 로 조립), `primary_space` 는 세대원↔방 관계(현 미소비·유지)). 본 §2 표의 키·타입·enum 값은 그 파일과 1:1 이어야 한다 — aib-auth 는 미지 키를 거부하지 않으므로 키가 어긋나면 **에러 없이 조용히 잘못 저장→소비자 미독**(2026-06-29 정렬: 구 `age`·`preferred_temp{min,max}`·`preferred_illuminance`·`notification_quiet_hours`·`work_schedule`·`meal_times`·`commute_duration`·`noise_sensitivity` 제거/교체; **`notification_quiet_start/end`→`quiet_start/end` 개명** — 소비자(Gateway·messenger)가 읽던 키로 통일, seed 의 notification_quiet_* 는 아무도 안 읽던 dead 정의였음). 키 추가·삭제는 이 파일과 Agent 소비부를 **동시에** 갱신할 것.
+
 Agent가 활용하는 방식에 따라 두 경로로 나뉜다:
 
-- **규칙 기반**: 명시적 조건 (`age >= 65 → 실내 최저 22°C 유지`)
+- **규칙 기반**: 명시적 조건 (`age_group=senior → 실내 최저 22°C 유지`)
 - **LLM 추론**: 맥락 조합 판단 (`할머니가 혼자 계시고 실내 기온이 낮으면 → 보일러 즉시 가동`)
 
 ### 레이어 1 — 신체 특성 (Biographic)
 
 | 항목 | 타입 | Agent 활용 예 |
 |---|---|---|
-| `age` | int | 65세 이상 → 실내 저온 경보, 야간 조명 유지 |
-| `gender` | enum | 여성 야간 귀가 → 현관 조명 자동 켜기 |
-| `mobility` | enum (normal / limited / wheelchair) | 이동 속도 기반 조명 전환 타이밍 조정 |
+| `mobility` | STRING enum (normal / limited / wheelchair) | 이동 속도 기반 조명 전환 타이밍 조정 |
+
+> ~~`birthdate`·`gender`~~ → **2026-06-29 제거**(어느 소비자도 미독 — 연령은 `age_group` enum 으로 충분). 필요 시 소비부 도입과 동시에 재추가.
 
 ### 레이어 2 — 가족 관계 (Relationship)
 
 | 항목 | 타입 | Agent 활용 예 |
 |---|---|---|
-| `role_in_family` | enum (parent / child / grandparent / other) | 아이 혼자 있을 때 특정 기기 제어 잠금 |
-| `age_group` | enum (infant / child / teen / adult / senior) | 영아 있을 때 소음 기기 운행 제한 |
-| `dependency_level` | enum (independent / assisted / dependent) | 고령 의존 구성원 혼자 있을 때 낙상 감지 연동 |
-| `primary_space` | space_id | 주 거주 공간 중심 자동화 기본값 |
+| `role_in_family` | STRING enum (parent / child / grandparent / other) | 아이 혼자 있을 때 특정 기기 제어 잠금 |
+| `age_group` | STRING enum (infant / child / teen / adult / senior) | 영아 있을 때 소음 기기 운행 제한 |
+| `dependency_level` | STRING enum (independent / assisted / dependent) | 고령 의존 구성원 혼자 있을 때 낙상 감지 연동 |
+| `primary_space` | STRING (space_id) | 주 거주 공간 중심 자동화 기본값 |
 
 ### 레이어 3 — 생활 패턴 (Lifestyle)
 
 | 항목 | 타입 | Agent 활용 예 |
 |---|---|---|
-| `wake_time` | time (HH:MM) | 기상 15분 전 커튼·조명 서서히 활성화 |
-| `sleep_time` | time (HH:MM) | 취침 30분 전 조명 2700K, 온도 1°C 낮춤 |
-| `work_schedule` | enum (office / remote / irregular) | 재택일 낮 에너지 최적화 모드 |
-| `meal_times` | time[] | 식사 전 주방 환기 자동 시작 |
-| `commute_duration` | int (분) | 귀가 예상 시각 역산 → 선제 냉난방 |
+| `wake_time` | STRING (HH:MM, regex) | 기상 15분 전 커튼·조명 서서히 활성화 |
+| `sleep_time` | STRING (HH:MM, regex) | 취침 30분 전 조명 2700K, 온도 1°C 낮춤 |
+
+> ~~`work_schedule`·`meal_times`·`commute_duration`~~ 은 aib-auth 스키마 미정의·Agent 미독 → **2026-06-29 제거**(필요 시 profile-definitions.json + core.py 동시 추가 후 부활).
 
 ### 레이어 4 — 개인 선호도 (Preference)
 
 | 항목 | 타입 | Agent 활용 예 |
 |---|---|---|
-| `preferred_temp` | float range (min, max) | 개인 공간 냉난방 목표값 |
-| `preferred_illuminance` | int (lux) | 작업/독서/수면별 조도 설정 |
-| `noise_sensitivity` | enum (low / medium / high) | 청소기·세탁기 허용 시간대 제한 |
-| `notification_quiet_hours` | time range | 방해금지 시간대 (알림 차단) |
+| `preferred_temp_min` | NUMBER (°C) | 개인 공간 냉난방 하한 (Agent `core.py` 직독) |
+| `preferred_temp_max` | NUMBER (°C) | 개인 공간 냉난방 상한 (Agent `core.py` 직독) |
+| `preferred_lux` | NUMBER (lux) | 작업/독서/수면별 조도 설정 (Agent `core.py` 직독) |
+| `quiet_start` | STRING (HH:MM, regex) | 방해금지 시작 (알림 차단) — **Gateway `messenger_routing` 투영·messenger `in_quiet_hours` 직독 키** |
+| `quiet_end` | STRING (HH:MM, regex) | 방해금지 종료 |
+
+> 구 `preferred_temp`(range 객체)·`preferred_illuminance`·`notification_quiet_hours`(range)·`noise_sensitivity` → **2026-06-29 제거/교체**(flat 키로 분리, Agent 소비부와 정합). `noise_sensitivity` 는 스키마 미정의로 제거.
 
 ### 레이어 5 — 건강 및 안전 (Health & Safety)
 
 | 항목 | 타입 | Agent 활용 예 |
 |---|---|---|
-| `chronic_conditions` | string[] | 천식 → CO₂ 임계치 강화, 환기 우선 |
-| `medications` | `{time, alert: bool}[]` | 복약 시간 → 조명 점멸 알림 |
-| `emergency_contacts` | contact[] | 낙상·이상 감지 시 자동 연락 |
-| `cognitive_level` | enum (normal / mild / moderate) | 인지 저하 → 가스밸브 자동 잠금, 외출 감지 알림 |
+| `chronic_conditions` | STRING | 천식 → CO₂ 임계치 강화, 환기 우선 (Agent `core.py` 직독) |
+| `medications` | STRING | 복약 시간 → 조명 점멸 알림 (Agent `core.py` 직독) |
+| `cognitive_level` | STRING enum (normal / mild / moderate) | 인지 저하 → 가스밸브 자동 잠금, 외출 감지 알림 (Agent `core.py` 직독) |
+
+> ~~`emergency_contacts`~~ → **2026-06-29 제거**(어느 서비스도 미소비 — 낙상 자동연락 기능 미구현). 해당 기능 도입 시 재추가.
+
+> aib-auth `fieldType=STRING` — 구 구조화 배열(`string[]`·`{time,alert}[]`·`contact[]`)은 자유 텍스트 STRING 으로(regex 없음). 구조화가 필요하면 JSON-string 인코딩 + Agent 파서 동시 도입(현재 미도입).
 
 ---
 
@@ -113,22 +120,6 @@ OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 
 
 ```json
 [
-  {
-    "key": "birthdate",
-    "label": "생년월일",
-    "fieldType": "DATE",
-    "isRequired": true,
-    "isEnabled": true,
-    "validationRegex": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
-  },
-  {
-    "key": "gender",
-    "label": "성별",
-    "fieldType": "STRING",
-    "isRequired": true,
-    "isEnabled": true,
-    "validationRegex": "^(male|female|other)$"
-  },
   {
     "key": "role_in_family",
     "label": "가족 역할",
@@ -221,7 +212,7 @@ OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "notification_quiet_start",
+    "key": "quiet_start",
     "label": "방해금지 시작 시각",
     "fieldType": "STRING",
     "isRequired": true,
@@ -229,7 +220,7 @@ OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "notification_quiet_end",
+    "key": "quiet_end",
     "label": "방해금지 종료 시각",
     "fieldType": "STRING",
     "isRequired": true,
@@ -237,68 +228,46 @@ OmniHub는 `aib-auth` v0.5.0의 **동적 프로필 맞춤화(Dynamic Profile)** 
     "validationRegex": "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$"
   },
   {
-    "key": "emergency_contacts",
-    "label": "비상 연락처 목록",
+    "key": "primary_space",
+    "label": "주거 공간 ID",
     "fieldType": "STRING",
     "isRequired": false,
     "isEnabled": true
   },
   {
-    "key": "primary_space",
-    "label": "주거 공간 ID",
+    "key": "account_telegram",
+    "label": "텔레그램 계정 ID",
+    "fieldType": "STRING",
+    "isRequired": false,
+    "isEnabled": true
+  },
+  {
+    "key": "account_discord",
+    "label": "디스코드 계정 ID",
     "fieldType": "STRING",
     "isRequired": false,
     "isEnabled": true
   }
 ]
 ```
+> 메신저 계정은 **평탄 STRING 키**(`account_telegram`·`account_discord`)로 정의해 다른 필드와 동일하게 처리한다(OBJECT fieldType 부재·S2S search flat 매칭 제약 동시 해소). Gateway 가 `messenger_routing` 투영 시 nested `accounts:{telegram,discord}` 로 조립한다(auth.md §2.3).
 
 ### 4.2 S2S 캐시 및 연동 메커니즘
 - **인메모리 캐시 및 ETag**: `GET /api/internal/users/{id}/profile` API는 DB 인덱스가 없는 JSON 컬럼 구조이므로, 60초 TTL 인메모리 스레드-세이프 캐싱을 구현한다. 아웃바운드 시 `If-None-Match: <ETag>` 헤더를 삽입하여 변경이 없을 경우 `304 Not Modified` 처리를 통해 네트워크 대역폭과 DB 트랜잭션 부담을 제로화한다.
 - **핫 리로드 활용**: `profile-definitions.json` 파일의 수정 시각(mtime)을 5초 단위로 감시하는 aib-auth 핫리로드 기능을 이용해, 서비스 무중단으로 신규 프로필 필드를 수집/정비할 수 있는 확장성을 확보한다.
 
-### 4.3 Agent 세션 시작 시 프로필 단일 조회 및 동적 나이 연산 흐름
+### 4.3 Agent 세션 시작 시 프로필 소비 (실제 구현 = `services/agent/core.py`)
 
-Agent 코어는 생년월일(`birthdate`)로부터 실시간 만 나이를 자동 계산하여 HomeContext 메모리에 주입한다.
+Agent 코어는 `state:home:profiles` 미러(Gateway 가 aib-auth profileData 를 write-through)에서 세대원 프로필을 읽어, **LLM 프롬프트의 "가족 구성원 상세 프로필" 블록에 평문으로 투영**한다(별도 파생 연산 없음). 소비 키(존재 시에만 한 줄씩 추가):
 
-```python
-from datetime import datetime
-import json
-
-def calculate_age(birthdate_str: str) -> int:
-    try:
-        birthdate = datetime.strptime(birthdate_str, "%Y-%m-%d")
-        today = datetime.today()
-        return today.year - birthdate.year - ((today.month, today.day) < (birthdate.month, birthdate.day))
-    except Exception:
-        return 0
-
-async def build_member_profile(self, user_id: str) -> dict:
-    # 1. aib-auth 단일 S2S 쿼리 (60s 인메모리 캐시 및 ETag 루프 적용)
-    auth_profile = await s2s_client.getUserProfile(id=user_id)
-    profile_data = auth_profile.profileData  # 민감 건강 및 선호 조도/온도 포함
-
-    # 2. 생년월일 기반 실시간 만 나이 동적 도출
-    birthdate_str = profile_data.get("birthdate", "2000-01-01")
-    dynamic_age = calculate_age(birthdate_str)
-
-    # 3. 직렬화된 JSON 문자열 안전 파싱
-    chronic_conditions = json.loads(profile_data.get("chronic_conditions", "[]"))
-    medications = json.loads(profile_data.get("medications", "[]"))
-    emergency_contacts = json.loads(profile_data.get("emergency_contacts", "[]"))
-
-    # 4. 조합 후 HomeContext.members 즉각 갱신
-    return {
-        "id": user_id,
-        "name": auth_profile.name,
-        "role": auth_profile.role,
-        **profile_data,
-        "age": dynamic_age,  # 실시간 역산된 만 나이 주입
-        "chronic_conditions": chronic_conditions,
-        "medications": medications,
-        "emergency_contacts": emergency_contacts
-    }
 ```
+role_in_family·age_group·dependency_level·mobility·cognitive_level·
+chronic_conditions·medications·preferred_temp_min/max·preferred_lux·wake_time·sleep_time
+```
+
+- **나이**: `age_group` enum(infant/child/teen/adult/senior)을 그대로 사용한다. (구 `birthdate` 실시간 만-나이 역산 흐름은 **미구현·2026-06-29 제거** — 자동화는 enum 으로 충분.)
+- **타입**: `chronic_conditions`·`medications` 는 aib-auth `fieldType=STRING` 자유 텍스트로, core.py 가 `f"만성질환: {p['chronic_conditions']}"` 처럼 **그대로 문자열 출력**(JSON 파싱 없음).
+- **메신저·방해금지**: profileData 의 `account_telegram`·`account_discord`·`quiet_start`·`quiet_end` 는 Agent 가 아니라 **Gateway→`messenger_routing` 투영→messenger** 가 소비한다(Gateway 가 account_* 를 nested `accounts` 로 조립, §redis-keys N1).
 
 ### 4.4 역할 분리 확정
 
@@ -329,8 +298,7 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
       "id": "user-001",
       "name": "아빠",
       "role": "SYSTEM_ADMIN",
-      "birthdate": "1981-06-01",
-      "age": 45,  # 1981-06-01 기준 실시간 연산됨
+      "age_group": "adult",
       "present": true,
       "location": "space-living",
       "health": ["고혈압"],
@@ -343,8 +311,7 @@ OmniHub 스마트홈 로컬 DB에서 세대원 프로필 영속성 테이블은 
       "id": "user-003",
       "name": "할머니",
       "role": "member",
-      "birthdate": "1954-06-01",
-      "age": 72,  # 1954-06-01 기준 실시간 연산됨
+      "age_group": "senior",
       "present": true,
       "location": "space-room-main",
       "health": ["관절염", "고혈압"],

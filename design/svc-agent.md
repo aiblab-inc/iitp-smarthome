@@ -45,7 +45,7 @@ class HomeContext:
         #   availability ∈ {"online","offline","sleeping"} (D23-1 M4)
         self.devices: dict[tuple, dict] = {}
         self.unassigned_devices: list[dict] = []
-        # key: user_id string → value: {birthdate, dependency_level, preferred_temp_min, ...} (aib-auth 동적 프로필 미러)
+        # key: user_id string → value: {role_in_family, age_group, dependency_level, preferred_temp_min, ...} (aib-auth 동적 프로필 미러)
         self.user_profiles: dict[str, dict] = {}
         # key: service_name string → value: {"manifest": {...}, "cached_states": {...}}
         self.extensions: dict[str, dict] = {}

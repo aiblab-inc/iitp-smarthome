@@ -74,15 +74,15 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 별도 OTT 페어링 플로우·`messenger_pairing`/`device_pairing` scope를 두지 않는다(둘 다 aib-auth OTT enum 미존재였음 — auth.md §2.2). 바인딩은 **로그인 사용자가 웹에서 자기 프로필에 메신저 ID를 입력**하는 self-assert로 만든다.
 
 ```
-① 사용자(웹 로그인) → Gateway: 프로필 편집 — accounts.telegram = "<telegramId>" (또는 discord)
-② Gateway → aib-auth: profileData.accounts 갱신 (S2S)
+① 사용자(웹 로그인) → Gateway: 프로필 편집 — account_telegram = "<telegramId>" (또는 account_discord)
+② Gateway → aib-auth: profileData 평탄 키 account_telegram·account_discord 갱신 (S2S, 다른 필드와 동일)
    + 유일성 검사: 같은 (provider, external_id)를 다른 user_id가 이미 보유하면 거부 (1:1)
-③ Gateway: messenger_routing 투영 갱신 + event:home:profile_updated 발행
+③ Gateway: 평탄 키를 nested accounts 로 조립해 messenger_routing 투영 갱신 + event:home:profile_updated 발행
 ④ Messenger: profile_updated 수신 → 역색인 재구성 (이후 그 ID의 인바운드 인식)
 ```
 
 - **보안**: 모르는 외부 ID는 역색인 미스 → 인바운드 거부(§5). 멤버만 자기 프로필 편집 가능하므로 외부인 차단은 충분(공개 봇 위협 차단). 텔레그램 계정 *소유 증명*까지 필요하면 봇-OTT 검증을 후속 옵션으로 둘 수 있으나 단일 세대 기본은 self-assert.
-- **저장 위치**: 메신저 ID는 **aib-auth `profileData.accounts`가 정본**(통합 신원). `gateway.db`·Messenger 자체 SQLite에 두지 않는다(`messenger_links` 폐기). 민감정보 제외 투영만 Messenger가 소비.
+- **저장 위치**: 메신저 ID는 **aib-auth profile 평탄 키 `account_telegram`·`account_discord`가 정본**(통합 신원·정의 필드, 2026-06-29 평탄화). `gateway.db`·Messenger 자체 SQLite에 두지 않는다(`messenger_links` 폐기). Gateway 가 nested `accounts`로 조립한 민감정보 제외 투영만 Messenger가 소비.
 - **해제·정리(N2)**: 프로필에서 계정 제거 → 투영 갱신 → 바인딩 소멸. **사용자(멤버) 삭제 시 프로필째 사라져 자동 정리**(별도 cleanup 불요).
 
 ### 2.4 세션 관리
@@ -115,7 +115,7 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
   - **permanent(즉시 중단)**: `auth_failed`(봇 토큰 무효)·invalid recipient(사용자가 봇을 차단·계정 삭제 → 해당 provider 401/403). → 재시도 무의미하므로 중단.
   - 재시도는 핸들러 인라인(짧은 백오프, 총합은 가입 deadline 마진 내). **권고 기본값**: 최대 3회 / 0.5s→1s→2s — 정확값은 D22 코드 소관(계약은 "bounded·E2 분류"). 재시도 중 프로세스 크래시로 인한 유실은 이 절이 아니라 N5(전달 내구성 substrate)가 처리한다.
 - **재시도 소진 후 무손실 보장은 N5로 이연한다.** critical이 모든 채널에서 재시도까지 소진해 미도달한 경우의 durable 보장(ack/replay)은 N5 substrate 결정 사항이며, 그 메커니즘이 확정되기 전까지 N4는 escalation 로직을 두지 않는다.
-- **emergency_contacts escalation은 범위 밖**이다. `emergency_contacts`(`member-profiles.md §64`)는 거주자가 아닌 외부 contact이며, 현 설계에 이를 전달할 모달리티(SMS·전화)가 없다 — 새 전송 모달리티가 필요한 별도 미래 항목이지 N4 재시도 기능이 아니다.
+- **emergency_contacts escalation은 범위 밖**이다. `emergency_contacts`(외부 contact·SMS/전화 모달리티 부재)는 새 전송 모달리티가 필요한 별도 미래 항목이지 N4 재시도 기능이 아니다. **이 미소비 때문에 프로필 필드 `emergency_contacts` 자체도 2026-06-29 스키마·폼에서 제거**(해당 escalation 기능 도입 시 필드와 함께 재추가).
 - **permanent 실패 = stale-binding 신호**: 봇 차단·삭제된 계정으로 판정된 recipient는 `messenger_routing` 바인딩이 낡았다는 신호다. 경고 로그로 표면화한다(자동 정리·표면화 상세는 minor — N8 정렬).
 
 ### 2.7 critical 알림 전달 내구성 (D23-4 N5)

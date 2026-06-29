@@ -163,28 +163,38 @@ func profileAtLeastAsNew(incoming, last string) bool {
 }
 
 // projectMessengerRouting extracts the non-sensitive messenger routing projection from
-// aib-auth profileData (redis-keys §2 N1): {accounts:{telegram,discord,...}, quiet_start, quiet_end}.
+// aib-auth profileData (redis-keys §2 N1) → {accounts:{telegram,discord}, quiet_start, quiet_end}.
+// 메신저 계정은 aib-auth profile definition 의 평탄 스칼라 키 account_telegram·account_discord 로
+// 저장되며(다른 필드와 동일 처리, OBJECT fieldType 부재), 여기서 messenger 소비 형태인 nested
+// accounts dict 로 조립한다(messenger routing.py 는 accounts.items() 로 (provider,external_id) 색인 — 불변).
 // 민감정보는 투영하지 않는다. 추출 대상 부재 시 빈 문자열(투영 생략).
 func projectMessengerRouting(profileData json.RawMessage) string {
 	if len(profileData) == 0 || string(profileData) == "null" {
 		return ""
 	}
 	var pd struct {
-		Accounts   json.RawMessage `json:"accounts"`
-		QuietStart any             `json:"quiet_start"`
-		QuietEnd   any             `json:"quiet_end"`
+		AccountTelegram string `json:"account_telegram"`
+		AccountDiscord  string `json:"account_discord"`
+		QuietStart      any    `json:"quiet_start"`
+		QuietEnd        any    `json:"quiet_end"`
 	}
 	if err := json.Unmarshal(profileData, &pd); err != nil {
 		return ""
 	}
-	if len(pd.Accounts) == 0 && pd.QuietStart == nil && pd.QuietEnd == nil {
-		return "" // 메신저 연동·quiet 정보 없음 — 투영 생략
+	// provider 식별자는 messenger 인바운드 lookup 과 정확히 일치해야 한다(routing.py provider 키).
+	accounts := map[string]any{}
+	if pd.AccountTelegram != "" {
+		accounts["telegram"] = pd.AccountTelegram
+	}
+	if pd.AccountDiscord != "" {
+		accounts["discord"] = pd.AccountDiscord
+	}
+	if len(accounts) == 0 && pd.QuietStart == nil && pd.QuietEnd == nil {
+		return "" // 메신저 연동·quiet 정보 없음 — 투영 생략(bootstrap_test 가드)
 	}
 	proj := map[string]any{}
-	if len(pd.Accounts) > 0 {
-		var acc any
-		_ = json.Unmarshal(pd.Accounts, &acc)
-		proj["accounts"] = acc
+	if len(accounts) > 0 {
+		proj["accounts"] = accounts
 	}
 	if pd.QuietStart != nil {
 		proj["quiet_start"] = pd.QuietStart
