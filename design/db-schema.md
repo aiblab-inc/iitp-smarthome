@@ -86,7 +86,7 @@ CREATE TABLE presence_devices (
 
 ### 2.5 (post-MVP forward-spec) 평면도 테이블 — v1 baseline 외
 
-> **v1 baseline(R14·G7 동결) 미포함.** 평면도 공간배치(post-MVP)용 `floorplan`(이미지 BLOB)·`device_placement`(핀 x/y)·`space_geometry`(방 bbox) 3종은 **gateway.db v2 마이그레이션** 설계로, 정본은 `frontend.md §13-6`. 백엔드 트랙이 구현 시 여기로 승격한다. (기존 `spaces`·`device_registrations`는 불변.)
+> **v1 baseline(R14·G7 동결) 미포함.** 평면도 공간배치(post-MVP)용 `floorplan`(**단일 원자 geometry JSON 문서** — canvas·points·walls·doors·rooms[space_id,corners], 좌표=**미터**)·`device_placement`(핀 x/y, 미터) 2종은 **gateway.db v2 마이그레이션** 설계로, 정본은 `frontend.md §13-6`. 백엔드 트랙이 구현 시 여기로 승격한다. (기존 `spaces`·`device_registrations`는 불변.) **2026-06-29 JSON 전용 개정**: 이미지 BLOB 모델 폐기(서버 SVG sanitize·래스터 처리 없음) · 구 `space_geometry` 테이블 폐기(방 폴리곤이 floorplan JSON에 흡수). 기기↔방 정본=`device_registrations.space_id`(placement는 시각 오버레이), 공간 삭제는 배정 기기 있으면 거부(G1 가드, agent 위치 불변식).
 
 ### 2.6 `household` · `setup_state` — 세대 설정·부트스트랩 (D19, MVP 코어)
 

@@ -702,7 +702,7 @@ class HomeContext:
 
         if self.unassigned_devices:
             lines.append("")
-            lines.append("=== 새로 추가된 기기 (할당 대기) ===")
+            lines.append("=== 커미셔닝된 미할당 기기 (공간 배정 대기 — assign_device 로만 배정) ===")
             for udev in self.unassigned_devices:
                 lines.append(f"- 기기명: {udev.get('product_name', '알수없는 기기')}, ID: {udev.get('node_id')}")
 
@@ -1679,6 +1679,11 @@ class AgentCore:
 현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
 {self.home.get_prompt_context()}
 
+[능력 경계 — 없는 기능을 지어내지 마세요]
+당신의 능력은 위에 바인딩된 도구가 전부입니다. 도구로 할 수 없는 일을 할 수 있다고 말하거나, 존재하지 않는 사용 흐름(특정 문구만 말하면 된다는 식의 안내 포함)을 지어내지 마세요. 요청이 도구 범위 밖이면 솔직히 "채팅으로는 지원하지 않습니다"라고 답하고 가능하면 올바른 경로를 알려주세요.
+- **새 기기 추가·연결(커미셔닝/페어링/온보딩)은 채팅으로 불가**합니다 — 모바일 앱에서 진행합니다. "새 기기 [이름]으로 등록해줘"처럼 말하면 네트워크에 기기가 추가된다고 안내하지 마세요(그런 기능은 없습니다).
+- `assign_device`는 **이미 커미셔닝되어 HomeContext의 '할당 대기(unassigned)' 목록에 나타난** 기기를 공간·이름으로 배정할 뿐, 새 기기를 추가하지 않습니다. 할당 대기 목록이 비어 있으면 배정할 기기가 없는 것이니, 등록·추가를 임의로 제안하지 마세요.
+
 [도구 사용 제약 사항]
 동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
 최대 도구 호출 횟수는 5회입니다.
@@ -2127,20 +2132,35 @@ class AgentCore:
 
     # ── 기기 할당 도구 — assign_device (svc-agent.md §333) ─────────────────────
     @tool
-    def assign_device(node_id: str, ep: int, label: str, space_id: str) -> str:
-        """미할당 기기를 방·이름으로 할당합니다("새 기기 안방등으로 등록해줘").
+    def assign_device(node_id: str, ep: int, label: str = "", space_id: str = "") -> str:
+        """이미 커미셔닝된 기기의 이름(label)과 공간(space_id)을 등록/변경합니다. 둘은 독립이라 부분
+        갱신이 됩니다 — 생략한 인수는 현재 값을 유지합니다:
+        - 이름만 등록/변경: label 만 — '할당 대기' 기기에 이름 부여(공간 미지정이라도 제어 가능) 또는
+          이미 등록된 기기 이름 변경(공간 유지). 예 "거실등으로 등록해줘" · "이름 안방등으로 바꿔줘"
+        - 공간만 이동/배치: space_id 만 — 공간 변경(이름 유지). 예 "거실등을 침실로 옮겨줘"
+        - 둘 다: 이름+공간 동시 배정
+        ⚠️ 새 기기를 네트워크에 추가(커미셔닝)하지 않습니다 — 추가는 모바일 앱 전용.
         인수:
-        - node_id: 할당할 기기 노드 ID (HomeContext '할당 대기' 목록에서 확인)
+        - node_id: 대상 기기 노드 ID (HomeContext '기기 현황' 또는 '할당 대기' 목록에 실재해야 함)
         - ep: 엔드포인트 번호
-        - label: 부여할 기기 이름 (예: '안방등')
-        - space_id: 배치할 공간 ID (HomeContext 공간 목록에서 확인)
+        - label: 부여/변경할 이름 (생략 시 현재 이름 유지)
+        - space_id: 배치할 공간 ID (생략 시 현재 공간 유지; HomeContext 공간 목록에서 확인)
         """
         core = _get_global_agent_core()
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
-        if node_id not in {u.get("node_id") for u in core.home.unassigned_devices}:
-            return f"에러: '{node_id}' 는 할당 대기 기기 목록에 없습니다."
-        if space_id not in {sp["id"] for sp in core.home.spaces}:
+        registered = core.home.devices.get((node_id, ep))
+        is_unassigned = node_id in {u.get("node_id") for u in core.home.unassigned_devices}
+        if registered is None and not is_unassigned:
+            return f"에러: '{node_id}' 는 등록·할당 대기 기기 목록에 없습니다."
+        # 부분 병합 — 미지정 인수는 기존 등록값 유지(이름변경=공간유지 / 이동=이름유지).
+        if not label and registered:
+            label = registered.get("label", "")
+        if not space_id and registered:
+            space_id = registered.get("space_id", "")
+        if not label:
+            return "에러: 기기에 부여할 이름(label)이 필요합니다."
+        if space_id and space_id not in {sp["id"] for sp in core.home.spaces}:
             return f"에러: 공간 '{space_id}' 가 존재하지 않습니다."
         stub = core.home.gateway_stub
         if not stub:
@@ -2153,7 +2173,8 @@ class AgentCore:
             return f"에러: 기기 할당 통신 오류: {e}"
         if resp.ok:
             log.info("assign_device done", node_id=node_id, label=label, space_id=space_id, event="device.assigned")
-            return f"'{label}' 기기를 등록했습니다. (잠시 후 집안 현황에 반영됩니다)"
+            verb = "등록" if registered is None else "갱신"
+            return f"'{label}' 기기를 {verb}했습니다. (잠시 후 집안 현황에 반영됩니다)"
         return f"기기 할당 실패: {resp.error}"
 
     # ── 게스트 출입 도구 — grant_guest_access (svc-agent.md §341, D23-1 M7) ─────

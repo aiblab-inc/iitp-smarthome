@@ -115,7 +115,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 | `GET` | `/api/devices` | `omnihub:resident` (거주자) | 전체 기기 목록 (할당 + 미할당) |
 | `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작. **Matter↓ 시: 헬스 선검사 없이 gRPC 호출 실패(`UNAVAILABLE`)→정제 `503`으로 매핑**(호출 실패가 곧 게이트, TOCTOU 회피·기계 게이팅=Agent only 유지; dead=즉시, hung=deadline까지 대기 — D23-6 X3 §8.4) |
 | `POST` | `/api/devices/commission` | `omnihub:resident` (거주자) | 신규 기기 커미셔닝 시작. **2026-06-22 critical→resident 하향**(느린·재시도 커미셔닝 vs 5분 승급 토큰 만료 — auth.md §2.5 개정) |
-| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 할당 |
+| `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 **부분 갱신**(partial, 2026-06-29) — body `{label?, space_id?}` 둘 다 선택(포인터로 미제공 구분), 미제공 필드는 기존 등록값 유지·둘 다 누락=400·빈 label=400. `{label}`=이름만(공간 미지정이어도 제어 가능)·`{space_id}`=이동(이름 유지, `""`=미지정)·둘 다=온보딩. label·space_id 독립 운영(병합은 핸들러, `AssignDeviceTx` 무변경) |
 | `DELETE` | `/api/devices/{node_id}` | `omnihub:critical` (critical) | 기기 삭제 |
 | `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:critical` (critical) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7, 인가 G1) |
 | `DELETE` | `/api/devices/{node_id}/guest-access/{user_index}` | `omnihub:critical` (critical) | 게스트 출입 회수 → `MatterService.RevokeGuestAccess` (D23-1 M7, 인가 G1) |

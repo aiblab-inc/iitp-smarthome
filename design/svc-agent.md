@@ -363,7 +363,7 @@ UI 전용이던 규칙 CRUD를 chat 도구로 대칭 노출한다. 모두 기존
 
 ### 기기 할당 도구 — `assign_device` (D21-10)
 
-`assign_device(node_id, ep, label, space_id)` — 미할당 기기를 방·이름으로 할당한다("새 기기 안방등으로 등록해줘"). `GatewayService.AssignDevice` gRPC 배선(Agent는 기존 Gateway gRPC 클라이언트).
+`assign_device(node_id, ep, label="", space_id="")` — 기기 이름/공간 **부분 갱신**(2026-06-29). label·space_id 독립: 이름만(등록 또는 rename·공간유지)·공간만(이동·이름유지)·둘 다(온보딩). 미지정 인수는 기존 등록값 병합(agent 측), 대상은 `unassigned` 또는 **이미 등록된 기기**(rename/move 허용). `GatewayService.AssignDevice` gRPC 배선(full 값 전송, 병합은 도구 내). 커미셔닝(신규 기기 추가)은 불가 — 모바일 앱 전용.
 
 - **검증**: 대상이 `HomeContext.unassigned_devices`에 실재 + `space_id`가 `spaces`에 존재(공간 이름→id는 LLM이 HomeContext에서 해석). 실패는 ToolMessage 에러.
 - **인가 거주자(`omnihub:resident`)** — 모델 A 일반 CRUD(D23-2 G1).
