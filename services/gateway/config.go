@@ -19,6 +19,14 @@ type Config struct {
 	// WallpadS2SClientID 는 월패드가 보유한 client_credentials 토큰의 client_id (공개 식별자, 비밀 아님).
 	// authenticate()가 Tyk 주입 X-Client-Id 와 대조해 월패드 SERVICE 신원→omnihub:resident 매핑을 게이트한다(auth.md §2.1, D26 #2).
 	WallpadS2SClientID string
+	// WallpadS2SSecret 는 월패드 client_credentials 자격(wallpad-s2s)의 비밀이다(WALLPAD_S2S_SECRET).
+	// 브라우저 번들엔 절대 들어가지 않으며 Gateway 브로커(/api/wallpad/bootstrap-token)가 서버측에서만
+	// 사용한다. 비밀이라 env 전용·미로깅(아래 log.Info 에 미포함).
+	WallpadS2SSecret string
+	// WallpadBootstrapTrustedCIDR 는 키리스 브로커 라우트의 신뢰 네트워크 게이트 CIDR
+	// (WALLPAD_BOOTSTRAP_TRUSTED_CIDR, 예 `10.0.0.0/8`). 미설정/오설정 시 브로커는 fail-closed(500)
+	// 라 토큰을 발급하지 않는다(배포는 반드시 설정 — dev 는 loopback 127.0.0.0/8 포함 필요).
+	WallpadBootstrapTrustedCIDR string
 	// KakaoRESTKey 는 household 주소→lat/lon 파생용 Kakao Local 주소검색 키(GAP A 선택지 A).
 	// 비밀이라 env 전용·미로깅. 미설정 시 lat/lon 파생을 생략한다(graceful degrade).
 	KakaoRESTKey string
@@ -94,7 +102,9 @@ func LoadConfig() {
 		SupervisorGRPC:     supervisorGRPC,
 		WallpadS2SClientID: wallpadClientID,
 		// 비밀 — 미로깅(아래 log.Info 에 미포함).
-		KakaoRESTKey: os.Getenv("KAKAO_REST_API_KEY"),
+		WallpadS2SSecret:            os.Getenv("WALLPAD_S2S_SECRET"),
+		WallpadBootstrapTrustedCIDR: os.Getenv("WALLPAD_BOOTSTRAP_TRUSTED_CIDR"),
+		KakaoRESTKey:                os.Getenv("KAKAO_REST_API_KEY"),
 	}
 
 	log.Info("Configurations loaded",
@@ -106,6 +116,7 @@ func LoadConfig() {
 		"matter_grpc", GlobalConfig.MatterGRPC,
 		"supervisor_grpc", GlobalConfig.SupervisorGRPC,
 		"wallpad_s2s_client_id", GlobalConfig.WallpadS2SClientID,
+		"wallpad_bootstrap_trusted_cidr", GlobalConfig.WallpadBootstrapTrustedCIDR,
 	)
 }
 
