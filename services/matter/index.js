@@ -685,6 +685,50 @@ async function buildCatalog(node, nodeId) {
   return { node_id: nodeId, info, availability: 'online', endpoints };
 }
 
+// ── 초기 상태 priming (DM5.1 보강) ───────────────────────────────────────────
+// attributeChanged 는 값이 *변경*될 때만 발화하므로, 커미셔닝 후 변동이 없는 정적 기기(조명 off·
+// 도어락·블라인드·접점 등)의 현재 상태가 캐시에 들어가지 않아 sync 스냅샷·UI 에서 "?" 로 보인다.
+// 구독 직후 클러스터별 핵심 상태 속성의 현재값을 1회 읽어 publishAttributeChange 로 선기록한다.
+// 대상은 UI·agent 가 소비하는 상태 속성으로 한정(전체 속성 prime = 과다·노이즈 회피).
+const PRIME_STATE_ATTRS = {
+  6: ['onOff'],                                                  // OnOff
+  8: ['currentLevel'],                                           // LevelControl
+  0x101: ['lockState'],                                          // DoorLock(257)
+  0x102: ['currentPositionLiftPercent100ths'],                  // WindowCovering(258)
+  0x201: ['localTemperature', 'systemMode', 'occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'], // Thermostat(513)
+  0x45: ['stateValue'],                                          // BooleanState(69) 접점
+  0x406: ['occupancy'],                                          // OccupancySensing(1030)
+  0x402: ['measuredValue'],                                      // TemperatureMeasurement(1026)
+  0x405: ['measuredValue'],                                      // RelativeHumidityMeasurement(1029)
+  0x5b: ['airQuality'],                                          // AirQuality(91)
+  0x90: ['activePower'],                                         // ElectricalPowerMeasurement(144)
+  0x81: ['currentState'],                                        // ValveConfigurationAndControl(129)
+  0x60: ['operationalState'],                                   // OperationalState(96) 세탁기 등
+};
+
+async function primeNodeState(node, matterNodeId) {
+  const nodeId = toOmniNodeId(matterNodeId);
+  for (const device of node.getDevices()) {
+    const ep = device.number;
+    for (const cc of device.getAllClusterClients()) {
+      const cl = cc.id ?? 0;
+      const attrs = PRIME_STATE_ATTRS[cl];
+      if (!attrs) continue;
+      for (const attr of attrs) {
+        try {
+          const getter = cc[`get${toPascalCase(attr)}Attribute`];
+          if (typeof getter !== 'function') continue;
+          const value = await getter.call(cc);
+          if (value === undefined || value === null) continue;
+          await publishAttributeChange(nodeId, ep, cl, attr, value, 'device', '');
+        } catch (e) {
+          log.debug?.('prime attr read skipped', { nodeId, ep, cl, attr, err: e.message });
+        }
+      }
+    }
+  }
+}
+
 // ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
 // 구독 등록된 nodeId 집합 — setupNodeSubscription 멱등 가드. 부팅 루프와 Commission(동시·재호출 포함)이
 // 같은 노드에 리스너를 이중 등록하면 attributeChanged/stateChanged/eventTriggered 가 double-publish 된다.
@@ -723,6 +767,11 @@ function setupNodeSubscription(node, matterNodeId) {
         .catch(err => log.error('publishMatterEvent failed', { nodeId, err: err.message }));
     }
   });
+
+  // 초기 상태 선기록 — 정적 기기의 현재 상태가 캐시에 없어 "?" 로 보이는 것 방지(위 primeNodeState).
+  // fire-and-forget: 구독 등록을 막지 않으며, 실패는 best-effort(다음 변경 시 자연 갱신).
+  primeNodeState(node, matterNodeId)
+    .catch(err => log.warn('primeNodeState failed', { nodeId, err: err.message }));
 }
 
 // ── CommissioningController 초기화 ────────────────────────────────────────────
