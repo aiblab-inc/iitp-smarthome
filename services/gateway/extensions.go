@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	pbSupervisor "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/supervisor"
 )
@@ -23,12 +24,20 @@ const extChangedChannel = "omnihub:event:sys:extensions_changed"
 
 const extGRPCTimeout = 10 * time.Second
 
-// handleExtensions — GET /api/extensions: 라이프사이클 상태 목록(HGETALL sys:extensions 1-hop).
+// handleExtensions dispatches GET(목록, resident)·POST(카탈로그 엔트리 추가, critical).
 func (s *GatewayServer) handleExtensions(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		s.extList(w, r)
+	case http.MethodPost:
+		s.extAddCatalog(w, r)
+	default:
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
 	}
+}
+
+// extList — GET /api/extensions: 라이프사이클 상태 목록(HGETALL sys:extensions 1-hop).
+func (s *GatewayServer) extList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
 	}
@@ -43,6 +52,37 @@ func (s *GatewayServer) handleExtensions(w http.ResponseWriter, r *http.Request)
 		out[name] = json.RawMessage(snap)
 	}
 	jsonResponse(w, http.StatusOK, out)
+}
+
+// extAddCatalog — POST /api/extensions: 카탈로그 엔트리 추가(수동 entry JSON 입력, **critical**).
+// body=entry 객체를 Struct 로 pass-through(Gateway 카탈로그 스키마 비인지) → Supervisor.AddCatalogEntry
+// 가 단독 검증·`cataloged` 적재. 구조위반→400·중복명→409(extGRPCError).
+// ⚠️ 수동 입력은 검증된 카탈로그 출처 인증을 우회 — image allowlist 미강제(supervisor 가 이름·버전·manifest·
+// 필수env 만 검증, §8.5 divergence). allowlist 를 포기했으므로 **유일한 잔여 방어 = scope**: 임의 image_url
+// (= 임의 코드 실행) 도입을 critical(elevate PASSWORD/MFA/PASSKEY)로 게이트해 홈오너로 제한한다 —
+// 자녀·일반 resident·공용 월패드(PIN, 승격 불가)를 차단. remove(파괴적 deprovision)와 대칭.
+// authorize 가 critical 결여 시 WWW-Authenticate 챌린지 발행 → SDK fetchWithStepUp 자동 승격·재시도.
+func (s *GatewayServer) extAddCatalog(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorize(w, r, "omnihub:critical"); !ok {
+		return
+	}
+	var entry map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&entry); err != nil {
+		http.Error(w, "Bad Request: invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	st, err := structpb.NewStruct(entry)
+	if err != nil {
+		http.Error(w, "Bad Request: entry not a valid JSON object: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), extGRPCTimeout)
+	defer cancel()
+	if _, err := s.supervisorClient.AddCatalogEntry(ctx, &pbSupervisor.AddCatalogEntryRequest{Entry: st}); err != nil {
+		extGRPCError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusCreated, map[string]string{"status": "cataloged"})
 }
 
 // handleExtensionItem — /api/extensions/{name}[/config|/enable|/disable]:
@@ -88,13 +128,19 @@ func (s *GatewayServer) extGetConfig(w http.ResponseWriter, r *http.Request, nam
 		extGRPCError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"name":           name,
 		"catalog":        resp.GetCatalog().AsMap(),
 		"env_values":     resp.GetEnvValues(),
 		"state":          strings.ToLower(resp.GetState().String()),
 		"config_version": resp.GetConfigVersion(),
-	})
+	}
+	// 정적 manifest(tools/context/events) — admin 비-게이팅 표시용. 빈 문자열=미설정 → 필드 생략.
+	// store 영속 JSON 을 재인코딩 없이 그대로 패스(handleExtensions 와 동형 passthrough).
+	if mj := resp.GetManifestJson(); mj != "" {
+		out["manifest"] = json.RawMessage(mj)
+	}
+	jsonResponse(w, http.StatusOK, out)
 }
 
 func (s *GatewayServer) extProvision(w http.ResponseWriter, r *http.Request, name string) {

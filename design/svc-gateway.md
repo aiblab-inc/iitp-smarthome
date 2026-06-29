@@ -147,11 +147,12 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 
 ### 확장 서비스 프로비저닝 (Extensions — D20·`extension-lifecycle.md §8.4`)
 
-**Gateway = 웹 엣지·relay**(확장 입력 미소유). 정본 소유자는 **Supervisor**(카탈로그·env·라이프사이클, 자체 저장소; volume은 카탈로그 관리). Gateway는 인증(거주자; **remove만 critical**) 후 **Supervisor narrow gRPC**(`Provision/Enable/Disable/Remove/GetConfig`)로 relay하며, **env는 그 gRPC in-band**(Redis 미경유). 표시는 `sys:extensions` 1-hop 직독. env 값은 **일반으로 가정**해 재조회·편집(비밀/일반 미구분 — write-only 아님, `extension-lifecycle.md §7.1`).
+**Gateway = 웹 엣지·relay**(확장 입력 미소유). 정본 소유자는 **Supervisor**(카탈로그·env·라이프사이클, 자체 저장소; volume은 카탈로그 관리). Gateway는 인증(거주자; **remove만 critical**) 후 **Supervisor narrow gRPC**(`AddCatalogEntry/Provision/Enable/Disable/Remove/GetConfig`)로 relay하며, **env는 그 gRPC in-band**(Redis 미경유). 표시는 `sys:extensions` 1-hop 직독. env 값은 **일반으로 가정**해 재조회·편집(비밀/일반 미구분 — write-only 아님, `extension-lifecycle.md §7.1`).
 
 | 메서드 | 경로 | 요구 scope | 설명 |
 |---|---|---|---|
 | `GET` | `/api/extensions` | `omnihub:resident` (거주자) | 라이프사이클 상태 목록(`HGETALL sys:extensions` 1-hop 직독) |
+| `POST` | `/api/extensions` | `omnihub:critical` (critical) | **카탈로그 엔트리 추가**(수동 entry JSON 입력 — body=entry 객체) → `Supervisor.AddCatalogEntry`(Struct pass-through, 단독 검증·`cataloged` 적재). 구조위반→400·중복명→409. ⚠️ **수동 입력은 검증된 카탈로그 출처 인증을 우회**하므로 image allowlist 미강제 — allowlist 부재의 잔여 방어로 **critical 게이트**(임의 image_url=임의 코드 실행 도입을 홈오너 elevate 로 제한, 자녀·공용 월패드 PIN 차단; remove 와 대칭). 외부 카탈로그 URL fetch·분석은 forward-spec(`extension-lifecycle.md §8.5` divergence). |
 | `GET` | `/api/extensions/{name}` | `omnihub:resident` (거주자) | 상세·수정 화면 prefill → `Supervisor.GetConfig` relay(저장된 env 값 + 카탈로그 설명·스키마·volume_spec, **값 그대로 반환** — 일반 가정) |
 | `PUT` | `/api/extensions/{name}/config` | `omnihub:resident` (거주자) | env **전체 셋** 입력/회전 → `Supervisor.Provision`(재검증 + `config_version`++). in-band gRPC·**빈값=미적용**(clear 없음) |
 | `POST` | `/api/extensions/{name}/enable` | `omnihub:resident` (거주자) | `Supervisor.Enable` (start). 권한 매니페스트 **비-게이팅 표시**(§4) — critical 승격·consent 없음 |

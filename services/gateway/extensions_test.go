@@ -20,6 +20,7 @@ import (
 // fakeSupervisorClient — pbSupervisor.SupervisorServiceClient 스텁(설정 가능 응답/에러).
 type fakeSupervisorClient struct {
 	lastEnable, lastDisable, lastRemove string
+	lastAddEntry                        *structpb.Struct
 	provisionEnv                        map[string]string
 	getConfigResp                       *pbSupervisor.GetConfigResponse
 	provisionResp                       *pbSupervisor.ProvisionResponse
@@ -27,7 +28,8 @@ type fakeSupervisorClient struct {
 	err                                 error
 }
 
-func (f *fakeSupervisorClient) AddCatalogEntry(_ context.Context, _ *pbSupervisor.AddCatalogEntryRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+func (f *fakeSupervisorClient) AddCatalogEntry(_ context.Context, in *pbSupervisor.AddCatalogEntryRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	f.lastAddEntry = in.GetEntry()
 	return &emptypb.Empty{}, f.err
 }
 func (f *fakeSupervisorClient) Provision(_ context.Context, in *pbSupervisor.ProvisionRequest, _ ...grpc.CallOption) (*pbSupervisor.ProvisionResponse, error) {
@@ -138,6 +140,94 @@ func TestExtProvisionPassesEnvAndValidationMsg(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &resp)
 	if resp["state"] != "validation_failed" || resp["validation_msg"] != "API_KEY: required" {
 		t.Fatalf("validation passthrough wrong: %+v", resp)
+	}
+}
+
+// B1: GetConfig 가 동봉한 manifest_json 을 GET {name} 응답에 manifest(raw JSON)로 패스하고,
+// 빈 문자열이면 필드를 생략하는지 검증(admin 비-게이팅 표시 데이터 출처, §11-5).
+func TestExtGetConfigManifestPassthrough(t *testing.T) {
+	cat, _ := structpb.NewStruct(map[string]any{"version": "1.0.0"})
+	mani := `{"tools":[],"events":[{"type":"current_updated"}]}`
+	fake := &fakeSupervisorClient{
+		getConfigResp: &pbSupervisor.GetConfigResponse{Catalog: cat, State: pbSupervisor.ExtensionState_RUNNING, ConfigVersion: 2, ManifestJson: mani},
+	}
+	s := extTestServer(fake)
+	rec := httptest.NewRecorder()
+	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/kma", nil)))
+	var resp map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	m, ok := resp["manifest"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest not passed through: %+v", resp["manifest"])
+	}
+	evs, _ := m["events"].([]any)
+	if len(evs) != 1 {
+		t.Fatalf("manifest events not preserved: %+v", m["events"])
+	}
+
+	// 빈 manifest → 필드 생략(RPC 실패 아님).
+	fake.getConfigResp.ManifestJson = ""
+	rec2 := httptest.NewRecorder()
+	s.handleExtensionItem(rec2, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/kma", nil)))
+	var resp2 map[string]any
+	json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	if _, present := resp2["manifest"]; present {
+		t.Fatalf("empty manifest should be omitted, got: %+v", resp2["manifest"])
+	}
+}
+
+// POST /api/extensions — 수동 카탈로그 엔트리 추가(pass-through→AddCatalogEntry). 정상 201·entry 전달,
+// invalid JSON→400(supervisor 미호출), 중복명(AlreadyExists)→409.
+func TestExtAddCatalogPassthrough(t *testing.T) {
+	fake := &fakeSupervisorClient{}
+	s := extTestServer(fake)
+
+	// 정상: entry 객체가 Struct 로 supervisor 에 전달되고 201.
+	body := `{"name":"kma","version":"1.0.0","image_url":"omnihub-ext-kma:dev"}`
+	rec := httptest.NewRecorder()
+	s.handleExtensions(rec, extAuthed(httptest.NewRequest(http.MethodPost, "/api/extensions", strings.NewReader(body))))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST valid → %d, want 201", rec.Code)
+	}
+	if fake.lastAddEntry == nil || fake.lastAddEntry.GetFields()["name"].GetStringValue() != "kma" {
+		t.Fatalf("entry not passed through: %+v", fake.lastAddEntry)
+	}
+
+	// invalid JSON → 400, supervisor 미호출.
+	fake.lastAddEntry = nil
+	rec2 := httptest.NewRecorder()
+	s.handleExtensions(rec2, extAuthed(httptest.NewRequest(http.MethodPost, "/api/extensions", strings.NewReader(`{bad`))))
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid JSON → %d, want 400", rec2.Code)
+	}
+	if fake.lastAddEntry != nil {
+		t.Fatalf("supervisor should not be called on invalid JSON")
+	}
+
+	// 중복명(AlreadyExists) → 409.
+	fake.err = status.Error(codes.AlreadyExists, "kma")
+	rec3 := httptest.NewRecorder()
+	s.handleExtensions(rec3, extAuthed(httptest.NewRequest(http.MethodPost, "/api/extensions", strings.NewReader(body))))
+	if rec3.Code != http.StatusConflict {
+		t.Fatalf("POST duplicate → %d, want 409", rec3.Code)
+	}
+
+	// critical 결여(resident 만) → 403 + WWW-Authenticate 챌린지(전역 인터셉터 승격 유도). supervisor 미호출.
+	fake.err = nil
+	fake.lastAddEntry = nil
+	recNoCrit := httptest.NewRecorder()
+	reqNoCrit := httptest.NewRequest(http.MethodPost, "/api/extensions", strings.NewReader(body))
+	reqNoCrit.Header.Set("X-User-Id", "u-2")
+	reqNoCrit.Header.Set("X-User-Scopes", tykScopes("omnihub:resident"))
+	s.handleExtensions(recNoCrit, reqNoCrit)
+	if recNoCrit.Code != http.StatusForbidden {
+		t.Fatalf("POST without critical → %d, want 403", recNoCrit.Code)
+	}
+	if !strings.Contains(recNoCrit.Header().Get("WWW-Authenticate"), "omnihub:critical") {
+		t.Fatalf("missing critical step-up challenge: %q", recNoCrit.Header().Get("WWW-Authenticate"))
+	}
+	if fake.lastAddEntry != nil {
+		t.Fatalf("supervisor must not be called without critical scope")
 	}
 }
 

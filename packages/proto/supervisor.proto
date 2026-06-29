@@ -112,6 +112,10 @@ message GetConfigResponse {
   map<string, string>    env_values     = 2;  // 저장된 사용자 env 값(일반·그대로 — write-only 아님, §7.1)
   ExtensionState         state          = 3;  // 현재 라이프사이클 상태
   int64                  config_version = 4;
+  // 정적 manifest(tools/context/events) JSON — admin 웹 enable 화면의 **비-게이팅 정보 표시** 구동
+  //   (extension-lifecycle §4·§6). store 영속분(Extension.Manifest) passthrough — display-only(Go 미파싱),
+  //   빈 문자열이면 미설정. catalog(Struct)와 달리 raw JSON string 으로 패스(handleExtensions 와 동형).
+  string                 manifest_json  = 5;
 }
 
 // ContainerStatus — 1개 컨테이너의 재시작 텔레메트리(Docker inspect 원시값, 가공 없음 — 배지 판정은 소비자 몫).

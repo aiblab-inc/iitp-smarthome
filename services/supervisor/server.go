@@ -64,6 +64,7 @@ func (s *supervisorServer) GetConfig(ctx context.Context, req *pb.NameRequest) (
 		EnvValues:     envValues,
 		State:         stateToEnum(ext.State),
 		ConfigVersion: ext.ConfigVersion,
+		ManifestJson:  ext.Manifest, // 정적 manifest passthrough(빈 문자열=미설정 — admin 비-게이팅 표시용)
 	}, nil
 }
 

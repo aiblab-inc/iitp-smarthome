@@ -361,6 +361,48 @@ button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
 .sys-num { font-variant-numeric: tabular-nums; text-align: right; }
 .sys-row-alert td { background: rgba(229, 115, 115, 0.06); }
 
+/* M9 확장 서비스 — master-detail(§11-10) */
+.ext-layout { display: flex; gap: 16px; align-items: flex-start; }
+.ext-master { display: flex; flex-direction: column; gap: 6px; width: 240px; flex-shrink: 0; }
+.ext-row {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px; text-align: left;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; color: var(--text);
+}
+.ext-row:hover { border-color: var(--accent); }
+.ext-row.active { border-color: var(--accent); background: var(--surface-2); }
+.ext-row-name { flex: 1; font-size: 0.9rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-row-cv { font-size: 0.72rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.ext-detail { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+.ext-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ext-detail-head h3 { margin: 0 0 6px; font-size: 1.05rem; display: inline-block; margin-right: 8px; }
+.ext-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.ext-desc { color: var(--text-dim); font-size: 0.88rem; line-height: 1.5; margin: 10px 0; }
+.ext-manifest { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 14px 0; }
+.ext-manifest h4, .ext-config h4 { margin: 0 0 10px; font-size: 0.9rem; }
+.ext-mani-row { display: flex; gap: 12px; font-size: 0.84rem; padding: 3px 0; }
+.ext-mani-key { color: var(--text-dim); min-width: 64px; flex-shrink: 0; }
+.ext-config { margin-top: 16px; }
+.ext-config form { display: flex; flex-direction: column; gap: 14px; max-width: 480px; }
+.ext-field { display: flex; flex-direction: column; gap: 6px; }
+.ext-field-label { font-size: 0.82rem; color: var(--text-dim); }
+.ext-req { color: #e57373; }
+.ext-config input, .ext-config select {
+  padding: 9px 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 9px; color: var(--text); font-size: 0.92rem; outline: none;
+}
+.ext-config input:focus, .ext-config select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.ext-config form .btn-cta { align-self: flex-start; }
+/* 확장 추가 — 수동 entry JSON 입력 패널(§11-5 ①) */
+.ext-add { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
+.ext-add-warn { margin: 0; font-size: 0.82rem; line-height: 1.5; color: #f0b429; background: rgba(240, 180, 41, 0.1); border: 1px solid rgba(240, 180, 41, 0.3); border-radius: 8px; padding: 8px 10px; }
+.ext-add-json {
+  font-family: ui-monospace, monospace; font-size: 0.82rem; padding: 10px 12px; resize: vertical;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 9px; color: var(--text); outline: none;
+}
+.ext-add-json:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.ext-add-preview { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.ext-img { font-family: ui-monospace, monospace; font-size: 0.8rem; word-break: break-all; }
+
 /* critical 승격 모달(§11-1) */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
