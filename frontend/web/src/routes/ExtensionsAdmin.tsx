@@ -45,6 +45,10 @@ interface CatalogEntry {
 }
 
 const ENABLED_STATES = new Set(['enabled', 'running']);
+// supervisor Enable(manager.Enable)이 기동 허용하는 상태 = validated·disabled·failed.
+// failed 는 아래 별도 재시도 분기라, 활성화 버튼 enable 조건은 validated·disabled.
+// (disabled 는 env 가 이미 provision 된 상태 → 재저장 없이 바로 켜짐. 'validated'만 허용하면 불필요 재저장 강제.)
+const ENABLE_OK = new Set(['validated', 'disabled']);
 
 export function ExtensionsAdmin() {
   const ws = useWS();
@@ -211,7 +215,7 @@ export function ExtensionsAdmin() {
                         </>
                       ) : ENABLED_STATES.has(state)
                         ? <button className="btn-cta" disabled={busy} onClick={() => lifecycle('disable')}>비활성화</button>
-                        : <button className="btn-cta" disabled={busy || state !== 'validated'} title={state !== 'validated' ? 'validated 상태에서만 활성화 가능' : ''} onClick={() => lifecycle('enable')}>활성화</button>}
+                        : <button className="btn-cta" disabled={busy || !ENABLE_OK.has(state)} title={!ENABLE_OK.has(state) ? 'validated 또는 disabled 상태에서만 활성화 가능(provision/검증 먼저)' : ''} onClick={() => lifecycle('enable')}>활성화</button>}
                       <button className="btn-danger-sm" disabled={busy} onClick={remove}>삭제</button>
                     </div>
                   </div>

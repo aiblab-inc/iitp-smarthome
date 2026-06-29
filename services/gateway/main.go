@@ -1016,6 +1016,10 @@ func withCORS(h http.HandlerFunc) http.HandlerFunc {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id,X-Correlation-Id")
+		// RFC 9470 step-up: critical 부족 시 authorize 가 403 + `WWW-Authenticate: insufficient_scope` 를 발행하고
+		// 브라우저 SDK(fetchWithStepUp)가 이 헤더를 읽어 승격 모달→elevate→재시도한다. 비-simple 응답 헤더라
+		// cross-origin 에선 Expose-Headers 에 명시해야 JS 가 읽을 수 있다(누락 시 챌린지 미감지→모달 미표시→403 직노출).
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

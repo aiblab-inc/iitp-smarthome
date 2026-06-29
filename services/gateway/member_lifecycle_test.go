@@ -28,6 +28,18 @@ func TestCORS_AllowsDeleteAndPutPreflight(t *testing.T) {
 	}
 }
 
+// (b) RFC 9470 step-up: critical 부족 시 authorize 가 403 + WWW-Authenticate 를 발행하지만, cors 가
+// Access-Control-Expose-Headers 에 그 헤더를 싣지 않으면 브라우저가 JS(SDK fetchWithStepUp)에 노출하지 않아
+// 승격 모달이 안 뜬다(critical 작업 전건 잠복 브레이크 — 핸들러 직호출 단위 테스트는 이 래퍼를 우회).
+func TestCORS_ExposesWWWAuthenticate(t *testing.T) {
+	h := withCORS(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodPost, "/api/extensions", nil))
+	if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "WWW-Authenticate") {
+		t.Fatalf("Access-Control-Expose-Headers missing WWW-Authenticate (got %q) — step-up 모달 미표시", got)
+	}
+}
+
 // M7 계정 생명주기 백엔드 (DESIGN D19 §5·§7 · D26 잔여 #4):
 //   (a) DELETE /api/member-profiles/{user_id} — admin.deleteUser(SDK 직접) 후 Gateway 미러 정리.
 //   (b) 재미러/로스터 status 게이트 — DELETED 익명화 묘비 제외(member_lifecycle_filter_test.go 형제).
