@@ -316,6 +316,24 @@ body {
   font-weight: 600; border-radius: 9px; text-decoration: none;
 }
 .btn-cta:hover { filter: brightness(1.06); }
+.btn-cta:disabled { opacity: 0.5; cursor: default; filter: none; }
+button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
+
+/* M2 세대 설정 — 인라인 설정 폼(§11-10) */
+.settings-form { display: flex; flex-direction: column; gap: 18px; max-width: 520px; }
+.settings-form label { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; color: var(--text-dim); }
+.settings-form input, .settings-form select {
+  padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 9px; color: var(--text); font-size: 0.95rem; outline: none;
+}
+.settings-form input:focus, .settings-form select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.field-hint { font-size: 0.75rem; color: var(--text-dim); }
+.field-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; font-size: 0.82rem; color: var(--text-dim); }
+.field-derived { font-variant-numeric: tabular-nums; }
+.field-derived b { color: var(--text); font-weight: 600; }
+.admin-banner { padding: 12px 14px; border-radius: 9px; font-size: 0.88rem; }
+.admin-banner.err { background: rgba(229, 115, 115, 0.12); border: 1px solid rgba(229, 115, 115, 0.4); color: #e57373; }
+.btn-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 0.88rem; padding: 0; text-decoration: underline; }
 
 /* critical 승격 모달(§11-1) */
 .modal-backdrop {
