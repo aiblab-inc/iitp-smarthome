@@ -107,17 +107,19 @@ def configure() -> None:
 def get_logger(service: str):
     """서비스 이름을 바인딩한 structlog 로거를 반환한다.
 
-    structlog 는 `.bind()` 시점에 즉시 wrapper_class 를 고정한다. 그런데 모듈 레벨
-    `log = get_logger(...)` 패턴은 서비스가 configure() 를 호출하기 *전*(import 시점)에
-    실행되므로, 미구성이면 structlog 기본 wrapper(BoundLoggerFiltering…)로 굳어
-    `log.X("메시지", event=...)` 가 충돌(`got multiple values for argument 'event'`)한다.
-    따라서 미구성이면 여기서 configure() 를 보장해 `_EventFieldBoundLogger` 를 적용한다.
-    configure() 는 멱등: 서비스가 이후 명시 호출하면 핸들러를 재설정하고 LOG_LEVEL 을 다시
-    읽으므로(import 시점 이후 env 변경도 반영), 이른 자가구성이 서비스 설정을 가리지 않는다."""
-    # is_configured() 검사는 TOCTOU 이나, 모듈 레벨 로거 생성은 스레드 기동 전이고
-    # 중복 configure() 도 멱등이라(둘 다 동일 wrapper 설정) 경합은 무해하다.
-    if not structlog.is_configured():
-        configure()
+    structlog 는 `.bind()` 시점에 즉시 wrapper_class 를 고정한다. `log.X("메시지", event=...)`
+    가 동작하려면 그 시점에 우리 `_EventFieldBoundLogger` 가 적용돼 있어야 한다(미적용 시
+    기본 wrapper `make_filtering_bound_logger` 로 굳어 `got multiple values for argument
+    'event'` 충돌).
+
+    ⚠️ 2026-06-29 버그 수정 — `is_configured()` 가드 금지: 과거엔 `if not is_configured():
+    configure()` 였으나, 외부 의존성(langchain/langgraph 등)이 우리보다 *먼저*
+    `structlog.configure()` 를 호출하면 `is_configured()=True` 라 우리 configure() 가 스킵되어
+    기본 wrapper 로 굳고 event= 충돌이 재발했다(agent liveness_refresh_loop 등에서 관측).
+    → structlog 전역 상태를 신뢰하지 말고 **항상** 우리 configure() 로 wrapper_class 를
+    재확정한다. configure() 는 멱등(핸들러 재설정 + LOG_LEVEL 재독)이고 get_logger 는 모듈
+    로드 시 소수 회만 호출되므로 비용은 무시 가능하다."""
+    configure()
     return structlog.get_logger().bind(service=service)
 
 

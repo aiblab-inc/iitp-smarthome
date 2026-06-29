@@ -51,6 +51,25 @@ class TestEventField(unittest.TestCase):
         self.assertEqual(rec["foo"], "bar")
         self.assertNotIn("event", rec)   # event 미지정 시 필드 없음(msg만)
 
+    def test_event_survives_foreign_prior_configure(self):
+        """회귀(2026-06-29): 외부 의존성(langchain/langgraph 등)이 우리보다 *먼저*
+        structlog.configure() 를 호출해도 get_logger 가 우리 wrapper 를 재확정하므로
+        `event=` 가 충돌하지 않는다. 과거 `if not is_configured(): configure()` 가드는 이
+        경로에서 기본 wrapper(make_filtering_bound_logger)로 굳어 agent liveness_refresh_loop
+        가 `got multiple values for argument 'event'` 로 계속 실패했다. _emit 과 달리 여기선
+        우리 configure() 를 명시 호출하지 않고 get_logger 의 자가구성에만 의존한다."""
+        buf = io.StringIO()
+        structlog.reset_defaults()
+        structlog.configure()  # 의존성의 기본-wrapper 선구성 시뮬레이션 (is_configured()→True)
+        with contextlib.redirect_stdout(buf):
+            log = get_logger("agent")  # 우리 configure() 명시 호출 없음
+            log.info("Dependency liveness changed",
+                     health={"x": True}, event="service.liveness_changed")
+        rec = json.loads(buf.getvalue().strip().splitlines()[-1])
+        self.assertEqual(rec["msg"], "Dependency liveness changed")
+        self.assertEqual(rec["event"], "service.liveness_changed")
+        self.assertEqual(rec["health"], {"x": True})
+
 
 class TestLevelFromEnv(unittest.TestCase):
     def setUp(self):
