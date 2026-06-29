@@ -21,6 +21,11 @@ func InitDatabase() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
+	// SQLite 단일 writer — Go 풀을 1 커넥션으로 제한해 동시 쓰기를 직렬화(SQLITE_BUSY 제거).
+	// 동시 PUT(placement+assign 등)이 WAL write 락 충돌로 실패하던 문제 해결. 또한 PRAGMA(아래)는
+	// 커넥션별이라 단일 커넥션이어야 busy_timeout/WAL 이 일관 적용된다. 단일 세대 규모라 직렬화 비용 무시 가능.
+	db.SetMaxOpenConns(1)
+
 	_, err = db.Exec("PRAGMA journal_mode=WAL;")
 	if err != nil {
 		db.Close()
@@ -163,6 +168,26 @@ func applyMigrations(db *sql.DB) error {
 				ALTER TABLE presence_devices ADD COLUMN home_bssids TEXT NOT NULL DEFAULT '[]';
 			`,
 		},
+		{
+			// 평면도 JSON 전용(frontend.md §13-6 · 2026-06-29 개정): floorplan = 세대당 1장 단일 원자
+			// geometry JSON 문서(CartesianData: canvas·points·walls·doors·rooms[space_id,corners], 좌표 미터),
+			// device_placement = 기기 핀 x/y(미터, node 단위). 둘 다 선택적(미설정=그리드 폴백). 구
+			// space_geometry/이미지 BLOB 모델은 폐기. v1 baseline 동결 불변 + Version 7·9 ALTER 선례와 동형 가산.
+			Version: 10,
+			Query: `
+				CREATE TABLE IF NOT EXISTS floorplan (
+					id         INTEGER PRIMARY KEY CHECK (id = 1),
+					data       TEXT    NOT NULL,
+					version    INTEGER NOT NULL DEFAULT 1,
+					updated_at TEXT    NOT NULL
+				);
+				CREATE TABLE IF NOT EXISTS device_placement (
+					node_id TEXT PRIMARY KEY,
+					x       REAL NOT NULL,
+					y       REAL NOT NULL
+				);
+			`,
+		},
 	}
 
 	for _, m := range migrations {
@@ -302,6 +327,11 @@ func CreateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 // ErrSpaceNotFound — UpdateSpaceTx 가 일치하는 space row 가 없을 때 반환(핸들러가 404 매핑).
 var ErrSpaceNotFound = errors.New("space not found")
 
+// ErrSpaceHasDevices — DeleteSpaceTx 가 배정 기기가 남은 공간 삭제를 거부할 때 반환(핸들러가 409 매핑).
+// G1 가드(frontend.md §13-6 정합성 규약): 등록 기기는 항상 유효 space_id 를 보유해야 한다(agent 위치
+// 추론 불변식). 과거 silent unassign(space_id=”)은 agent 위치 미상을 유발하므로 가드로 교체됨.
+var ErrSpaceHasDevices = errors.New("space has assigned devices")
+
 func UpdateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -339,54 +369,42 @@ func UpdateSpaceTx(ctx context.Context, db *sql.DB, id, name string) error {
 	return nil
 }
 
-// DeleteSpaceTx deletes a space from SQLite and mirrors it to Redis with transactional safety
+// DeleteSpaceTx deletes a space from SQLite and mirrors it to Redis with transactional safety.
+// G1 가드(frontend.md §13-6): 배정 기기가 남은 공간은 삭제를 거부(ErrSpaceHasDevices→409)한다.
+// 과거의 silent unassign(space_id=”)은 등록 기기를 위치 미상으로 만들어 agent 추론을 깨므로 폐기됨 —
+// 세대원이 기기를 다른 공간으로 먼저 재배정해야 한다(불변식: 등록 기기는 항상 유효 space_id 보유).
 func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to start tx: %w", err)
 	}
 
-	// Delete space
+	// G1 가드: 배정 기기가 있으면 삭제 거부(삭제 전에 검사 → 원자적 거부).
+	var deviceCount int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM device_registrations WHERE space_id = ?", id).Scan(&deviceCount); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("failed to count devices for space: %w", err)
+	}
+	if deviceCount > 0 {
+		tx.Rollback()
+		return ErrSpaceHasDevices
+	}
+
 	_, err = tx.ExecContext(ctx, "DELETE FROM spaces WHERE id = ?", id)
 	if err != nil {
 		tx.Rollback()
 		return fmt.Errorf("sqlite delete space failed: %w", err)
 	}
 
-	// Collect affected devices before updating them
-	type devInfo struct {
-		nodeID     string
-		ep         int32
-		label      string
-		deviceType int32
-	}
-	var devicesToReset []devInfo
-	rows, err := tx.QueryContext(ctx, "SELECT node_id, ep, label, device_type FROM device_registrations WHERE space_id = ?", id)
-	if err == nil {
-		for rows.Next() {
-			var d devInfo
-			if err := rows.Scan(&d.nodeID, &d.ep, &d.label, &d.deviceType); err == nil {
-				devicesToReset = append(devicesToReset, d)
-			}
-		}
-		rows.Close()
-		_, _ = tx.ExecContext(ctx, "UPDATE device_registrations SET space_id = '' WHERE space_id = ?", id)
-	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite commit failed: %w", err)
 	}
 
-	// Redis mirrors are best-effort after commit — divergence healed by TriggerProfileUpdateEvent
+	// Redis mirror is best-effort after commit — divergence healed by TriggerProfileUpdateEvent
 	redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := GlobalRedis.HDelSpace(redisCtx, id); err != nil {
 		log.Error("Redis mirror HDEL failed after commit (DeleteSpace)", "space_id", id, "err", err)
-	}
-	for _, dev := range devicesToReset {
-		if err := GlobalRedis.HSetDeviceReg(redisCtx, dev.nodeID, dev.ep, dev.label, "", dev.deviceType); err != nil {
-			log.Error("Redis mirror HSET failed after commit (DeleteSpace device reset)", "node_id", dev.nodeID, "err", err)
-		}
 	}
 
 	// Trigger async broadcast profile updated
@@ -397,6 +415,104 @@ func DeleteSpaceTx(ctx context.Context, db *sql.DB, id string) error {
 	}()
 
 	return nil
+}
+
+// --- 평면도 geometry / 기기 핀 좌표 (frontend.md §13-6, JSON 전용) ---
+// floorplan/device_placement 는 프론트 전용 데이터(agent 미소비)라 Redis 미러·profile event 를 두지
+// 않는다. TODO(floorplan): §13-6 live-bound(home-profile 스냅샷 인라인 + Redis 투영 + WS 브로드캐스트로
+// 타 클라 실시간 전파)는 후속 트랙으로 이연 — 현재는 직접 GET 로드/PUT 저장.
+
+// GetFloorplan 은 세대 geometry JSON 문서를 반환한다(없으면 found=false → 핸들러 404 → 그리드 폴백).
+func GetFloorplan(ctx context.Context, db *sql.DB) (data string, version int, found bool, err error) {
+	e := db.QueryRowContext(ctx, "SELECT data, version FROM floorplan WHERE id = 1").Scan(&data, &version)
+	if errors.Is(e, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if e != nil {
+		return "", 0, false, fmt.Errorf("sqlite select floorplan failed: %w", e)
+	}
+	return data, version, true, nil
+}
+
+// PutFloorplan 은 geometry JSON 문서 전체를 원자 교체하고 version 을 +1 하여 반환한다.
+func PutFloorplan(ctx context.Context, db *sql.DB, data string) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to start tx: %w", err)
+	}
+	var version int
+	// 기존 version(없으면 0) → +1. ErrNoRows 는 version=0 유지.
+	if e := tx.QueryRowContext(ctx, "SELECT version FROM floorplan WHERE id = 1").Scan(&version); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		tx.Rollback()
+		return 0, fmt.Errorf("sqlite select floorplan version failed: %w", e)
+	}
+	version++
+	now := time.Now().Format(time.RFC3339)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO floorplan (id, data, version, updated_at) VALUES (1, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET data = excluded.data, version = excluded.version, updated_at = excluded.updated_at`,
+		data, version, now)
+	if err != nil {
+		tx.Rollback()
+		return 0, fmt.Errorf("sqlite upsert floorplan failed: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("sqlite commit failed: %w", err)
+	}
+	return version, nil
+}
+
+// DeleteFloorplan 은 세대 geometry 문서를 제거한다(→ 그리드 폴백).
+func DeleteFloorplan(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, "DELETE FROM floorplan WHERE id = 1"); err != nil {
+		return fmt.Errorf("sqlite delete floorplan failed: %w", err)
+	}
+	return nil
+}
+
+// PutPlacement 은 기기(node) 핀 좌표를 upsert 한다(미터).
+func PutPlacement(ctx context.Context, db *sql.DB, nodeID string, x, y float64) error {
+	if _, err := db.ExecContext(ctx, "REPLACE INTO device_placement (node_id, x, y) VALUES (?, ?, ?)", nodeID, x, y); err != nil {
+		return fmt.Errorf("sqlite upsert placement failed: %w", err)
+	}
+	return nil
+}
+
+// DeletePlacement 은 기기(node) 핀을 제거한다.
+func DeletePlacement(ctx context.Context, db *sql.DB, nodeID string) error {
+	if _, err := db.ExecContext(ctx, "DELETE FROM device_placement WHERE node_id = ?", nodeID); err != nil {
+		return fmt.Errorf("sqlite delete placement failed: %w", err)
+	}
+	return nil
+}
+
+// Placement = 기기 핀 좌표(미터, node 단위). GET /api/placements 응답 요소.
+type Placement struct {
+	NodeID string  `json:"node_id"`
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+}
+
+// GetAllPlacements 는 세대 전체 기기 핀 좌표를 반환한다(없으면 빈 슬라이스 → 그리드 폴백).
+// geometry(GetFloorplan)와 분리된 read — placement-scope live-bound 신호 시 핀만 갱신(churn 격리, §13-6).
+func GetAllPlacements(ctx context.Context, db *sql.DB) ([]Placement, error) {
+	rows, err := db.QueryContext(ctx, "SELECT node_id, x, y FROM device_placement ORDER BY node_id")
+	if err != nil {
+		return nil, fmt.Errorf("sqlite select placements failed: %w", err)
+	}
+	defer rows.Close()
+	out := []Placement{}
+	for rows.Next() {
+		var p Placement
+		if err := rows.Scan(&p.NodeID, &p.X, &p.Y); err != nil {
+			return nil, fmt.Errorf("sqlite scan placement failed: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite rows placements failed: %w", err)
+	}
+	return out, nil
 }
 
 // AssignDeviceTx upserts a device registration to SQLite and mirrors it to Redis with transactional safety

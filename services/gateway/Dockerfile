@@ -10,6 +10,5 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/gateway ./services/gateway
 FROM alpine:3.20
 WORKDIR /app
 COPY --from=build /out/gateway /app/gateway
-COPY services/gateway/debug.html /app/debug.html
 EXPOSE 8080
 ENTRYPOINT ["/app/gateway"]

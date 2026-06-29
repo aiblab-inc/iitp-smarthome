@@ -45,6 +45,10 @@ const (
 	RedisKeyUnassignedDevice = "omnihub:state:device:unassigned" // §3 Hash {node→catalog} (Matter 소유)
 
 	RedisChannelProfileUpdated = "omnihub:event:home:profile_updated" // redis-keys §2 → Agent self-heal
+
+	// 평면도 live-bound(frontend.md §13-6): floorplan/placement 재오서링을 대시보드(월패드·웹)에
+	// 실시간 전파. signal-only(geometry 본문 미포함) — 수신 클라가 GET /api/floorplan 으로 refetch.
+	RedisChannelFloorplanChanged = "omnihub:event:home:floorplan_changed"
 )
 
 type RedisService struct {
@@ -245,4 +249,13 @@ func (r *RedisService) PublishProfileUpdated(ctx context.Context, profile *pbGat
 
 	log.Info("PUBLISH profile_updated event", "channel", RedisChannelProfileUpdated, "binary_size", len(data), "event", "profile.published")
 	return r.client.Publish(ctx, RedisChannelProfileUpdated, data).Err()
+}
+
+// PublishFloorplanChanged 는 평면도 live-bound 신호(JSON 본문)를 발행한다(§13-6 Stage 1).
+// 게이트웨이 WS 브리지(Stage 2)가 이 채널을 구독해 전 대시보드 클라이언트에 그대로 팬아웃한다.
+func (r *RedisService) PublishFloorplanChanged(ctx context.Context, payload []byte) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("control network Redis client is not initialized or offline")
+	}
+	return r.client.Publish(ctx, RedisChannelFloorplanChanged, payload).Err()
 }

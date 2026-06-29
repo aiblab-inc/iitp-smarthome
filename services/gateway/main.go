@@ -196,6 +196,32 @@ type DeviceStateMsg struct {
 	Value     any    `json:"value"`
 }
 
+// FloorplanChangedMsg is the WS signal pushed to dashboards (월패드·웹) when floorplan geometry
+// or a device pin changes (§13-6 live-bound). signal-only, scope-aware refetch (geometry·placement 분리):
+// scope=geometry → GET /api/floorplan · scope=placement → GET /api/placements (geometry 재-fetch 회피).
+type FloorplanChangedMsg struct {
+	Type    string `json:"type"`              // 항상 "floorplan_changed"
+	Scope   string `json:"scope"`             // "geometry" | "placement"
+	Version int    `json:"version,omitempty"` // geometry: 새 floorplan version
+	NodeID  string `json:"node_id,omitempty"` // placement: 대상 node
+	Action  string `json:"action,omitempty"`  // "save"|"delete"(geometry) · "set"|"remove"(placement)
+}
+
+// publishFloorplanChanged emits the §13-6 live-bound signal (Stage 1). best-effort — DB write 는
+// 이미 커밋됐으므로 발행 실패가 요청을 깨지 않는다(다음 GET 으로 수렴). Redis 브리지(Stage 2)가 팬아웃.
+func publishFloorplanChanged(ctx context.Context, msg FloorplanChangedMsg) {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		log.Warn("failed to marshal floorplan_changed signal", "err", err)
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.PublishFloorplanChanged(pubCtx, payload); err != nil {
+		log.Warn("floorplan_changed publish failed (best-effort)", "scope", msg.Scope, "err", err)
+	}
+}
+
 // CommissioningResultMsg is the WS payload pushed to clients when a Matter
 // device commissioning completes (success/failure). 'device_state'와 동일하게
 // type 디스크리미네이터 기반 flat JSON.
@@ -448,6 +474,9 @@ func main() {
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
 	http.HandleFunc("/api/devices/control", loggingMiddleware(cors(server.handleControl)))
+	http.HandleFunc("/api/floorplan", loggingMiddleware(cors(server.handleFloorplan)))   // GET/PUT/DELETE geometry JSON (§13-6)
+	http.HandleFunc("/api/placements", loggingMiddleware(cors(server.handlePlacements))) // GET 전체 핀 좌표(resident, geometry와 분리된 read §13-6)
+	// 주의: /api/devices/{node}/placement 는 별도 라우트가 아니라 handleDevices 내부에서 dparts[4]=="placement" 로 분기(라우팅 충돌 회피).
 	http.HandleFunc("/api/automation/rules", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
@@ -467,9 +496,6 @@ func main() {
 	http.HandleFunc("/health", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
-	}))
-	http.HandleFunc("/debug", loggingMiddleware(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./debug.html")
 	}))
 
 	// 8. Subscribe to device attribute_changed events and broadcast to all WS clients
@@ -598,6 +624,25 @@ func main() {
 				}
 				ccancel()
 				server.devicesCache.invalidate()
+			}
+		}
+	}()
+
+	// 8.2.5 평면도 live-bound(§13-6 Stage 2): floorplan_changed 신호를 구독해 전 대시보드 WS 클라에
+	// 그대로 팬아웃한다. 페이로드는 이미 WS-ready JSON(FloorplanChangedMsg)이라 verbatim 전달.
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, RedisChannelFloorplanChanged)
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				broadcastToAll([]byte(msg.Payload))
 			}
 		}
 	}()
@@ -766,6 +811,12 @@ func (s *GatewayServer) authorize(w http.ResponseWriter, r *http.Request, requir
 
 	if !containsString(session.Scopes, requiredScope) {
 		log.Warn("Authorization denied: insufficient scope", "user", session.ID, "required", requiredScope)
+		// RFC 9470/6750 step-up 챌린지 — critical 만 elevatable(PASSWORD/MFA/PASSKEY). 클라(aib-auth SDK
+		// fetchWithStepUp)가 이 헤더를 읽어 onStepUp→elevate→재시도를 자동 수행한다. resident 등 baseline
+		// 결여는 승격 대상이 아니므로(거주자 자체가 아님) 챌린지를 보내지 않는다.
+		if requiredScope == "omnihub:critical" {
+			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="omnihub:critical"`)
+		}
 		http.Error(w, "403 Forbidden: insufficient scope", http.StatusForbidden)
 		return nil, false
 	}
@@ -1253,6 +1304,11 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		spaceID := parts[3]
 
 		err := DeleteSpaceTx(ctx, s.db, spaceID)
+		if errors.Is(err, ErrSpaceHasDevices) {
+			// G1 가드: 배정 기기가 남은 공간 — 먼저 재배정 요구(§13-6 불변식).
+			http.Error(w, "Conflict: reassign devices to another space before deleting", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			log.Error("DeleteSpaceTx failed", "space_id", spaceID, "err", err)
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
@@ -1267,6 +1323,153 @@ func (s *GatewayServer) handleSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleFloorplan — 평면도 geometry JSON 문서 CRUD (§13-6, JSON 전용). 인가 = 전부 resident
+// (평면도=순수 enhancement·그리드 폴백 상존·재작도 용이라 삭제도 저위험 → critical 불요).
+func (s *GatewayServer) handleFloorplan(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+			return
+		}
+		data, version, found, err := GetFloorplan(ctx, s.db)
+		if err != nil {
+			log.Error("GetFloorplan failed", "err", err)
+			http.Error(w, "Failed to retrieve floorplan", http.StatusInternalServerError)
+			return
+		}
+		if !found {
+			http.Error(w, "Not Found: no floorplan", http.StatusNotFound) // 프론트는 그리드/빈 캔버스 폴백
+			return
+		}
+		// data 는 이미 JSON 문자열 → RawMessage 로 실어 이중 인코딩(string-in-string) 회피. 계약: res.data = CartesianData.
+		jsonResponse(w, http.StatusOK, struct {
+			Data    json.RawMessage `json:"data"`
+			Version int             `json:"version"`
+		}{Data: json.RawMessage(data), Version: version})
+
+	case http.MethodPut:
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20) // 2MB 상한
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "Bad Request: body too large or unreadable", http.StatusBadRequest)
+			return
+		}
+		// 경량 검증: JSON 객체 + canvas 치수 sane(유한·양수·과대 거부). 참조 무결성(point-id 존재)은 검증 안 함(편집기가 유효 문서 방출).
+		var shape struct {
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		}
+		if err := json.Unmarshal(raw, &shape); err != nil {
+			http.Error(w, "Bad Request: invalid floorplan JSON", http.StatusBadRequest)
+			return
+		}
+		if !(shape.Width > 0 && shape.Width < 10000 && shape.Height > 0 && shape.Height < 10000) {
+			http.Error(w, "Bad Request: width/height must be finite meters in (0, 10000)", http.StatusBadRequest)
+			return
+		}
+		version, err := PutFloorplan(ctx, s.db, string(raw))
+		if err != nil {
+			log.Error("PutFloorplan failed", "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		publishFloorplanChanged(ctx, FloorplanChangedMsg{Type: "floorplan_changed", Scope: "geometry", Version: version, Action: "save"})
+		jsonResponse(w, http.StatusOK, map[string]any{"status": "floorplan saved", "version": version})
+
+	case http.MethodDelete:
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+			return
+		}
+		if err := DeleteFloorplan(ctx, s.db); err != nil {
+			log.Error("DeleteFloorplan failed", "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		publishFloorplanChanged(ctx, FloorplanChangedMsg{Type: "floorplan_changed", Scope: "geometry", Action: "delete"})
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "floorplan deleted"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handlePlacement — 기기(node) 핀 좌표 PUT/DELETE (§13-6). 경로 = /api/devices/{node}/placement,
+// handleDevices 에서 위임. 인가 = resident. space_id 는 건드리지 않는다(정합성 규약: placement=시각 오버레이).
+func (s *GatewayServer) handlePlacement(w http.ResponseWriter, r *http.Request, nodeID string) {
+	ctx := r.Context()
+	if nodeID == "" {
+		http.Error(w, "Bad Request: node_id is required", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodPut:
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+			return
+		}
+		var body struct {
+			X *float64 `json:"x"` // 포인터 — 0(유효 좌표) vs 누락 구분
+			Y *float64 `json:"y"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.X == nil || body.Y == nil {
+			http.Error(w, "Bad Request: x and y are required", http.StatusBadRequest)
+			return
+		}
+		x, y := *body.X, *body.Y
+		if !(x >= 0 && x < 10000 && y >= 0 && y < 10000) { // 미터·sane 범위(NaN/Inf 거부)
+			http.Error(w, "Bad Request: x/y must be finite meters in [0, 10000)", http.StatusBadRequest)
+			return
+		}
+		if err := PutPlacement(ctx, s.db, nodeID, x, y); err != nil {
+			log.Error("PutPlacement failed", "node_id", nodeID, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		publishFloorplanChanged(ctx, FloorplanChangedMsg{Type: "floorplan_changed", Scope: "placement", NodeID: nodeID, Action: "set"})
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "placement saved"})
+
+	case http.MethodDelete:
+		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+			return
+		}
+		if err := DeletePlacement(ctx, s.db, nodeID); err != nil {
+			log.Error("DeletePlacement failed", "node_id", nodeID, "err", err)
+			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		publishFloorplanChanged(ctx, FloorplanChangedMsg{Type: "floorplan_changed", Scope: "placement", NodeID: nodeID, Action: "remove"})
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "placement removed"})
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handlePlacements — 세대 전체 기기 핀 좌표 GET (§13-6). 인가 = resident.
+// geometry(GET /api/floorplan)와 분리된 read surface — placement-scope live-bound 신호 시 geometry
+// 재-fetch 없이 핀만 갱신(churn 격리). 응답 = {placements:[{node_id,x,y}]}(없으면 빈 배열 → 그리드 폴백).
+func (s *GatewayServer) handlePlacements(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		return
+	}
+	placements, err := GetAllPlacements(r.Context(), s.db)
+	if err != nil {
+		log.Error("GetAllPlacements failed", "err", err)
+		http.Error(w, "Failed to retrieve placements", http.StatusInternalServerError)
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"placements": placements})
+}
+
 // handleDevices retrieves unified list (Assigned SQLite + Unassigned Redis) and performs allocations
 func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -1279,6 +1482,13 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			userIdx = dparts[5]
 		}
 		s.handleGuestAccess(w, r, dparts[3], userIdx)
+		return
+	}
+
+	// 평면도 핀 좌표: /api/devices/{node}/placement (PUT 저장 / DELETE 제거) 위임 — §13-6.
+	// assign 경로(PUT /api/devices/{node}/{ep})보다 먼저 분기해야 함(dparts[4] 가 숫자 ep 가 아닌 "placement").
+	if len(dparts) >= 5 && dparts[4] == "placement" {
+		s.handlePlacement(w, r, dparts[3])
 		return
 	}
 
@@ -1340,7 +1550,8 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 
 	case http.MethodPut:
-		// resident clearance (omnihub:resident) - Allocate space and name (Assign)
+		// resident clearance (omnihub:resident) — 기기 라벨/공간 부분 갱신(partial). label·space_id 독립 운영:
+		//   {label}=라벨만(공간 유지/없으면 미지정·제어 가능) · {space_id}=공간만(라벨 유지·이동) · 둘 다=온보딩.
 		// Expected path format: /api/devices/{node_id}/{ep}
 		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 			return
@@ -1358,16 +1569,33 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// 포인터로 "미제공" vs "빈값" 구분. 미제공 필드는 기존 등록값 유지.
 		var body struct {
-			Label   string `json:"label"`
-			SpaceID string `json:"space_id"`
+			Label   *string `json:"label"`
+			SpaceID *string `json:"space_id"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Label == "" || body.SpaceID == "" {
-			http.Error(w, "Bad Request: label and space_id are required", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Label == nil && body.SpaceID == nil) {
+			http.Error(w, "Bad Request: label 또는 space_id 중 하나 이상이 필요합니다", http.StatusBadRequest)
+			return
+		}
+		if body.Label != nil && *body.Label == "" {
+			http.Error(w, "Bad Request: label 은 빈 값일 수 없습니다", http.StatusBadRequest)
 			return
 		}
 
-		err := AssignDeviceTx(ctx, s.db, nodeID, ep, body.Label, body.SpaceID)
+		// 부분 병합: 누락 필드는 현재 등록값 유지(미등록이면 빈값). space_id="" 는 의도적 미지정(이동/해제).
+		var curLabel, curSpace string
+		_ = s.db.QueryRowContext(ctx, "SELECT label, space_id FROM device_registrations WHERE node_id = ? AND ep = ?", nodeID, ep).Scan(&curLabel, &curSpace)
+		mergedLabel := curLabel
+		if body.Label != nil {
+			mergedLabel = *body.Label
+		}
+		mergedSpace := curSpace
+		if body.SpaceID != nil {
+			mergedSpace = *body.SpaceID
+		}
+
+		err := AssignDeviceTx(ctx, s.db, nodeID, ep, mergedLabel, mergedSpace)
 		if err != nil {
 			log.Error("AssignDeviceTx failed", "node_id", nodeID, "ep", ep, "err", err)
 			http.Error(w, "Transaction failed: "+err.Error(), http.StatusInternalServerError)
