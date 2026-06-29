@@ -23,6 +23,11 @@ export function deviceTypeToKo(deviceType: number | string): string {
   return e?.ko ?? e?.en ?? '';
 }
 
+/** device_type → 영어 명칭(미수록 시 ''). UI 라벨/툴팁용. */
+export function deviceTypeToEn(deviceType: number | string): string {
+  return TYPES[String(deviceType)]?.en ?? '';
+}
+
 /** device_type → 전체 canon 엔트리(en/ko/icon) 또는 undefined. */
 export function deviceTypeCanon(deviceType: number | string): DeviceTypeCanon | undefined {
   return TYPES[String(deviceType)];
