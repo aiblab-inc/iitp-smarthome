@@ -9,6 +9,7 @@ export function ChatPane() {
   const ws = useWS();
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [stickSignal, setStickSignal] = useState(0);
   const pendingId = useRef<string | null>(null);
 
   useEffect(() => {
@@ -28,6 +29,7 @@ export function ChatPane() {
     const uid = `u-${Date.now()}`;
     const aid = `a-${Date.now()}`;
     setEntries((p) => [...p, { id: uid, role: 'user', content: text }, { id: aid, role: 'assistant', content: '', pending: true }]);
+    setStickSignal((n) => n + 1);
     pendingId.current = aid;
     setBusy(true);
     ws.sendChat(text, SESSION_ID);
@@ -36,7 +38,7 @@ export function ChatPane() {
   return (
     <div className="chat-pane">
       <div className="pane-head"><span className="pane-title">대화</span></div>
-      <ChatLog entries={entries} emptyHint='무엇이든 물어보거나 명령해 보세요. 예) "거실 불 켜줘"' />
+      <ChatLog entries={entries} emptyHint='무엇이든 물어보거나 명령해 보세요. 예) "거실 불 켜줘"' stickSignal={stickSignal} />
       <ChatComposer disabled={!ws.connected || busy} placeholder={ws.connected ? '메시지 입력…' : '연결 중…'} onSend={send} />
     </div>
   );

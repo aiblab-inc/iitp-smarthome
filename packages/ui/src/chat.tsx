@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatEntry } from './types';
 
-export function ChatLog({ entries, emptyHint }: { entries: ChatEntry[]; emptyHint?: string }) {
+export function ChatLog({ entries, emptyHint, stickSignal }: { entries: ChatEntry[]; emptyHint?: string; stickSignal?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const onScroll = () => {
@@ -12,6 +12,12 @@ export function ChatLog({ entries, emptyHint }: { entries: ChatEntry[]; emptyHin
   useEffect(() => {
     if (stick.current) ref.current?.scrollTo(0, ref.current.scrollHeight);
   }, [entries]);
+  // stickSignal 변경 시 강제 하단 스크롤 (전송 on-send 복원)
+  useEffect(() => {
+    if (stickSignal === undefined) return;
+    stick.current = true;
+    ref.current?.scrollTo(0, ref.current.scrollHeight);
+  }, [stickSignal]);
   return (
     <div className="chat-stream" ref={ref} onScroll={onScroll}>
       {entries.length === 0 && emptyHint && <div className="chat-hint">{emptyHint}</div>}
