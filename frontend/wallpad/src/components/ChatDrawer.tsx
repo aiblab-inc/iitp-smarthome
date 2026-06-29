@@ -38,6 +38,9 @@ export function ChatDrawer({ open, onClose }: { open: boolean; onClose: () => vo
     idleTimer.current = setTimeout(() => close(), IDLE_MS); // 무활동 3분 → 자동 닫힘
   }, [close]);
 
+  // unmount 시 idle 타이머·WS 누수 방지(teardown은 stable useCallback)
+  useEffect(() => () => teardown(), [teardown]);
+
   // 열릴 때 이름 로스터 로드. 닫힐 때 teardown.
   useEffect(() => {
     if (!open) { teardown(); return; }
@@ -67,8 +70,9 @@ export function ChatDrawer({ open, onClose }: { open: boolean; onClose: () => vo
         },
         onClosed: () => {
           // 만료/끊김=종료(§2-1 C). teardown이 router.close()를 이미 호출했더라도 idempotent.
-          setAuthError('세션 만료 — 다시 인증해 주세요');
+          // teardown 먼저 → 마지막 setAuthError 가 이기도록(React 배치 마지막 쓰기 우선)
           teardown();
+          setAuthError('세션 만료 — 다시 인증해 주세요');
         },
       });
       routerRef.current = router;
