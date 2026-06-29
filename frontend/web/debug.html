@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniHub DevUI (debug)</title>
+</head>
+<body>
+  <!-- 개발 전용 WS/chat 디버그 콘솔(SPA 흐름 밖). /debug.html 로만 접근. -->
+  <div id="topbar">
+    <h1>OmniHub DevUI</h1>
+    <span id="status" class="disconnected">○ DISCONNECTED</span>
+    <div class="corr-section">
+      <span class="corr-label">X-Correlation-Id:</span>
+      <code id="corr-id"></code>
+      <button id="regen-btn">↺ 재생성</button>
+    </div>
+  </div>
+
+  <div id="input-area">
+    <div class="presets">
+      <span class="preset-label">프리셋</span>
+      <button class="preset-btn" data-preset="불 켜줘">불 켜줘</button>
+      <button class="preset-btn" data-preset="불 꺼줘">불 꺼줘</button>
+      <button class="preset-btn" data-preset="안녕">안녕</button>
+      <button class="preset-btn" data-preset="현재 기기 상태 알려줘">기기 상태</button>
+      <button class="preset-btn clear-btn" data-preset="">지우기</button>
+    </div>
+    <div class="input-row">
+      <textarea id="msg-input" placeholder="메시지 입력... (Ctrl+Enter 전송)" rows="2"></textarea>
+      <div class="side-inputs">
+        <label class="field-label">session_id</label>
+        <input id="sess-input" type="text" placeholder="비우면 자동 생성" />
+      </div>
+      <button id="send-btn">Send</button>
+    </div>
+  </div>
+
+  <div id="main">
+    <div id="events-panel">
+      <div class="panel-header">
+        <span class="panel-title">📡 EVENTS <span class="panel-sub">서버 푸시</span></span>
+        <button id="clear-events-btn">Clear</button>
+        <button id="sim-event-btn" title="attribute_changed 시뮬레이션">Simulate</button>
+      </div>
+      <div id="events"></div>
+    </div>
+
+    <div id="history-panel">
+      <div class="panel-header">
+        <span class="panel-title">📋 HISTORY <span class="panel-sub">요청 / 응답</span></span>
+        <button id="clear-history-btn">Clear</button>
+      </div>
+      <div id="history"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

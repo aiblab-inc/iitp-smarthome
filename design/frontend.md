@@ -162,7 +162,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 > **공유 정적 에셋 배포 전략 — 번들 vs 서빙(2026-06-22 확정).** 3종 클라이언트가 같은 정적 에셋을 쓰되, 성격에 따라 배포가 갈린다.
 >
 > - **장치 아이콘 = 빌드 번들**(`packages/device-canon` 소스 → 각 빌드에 동봉; canon JSON은 agent(Python)+UI 공통 로드, SVG는 `@omnihub/ui`). 근거: ① **모바일(Capacitor)은 오프라인 로컬 번들**이라 런타임 URL 의존 불가 — 이 제약이 전략을 결정, ② 모든 기기 카드·전 클라이언트·**상시** 쓰는 유비쿼터스 프리미티브라 서버 왕복·FOUC 회피, ③ 작고 안정적. `currentColor`라 같은 소스 = 동일 렌더(클라이언트별 테마만 분기).
-> - **평면도 템플릿 = 온디맨드 서빙**(§13-7) — `web` 정적 컨테이너 공유 경로(`/assets/floorplan-templates/…`)에서 오서링 시 fetch. 근거: ① **오서링 전용**(bootstrap/setup 1회)이라 메인 번들 인플레 불요, ② **무거움**(평면도 SVG+zones.json), ③ 주 소비=웹·월패드(setup), **모바일은 평면도 미오서링이라 미번들**. web·월패드 빌드가 **한 copy를 공유 fetch**(각 빌드 중복 동봉 회피 — 새 ingress의 web 컨테이너가 두 빌드+`/assets` 동시 호스팅).
+> - **평면도 템플릿 = 온디맨드 서빙**(§13-7) — `web` 정적 컨테이너 공유 경로(`/assets/floorplan-templates/…`)에서 오서링 시 fetch. 근거: ① **오서링 전용**(bootstrap/setup 1회)이라 메인 번들 인플레 불요, ② 별도 자산(평면도 geometry `plan.json`), ③ 주 소비=웹·월패드(setup), **모바일은 평면도 미오서링이라 미번들**. web·월패드 빌드가 **한 copy를 공유 fetch**(각 빌드 중복 동봉 회피 — 새 ingress의 web 컨테이너가 두 빌드+`/assets` 동시 호스팅).
 >
 > 즉 **아이콘=오프라인·유비쿼터스→번들 / 템플릿=오서링·무거움→서빙**. 렌더 합성(§13)은 *템플릿 기하(서빙) + 세대 device_placement(백엔드 `/api/…`) + 아이콘(번들 canon)* 3소스를 아이콘 canon 공유키(§13-6③)로 잇는다.
 
@@ -371,7 +371,7 @@ stateDiagram-v2
 ### 1) 인증·승격
 *   aib-auth Browser SDK OAuth(ID/PW) 로그인 + MFA/패스키. **강인증 개인 단말이므로 critical 승격 가능** — `/auth/token/elevate`(PASSWORD/MFA/PASSKEY) → 5분 `omnihub:critical`(토픽 4). 공용 월패드와 달리 **전용 라우팅/페이지** 사용(월패드의 단일 캔버스·모달 제약 없음).
 *   scope 기반 조건부 렌더: `omnihub:resident`=사용자 대시보드 · `admin:*`=관리 패널 추가 노출 · critical 컴포넌트는 승격 전 비활성.
-*   **전역 critical 승격 인터셉터 (2026-06-20 확정)**: critical 작업(공간/기기 삭제 M3·M4, 확장 remove M9, 게스트 PIN M11)이 여러 라우트에 흩어져 있으므로, 승격 플로우를 **API 클라이언트 계층 단일 인터셉터로 중앙화**한다. 어떤 액션이든 백엔드가 `403 critical-required`(또는 승격 토큰 만료)를 반환하면 → 인터셉터가 **승격 모달**(PASSWORD/MFA/PASSKEY)을 자동으로 띄우고, 성공 시 **원래 요청을 자동 재개**한다. 각 페이지는 승격을 따로 구현하지 않고 호출만 한다. 셸 헤더에 승격 활성 시 **5분 카운트다운 배지**(잔여 시간 가시화·만료 임박 경고)를 표시한다. (PIN 승격 불가 — v0.11.0.)
+*   **전역 critical 승격 인터셉터 (2026-06-20 확정)**: critical 작업(공간/기기 삭제 M3·M4, 확장 remove M9, 게스트 PIN M11)이 여러 라우트에 흩어져 있으므로, 승격 플로우를 **API 클라이언트 계층 단일 인터셉터로 중앙화**한다. 어떤 액션이든 백엔드가 `403 critical-required`(또는 승격 토큰 만료)를 반환하면 → 인터셉터가 **승격 모달**(PASSWORD/MFA/PASSKEY)을 자동으로 띄우고, 성공 시 **원래 요청을 자동 재개**한다. 각 페이지는 승격을 따로 구현하지 않고 호출만 한다. 셸 헤더에 승격 활성 시 **5분 카운트다운 배지**(잔여 시간 가시화·만료 임박 경고)를 표시한다. (PIN 승격 불가 — v0.11.0.) **✅ 구현 2026-06-29**: aib-auth SDK 빌트인 step-up — `AuthClient({onStepUp})` + `fetchWithStepUp`(api.ts 전 REST 호출)이 403 `insufficient_scope` 를 가로채 **모달(`StepUpModal`·PASSWORD/MFA)→`elevate`→원요청 1회 재시도**를 자동 처리. 게이트웨이 `authorize()`가 critical 403 에 `WWW-Authenticate: Bearer error="insufficient_scope", scope="omnihub:critical"` 챌린지 발행(critical 만, resident 등 baseline 결여는 미발행). **✅ 카운트다운 배지 구현 2026-06-29**: 셸 헤더 `ElevationBadge`(`elevation.ts useElevationSeconds`) — 승격은 SDK 내부 `elevate`가 스토리지 토큰을 단기 승격 토큰으로 교체(`ElevateTokenResponse.expiresIn`)하므로, 배지는 스토리지 토큰을 **1초 폴링·디코드**(AuthContext.token 은 로그인 시점 고정이라 승격 미반영). 승격 마커=토큰 `scopes`에 `omnihub:critical` 포함(평시 토큰 부재), 잔여=JWT `exp`(만료=승격 창 종료, 지나면 배지 자동 숨김). "5분"은 하드코딩 아님 — `exp` 실측(aib-auth TTL 변경에 자동 정합). ≤60s = amber 경고 펄스. **잔여=패스키 승격(WebAuthn)·인-모달 오류 재시도**.
 
 ### 2) 기능 범위
 *   **사용자(거주자)**: 기기 보기/제어 · **Agent Chat 콘솔**(아래 6)) · 자동화 조회/편집 · 본인 프로필(profileData) · 메신저 ID self-assert · **본인 계정·보안(비밀번호·MFA·Passkey·PIN 등록/수정 — aib-auth 위임, 아래 6-b)** · 날씨 등 대시보드.
@@ -403,7 +403,8 @@ S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다
 *   **인라인 액션 카드 = 기존 설계 조각 재사용**. 대화 흐름 안에 들어가는 카드는 신규 컴포넌트가 아니라 `@omnihub/ui` 공유분이다: 기기 제어 위젯(§8 ICD 롤백 상태머신)·자동화 제안 수락/거절 카드(§2-1). chat 발 제어도 `device_state` 실시간 푸시(§3)로 동일 카드·관련 뷰와 양방향 동기화된다.
 *   **관리(M*)·표 중심 작업은 chat 스파인 밖**. 대량/설정성 작업(공간·기기 할당·확장·세대·리포트)은 대화로 풀기 부적합하므로 **별도 `/admin/*` 전용 라우팅**(§11-1)에 둔다 — 웹 IA = "chat 홈 + 관리 라우팅" 하이브리드.
 *   **홈 = 2-pane (chat 스파인 + 상시 기기 패널), 2026-06-20 확정**. 순수 대화형은 "조명 목록 좀 훑자" 같은 일상 동작에 발화를 강요해 피로하므로, 홈을 둘로 나눈다 — **한쪽 chat 스파인**(자연어 제어·인라인 액션 카드), **반대쪽 상시 기기/공간 패널**(공간 탭 + 기기 카드, 클릭으로 직접 제어). 두 pane은 **양방향 동기**: chat 발 제어가 패널 카드를 갱신하고(`device_state` §3), 패널 클릭 제어도 동일 §8 ICD 롤백 위젯을 거친다. "보고 클릭"과 "말하기"를 모두 1급으로 둔다. (**단말 성격별 분기** — 웹=2-pane chat 스파인+상시 기기 패널(개인 단말), 월패드(§2)=제어 풀 캔버스+chat 호출 드로어(공용·PIN 인증형); 가족/시스템 상태는 웹=셸 전역·`/admin`, 월패드=헤더·설정 모달로 분산.)
-*   **기기 패널 표현 = 카드 그리드(MVP 출시), 평면도는 구현 이연(설계 ✅ §13)**. 패널의 1차 표현은 **공간 탭 + 역할별 기기 카드 그리드**(클릭 제어, 조밀·직접적)로 둔다. "아파트 평면도에 기기를 공간 배치로 표현"하는 안은 매력적이고 **이후 §13에서 설계가 ✅ 완결**됐으나(레이어드 렌더·기하 B·줌 드릴다운), ① 평면도 기하(방 폴리곤·기기 좌표) 데이터가 MVP 백엔드엔 아직 없고(`GET /api/spaces`={id,name}뿐, §5 — gateway.db v2 신설 필요), ② `/admin/spaces`(M3)에 배치 오서링 UI가 새로 필요하며, ③ 좁은 패널 폭(≥1024px의 ~42%)에서 전체 평면도는 개별 기기 핀이 과소(過小)해지는 부담이 있어 — **구현은 post-MVP로 이연**한다(MVP 출시 동결=그리드). §13 설계 방향은 "전체 평면도=방 선택 내비(상태 틴트·기기수 배지) → 방 상세=조작면(줌 평면도 핀 또는 그리드 폴백)"로 **개요 스케일과 조작 스케일을 분리**해 과소화를 회피하고, 오서링은 풀 CAD가 아닌 **평면도 이미지 업로드 + 기기 핀 드래그(기기별 x/y만 저장)**의 경량 온램프로 한다. 좌표 미설정 기기는 그리드로 graceful degrade. (범위·상태 정본=§11-9 원장, 상세=§13.)
+*   **기기 패널 표현 = 카드 그리드(MVP 출시), 평면도는 구현 이연(설계 ✅ §13)**. 패널의 1차 표현은 **공간 탭 + 역할별 기기 카드 그리드**(클릭 제어, 조밀·직접적)로 둔다. "아파트 평면도에 기기를 공간 배치로 표현"하는 안은 매력적이고 **이후 §13에서 설계가 ✅ 완결**됐으나(레이어드 렌더·기하 B·줌 드릴다운), ① 평면도 기하(방 폴리곤·기기 좌표) 데이터가 MVP 백엔드엔 아직 없고(`GET /api/spaces`={id,name}뿐, §5 — gateway.db v2 신설 필요), ② `/admin/spaces`(M3)에 배치 오서링 UI가 새로 필요하며, ③ 좁은 패널 폭(≥1024px의 ~42%)에서 전체 평면도는 개별 기기 핀이 과소(過小)해지는 부담이 있어 — **구현은 post-MVP로 이연**한다(MVP 출시 동결=그리드). §13 설계 방향은 "전체 평면도=방 선택 내비(상태 틴트·기기수 배지) → 방 상세=조작면(줌 평면도 핀 또는 그리드 폴백)"로 **개요 스케일과 조작 스케일을 분리**해 과소화를 회피하고, 오서링은 풀 CAD가 아닌 **템플릿 선택 또는 방·벽 작도(geometry JSON) + 기기 핀 드래그**의 경량 온램프로 한다(이미지 업로드 폐기 — JSON 전용 §13-1). 좌표 미설정 기기는 그리드로 graceful degrade. (범위·상태 정본=§11-9 원장, 상세=§13.)
+*   **웹 평면도 surface = 기기 패널 내 뷰 토글(그리드 ⇄ 평면도), ✅ 확정 2026-06-29**: 평면도 enhancement ship 시, 우측 기기 패널 **pane-head에 [그리드|평면도] 토글**을 둔다(**그리드=기본값**). **평면도 모드 = 패널 풀높이 단일 뷰** — 좁은 패널(≥1024px의 ~42%)에서 개별 핀 과소화를 풀높이 확보로 완화한다. **대안 폐기**: ① 상단 개요 스트립 상시병치 = 전체 평면도가 너무 작아 핀 탭 곤란, ② 전용 라우트 풀 평면도 = §13상 "풀=월패드 몫·웹=개요 보조"와 상충(웹 2-pane chat 스파인과 분리 안 됨). **렌더 = §13-6 3소스 합성**(방 폴리곤 `plan.json` + `device_placement` x/y + 아이콘 canon) · 방 채움 = 그 방 기기 on/off 집계 **상태 틴트**(glanceable) · 핀 색 = `device_state`. **상호작용**: 방 클릭=해당 공간 선택(그리드로 토글 시 그 공간 카드 표출) · 핀 클릭=간단기기 **토글**(§8 낙관/롤백 위젯 재사용)·복합기기 **카드 오픈** · **미배치(좌표 미설정)·평면도 미작성 = 그리드 폴백**(토글 비활성/숨김 + 힌트). **live-bound**: `floorplan_changed`(기하 refetch §13-6)·`device_state`(상태). 렌더 코어는 `@omnihub/ui FloorplanView` 프리미티브로 두어 월패드 풀 버전과 공유(§11-11·§13). 구현은 post-MVP(§13 잔여 렌더 surface 트랙).
 
 #### 홈 2-pane 컴포넌트 분해 (항목 1 — ✅ 확정, 2026-06-20)
 
@@ -446,7 +447,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 **반응형 범위 = 데스크톱 고정(≥1024px), 2026-06-20 확정**. 개인 모바일은 별도 Capacitor 앱(§12)이 전담하고 프론트는 최하위 우선순위(CLAUDE.md)이므로, 웹은 **가로 1024px 이상 데스크톱 전용**으로 둔다(2-pane 홈·상단 내비가 가로 폭 전제). 그 미만 해상도는 레이아웃 비보장 — 폰 사용자는 모바일 앱으로 유도한다(폰 리플로우는 §12 모바일 앱과 중복 투자라 배제). 단일 SPA 시절의 `@media` 리플로우 미적용은 월패드(§2-2)와 동일.
 
-**진입·호스팅 (Tyk `/` 디스패처 — 2026-06-22 확정, 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지")**: Tyk `/`(keyless)는 `web` 정적 컨테이너로 가고, `web`는 **얇은 진입 디스패처**다(§1 "단말=3종 별도 빌드, 런타임 분기 아님" 캐논과 정합). 역할: **(a) 폰 브라우저 → "앱 설치/열기" 인터스티셜**(딥링크/스토어, 위 폰→모바일 유도), **(b) 그 외 → 본 웹 빌드**(아래 라우트 트리, `try_files $uri /index.html` 히스토리 폴백). **월패드(#1)는 별도 빌드라 `/wallpad/` 명시 진입**(UA 스니핑 아님 — 고정 키오스크 정체는 명시가 견고), web 컨테이너가 같이 호스팅. **모바일(#3)은 `/`를 셸로 로드 안 함**(Capacitor 로컬 번들, `/api/*`·`/idp/*`만 호출). 백엔드 경로는 `/api/*`(gateway)·`/idp/*`(aib-auth)로 disjoint라 본 클라 라우트(`/admin/*` 등)와 무충돌. 프론트 최하위 우선순위·빌드 미존재 → 현 단계는 진입 계약 + placeholder index만.
+**진입·호스팅 (Tyk `/` 디스패처 — 2026-06-22 확정, 정본 `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지")**: Tyk `/`(keyless)는 `web` 정적 컨테이너로 가고, `web`는 **얇은 진입 디스패처**다(§1 "단말=3종 별도 빌드, 런타임 분기 아님" 캐논과 정합). 역할: **(a) 폰 브라우저 → "앱 설치/열기" 인터스티셜**(딥링크/스토어, 위 폰→모바일 유도), **(b) 그 외 → 본 웹 빌드**(아래 라우트 트리, `try_files $uri /index.html` 히스토리 폴백). **월패드(#1)는 별도 빌드라 `/wallpad/` 명시 진입**(UA 스니핑 아님 — 고정 키오스크 정체는 명시가 견고), web 컨테이너가 같이 호스팅. **모바일(#3)은 `/`를 셸로 로드 안 함**(Capacitor 로컬 번들, `/api/*`·`/idp/*`만 호출). 백엔드 경로는 `/api/*`(gateway)·`/idp/*`(aib-auth)로 disjoint라 본 클라 라우트(`/admin/*` 등)와 무충돌. **Stage 1 SPA 골격 구현·검증 완료(2026-06-29)**: `frontend/web` = React Router SPA(`index.html`→`src/app.tsx`) — `/login`(aib-auth Browser SDK `@aiblab/auth-browser-sdk` OAuth+MFA+패스키, 격리 모듈 `auth.ts`) · `/setup`(기존 `SetupWizard` 흡수) · 인증 셸(상단 내비·`admin:*` scope 게이팅·로그아웃)·`/`·`/automation`·`/profile`·`/admin/*`(placeholder). 진입 가드=`GET /api/setup/status`(keyless)→미구성 `/setup`·구성+미인증 `/login`·인증 셸(error 관용). 구 WS/chat 디버그 콘솔은 `/debug.html`로 격리. **Stage 2 — 2-pane 홈 구현·검증(2026-06-29)**: `/`=홈 2-pane(§11-6) — **좌 ChatPane**(WS chat 스트리밍·토큰 누적) + **우 DevicePane**(공간 탭 + 기기 카드 그리드, 직접조작 낙관/롤백 §8). **셸 단일 `/ws` 소유**(`WSContext`/`WSProvider` — in-band OTT 핸드셰이크: `issueOneTimeToken(tmp:auth:ws:execute)`→`{type:auth}`→`{type:sync}`, ~15분 재인증·재연결). **헤드리스 디바이스 스토어**(`@omnihub/ui createDeviceStore`+`useDeviceStore`, R1 로직공유/앱 인스턴스 — `node:ep:attr` 키·낙관·롤백·device_state 확정). 직접조작=`{type:control}`(cl6)·자연어=chat. 검증=tsc·vite build·dev 런타임(라우팅 무손상·`/idp/auth/ott/issue` 401 해석). **인증된 happy-path(로그인→홈→WS→기기 데이터) live 검증은 dev 시드 사용자 자격 부재로 이연**(계약은 게이트웨이 소스·SDK `.d.ts` 전건 대조). **잔여**: 셸 토스트 레인·인라인 액션 카드(SuggestionCard/DeviceControlCard)·디바이스 카드 `@omnihub/ui` 공유 위젯 승격 · `/admin/*` 화면(M2~M9) · FloorplanView · setup 내부 로그인 SDK 통일(raw-fetch 잔존).
 
 **라우트 트리** (전용 라우팅, scope 게이팅 — 위 `/` 웹 빌드 하위):
 ```
@@ -460,14 +461,16 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
   (관리 — admin:* 게이트, 표/폼 중심)
   /admin/household         주소·타임존  [M2]
-  /admin/spaces            공간 CRUD (삭제=critical)  [M3]
-  /admin/devices           기기 할당·삭제  [M4]
+  /admin/spaces            공간·기기 통합 오서링 (3-모드, 라벨 "공간·기기") [M3+M4 통합, 2026-06-29]
+    /admin/spaces            └ 기기 배치 (기본): 도면 backdrop + 핀 드래그·자동배정·라벨수정·등록 — 우선순위 최상(평면도 없으면 "작성하기" CTA)
+    /admin/spaces/list       └ 목록: 공간 CRUD + 기기 배정/라벨/삭제 — 평면도 불요(폴백)
+    /admin/spaces/structure  └ 평면도 편집: 방 작도 + 공간 CRUD(방=공간) — setup-time·드묾(탭 디엠퍼사이즈)
   /admin/members           구성원 프로필·온보딩  [M6·M7]
   /admin/extensions        확장 서비스 설정 (§11-5)  [M9]
   /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
 ```
 
-**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·spaces·devices·members·extensions·system) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·**공간·기기**(`/admin/spaces`, M3+M4 통합)·members·extensions·system) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
 
 **⌘K 커맨드 팔레트 (2026-06-20 확정)**: 셸 전역 단축키. **chat과 역할 분담** — 팔레트=*정밀·결정적(deterministic)* 명령(라우트 점프·특정 기기 즉시 토글·설정 점프, LLM 미경유 즉시 실행), chat=*자연어·모호/복합 의도*(LLM 경유 대화). 명령 레지스트리 + 퍼지 검색은 `@omnihub/ui` 공유 컴포넌트로 두어 월패드/모바일이 선택적 재사용한다. (scope 게이팅 동일 — 팔레트가 노출하는 명령도 보유 scope로 필터.)
 
@@ -518,7 +521,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 | **평면도 공간배치**(레이어드 렌더·기하 B·줌 드릴다운·핀=아이콘+글로우+라벨·gateway.db v2·오서링·아이콘 canon·템플릿) — 월패드 1차 타깃 | ✅ | **post-MVP**(이연) | §13 |
 
 *   **MVP 웹 설계는 닫혔다**: 코드 착수 전 4개 후속 항목(2-pane 분해·`/admin/*`·`@omnihub/ui`·`/setup`)이 모두 ✅. 백엔드 forward-spec ledger는 별도 백엔드 트랙 이관(§11-10 말미).
-*   **평면도 = 설계 ✅ 완결, 구현만 post-MVP 이연**(§13 전체 + §13-6 forward-spec 확정). MVP 출시는 카드 그리드로 동결하고 평면도는 순수 enhancement(미설정 세대=그리드 폴백). **설계가 끝났으므로 화면·계약은 §13 기준으로 구현·시각화 가능** — "post-MVP"가 곧 "미설계/범위 밖"이 아니다. **잔여 = 구현 트랙뿐**(gateway.db v2 마이그레이션·오서링 UI·`icon` 배선+SVG 자산·템플릿 SVG/zones.json 제작).
+*   **평면도 = 설계 ✅ 완결, 구현만 post-MVP 이연**(§13 전체 + §13-6 forward-spec 확정). MVP 출시는 카드 그리드로 동결하고 평면도는 순수 enhancement(미설정 세대=그리드 폴백). **설계가 끝났으므로 화면·계약은 §13 기준으로 구현·시각화 가능** — "post-MVP"가 곧 "미설계/범위 밖"이 아니다. **잔여 = 구현 트랙뿐**(gateway.db v2 마이그레이션[`floorplan` JSON·`device_placement`]·`PUT /api/floorplan` JSON 핸들러+스키마 검증·삭제 가드·오서링 UI·`icon` 배선+SVG 자산[✅]·템플릿 `plan.json` 제작).
 *   **M10 리포트(`/admin/reports`) = 범위 제거(2026-06-24)**: 백킹 서비스인 job-proxy(D13)가 **현재 작업 예정 없음**이라 화면을 원장에서 제거한다. D13 백엔드 설계 자체는 "설계 유지·운영 차기"로 별도 존속(DESIGN.md:746·748·`svc-ext-tools.md §10.4`). job-proxy가 로드맵에 오르면 그때 `/admin/reports` 화면을 신설·설계한다. **이로써 `/admin/*`는 M2~M9 전부 설계 ✅로 닫히고, 프론트 미설계(⬜) 항목 0.**
 
 ### 10) `/admin/*` 화면 사양 (항목 2 — ✅ 2026-06-20 확정, M2~M9 전건)
@@ -528,7 +531,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **표준 해부**: `PageHeader`(제목 + 1차 액션 버튼) + `DataTable`(열 + 행별 액션) + 표준 빈 상태/로딩 스켈레톤/에러 배너.
 *   **① 생성·편집 = 모달 다이얼로그**(작은 폼). 단 **extensions(env 다수·검증)는 전폭 상세 패널 예외**.
 *   **② 변경 후 피드백 = 성공 시 재조회(refetch) / WS 구동**. admin CRUD는 저빈도·정확성 우선이라 권위적 재조회. extensions는 WS `extensions_changed`가 구동(수동 refetch 불요). 홈 §8 ICD 낙관/롤백 머신은 기기 *제어* 전용 — admin CRUD 미적용.
-*   **③ 파괴적·critical 액션**: 확인 다이얼로그 → 호출 → 백엔드 `403 critical-required` 시 **전역 인터셉터(§11-1)**가 승격 모달·원요청 재개. 각 화면은 승격 미구현(호출만). critical 지점=M3 공간삭제·M4 기기삭제/게스트PIN·M9 remove. (M4 커미셔닝은 2026-06-22 resident 하향 — critical 아님, auth.md §2.5.)
+*   **③ 파괴적·critical 액션**: 확인 다이얼로그 → 호출 → 백엔드 `403 critical-required` 시 **전역 인터셉터(§11-6, ✅ 구현 2026-06-29)**가 승격 모달·원요청 재개. 각 화면은 호출만(SDK `fetchWithStepUp` 이 자동 승격). critical 지점=M3 공간삭제·M4 기기삭제/게스트PIN·M9 remove. (M4 커미셔닝은 2026-06-22 resident 하향 — critical 아님, auth.md §2.5.)
 
 **A층 화면별 사양**(계약 확정·코드 구현됨):
 
@@ -545,17 +548,31 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **Write**: `PUT /api/household`(resident, **not critical**) — `household_name·address·timezone·locale` 수용, **lat/lon은 서버 파생(클라 미수용)**. 백엔드 검증("최소 1개")은 확장 필드 기준으로 갱신. 성공 토스트 + refetch(②).
 *   **동시성**: `event:home:household_updated` 발행되나 WS 푸시 목록(§3) 미포함 → 단일 admin 편집 전제, refetch로 충분.
 
-**✅ M3 spaces (`/admin/spaces`) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
+**✅ M3+M4 통합 — 공간·기기 단일 오서링 화면 (`/admin/spaces`, 3-모드, 2026-06-29 확정).** 공간 CRUD(M3)와 기기 배정·평면도 핀(M3 placement·M4)이 "기기의 위치"를 같은 대상에 거는 강결합이라 **한 화면에서 운영**한다. 단 **데이터/op·API는 분리 보존**(통합은 *화면 레벨*; spaces·floorplan·placement·assign 엔드포인트는 그대로 — 백엔드 추가 0). **3-모드**(홈 DevicePane `[그리드|평면도]` 토글 패턴 재사용, 서브패스 deep-link):
+
+| 모드 | 라우트 | 내용 | 비고 |
+|---|---|---|---|
+| **기기 배치**(기본·우선) | `/admin/spaces` | 기존 도면 backdrop(geometry 잠금) + 기기 핀 드래그(`PUT .../placement`) + 방-드롭 자동 공간배정 + 핀 인스펙터(라벨 수정) + 미등록 기기 등록 | `FloorplanView` 재사용 + drag. **✅ 구현·브라우저 검증 2026-06-29**(드래그=CTM px→m·방-드롭 auto-assign·핀 인스펙터 라벨 수정[partial-update]·**통합 미배치 트레이**[미배치/미등록 구분 없음 — 라벨 없으면 product_name 기본, 배치 시 자동 등록]·핀 제거·`onFloorplan` 재fetch) |
+| **목록** | `/admin/spaces/list` | 공간 list CRUD(M3) + 기기 배정/라벨/공간변경/삭제(M4) | **평면도 불요 폴백**. **✅ 구현 2026-06-29**(공간 추가/이름[inline]/삭제[cascade 확인+critical 승격]·기기 라벨[inline]/공간[dropdown]/삭제[critical 승격]·미할당 배정[이름+공간]·공유 토스트) |
+| **평면도 편집**(드묾·디엠퍼사이즈) | `/admin/spaces/structure` | 방 추가/이름변경/삭제 + 리사이즈(폼-구동 A안) + 공간 CRUD(방=공간) | **✅ 구현 2026-06-29**(`FloorplanEditor` 공유 컴포넌트 + `floorplanOps` 순수 ops[setup과 공유] + per-op 영속: 추가=`POST space`+`PUT floorplan`·이름=`PUT space`·삭제=`DELETE space` G1 409·리사이즈=`PUT floorplan` 디바운스 + hydration `space_id→이름`) |
+
+- **탭 순서·기본값(2026-06-29 확정)**: 빈도·우선순위순 `[기기 배치 | 목록 | 평면도 편집]`, **기본=기기 배치**(base `/admin/spaces`). 근거: 평면도는 보통 setup에서 생성되므로 평시 존재 → 기기 배치(주 작업)가 바로 동작. **평면도 편집은 setup-time·드묾이라 마지막·디엠퍼사이즈**(흐린 탭). 평면도 없는 예외 세대는 기기 배치 빈 상태가 dead-end가 아니라 **"평면도 작성하기 →" CTA**(→평면도 편집)로 안내(목록은 평면도 불요라 별도 진입 가능).
+- **분리 원칙(load-bearing)**: ① **API/데이터는 분리**(`handlePlacement`는 `space_id` 불변=시각 오버레이; assign은 별도 partial-update). 단 **기기 배치 모드 UX는 연결**(2026-06-29): 핀을 방 안에 드롭하면 그 방의 `space_id`로 **자동 배정**(placement PUT + assign PUT 2콜, "○○으로 배정됨" 피드백; 방 밖이면 공간 유지) — M3+M4 "드래그=배치+배정" 실현, 어긋남 자체를 차단(구 "재배정 제안"을 자동연결로 대체). ② partial-update(라벨·공간 독립)·평면도-less 폴백 보존. ③ **제어가능성=label+space(M4)지 placement 아님** — 미배치 기기도 정상 제어.
+- **기기 편집 = 공유 인스펙터**: 라벨 수정·삭제(critical)·공간 재배정은 **목록 행/핀 양쪽에서 같은 인스펙터**로 접근(단일 write 경로=partial-update, UI 중복 0). 목록=라벨 인라인 1급, 기기 배치=핀 선택 시 인스펙터 2급(주 도구는 x/y 드래그). 인스펙터는 `@omnihub/ui` 공유 후보(홈 DeviceCard와 로직 겹침).
+- **`/admin/devices`(구 M4 단독 라우트)는 폐지·흡수**(greenfield). M4 기기 배정·삭제 기능은 본 화면 *목록 모드* + *기기 배치 모드*로 재귀속. nav `관리▾`는 단일 항목 "공간·기기".
+- 아래 M3/M4 상세 사양은 각각 **구조/목록 모드의 내용물**로 존속(2026-06-20 확정 detail 유효).
+
+**✅ M3 spaces (`/admin/spaces` 목록·구조 모드) — 컬렉션 화면**(list+모달 기준 케이스, 2026-06-20 확정).
 *   **Read** `GET /api/spaces`→`[{id,name}]`(resident). **표 열**: `이름` · **`기기 수`**(파생 — `GET /api/devices` assigned 중 `space_id` 매칭 카운트) · 행 액션 `편집`·`삭제`.
 *   **생성** "+ 공간 추가" 모달 — 입력 **`name`만**. **`id`는 백엔드가 생성**(불투명 `space-<uuid>`, 자동화·기기가 `space_id` 참조하므로 이름 변경에도 안정). `POST /api/spaces` (요청 바디 `{name}`) → `{id}` 반환(resident). ✅ **구현 완료(2026-06-22, 갭B)**: 바디 `{name}`만 수용·서버 uuid 생성·클라 id 무시·append-only(중복 이름 허용). 정본 DESIGN §26.
 *   **편집** 모달, `name`만(`PUT /api/spaces/{id}`{name}, `id` 불변, resident).
-*   **삭제(critical)** 확인 다이얼로그에 **cascade 경고 필수**: "이 공간의 **N개 기기가 미할당으로 전환**"(삭제 아님 — `DeleteSpaceTx` db.go:330이 `space_id=''` 리셋, 기기 생존). → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1) 승격·재개.
+*   **삭제(critical) — G1 가드(§13-6, 2026-06-29 정정)**: 배정 기기가 있으면 `DeleteSpaceTx`가 **`409 ErrSpaceHasDevices`로 거부**한다(구 "기기 미할당 cascade" 폐기 — 평면도 placement·정합 보호). UX: 기기 N개 배정 시 **"먼저 재배정" 선차단**(API 미호출), 0개면 확인 → `DELETE /api/spaces/{id}` → `403 critical-required` → 전역 인터셉터(§11-1, ✅ 구현) 승격·재개.
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
 *   **bootstrap 초기 등록(2026-06-20 확정)**: 공간 초기 등록은 **household와 동격으로 first-run setup 마법사(M1)에 포함**한다(`POST /api/spaces`, DESIGN.md D19 setup 흐름). 즉 household·공간 모두 **bootstrap이 초기 구성**하고 이후 `/admin/household`·`/admin/spaces`에서 **수정**하는 동일 패턴. setup 마법사 화면 흐름은 §11-12에서 설계.
 
-**✅ M4 devices (`/admin/devices`) — 2-섹션 컬렉션 화면**(2026-06-20 확정). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, admin 웹은 **할당·편집·삭제만**. 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
+**✅ M4 devices (`/admin/spaces` 목록 모드, 구 `/admin/devices` 흡수) — 2-섹션 컬렉션**(2026-06-20 확정 · 통합 2026-06-29). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, admin 웹은 **할당·편집·삭제만**. 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
 *   **① 미할당 섹션(per-node)**: 행=노드(NodeInfo + ep별 canon ko 타입·역할 미리보기 §5). `[할당]` 모달 = 노드의 **할당 가능 ep 열거**, 각 ep `label`+`space` 입력 → ep별 `PUT /api/devices/{node_id}/{ep}`(device_type 서버 스냅샷). 단일 ep 축약, **infra(RootNode/Aggregator) ep 제외**(§5). resident.
-*   **② 할당됨 섹션(per-endpoint, node로 그룹)**: NodeInfo 헤더 + ep 행(다엔드포인트 가독성, 단일 ep=단일 행). 열 `label`·`타입`(canon ko §5)·**`역할` 배지**(target/controller/sensor 파생; infra 미표시)·`공간`·`[편집][삭제]`. **편집 모달** `label`+`space` 재-PUT(resident).
+*   **② 할당됨 섹션(per-endpoint, node로 그룹)**: NodeInfo 헤더 + ep 행(다엔드포인트 가독성, 단일 ep=단일 행). 열 `label`·`타입`(canon ko §5)·**`역할` 배지**(target/controller/sensor 파생; infra 미표시)·`공간`·`[편집][삭제]`. **편집 모달** `label`+`space` 재-PUT(resident). **partial 분리(2026-06-29)**: 라우트가 부분 갱신을 지원하므로 이름 변경(`{label}`)·공간 이동(`{space_id}`)을 **독립 액션**으로 분해 가능(둘 다 단일 모달로 묶지 않아도 됨). 미할당 온보딩은 둘 다 보내고, 라벨만 부여하면 공간 미지정이라도 제어 가능(svc-gateway 라우트 표).
 *   **③ 삭제(critical, per-NODE)**: ⚠️ 할당/편집은 ep 단위지만 삭제는 **node 전체** — `DELETE /api/devices/{node_id}`→`MatterService.RemoveNode`(물리 기기 패브릭 영구 제거, 전 ep 소멸). 확인 다이얼로그 "**기기 전체(모든 엔드포인트) Matter 패브릭 영구 제거 — 복구 불가**" → `403 critical-required` → 인터셉터(§11-1) 승격·재개.
 *   **동시성**: 할당/삭제 후 refetch(②) + WS `device_state`/`unassigned_changed` 보강. M3 "기기 수"가 `space_id` 참조.
 
@@ -662,11 +679,13 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
     *   **파괴적 조작 = 운영 인터셉터 재사용, 백엔드 특례 0**: 공간 삭제(critical)는 마법사에서도 **기존 전역 critical 승격 인터셉터(§11-6 항목 "전역 critical 승격 인터셉터")를 그대로 재사용**한다. **웹 critical 승격 = PASSWORD/MFA**(§2 2단계, frontend.md 위 단말별 표)이고 사용자는 **스텝1에서 비밀번호를 이미 생성**했으므로, 스텝4 오타 공간 삭제 → `403 critical-required` → 비밀번호 모달 → 자동 재개가 막힘없이 동작한다. ⚠️ **부트스트랩 critical 면제 같은 백엔드 특례를 두지 않는다**(critical 우회 경로 신설 = 보안 악취 + `configured` 신호는 스텝4 첫 공간 추가 시 true로 뒤집혀 "부트스트랩 중" 판정식으로 신뢰 불가).
     *   **세대원(스텝5)은 승격 불요**: 세대원 CRUD(생성·편집·제거)는 critical이 아니라 **`admin:*`**(critical 목록=게스트 PIN·DELETE 기기/공간·확장 remove에 미포함; 커미셔닝은 2026-06-22 resident 하향, `auth.md §2.5`). 부트스트랩 관리자=`__admin__`→`admin:*` 보유라 **기존 세션으로 전부 동작**(승격 모달 자체 불요). 잔여 관심사는 중복 email 방지(위 reconcile 계약)뿐.
     *   ⚠️ **월패드 부트스트랩 잔주(post-MVP)**: 공용 월패드는 critical 미지원(§2 2단계)이라 월패드에서 `/setup`을 돌리면 공간 삭제 승격이 불가하다. 정본 `/setup`은 웹이고 월패드 프론트는 최하위 우선순위이므로, 월패드 셋업은 **추가 전용 + 정정은 웹에서**로 둔다(post-MVP).
-*   **스텝3 post-MVP 확장 — 평면도 템플릿/업로드 2경로(§13-7)**: 평면도 기능 ship 시 스텝3이 **① 템플릿 선택**(방 영역+기본 이름+이미지 일괄 구성, 이름·영역 수정) **② 자기 이미지 업로드+방 영역 직접 설정** **③ 이름만(현행 MVP)**로 확장. 템플릿=프론트 정적 자산, 백엔드 무변경(`PUT /api/floorplan`·`POST /api/spaces`·`PUT geometry` 재사용). MVP는 ③(이름만)으로 동결 유지.
+*   **스텝3 post-MVP 확장 — 평면도 템플릿/작도 2경로(§13-7)**: 평면도 기능 ship 시 스텝3이 **① 템플릿 선택**(벽·방 폴리곤 geometry+기본 이름 일괄 구성, 이름·영역 수정) **② 직접 작도**(방·벽 그리기 편집기) **③ 이름만(현행 MVP)**로 확장. (JSON 전용 개정으로 "자기 이미지 업로드" 경로 폐기 — §13-1.) 템플릿=프론트 정적 자산, 백엔드 무변경(`POST /api/spaces` + `PUT /api/floorplan` geometry JSON 재사용). MVP는 ③(이름만)으로 동결 유지.
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
 개인 스마트폰용 **Capacitor 래핑 앱**. 강인증 개인 단말이므로 critical 승격이 가능하고, 재실 presence·Matter 커미셔닝 네트워크 설정 등 **단말 하드웨어 의존 임무를 전담**하는 동시에, **일반 앱 표면(제어·Agent Chat·프로필/계정)도 갖춘다**(셸 레이아웃 §12-5, 공유 `@omnihub/ui` 소비). 별도 코드베이스(§1).
+
+> **구현 순서(2026-06-29 확정):** 현재 `frontend/mobile` 스캐폴드는 **plain Vite React-DOM(웹/PWA)**으로 착수했고, **Capacitor 네이티브 래핑 + 단말 하드웨어 의존 임무(§12-3 Matter 커미셔닝·§12-1 네이티브 생체 elevate·§12-2 백그라운드 presence wake)는 후속 네이티브 트랙(post-MVP)**으로 이연한다. 즉 일반 앱 표면(제어·chat·프로필)을 웹 스택으로 먼저 세우고, 네이티브 의존부는 Capacitor 단계에서 합류. 본 §12 설계(최종 형상=Capacitor 네이티브)는 그대로 정본이며, 차이는 *구현 시점*뿐이다(커미셔닝은 그 사이 대시보드 미할당 배지·`commissioning_result` 토스트로만 노출, 개시 경로는 네이티브 합류 시 활성).
 
 ### 1) 인증·승격
 *   aib-auth Browser SDK OAuth 로그인 + **네이티브 생체(Passkey FaceID/지문)**. **critical 승격 가능** — `/auth/token/elevate`(PASSKEY 서명) → 5분 `omnihub:critical`(§2 3)-3단계). PIN 승격 불가(v0.11.0).
@@ -740,30 +759,35 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 *   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
 
-## 13. 평면도 공간배치 인프라 (공간 기하 — 설계 ✅ 완결 / 구현 post-MVP 이연, 3종 공유, 2026-06-21)
+## 13. 평면도 공간배치 인프라 (공간 기하 — 설계 ✅ 완결 / 구현 post-MVP 이연, 3종 공유, 2026-06-21 · **JSON 전용 개정 2026-06-29**)
 
-> **상태(§11-9 원장):** 설계 **✅ 완결**(본 §13 전체 + §13-6 forward-spec). 구현은 **post-MVP 이연**. "post-MVP"는 구현 시점만 가리키며, 화면·계약·데이터 모델은 여기서 확정됐으므로 시각화·구현이 가능하다.
+> **상태(§11-9 원장):** 설계 **✅ 완결**(본 §13 전체 + §13-6 forward-spec). "post-MVP"는 구현 시점만 가리키며, 화면·계약·데이터 모델은 여기서 확정됐으므로 시각화·구현이 가능하다.
+>
+> **구현(2026-06-29):** 백엔드 + live-bound **구현·검증 완료** — gateway.db **마이그레이션 v10**(`floorplan` JSON·`device_placement`) + HTTP 핸들러(`GET/PUT/DELETE /api/floorplan`·**`GET /api/placements`**(전체 핀 좌표, geometry와 분리된 read 2026-06-29)·`PUT/DELETE /api/devices/{node}/placement`, 전부 resident) + `DeleteSpaceTx` **G1 가드**(`ErrSpaceHasDevices`→409) + 경량 JSON 검증. **live-bound 3단**(§13-6): ①게이트웨이가 쓰기 직후 `floorplan_changed`(signal-only `{type,scope,version|node_id,action}`)를 **전용 Redis 채널** `omnihub:event:home:floorplan_changed`에 발행 — 구 설계의 "profile_updated 폴딩"은 그 채널이 agent/messenger 전용 proto라 **전용 채널로 정정**(원리는 동일=기존 WS 팬아웃 재사용) ②게이트웨이 goroutine이 구독→`broadcastToAll`로 전 대시보드 WS 클라 팬아웃 ③`@omnihub/ui WSFloorplanChangedMsg` + 수신 클라가 **scope-aware refetch**(`geometry`→`GET /api/floorplan` · `placement`→`GET /api/placements` — geometry 재-fetch 회피, churn 격리)(wallpad 배선·web devUI 표시). 검증=`db_test.go`(round-trip·version·G1 가드·HTTP RawMessage·placement 분기·**publish 신호 miniredis**) + 라이브(컨테이너 PUT→채널 신호 실증). 프론트 오서링 = `setup.tsx` 스텝4(공간 POST→`space_id`→geometry `PUT /api/floorplan`, 이름·devices 제외) + 템플릿 `plan.json` 스테이징(§13-7). **잔여(이연)**: `/admin/spaces`·월패드·**웹 기기 패널**(웹 surface=**기기 패널 뷰 토글 그리드⇄평면도**, §11-6 확정 2026-06-29) **FloorplanView 렌더 surface**(✅ **구현 2026-06-29**: `@omnihub/ui FloorplanView`(미터 viewBox·상태 틴트·핀) + 홈 DevicePane 토글 + `/admin/spaces` 기기 배치 드래그 + 목록·평면도 편집 모드(✅ 2026-06-29); **잔여=월패드 풀 배선**) · 편집 로드 시 `space_id↔이름` hydrate(✅ 평면도 편집) · placement↔space_id **자동 연결**(✅ 2026-06-29 — 핀을 방에 드롭 시 그 공간으로 자동배정) · sandbox 로드.
+>
+> **2026-06-29 개정 — 이미지 BLOB → 구조화 geometry JSON 전용.** 평면도를 불투명 이미지(업로드 SVG/래스터 BLOB)가 아니라 **구조화 벡터 JSON**(벽·방 폴리곤·문, 클라 렌더)으로 저장한다(근거·결정 §13-1). **좌표계 = 미터**(정규화 0~1 폐기 — 물리량 `wall.height/thickness`·`door.width`와 단위 일관). 기준 구현 = 기존 편집기(`frontend/web` setup 스텝4·sandbox + `packages/ui` `CartesianData`). **이미지 업로드 경로·서버 SVG sanitize·래스터 처리는 전면 폐기.** 아래 본문에서 이미지/BLOB/정규화 0~1을 언급하는 구절은 본 개정으로 대체된다.
 
 기기를 아파트 평면도에 공간 배치로 표출한다. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). **MVP 출시는 카드 그리드**, 평면도는 구현 트랙에서 가산.
 
-**구성 3요소**: ① 평면도 이미지(세대당 1장, 단층 전제) · ② 기기 좌표(x/y, 정규화 0~1) · ③ 방 영역(선택 — 결정 1).
+**구성 3요소**: ① 평면도 geometry JSON(세대당 1장 단일 원자 문서 — canvas 치수 + points + walls + doors + 방 폴리곤, 단층 전제) · ② 기기 핀 좌표(x/y, 미터 — 별도 `device_placement`) · ③ 방 영역(방 폴리곤, geometry JSON에 포함 — 결정 1).
 
-### 1) 이미지 계약 (✅ 확정)
-*   **SVG 우선 + 투명 배경**: 평면도=선화라 벡터가 최적(무한 스케일·수십 KB). **투명 SVG**로 앱 테마 표면 위에 떠 레이어드 합성(아래). **선 색 = `currentColor`(테마 중립) 정규화** → 앱이 테마별 재색칠(다크엔 밝은 선·글래스엔 반투명). 픽셀 제한 없음(viewBox), **파일 ≤ 2 MB**, ⚠️ **서버 sanitize 필수**(`<script>`·이벤트핸들러·`foreignObject`·외부 ref 제거 — SVG XSS 차단).
-*   **래스터 폴백(PNG/JPG)**: 긴 변 ≤ 4096px(4K 벽 패널 여유)·≥ 512px, **파일 ≤ 5 MB**, 초과 시 서버 다운스케일·EXIF 제거. **투명 필요 시 PNG만**(JPG 알파 없음).
-*   **종횡비 자유**: 표시 `object-fit: contain`(레터박스). **좌표 정규화(0~1)**라 종횡비·표시 스케일 무관(월패드 풀·웹 축소 동일 좌표).
+### 1) geometry JSON 계약 (✅ 확정 2026-06-29 — 이미지 BLOB 폐기)
+*   **구조화 벡터 JSON 전용**: 평면도=선화라 벡터가 최적인데, 불투명 SVG/래스터 BLOB 대신 **구조화 JSON**으로 저장해 클라가 SVG/Canvas로 렌더한다. 이점: ① 테마 `currentColor`·다크모드·방 하이라이트·기기 상태 오버레이가 자연(아이콘 canon과 동일 벡터 파이프라인) ② **서버 공격 표면 제거** — SVG XSS sanitize(`<script>`·`foreignObject`·이벤트핸들러·외부 ref)·래스터 디코드/다운스케일/EXIF 전부 불요. 대신 경량 **JSON 스키마 검증**(좌표 유한성·범위·폴리곤 점수·페이로드 상한)만 둔다.
+*   **트레이드오프(수용)**: 임의 실측 도면(세대주가 찍은 분양 도면 사진·외부 SVG 반입)은 **미지원**. 평면도는 **템플릿 선택 또는 편집기 작도(방·벽 그리기)로만** 생성한다. 비용은 프론트 편집기(폴리곤/벽 작도)로 이동하고 백엔드/보안은 단순해진다.
+*   **좌표계 = 미터(정규화 0~1 폐기)**: 모델에 환원 불가 물리량(`wall.height`·`wall.thickness`·`door.width`)이 있어 위치만 0~1 정규화하면 단위 혼합이 된다 → **전부 미터**(0.5m 그리드 스냅). geometry JSON과 `device_placement`가 **동일 좌표 공간**을 공유한다. 표시 종횡비는 canvas `width`/`height`(미터)로 결정, 앱이 letterbox 매핑(월패드 풀·웹 축소 동일 좌표).
+*   **데이터 모델 = `CartesianData`(기준 구현 `packages/ui`)**: `{ width, height, points{id→{x,y}}, walls[{id,from,to,thickness,height}], doors[{id,name,type,x,y,angle,width}], rooms[{id,space_id,corners[pointId]}] }`. walls·rooms가 **공유 `points` 풀**을 참조(벽·방 모서리 정점 공유)하므로 **단일 원자 문서**로 저장한다(분할 저장 시 공유 풀이 끊김 — §13-6). **방 이름은 doc에 저장하지 않고** `space_id`로 `spaces` 테이블에서 해석(정본 단일화 — 편집기는 로드 시 hydrate). `devices`는 이 doc에 넣지 않고 별도(`device_placement`·런타임 churn 분리).
 
 ### 2) 레이어드 렌더링 모델 (✅ 확정)
 ```
-레이어 3: 기기 핀 (상태별 빛남·탭 제어) ──── 앱 렌더(x/y 정규화)
-레이어 2: 방 영역 틴트 (결정 1-B 채택 시) ── 앱 렌더
-레이어 1: 평면도 SVG (투명·방 선 geometry) ── 업로드분(currentColor 재색칠)
+레이어 3: 기기 핀 (상태별 빛남·탭 제어) ──── 앱 렌더(x/y 미터)
+레이어 2: 방 영역 틴트 (방 폴리곤) ───────── 앱 렌더(geometry JSON rooms)
+레이어 1: 평면도 벽·문 geometry ─────────── 앱 렌더(geometry JSON walls/doors → SVG/Canvas, currentColor)
 레이어 0: 앱 테마 표면 (월패드 글래스 §2 / 다크) ─ 앱 제공
 ```
-투명 SVG라 **배경·상태 틴트는 앱이 통제**(앱 레이어가 비침), SVG는 **선 geometry만** 제공 → 관심사 분리·테마 융화.
+평면도가 구조화 JSON이라 **모든 레이어를 앱이 렌더**(업로드 이미지 없음) → 배경·상태 틴트·선 색을 앱이 통제(`currentColor` 테마 융화), geometry JSON은 **순수 좌표·치수 데이터만** 제공 → 관심사 분리.
 
-### 3) 기하 범위 = B (핀 + 방영역, ✅ 결정 1 확정 2026-06-21)
-**이미지+기기 핀+방 영역**(사각 zone, space_id 매핑). 방 영역이 ① 웹 드릴다운 줌 타깃 ② 월패드 방별 상태 틴트를 모두 제공. (A 핀만은 웹에서 "작은 핀 직접 탭"=너무작게 재발이라 폐기.)
+### 3) 기하 범위 = B (벽·문 + 기기 핀 + 방영역, ✅ 결정 1 확정 2026-06-21 · JSON 개정 2026-06-29)
+**벽·문 geometry + 기기 핀 + 방 영역**(방=폴리곤 `corners[]`, `space_id` 매핑). 방 영역이 ① 웹 드릴다운 줌 타깃 ② 월패드 방별 상태 틴트 ③ 핀↔방 기하 유도(보조 신호 §13-6)를 제공. (A 핀만은 웹에서 "작은 핀 직접 탭"=너무작게 재발이라 폐기.) 방 영역은 JSON 개정으로 **사각 bbox → 임의 폴리곤**(L자 거실 등 표현 가능, 공유 `points` 풀 참조).
 
 ### 4) 소비 모델 — 단일 평면도 + 줌 드릴다운 (✅ 확정)
 **세대당 평면도 1장**으로 3종 커버(별도 per-room 이미지 불요):
@@ -782,55 +806,48 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 
 > **forward-spec 경계**: 아래는 **post-MVP gateway.db v2 마이그레이션** 설계다. db-schema.md v1 baseline은 동결(R14·G7)이라 **여기가 정본**이며, 백엔드 트랙이 구현 시 v2 마이그레이션으로 반영한다. db-schema.md엔 발견용 포인터만 둔다.
 
-*   ✅ **스키마 (2026-06-21 확정 — gateway.db v2 가산, 기존 `spaces`·`device_registrations` 불변)**: 이미지 저장 = **SQLite BLOB**(단일세대·1장·≤5MB라 크기 무문제, 백업이 기존 `gateway.db .backup` 하나로 통일·교체 원자성·파일↔DB 불일치 없음). 셋 다 **선택적**(미설정=그리드 폴백, 평면도는 순수 enhancement).
+*   ✅ **스키마 (2026-06-29 JSON 전용 개정 — gateway.db v2 가산, 기존 `spaces`·`device_registrations` 불변)**: **하이브리드 저장소 — `spaces`(식별·이름, 기존) + `floorplan`(단일 원자 geometry JSON 문서) + `device_placement`(핀 x/y, 미터)**. geometry는 **하나의 JSON 문서로 원자 저장**(walls·rooms가 공유 `points` 풀을 참조 → 분할 저장 시 풀이 끊기고 부분 실패 불일치 위험; §13-1 데이터 모델). 구 `space_geometry` 테이블은 **폐기**(방 폴리곤이 floorplan JSON `rooms[].corners[]`에 흡수). 셋 다 **선택적**(미설정=그리드 폴백, 평면도는 순수 enhancement).
     ```sql
-    -- 평면도 이미지 (세대당 1장 — 단일세대 단일 행)
+    -- 평면도 geometry (세대당 1장 — 단일 원자 JSON 문서, 단일세대 단일 행)
     CREATE TABLE floorplan (
       id         INTEGER PRIMARY KEY CHECK (id = 1),  -- 단일 행 강제
-      image      BLOB    NOT NULL,                    -- SVG(sanitize 후) 또는 래스터 바이트
-      format     TEXT    NOT NULL CHECK (format IN ('svg','png','jpg')),
-      version    INTEGER NOT NULL DEFAULT 1,          -- 교체 시 +1 (ETag·클라 캐시 무효화)
+      data       TEXT    NOT NULL,                    -- CartesianData JSON(canvas{width,height}·points·walls·doors·rooms[{space_id,corners}]), 좌표=미터, 방 이름 미포함(spaces에서 해석)
+      version    INTEGER NOT NULL DEFAULT 1,          -- 교체 시 +1 (스냅샷 동기·캐시 무효화)
       updated_at TEXT    NOT NULL                     -- ISO 8601
-    );  -- 업로드=INSERT OR REPLACE(version=기존+1), 삭제=DELETE → 그리드 폴백
+    );  -- 저장=INSERT OR REPLACE(version=기존+1, 전체 문서 원자 교체), 삭제=DELETE → 그리드 폴백
     -- 기기 핀 좌표 (핀=node 단위, ep 아님 → 별도 테이블; device_registrations PK는 (node_id,ep)라 컬럼가산 시 다엔드포인트 중복)
     CREATE TABLE device_placement (
       node_id TEXT PRIMARY KEY,                       -- device_registrations.node_id 참조(노드 전체 제거 시 앱이 orphan 정리)
-      x       REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
-      y       REAL NOT NULL CHECK (y BETWEEN 0 AND 1)
-    );
-    -- 방 영역 (사각 bbox, 정규화 0~1)
-    CREATE TABLE space_geometry (
-      space_id TEXT PRIMARY KEY,                      -- spaces.id 참조(공간 DELETE 시 앱이 동반 삭제 — 기존 무-FK 관행)
-      x REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
-      y REAL NOT NULL CHECK (y BETWEEN 0 AND 1),
-      w REAL NOT NULL CHECK (w BETWEEN 0 AND 1),
-      h REAL NOT NULL CHECK (h BETWEEN 0 AND 1)
+      x       REAL NOT NULL,                          -- 미터(floorplan canvas 좌표 공간 공유). 검증: 유한·0≤x≤canvas.width
+      y       REAL NOT NULL                           -- 미터. 검증: 유한·0≤y≤canvas.height
     );
     ```
     *   **canon `device-types.json` `{en,ko}` → `{en,ko,icon}` 확장**(DB 아닌 `packages/device-canon` 정적 자산 — §13-6-③). `icon`=안정 키("bulb"·"lock" 등), 실 SVG는 `@omnihub/ui`. 폴백 2-tier: device_type icon → role icon → 제네릭(§13-5·§5 graceful degrade 일관).
-*   ✅ **오서링·라우트 (2026-06-21 확정, `/admin/spaces`(M3) 확장)**: 인가 = **전부 `omnihub:resident`**(평면도=순수 enhancement·그리드 폴백 상존·재업로드 용이라 삭제도 저위험 → critical 마찰 불요; `space_geometry`는 공간 DELETE(critical)에 동반 자동 정리라 별도 critical 불요).
+*   ✅ **오서링·라우트 (2026-06-29 JSON 개정, `/admin/spaces`(M3) 확장)**: 인가 = **전부 `omnihub:resident`**(평면도=순수 enhancement·그리드 폴백 상존·재작도 용이라 삭제도 저위험 → critical 마찰 불요).
     | 메서드·라우트 | 인가 | 설명 |
     |---|---|---|
-    | `PUT /api/floorplan` | resident | 이미지 업로드/교체(raw 바이트+format). 서버 **SVG sanitize / 래스터 다운스케일·EXIF 제거**(§13-1) 후 `floorplan` BLOB `INSERT OR REPLACE`, `version`+1 |
-    | `DELETE /api/floorplan` | resident | 이미지 삭제 → 그리드 폴백 |
-    | `GET /api/floorplan/image` | resident | 이미지 **바이트**(Content-Type+**ETag=version**, 캐시 가능 — `version` 변경 시에만 refetch) |
-    | `PUT /api/devices/{node}/placement` | resident | 핀 좌표 `{x,y}`(node 단위 drop-commit, device 라우트 계열 재사용). 본문 없음/DELETE=핀 제거 |
-    | `PUT /api/spaces/{space_id}/geometry` | resident | 방 bbox `{x,y,w,h}`. DELETE=영역 제거 |
-    *   **소비 계약 = live-bound 단일 경로(§11 원칙)**: 핀 좌표(node)·방 영역(space)·이미지 `version`을 기존 **홈 프로필 동기 경로**(`GetHomeProfile` 스냅샷 + 홈 프로필 Redis 투영(`state:home:spaces`·`state:device:reg`) + `profile_updated` 이벤트)에 접어 넣는다(현 spaces·device reg 동기와 동일 경로 → 재오서링이 월패드·웹에 라이브 전파, 추가 채널 0). 이미지 **바이트만** `version` 기반 별도 GET(ETag 캐시). 월패드 풀·웹 드릴다운 공용. (정확한 Redis 키 배치는 v2 구현 시 확정 — placement=device reg 투영, geometry=spaces 투영이 자연.)
-    *   **오서링 UX**(`/admin/spaces` M3): 이미지 업로드(드래그/파일) → 방 zone 드래그(사각) → 기기 핀 드래그(미할당 풀에서 배치). drop마다 per-item PUT 커밋(낙관적 갱신). 미배치 기기·미작성 평면도=그리드 폴백 안내.
+    | `GET /api/floorplan` | resident | geometry **JSON** 반환(`{data, version}`). JSON은 경량이라 홈 프로필 스냅샷 **인라인 가능**(별도 바이너리 엔드포인트·ETag 불요) |
+    | `PUT /api/floorplan` | resident | geometry **JSON 전체 원자 교체**(application/json). 서버 = **JSON 스키마 검증만**(좌표 유한성·canvas 범위·폴리곤 점수·페이로드 상한; SVG sanitize·래스터 처리 **없음**) 후 `INSERT OR REPLACE`, `version`+1 |
+    | `DELETE /api/floorplan` | resident | geometry 삭제 → 그리드 폴백 |
+    | `PUT /api/devices/{node}/placement` | resident | 핀 좌표 `{x,y}`(미터·node 단위 drop-commit). DELETE=핀 제거. **`space_id`는 자동 변경 안 함**(아래 정합성 규약) |
+    *   **소비 계약 = live-bound(§11 원칙)**: 재오서링/핀이동이 월패드·웹에 라이브 전파. **구현 정정(2026-06-29, 상태노트 참조)**: 원안은 "geometry/핀을 `profile_updated`에 폴딩"이었으나 그 이벤트는 agent/messenger 소비 proto(HomeProfileResponse)라 floorplan을 싣기 부적합 → **전용 신호 채널** `omnihub:event:home:floorplan_changed`(signal-only) + 게이트웨이 WS 팬아웃으로 구현. 클라는 신호 수신 시 `GET /api/floorplan`으로 refetch(geometry 본문 미전송, 경량). 기존 device_state/commissioning_result WS 팬아웃과 동형이라 "추가 인프라 0" 정신은 유지.
+    *   ✅ **기기↔방 정합성 규약 (2026-06-29 확정 — agent correctness 불변식)**: 한 사실("기기가 어느 방인가")에 쓰기 가능한 표현이 둘(`device_registrations.space_id` · 핀 좌표 기하)이라 **정본을 단일화**한다.
+        *   **정본 = `space_id`(명시).** placement(x/y)는 **시각 오버레이일 뿐 방 소속의 정본이 아니다.** floorplan은 옵션(없으면 그리드 폴백)이므로 floorplan 없이 동작해야 하는 `space_id`가 정본이어야 한다. **agent는 항상 `space_id`만 읽어** 위치를 추론 → 핀이 어디 있든 추론 정확.
+        *   **핀 드래그 → `space_id` 자동변경 금지.** 다른 방 폴리곤 안으로 핀을 옮기면 UI가 *제안*("이 기기를 〈방〉으로 옮길까요?"), 사용자 확인 시에만 `space_id`도 동시 기록(의도 기반 정렬). point-in-polygon 유도(`getDeviceRoomId`)는 **재배정 제안 보조 신호**로만 쓰고 진실 판정엔 안 씀.
+        *   **방 폴리곤 편집으로 핀이 영역 밖** → 자동 재배정 안 함(`space_id` 유지), "이 기기가 더 이상 〈방〉 영역 안에 없습니다" **soft 힌트**만. divergence는 데이터 무결성 버그가 아니라 회복 가능한 UX 상태.
+        *   **공간 삭제 = G1 가드(불변식: 등록 기기는 항상 유효 `space_id` 보유).** 배정 기기가 있는 공간은 **삭제 거부(`409`, "기기 N대를 먼저 다른 공간으로 이동하세요")**. 기존 `DeleteSpaceTx`의 `UPDATE device_registrations SET space_id='' WHERE space_id=?`(silent unassign)는 agent 위치 미상을 유발하므로 **제거**하고 가드로 교체. floorplan geometry의 해당 방 폴리곤은 (가드 통과 후) 다음 `PUT /api/floorplan` 전체 교체 시 자연 소멸.
+    *   **오서링 UX**(`/admin/spaces` M3): 방 폴리곤/벽 작도(템플릿 로드 또는 직접 그리기) → 기기 핀 드래그(미할당 풀에서 배치). geometry 편집은 단일 `CartesianData` 인메모리 → **저장 시 `PUT /api/floorplan` 1콜(원자)** + 핀은 node별 `PUT …/placement`. 편집 화면은 **단일 통합 캔버스**(저장소 분해와 UI는 직교 — 화면 분리 없음). 미배치 기기·미작성 평면도=그리드 폴백 안내.
 *   ✅ **아이콘/canon 설계 (2026-06-21 확정 — 자산 제작은 이연)**: §13-5 정책(SVG 강제·`currentColor`·2-tier 폴백) 위에 다음을 확정.
     *   **canon 스키마 확장**: `device-types.json` 각 엔트리 `{en,ko}` → **`{en,ko,icon?}`**(`icon` optional). **`icon`=공유 아이콘 키**(device_type별 1:1 아님) — 변종은 같은 키 재사용으로 ~91 device_type을 작은 큐레이션 세트(~25키)가 커버. 예: `256/257/268/269 ColorTemperature… → "bulb"`, `266/267 → "plug"`, `259/260/261/271/272 → "switch"`, `10/11 → "lock"`, `514/515/560/561/574 → "blind"`, `769/778 → "thermostat"`, `322/324/325 → "camera"`, `321/323/326/328 → "doorbell"`. **`icon` 미지정(인프라 device_type: RootNode·OtaProvider·Aggregator 등)=role 폴백** → 제네릭(§5 graceful degrade 일관).
     *   **자산 규약(`@omnihub/ui`)**: 아이콘 키 1개 = SVG 1개(`currentColor` 단색·정사각 viewBox·평면도 핀/그리드 카드 공용). 3종 클라이언트 공유(§11-11). 키 네임스페이스=가전 도메인 안정 명칭(`bulb`·`plug`·`switch`·`lock`·`blind`·`thermostat`·`fan`·`ac`·`air`·`sensor-motion`·`sensor-contact`·`sensor-climate`·`sensor-leak`·`sensor-smoke`·`camera`·`doorbell`·`speaker`·`tv`·`washer`·`dryer`·`dishwasher`·`fridge`·`oven`·`cooktop`·`vacuum`·`evse`·`meter`·`valve` 등).
     *   **자산 제작 완료(2026-06-21)**: ① `device-types.json` `icon` 키 배선 완료(76 device_type 매핑·`_meta.icon_policy` 주석, 인프라/모호 15종=role 폴백) ② 키별 SVG 41종 제작(`packages/device-canon/icons/{key}.svg`, currentColor 24×24) ③ role 폴백 아이콘(`target`/`controller`/`sensor`/`generic`) 포함. 컨택트시트 렌더 검증.
 
-### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 2경로 (설계 ✅ 완결 2026-06-21 / 구현 post-MVP)
+### 7) 평면도 템플릿 라이브러리 — bootstrap 공간 등록 (설계 ✅ 완결 2026-06-21 / JSON 개정 2026-06-29 / 구현 post-MVP)
 
-> **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). zone·이미지 의존이라 **구현 post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+zone +이미지 상위집합**.
+> **백엔드 영향 0.** 템플릿은 **순수 프론트 정적 자산 + 기존 §13-6 라우트 재사용**이라 신규 백엔드 계약이 없다(Gateway는 템플릿을 모름 — template-agnostic). geometry 의존이라 **구현 post-MVP**(§13 평면도와 동반). MVP 템플릿은 방 이름만(D19 "기본 아파트 템플릿 제안")이고, 본 절은 그 **+벽·방 폴리곤 geometry 상위집합**.
 
-*   **목적**: bootstrap **공간 등록**(setup §11-12 스텝3)을 **2경로**로 — ① 템플릿 선택 ② 자기 이미지 업로드. 템플릿 = `{평면도 SVG, 방 영역 + 기본 이름}` 번들이라, 선택 시 공간·영역·이미지가 한 번에 구성되고 세대주는 이름·영역만 다듬는다.
-*   **라이브러리 = 프론트 정적 자산, `web` 컨테이너 온디맨드 서빙(2026-06-22 정련 — §5 배포 전략)**: 아이콘(빌드 번들)과 달리 템플릿은 **오서링 1회·무거움**이라 각 빌드에 동봉하지 않고 **web 정적 컨테이너 공유 경로에서 fetch**한다. 예 `/assets/floorplan-templates/{id}/{plan.svg, zones.json}` — 웹(`/setup`)·월패드 셋업이 **한 copy를 공유 fetch**(새 ingress의 web 컨테이너가 두 빌드+`/assets` 호스팅; **모바일은 평면도 미오서링이라 미참조**). 소스는 모노레포(예 `packages/floorplan-templates/`)에 두고 **배포 시 web 정적 디렉터리로 복사**. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등). gateway는 여전히 template-agnostic(백엔드 무변경).
-    *   **`zones.json` 규격**: `{ "label": "84㎡ 3bay 판상형", "zones": [ {"x":0,"y":0,"w":0.4,"h":0.5,"default_name":"거실"}, … ] }` — 좌표 정규화 0~1, `default_name`=세대주 수정 가능한 방 기본 이름.
-*   **선택 흐름 = 기존 §13-6 라우트 재사용(신규 백엔드 0)**: 프론트가 선택 템플릿을 읽어 ① SVG → **`PUT /api/floorplan`**(→ gateway.db BLOB, 서버 sanitize=우리 자산이라 no-op·안전 기본값) ② zone별 `default_name` → **`POST /api/spaces`**(세대주 수정 가능) ③ zone bbox → **`PUT /api/spaces/{id}/geometry`**.
-*   **이미지 = BLOB 복사(업로드와 동일 취급)**: 선택 템플릿 이미지를 gateway.db BLOB로 복사 → 런타임 이미지 출처는 **항상 BLOB 하나**(`source`/`template_id` 판별자 불요, §13-6 `floorplan` 스키마 **무변경**).
-*   **업로드 경로(②)**: 동일하되 사용자 제공 이미지 + 방 영역 **직접 드래그**(§13-6 오서링). 템플릿/업로드 모두 결과 데이터(spaces·space_geometry·floorplan)는 동형 → 소비(렌더)는 출처 무관.
-*   **핀 좌표는 항상 사후 오서링**: bootstrap 시점엔 기기가 커미셔닝 전이라 핀 불가. 템플릿/업로드는 *이미지+방영역+방이름*까지만, 기기 핀(`device_placement`)은 기기 추가 후 `/admin/spaces`(§13-6).
+*   **목적**: bootstrap **공간 등록**(setup §11-12 스텝3)을 **템플릿 선택**으로 — 템플릿 = `{벽·방 폴리곤 geometry + 기본 이름}` 번들(`plan.json`)이라, 선택 시 공간·영역·평면도가 한 번에 구성되고 세대주는 이름·영역만 다듬는다. (JSON 개정으로 **"자기 이미지 업로드" 경로는 폐기** — 임의 이미지 반입 미지원, §13-1. 직접 작도는 편집기 경로로 흡수.)
+*   **라이브러리 = 프론트 정적 자산, `web` 컨테이너 온디맨드 서빙(2026-06-22 정련 — §5 배포 전략)**: 아이콘(빌드 번들)과 달리 템플릿은 **오서링 1회**라 각 빌드에 동봉하지 않고 **web 정적 컨테이너 공유 경로에서 fetch**한다. 예 `/assets/floorplan-templates/{id}/plan.json` — 웹(`/setup`)·월패드 셋업이 **한 copy를 공유 fetch**(새 ingress의 web 컨테이너가 두 빌드+`/assets` 호스팅; **모바일은 평면도 미오서링이라 미참조**). 소스는 모노레포(`packages/floorplan-templates/`)에 두고 **배포 시 web 정적 디렉터리로 복사**. **자체 제작**(분양 평면도는 저작물 → 라인아트 자체 드로잉). 라이브러리 관리 = 파일 편집(아키타입 ~5–15종: 84㎡ 3bay 판상형 등). gateway는 여전히 template-agnostic(백엔드 무변경).
+    *   **`plan.json` 규격**: `CartesianData` 형식(좌표=**미터**) + 방별 `default_name`. 예: `{ "label":"84㎡ 3bay 판상형", "width":11.5, "height":8.3, "points":{…}, "walls":[…], "doors":[…], "rooms":[{"id":"r1","default_name":"거실","corners":["p1","p2","p3","p4"]}] }`. 기존 `{plan.svg, zones.json}` 2파일 분리는 **단일 `plan.json`으로 통합**(좌표계 일관·SVG 수작업 제거).
+*   **선택 흐름 = 기존 §13-6 라우트 재사용(신규 백엔드 0)**: 프론트가 선택 템플릿을 읽어 ① 방별 `default_name` → **`POST /api/spaces`**(세대주 수정 가능, 서버 발급 `space_id` 수신) ② walls·doors·rooms(`default_name`→방금 받은 `space_id`로 치환) → **`PUT /api/floorplan`** geometry JSON **1콜 원자 저장**. 기존 3콜(BLOB+spaces+geometry)이 **spaces 등록 + floorplan 1콜**로 단순화.
+*   **핀 좌표는 항상 사후 오서링**: bootstrap 시점엔 기기가 커미셔닝 전이라 핀 불가. 템플릿은 *벽·방영역+방이름*까지만, 기기 핀(`device_placement`)은 기기 추가 후 `/admin/spaces`(§13-6).
