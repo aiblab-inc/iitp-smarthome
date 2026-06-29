@@ -111,6 +111,9 @@ packages/proto/**/*_grpc.pb.go
 packages/shared-py/omnihub_shared/proto/*_pb2.py
 packages/shared-py/omnihub_shared/proto/*_pb2_grpc.py
 
+# 평면도 템플릿 스테이징 산출물 (vite buildStart 가 packages/floorplan-templates 에서 복사 — frontend.md §13-7)
+frontend/web/public/assets/floorplan-templates/
+
 # Local Databases & Low-level lockfiles
 *.db
 *.db-shm
@@ -130,3 +133,6 @@ services/scheduler/scheduler
 tools/matter-sim/*.tar
 
 .gstack/
+.superpowers/
+# npm registry auth (aib-auth GitLab deploy token — secret)
+.npmrc
