@@ -85,6 +85,39 @@ func TestBootstrapToken_RemoteAddrFallbackDenied(t *testing.T) {
 	}
 }
 
+// TestBootstrapToken_MultiCIDRListMatchesSecondRange verifies the comma-separated CIDR list:
+// a caller IP outside the first range but inside a later range (Docker private subnet) is trusted.
+func TestBootstrapToken_MultiCIDRListMatchesSecondRange(t *testing.T) {
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"wallpad-jwt","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer auth.Close()
+	s := newBootstrapServer(t, auth.URL)
+	GlobalConfig.WallpadBootstrapTrustedCIDR = "127.0.0.0/8,172.16.0.0/12" // loopback + Docker 사설망
+	req := httptest.NewRequest(http.MethodGet, "/api/wallpad/bootstrap-token", nil)
+	req.Header.Set("X-Forwarded-For", "172.18.0.5") // 2번째 CIDR(Docker bridge) 내부
+	w := httptest.NewRecorder()
+	s.handleWallpadBootstrapToken(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for IP in second CIDR, got %d", w.Code)
+	}
+}
+
+// TestBootstrapToken_EmptyCIDRFailsClosed verifies an empty/unset trusted-CIDR config fails closed
+// (500, no token) rather than fail-open.
+func TestBootstrapToken_EmptyCIDRFailsClosed(t *testing.T) {
+	s := newBootstrapServer(t, "http://unused.invalid")
+	GlobalConfig.WallpadBootstrapTrustedCIDR = "" // 미설정
+	req := httptest.NewRequest(http.MethodGet, "/api/wallpad/bootstrap-token", nil)
+	req.Header.Set("X-Forwarded-For", "10.1.2.3")
+	w := httptest.NewRecorder()
+	s.handleWallpadBootstrapToken(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 (fail-closed) for empty CIDR, got %d", w.Code)
+	}
+}
+
 // TestBootstrapToken_MethodNotAllowed verifies the route is GET-only.
 func TestBootstrapToken_MethodNotAllowed(t *testing.T) {
 	s := newBootstrapServer(t, "http://unused.invalid")

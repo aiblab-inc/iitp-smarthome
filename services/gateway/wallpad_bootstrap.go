@@ -1,5 +1,5 @@
 // 월패드 client 토큰 브로커(auth.md §2.1, 2026-06-30). 키리스·신뢰 네트워크 게이트.
-// 브라우저는 secret 미보유 → Gateway 가 서버측 WALLPAD_S2S_SECRET 으로 client_credentials 대행,
+// 브라우저는 secret 미보유 → Gateway 가 서버측 WALLPAD_S2S_CLIENT_SECRET 으로 client_credentials 대행,
 // 결과 client JWT 만 반환(진짜 wallpad-s2s JWT → 이후 REST 신원-매핑·WS VerifyServiceToken
 // 검증 경로 무변경, D26 #2·#3). 자격 교환은 공통 S2S SDK getToken 과 동형(POST /auth/token,
 // JSON {grant_type,client_id,client_secret}) — gateway-s2s 가 아니라 월패드 client 자격이라
@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -27,16 +28,46 @@ var bootstrapHTTP = &http.Client{Timeout: 5 * time.Second}
 // Tyk IP allowlist 로 이전한다.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
+		first, _, _ := strings.Cut(xff, ",") // 첫 홉(없으면 전체)
+		return strings.TrimSpace(first)
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// parseTrustedCIDRs 는 WALLPAD_BOOTSTRAP_TRUSTED_CIDR(쉼표구분 CIDR 목록)을 파싱한다.
+// 컨테이너 배포에서는 호출자 IP 가 Docker 브리지 사설망 IP 이고 비컨테이너 dev 는 loopback 이므로
+// 단일 CIDR 로는 둘을 동시에 못 덮는다 → 목록을 허용한다(prod 는 키오스크 서브넷으로 좁힌다).
+// 빈 목록(미설정)·모든 항목 오설정 시 error → 호출부가 fail-closed(500)로 처리한다.
+func parseTrustedCIDRs(raw string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		_, n, err := net.ParseCIDR(part)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CIDR %q: %w", part, err)
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no trusted CIDR configured")
+	}
+	return out, nil
+}
+
+func anyContains(cidrs []*net.IPNet, ip net.IP) bool {
+	for _, c := range cidrs {
+		if c.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleWallpadBootstrapToken 는 월패드 브라우저에 wallpad-s2s client 토큰을 키리스로 발급한다
@@ -48,18 +79,17 @@ func (s *GatewayServer) handleWallpadBootstrapToken(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// 네트워크 게이트 — 신뢰 CIDR 밖이면 403(브라우저에 자격 없음 → 토큰 탈취 차단).
-	// 빈/오설정 CIDR 은 fail-closed(500): 배포가 WALLPAD_BOOTSTRAP_TRUSTED_CIDR 을 반드시 설정해야
-	// 하며(dev 는 vite proxy 가 127.0.0.1 에서 도달하므로 loopback 포함 필요), 미설정 시 토큰을
-	// 절대 발급하지 않는다.
-	_, cidr, err := net.ParseCIDR(GlobalConfig.WallpadBootstrapTrustedCIDR)
+	// 네트워크 게이트 — 신뢰 CIDR 목록 중 하나라도 매칭되면 통과, 아니면 403(브라우저에 자격 없음 →
+	// 토큰 탈취 차단). 빈/전부-오설정 목록은 fail-closed(500): 배포가 WALLPAD_BOOTSTRAP_TRUSTED_CIDR 을
+	// 반드시 설정해야 하며(컨테이너=Docker 사설망·비컨테이너 dev=loopback), 미설정 시 토큰을 절대 발급하지 않는다.
+	cidrs, err := parseTrustedCIDRs(GlobalConfig.WallpadBootstrapTrustedCIDR)
 	if err != nil {
 		log.Error("invalid WALLPAD_BOOTSTRAP_TRUSTED_CIDR", "value", GlobalConfig.WallpadBootstrapTrustedCIDR, "err", err)
 		http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 	ip := net.ParseIP(clientIP(r))
-	if ip == nil || !cidr.Contains(ip) {
+	if ip == nil || !anyContains(cidrs, ip) {
 		log.Warn("wallpad bootstrap denied: untrusted network", "ip", clientIP(r), "event", "wallpad.bootstrap_denied")
 		http.Error(w, "403 Forbidden: untrusted network", http.StatusForbidden)
 		return

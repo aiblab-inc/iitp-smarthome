@@ -137,6 +137,13 @@ services:
       AUTH_SERVER_URL: "http://auth-server:3000/api"        # S2S 직접
       S2S_CLIENT_ID: "${GATEWAY_S2S_CLIENT_ID:-gateway-s2s}"               # ← seed/auth-server와 동일 .env 소스
       S2S_CLIENT_SECRET: "${GATEWAY_S2S_CLIENT_SECRET:-dev-gateway-secret-change-in-prod}"
+      # 월패드 토큰 브로커(/api/wallpad/bootstrap-token, auth.md §2.1) — secret 은 서버측 전용, 번들 미노출.
+      # CLIENT_ID/SECRET 은 auth-server 가 wallpad-s2s 를 시드한 동일 .env 값이어야 브로커 인증 성립.
+      WALLPAD_S2S_CLIENT_ID: "${WALLPAD_S2S_CLIENT_ID:-wallpad-s2s}"
+      WALLPAD_S2S_CLIENT_SECRET: "${WALLPAD_S2S_CLIENT_SECRET:-dev-wallpad-secret-change-in-prod}"
+      # 신뢰 네트워크 게이트(쉼표구분 CIDR). dev 기본=loopback+Docker 사설망. ⚠️ prod 는 키오스크 서브넷으로 좁히고
+      # Tyk 가 inbound XFF 를 실 IP 로 덮어쓰기 + gateway 포트 비직접노출 전제(미충족 시 게이트 우회 가능).
+      WALLPAD_BOOTSTRAP_TRUSTED_CIDR: "${WALLPAD_BOOTSTRAP_TRUSTED_CIDR:-127.0.0.0/8,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}"
       KAKAO_REST_API_KEY: "${KAKAO_REST_API_KEY:-}"         # household 주소→lat/lon 파생(GAP A); 부재 시 파생 생략
     volumes: ["gateway-data:/data"]
     depends_on:
