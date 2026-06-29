@@ -41,12 +41,5 @@ export default defineConfig({
       }
     }
   },
-  build: {
-    rollupOptions: {
-      input: {
-        main: resolve(__dirname, 'index.html'),    // SPA (React Router) — /login·/setup·/·/admin/* 등
-        debug: resolve(__dirname, 'debug.html'),    // 개발 전용 WS/chat 콘솔(흐름 밖)
-      },
-    },
-  },
+  // 단일 진입점 = index.html(SPA, React Router). vite 기본 동작이라 rollupOptions.input 불요.
 });
