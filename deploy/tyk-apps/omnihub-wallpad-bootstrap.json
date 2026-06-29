@@ -1,0 +1,43 @@
+{
+  "name": "OmniHub Wallpad Bootstrap Token API",
+  "api_id": "omnihub-wallpad-bootstrap-api",
+  "org_id": "1",
+  "use_keyless": true,
+  "enable_context_vars": true,
+  "version_data": {
+    "not_versioned": true,
+    "versions": {
+      "Default": {
+        "name": "Default",
+        "global_headers": {
+          "X-Request-Id": "$tyk_context.request_id"
+        },
+        "global_headers_remove": [
+          "X-User-Id",
+          "X-User-Email",
+          "X-User-Role",
+          "X-User-Groups",
+          "X-User-Scopes",
+          "X-Client-Id",
+          "X-Forwarded-For"
+        ]
+      }
+    }
+  },
+  "proxy": {
+    "listen_path": "/api/wallpad/bootstrap-token",
+    "target_url": "http://gateway:8080/",
+    "strip_listen_path": false
+  },
+  "CORS": {
+    "enable": true,
+    "allowed_origins": ["*"],
+    "allowed_methods": ["GET", "OPTIONS"],
+    "allowed_headers": ["*"],
+    "exposed_headers": [],
+    "allow_credentials": true,
+    "max_age": 2400,
+    "options_passthrough": true
+  },
+  "active": true
+}
