@@ -1,8 +1,8 @@
 {
   "_meta": {
     "description": "평면도 템플릿 라이브러리 목록 — bootstrap 공간 등록 선택 UI용 (frontend.md §13-7).",
-    "spec": "각 템플릿 = {id}/plan.svg(투명·currentColor 선 geometry) + {id}/zones.json(방 영역 bbox 정규화 0~1 + default_name).",
-    "note": "자체 제작 스키매틱(분양 평면도 복제 아님). 백엔드 무관 — 선택 시 PUT /api/floorplan + POST /api/spaces + PUT geometry 재사용."
+    "spec": "각 템플릿 = {id}/plan.json — CartesianData(좌표 미터): width·height·points·walls·doors·rooms[{default_name, corners}]. 벽·문·방 polygon geometry + 방 기본 이름 단일 문서.",
+    "note": "자체 제작 스키매틱(분양 평면도 복제 아님). 백엔드 무관 — 선택 시 POST /api/spaces(이름·space_id) + PUT /api/floorplan(geometry JSON 원자) 재사용. 2026-06-29 JSON 전용 개정(구 plan.svg+zones.json 2파일 → plan.json 단일 · 정규화 0~1 → 미터)."
   },
   "templates": [
     { "id": "84-3bay-flat", "label": "84㎡ 3bay 판상형", "area_m2": 84, "bay": 3, "type": "flat" },
