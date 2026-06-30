@@ -4,6 +4,7 @@
 // 권한 분리가 아니다(단일세대 동등권 — 누구나 모든 룰을 편집·토글·삭제). resident 게이팅(서버 이중).
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api';
+import { useToasts } from '../components/toast';
 
 // ── 서버 계약 (AutomationRuleMsg json, proto omitempty → 빈 값은 생략될 수 있어 전부 optional) ──
 interface AutomationRule {
@@ -151,8 +152,8 @@ function summarizeAction(r: AutomationRule): string {
 export function Automation() {
   const [rules, setRules] = useState<AutomationRule[] | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
-  const [err, setErr] = useState<string | null>(null);
   const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
+  const { push } = useToasts();
 
   const nameOf = useMemo(() => {
     const map = new Map(members.map((m) => [m.id, m.name]));
@@ -163,8 +164,7 @@ export function Automation() {
     try {
       const list = await apiGet<AutomationRule[]>('/api/automation/rules');
       setRules(Array.isArray(list) ? list : []);
-      setErr(null);
-    } catch (e) { setErr(String(e)); setRules([]); }
+    } catch { push('err', '자동화 규칙을 불러오지 못했습니다'); setRules([]); }
   };
 
   useEffect(() => {
@@ -174,12 +174,12 @@ export function Automation() {
 
   const onToggle = async (r: AutomationRule) => {
     try { await apiPatch(`/api/automation/rules/${r.rule_id}`, { enabled: !(r.enabled ?? false) }); await load(); }
-    catch (e) { setErr(String(e)); }
+    catch { push('err', '규칙 상태 변경에 실패했습니다'); }
   };
   const onDelete = async (r: AutomationRule) => {
     if (!window.confirm(`'${r.name}' 규칙을 삭제할까요? 되돌릴 수 없습니다.`)) return;
-    try { await apiDelete(`/api/automation/rules/${r.rule_id}`); await load(); }
-    catch (e) { setErr(String(e)); }
+    try { await apiDelete(`/api/automation/rules/${r.rule_id}`); push('info', '규칙이 삭제되었습니다'); await load(); }
+    catch { push('err', '규칙 삭제에 실패했습니다'); }
   };
 
   return (
@@ -192,7 +192,6 @@ export function Automation() {
         <button type="button" className="auto-add" onClick={() => setEditing('new')}>+ 규칙 추가</button>
       </header>
 
-      {err && <p className="admin-error">{err}</p>}
       {rules === null ? (
         <p className="admin-note">불러오는 중…</p>
       ) : rules.length === 0 ? (

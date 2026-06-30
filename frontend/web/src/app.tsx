@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { WSProvider } from './WSContext';
+import { ToastProvider } from './components/toast';
 import { Login } from './routes/Login';
 import { Shell } from './routes/Shell';
 import { Home } from './routes/Home';
@@ -76,10 +77,14 @@ function RequireSetupAndAuth() {
 }
 
 // 인증 셸 레이아웃 — 셸이 단일 /ws 를 소유(§11-7)하므로 WSProvider 로 Shell(+하위 라우트)을 감싼다.
+// ToastProvider 는 WSProvider 안·Shell 위 — 전역 토스트 레인이 라우트 전환에도 보존되고(§11-7),
+// Shell 의 WS 브리지가 commissioning_result 를 push 한다. 하위 라우트는 useToasts() 로 명령형 push.
 function AuthedLayout() {
   return (
     <WSProvider>
-      <Shell />
+      <ToastProvider>
+        <Shell />
+      </ToastProvider>
     </WSProvider>
   );
 }
