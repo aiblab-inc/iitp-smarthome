@@ -98,13 +98,15 @@ services:
     networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
 
   # 프론트 정적 진입(`/`) — Tyk omnihub-frontend 앱 타깃. SPA 폴백 + /wallpad/ + /assets/.
-  # 실제 빌드 전 placeholder(deploy/web/html). svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
+  # 실 빌드 산출물 바인드마운트(옵션1, 2026-06-30) — web dist=루트 / wallpad dist=비중첩 경로(nginx root).
+  # 갱신은 각 프론트 `npm run build`(dist 라이브 반영). svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
   web:
     restart: unless-stopped
     image: nginx:alpine
     volumes:
       - ./deploy/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./deploy/web/html:/usr/share/nginx/html:ro
+      - ./frontend/web/dist:/usr/share/nginx/html:ro            # web SPA(base=/)
+      - ./frontend/wallpad/dist:/usr/share/nginx/wp/wallpad:ro  # 월패드(base=/wallpad/) — nginx root=/usr/share/nginx/wp
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/"]   # IPv4 고정(localhost→::1 회피)
       interval: 5s
