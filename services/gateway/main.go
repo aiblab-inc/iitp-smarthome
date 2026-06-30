@@ -2360,8 +2360,22 @@ func (s *GatewayServer) sendWSError(ws *SafeWebSocket, code, details string) {
 	_ = ws.WriteMessage(websocket.TextMessage, bytes)
 }
 
+// automationErrToHTTP maps an Agent automation gRPC failure to a refined HTTP status.
+// 검증 실패(트리거·commands·severity)=400, 룰 부재=404, 그 외(연결·내부)=502.
+func automationErrToHTTP(err error) int {
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.InvalidArgument:
+			return http.StatusBadRequest
+		case codes.NotFound:
+			return http.StatusNotFound
+		}
+	}
+	return http.StatusBadGateway
+}
+
 // handleAutomationRules proxies CRUD for automation rules to Agent gRPC.
-// Routes: GET/POST /api/automation/rules, PATCH/DELETE /api/automation/rules/{id}
+// Routes: GET/POST /api/automation/rules · PUT(전체 편집)/PATCH(토글)/DELETE /api/automation/rules/{id}
 func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -2387,31 +2401,89 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		jsonResponse(w, http.StatusOK, resp.Rules)
 
 	case http.MethodPost:
-		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		// 폼(웹) 생성 — 액션 3종(control/notify/direct_control). actor=세션 user_id(created_by, 작성자 표시).
+		// 필드 검증(트리거·direct_control commands·severity/audience)은 Agent 정본 경로에 위임(INVALID_ARGUMENT→400).
+		sess, ok := s.authorize(w, r, "omnihub:resident")
+		if !ok {
 			return
 		}
 		var body struct {
 			Name          string `json:"name"`
 			TriggerEvents string `json:"trigger_events"`
+			ActionType    string `json:"action_type"`
 			Action        string `json:"action"`
+			Severity      string `json:"severity"`
+			Audience      string `json:"audience"`
+			DedupField    string `json:"dedup_field"`
+			DedupWindow   int32  `json:"dedup_window"`
+			Template      string `json:"template"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" || body.Action == "" {
-			http.Error(w, "Bad Request: name and action are required", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+			http.Error(w, "Bad Request: name is required", http.StatusBadRequest)
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		rule, err := s.agentClient.CreateAutomationRule(rpcCtx, &pbAgent.CreateAutomationRuleRequest{
-			Name: body.Name, TriggerEvents: body.TriggerEvents, Action: body.Action,
+			Name: body.Name, TriggerEvents: body.TriggerEvents, ActionType: body.ActionType,
+			Action: body.Action, Severity: body.Severity, Audience: body.Audience,
+			DedupField: body.DedupField, DedupWindow: body.DedupWindow, Template: body.Template,
+			CreatedBy: sess.ID,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			http.Error(w, err.Error(), automationErrToHTTP(err))
 			return
 		}
 		jsonResponse(w, http.StatusCreated, rule)
 
+	case http.MethodPut:
+		// 폼(웹) 전체 편집 — 부분수정(전달 필드만). action_type·source·seed_key 불변(클래스 변경=삭제+재생성).
+		// actor=세션 user_id(updated_by, 마지막 변경자). 필드 검증은 Agent 정본 경로에 위임.
+		sess, ok := s.authorize(w, r, "omnihub:resident")
+		if !ok {
+			return
+		}
+		if ruleID == "" {
+			http.Error(w, "Bad Request: rule_id required", http.StatusBadRequest)
+			return
+		}
+		// 포인터 = 미전달(생략) 구분 → proto optional 로 1:1 매핑(전달된 필드만 수정).
+		var body struct {
+			Name          *string `json:"name"`
+			TriggerEvents *string `json:"trigger_events"`
+			Action        *string `json:"action"`
+			Severity      *string `json:"severity"`
+			Audience      *string `json:"audience"`
+			DedupField    *string `json:"dedup_field"`
+			DedupWindow   *int32  `json:"dedup_window"`
+			Template      *string `json:"template"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		req := &pbAgent.UpdateAutomationRuleRequest{RuleId: ruleID, UpdatedBy: sess.ID}
+		req.Name = body.Name
+		req.TriggerEvents = body.TriggerEvents
+		req.Action = body.Action
+		req.Severity = body.Severity
+		req.Audience = body.Audience
+		req.DedupField = body.DedupField
+		req.DedupWindow = body.DedupWindow
+		req.Template = body.Template
+		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rule, err := s.agentClient.UpdateAutomationRule(rpcCtx, req)
+		if err != nil {
+			http.Error(w, err.Error(), automationErrToHTTP(err))
+			return
+		}
+		jsonResponse(w, http.StatusOK, rule)
+
 	case http.MethodPatch:
-		if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		// enabled 토글 전용(전체 편집은 PUT). actor=세션 user_id(updated_by="마지막 변경").
+		sess, ok := s.authorize(w, r, "omnihub:resident")
+		if !ok {
 			return
 		}
 		if ruleID == "" {
@@ -2428,10 +2500,10 @@ func (s *GatewayServer) handleAutomationRules(w http.ResponseWriter, r *http.Req
 		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		rule, err := s.agentClient.ToggleAutomationRule(rpcCtx, &pbAgent.ToggleAutomationRuleRequest{
-			RuleId: ruleID, Enabled: body.Enabled,
+			RuleId: ruleID, Enabled: body.Enabled, UpdatedBy: sess.ID,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			http.Error(w, err.Error(), automationErrToHTTP(err))
 			return
 		}
 		jsonResponse(w, http.StatusOK, rule)

@@ -1360,18 +1360,23 @@ def _validate_direct_commands(core, commands: Any) -> Optional[str]:
 def _insert_automation_rule(action_type: str, name: str, trigger_events: list, *,
                             action: Optional[str] = None, severity: Optional[str] = None,
                             audience: Optional[str] = None, dedup_field: Optional[str] = None,
-                            dedup_window: Optional[int] = None, template: Optional[str] = None) -> str:
-    """automation_rules INSERT(source='user') + rules_updated PUBLISH. rule_id 반환."""
+                            dedup_window: Optional[int] = None, template: Optional[str] = None,
+                            created_by: Optional[str] = None) -> str:
+    """automation_rules INSERT(source='user') + rules_updated PUBLISH. rule_id 반환.
+    created_by: 폼(웹) 경로 actor user_id(작성자 표시·감사). chat·시드 경로는 None(actor 미상→NULL).
+    생성 시 updated_by=created_by(작성자=최초 변경자)."""
     rule_id = f"rule-{uuid.uuid4().hex[:8]}"
     now_str = datetime.now(timezone.utc).isoformat()
+    actor = created_by or None
     conn = db.connect_sqlite()
     try:
         conn.execute(
             "INSERT INTO automation_rules (id, name, trigger_events, action_type, action, severity, "
-            "audience, dedup_field, dedup_window, template, enabled, source, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'user', ?, ?);",
+            "audience, dedup_field, dedup_window, template, enabled, source, created_at, updated_at, "
+            "created_by, updated_by) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'user', ?, ?, ?, ?);",
             (rule_id, name, json.dumps(trigger_events, ensure_ascii=False), action_type, action,
-             severity, audience, dedup_field, dedup_window, template, now_str, now_str))
+             severity, audience, dedup_field, dedup_window, template, now_str, now_str, actor, actor))
         conn.commit()
     finally:
         conn.close()

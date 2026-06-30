@@ -84,6 +84,10 @@ message AutomationRuleMsg {
   int32  dedup_window   = 13;  // notify 선택(초, 0=기본 60)
   string template       = 14;  // notify 필수 / direct_control 결과 통지(선택)
   string seed_key       = 15;  // 확장 시드 룰만 "{name}:{event_type}"
+  // 작성자 표시·감사 (권한 분리 아님 — 단일세대 동등권). 폼(웹) 경로만 채워짐.
+  // chat·suggestion·ext 시드 생성 룰은 빈 문자열(actor 미상 — display fallback "—").
+  string created_by     = 16;  // 최초 생성 user_id (또는 "")
+  string updated_by     = 17;  // 마지막 변경 user_id (편집·토글 모두 — 또는 "")
 }
 
 message ListAutomationRulesRequest {}
@@ -101,6 +105,7 @@ message CreateAutomationRuleRequest {
   string dedup_field    = 7;  // notify 선택
   int32  dedup_window   = 8;  // notify 선택(초, 0=기본 60)
   string template       = 9;  // notify 필수 / direct_control 결과 통지(선택)
+  string created_by     = 10; // 작성자(폼 경로 actor user_id). 빈 값 허용(chat·시드).
 }
 // 사용자 직접 notify·direct_control 룰 생성 허용 — 시드와 동등, 인가는 L2(자동화 CRUD) 매트릭스.
 // 사용자 생성 룰은 source='user', seed_key 없음.
@@ -119,11 +124,13 @@ message UpdateAutomationRuleRequest {
   optional string dedup_field    = 7;
   optional int32  dedup_window   = 8;
   optional string template       = 9;
+  string updated_by = 10;  // 마지막 변경 actor user_id(폼 경로). 빈 값 허용(chat).
 }
 
 message ToggleAutomationRuleRequest {
   string rule_id = 1;
   bool   enabled = 2;
+  string updated_by = 3;  // 토글 actor user_id(폼 경로). 빈 값 허용.
 }
 
 message DeleteAutomationRuleRequest {

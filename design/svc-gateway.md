@@ -124,10 +124,13 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 | 메서드 | 경로 | 요구 scope (의도) | 설명 |
 |---|---|---|---|
-| `GET` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 목록 조회 |
-| `POST` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 생성 |
-| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | 규칙 수정·활성/비활성 토글 (`UpdateAutomationRule`/`ToggleAutomationRule` 프록시) |
+| `GET` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 목록 조회 (전체 컬럼 — action_type·notify 필드·created_by/updated_by 포함) |
+| `POST` | `/api/automation/rules` | `omnihub:resident` (거주자) | 규칙 생성 (`CreateAutomationRule` 프록시 — 액션 3종 전체 필드. body: name·trigger_events·action_type·action·severity·audience·dedup_field·dedup_window·template). 세션 `user_id`→`created_by` |
+| `PUT` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | 규칙 **전체 편집** (`UpdateAutomationRule` 프록시 — 전달 필드만 부분수정. action_type·source·seed_key 불변). 세션 `user_id`→`updated_by` |
+| `PATCH` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | **활성/비활성 토글 전용** (`ToggleAutomationRule` 프록시. body: `{enabled}`). 세션 `user_id`→`updated_by`("마지막 변경") |
 | `DELETE` | `/api/automation/rules/{rule_id}` | `omnihub:resident` (거주자) | 규칙 삭제 |
+
+> **REST 동사 분리(PUT≠PATCH)**: 전체 편집은 `PUT`(UpdateAutomationRule, 부분수정), 토글은 `PATCH`(ToggleAutomationRule)로 분리한다. Agent 검증 실패(트리거·direct_control commands·severity)는 `INVALID_ARGUMENT`→**400**, 룰 부재는 `NotFound`→**404**로 정제 매핑(`automationErrToHTTP`). **작성자 표시·감사**: POST→`created_by`, PUT/PATCH→`updated_by`에 인증 세션 `user_id` 전파(권한 분리 아님 — 단일세대 동등권). 폼(웹 `/automation`) 경로만 채워지며, chat 경로는 NULL(actor 미상 — db-schema §3.1).
 
 ### 자동화 제안
 

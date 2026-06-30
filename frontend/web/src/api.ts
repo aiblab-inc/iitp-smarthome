@@ -22,6 +22,12 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
+  const res = await authClient.fetchWithStepUp(path, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`PATCH ${path} → ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
 export async function apiDelete<T>(path: string): Promise<T> {
   const res = await authClient.fetchWithStepUp(path, { method: 'DELETE' });
   if (!res.ok) throw new Error(`DELETE ${path} → ${res.status}`);

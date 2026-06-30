@@ -137,9 +137,13 @@ CREATE TABLE automation_rules (
   enabled        INTEGER NOT NULL DEFAULT 1,
   source         TEXT    NOT NULL DEFAULT 'user',  -- 'user' | 'predicted' | 'ext:{name}'(확장 시드)
   created_at     TEXT    NOT NULL,
-  updated_at     TEXT    NOT NULL
+  updated_at     TEXT    NOT NULL,
+  created_by     TEXT,               -- 작성자 user_id (마이그 v2). 폼(웹) 경로만 기록 — chat·predicted·ext 시드 = NULL
+  updated_by     TEXT                -- 마지막 변경자 user_id (편집·토글). 폼 경로만 — chat 변경은 기존 보존(미갱신)
 );
 ```
+
+> **마이그레이션 v2 (작성자 표시·감사)**: `created_by`·`updated_by`는 v1 baseline에 `ALTER TABLE ADD COLUMN`(nullable)으로 가산한다(기존 세대 데이터 보존 — R14). **권한 분리가 아니다**(단일세대 동등권 — 누구나 모든 룰 편집·토글·삭제). 표시·감사 전용. 폼(웹 `/automation`) 경로만 actor를 기록한다: Gateway가 인증 세션 `user_id`를 `created_by`(POST)·`updated_by`(PUT/PATCH)로 전파. chat `create_*_rule` 도구는 LangGraph state의 `current_user_id`가 module-level 도구까지 닿지 않아 NULL로 둔다(actor 미상 — 표시 fallback "—"). 생성 시 `updated_by`=`created_by`.
 
 **notify 룰 규약** (결정 기록: DESIGN.md D21 §21.1-6):
 
@@ -245,7 +249,7 @@ CREATE TABLE notification_dead_letter (
 
 ### 3.6 `schema_migrations`
 
-Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다. **대상은 durable 테이블 — `automation_rules`**(사용자 생성 규칙 보존)·**`notification_dead_letter`**(감사 sink). `checkpoints`는 휘발(R22 Auto-Truncate), DuckDB(§4)는 재생성이라 마이그레이션 대상 아님. 경계·dev/prod 위상 정본 = **R14**. **v1 baseline (D22-2, Q8 — 전면 재작성)**: D22 재생성 스키마가 마이그레이션 v1으로 동결되며, 이후 durable 테이블 변경은 v2+ 순번 마이그레이션.
+Gateway와 동일한 구조로 Agent 마이그레이션을 별도 관리한다. **대상은 durable 테이블 — `automation_rules`**(사용자 생성 규칙 보존)·**`notification_dead_letter`**(감사 sink). `checkpoints`는 휘발(R22 Auto-Truncate), DuckDB(§4)는 재생성이라 마이그레이션 대상 아님. 경계·dev/prod 위상 정본 = **R14**. **v1 baseline (D22-2, Q8 — 전면 재작성)**: D22 재생성 스키마가 마이그레이션 v1으로 동결되며, 이후 durable 테이블 변경은 v2+ 순번 마이그레이션. **v2 (작성자 표시·감사)**: `automation_rules`에 `created_by`·`updated_by` nullable 컬럼을 `ALTER TABLE ADD COLUMN`으로 가산(기존 v1 DB 보존 — §3.1 참조).
 
 ---
 

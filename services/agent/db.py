@@ -90,8 +90,16 @@ BASELINE_V1 = [
     """,
 ]
 
+# v2 — automation_rules 작성자 표시·감사 컬럼(권한 분리 아님 · nullable). 폼(웹) 경로만 채워짐;
+# chat·suggestion·ext 시드 생성 룰은 NULL(actor 미상). 기존 v1 DB에도 ALTER 로 가산(데이터 보존).
+AUTOMATION_ATTRIBUTION_V2 = [
+    "ALTER TABLE automation_rules ADD COLUMN created_by TEXT;",
+    "ALTER TABLE automation_rules ADD COLUMN updated_by TEXT;",
+]
+
 MIGRATIONS = [
     (1, BASELINE_V1),
+    (2, AUTOMATION_ATTRIBUTION_V2),
 ]
 
 
