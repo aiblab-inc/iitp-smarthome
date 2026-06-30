@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import './setup.css';
-import { authClient } from './auth';
+import { authClient, setupClient } from './auth';
+import { apiGet, apiPost, apiPut } from './api';
 import { addRoom, renameRoom, deleteRoom, resizeRoom, roomDimensions } from './floorplanOps';
 
 // 임시 비밀번호 생성(8자+ 보장) — 관리자가 가족에 직접 핸드오프, 세대원이 /프로필에서 변경(설계 §11-12·§11-13).
@@ -86,8 +87,6 @@ const PRESETS: { [key: string]: CartesianData } = {
 };
 
 
-const GW_HTTP = ''; // Empty string to use relative paths so that the Vite dev proxy is triggered
-
 export function SetupWizard() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true); // Start as loading to check status first
@@ -99,8 +98,9 @@ export function SetupWizard() {
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPasswordConfirm, setAdminPasswordConfirm] = useState('');
 
-  // Step 2: Login / Session / Resume
-  const [token, setToken] = useState<string | null>(localStorage.getItem('omnihub_token'));
+  // Step 2: Login / Session / Resume — 세션은 SDK(authClient)가 단일 소유(BrowserLocalStorage).
+  // `authed` = SDK 세션 보유 여부(구 omnihub_token 신호 대체) — 마운트 시 getCachedUser 로 초기화.
+  const [authed, setAuthed] = useState(false);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
@@ -228,20 +228,15 @@ export function SetupWizard() {
   };
 
 
-  // Detect setup status on mount
+  // Detect setup status on mount. 세션 유무는 SDK getCachedUser(BrowserLocalStorage)로 판정 —
+  // configured/missing 집계는 keyless `GET /api/setup/status`(apiGet=fetchWithStepUp, 무세션 허용).
   useEffect(() => {
     const checkSetupStatus = async () => {
       try {
-        const headers: HeadersInit = {};
-        const savedToken = localStorage.getItem('omnihub_token') || token;
-        if (savedToken) {
-          headers['Authorization'] = `Bearer ${savedToken}`;
-        }
-        
-        const res = await fetch(`${GW_HTTP}/api/setup/status`, { headers })
-          .then(r => r.json())
-          .catch(() => null);
-        
+        const hasSession = !!(await authClient.getCachedUser());
+        setAuthed(hasSession);
+
+        const res = await apiGet<{ configured?: boolean; missing?: string[] }>('/api/setup/status').catch(() => null);
         if (!res) {
           setLoading(false);
           return;
@@ -253,11 +248,9 @@ export function SetupWizard() {
         }
 
         const missing = res.missing || [];
-        const hasToken = !!savedToken;
-
         if (missing.includes('admin')) {
           setStep(1);
-        } else if (!hasToken) {
+        } else if (!hasSession) {
           setStep(2);
         } else if (missing.includes('address')) {
           setStep(3);
@@ -274,38 +267,7 @@ export function SetupWizard() {
     };
 
     checkSetupStatus();
-  }, [token]);
-
-  // Helper: API calls with fallback for standalone/local development
-  const request = async (path: string, method: string, body: object, authToken?: string) => {
-    try {
-      const headers: HeadersInit = { 'Content-Type': 'application/json' };
-      const activeToken = authToken || token || localStorage.getItem('omnihub_token') || undefined;
-      if (activeToken) {
-        headers['Authorization'] = `Bearer ${activeToken}`;
-      }
-      const res = await fetch(`${GW_HTTP}${path}`, {
-        method,
-        headers,
-        body: JSON.stringify(body)
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        let errMsg = errText;
-        try {
-          const errJSON = JSON.parse(errText);
-          if (errJSON.message) errMsg = errJSON.message;
-        } catch {
-          // Keep plain text error if not JSON
-        }
-        throw new Error(errMsg || `API Error ${res.status}: ${res.statusText}`);
-      }
-      return await res.json().catch(() => ({}));
-    } catch (err: any) {
-      console.error(`[API Error] Failed calling ${path}:`, err.message);
-      throw err;
-    }
-  };
+  }, []);
 
   const handleNext = async () => {
     setErrorMsg(null);
@@ -320,19 +282,17 @@ export function SetupWizard() {
           throw new Error('비밀번호가 일치하지 않습니다.');
         }
 
-        const res = await request('/api/setup/admin', 'POST', {
-          email: adminEmail,
-          username: adminUsername,
-          password: adminPassword
-        });
-        
-        const newToken = res.token || res.access_token || res.accessToken || '';
-        if (!newToken) {
-          throw new Error('백엔드로부터 인증 토큰을 발급받지 못했습니다.');
-        }
-        
-        setToken(newToken);
-        localStorage.setItem('omnihub_token', newToken);
+        // 최초 관리자 생성 = aib-auth setup 부트스트랩(설계 frontend.md:387 — AuthSetupClient).
+        // `/idp/setup/bootstrap` 무세션 호출(scope·role·client 는 서버 SEED_FILE 이 적용).
+        await setupClient.bootstrap({ admin: { email: adminEmail, password: adminPassword, name: adminUsername } });
+        // keystone(best-effort) — 부트스트랩은 토큰을 반환하지 않으므로 즉시 SDK 세션을 확립해 step2 를
+        // 자동 통과시킨다. 실패해도(예: 가입 모드별 추가 게이트) step2 의 [다음] 은 !authed 면 비활성이라
+        // 사용자가 로그인 폼으로 복구한다 — 여기서 throw 하면 catch→재시도가 bootstrap 을 재호출해
+        // 409(already-bootstrapped) 영구 stuck 이 되므로 keystone 은 절대 흐름을 막지 않는다.
+        try {
+          await authClient.login({ email: adminEmail, passwordHash: adminPassword });
+          setAuthed(true);
+        } catch { /* 세션 미확립 → step2 로그인 폼으로 폴백(다음-게이트가 세션 보장) */ }
         localStorage.setItem('admin_username', adminUsername);
         localStorage.setItem('admin_email', adminEmail);
         setMembers([{ name: `${adminUsername} (나)`, email: adminEmail, role: 'admin' }]);
@@ -345,12 +305,12 @@ export function SetupWizard() {
         if (!householdName || !address) {
           throw new Error('세대 이름과 주소를 입력해 주세요.');
         }
-        await request('/api/household', 'PUT', {
+        await apiPut('/api/household', {
           household_name: householdName,
           address,
           timezone,
           locale
-        }, token || undefined);
+        });
 
         setStep(4);
       } 
@@ -363,7 +323,7 @@ export function SetupWizard() {
         const spaceIdMap: { [key: string]: string } = {};
         for (const room of layoutData.rooms) {
           const roomName = room.name || (room as any).default_name || room.id;
-          const res = await request('/api/spaces', 'POST', { name: roomName }, token || undefined);
+          const res = await apiPost<{ id?: string; space_id?: string }>('/api/spaces', { name: roomName });
           const serverSpaceId = res.id || res.space_id;
           if (serverSpaceId) {
             spaceIdMap[room.id] = serverSpaceId;
@@ -387,7 +347,7 @@ export function SetupWizard() {
             corners: r.corners,
           })),
         };
-        await request('/api/floorplan', 'PUT', floorplanPayload, token || undefined);
+        await apiPut('/api/floorplan', floorplanPayload);
 
         setStep(5);
       } 
@@ -403,11 +363,12 @@ export function SetupWizard() {
           const created = await authClient.admin.createUser({ email: member.email, name: member.name, password, profileData: {} });
           // Gateway 미러 시드(state:home:profiles) — SearchUsers 는 라이브라 로스터엔 즉시 보이지만 Agent
           // 미러는 PUT write-through 전까지 비어있다. best-effort(실패해도 M6 저장 시 정합).
-          await request(`/api/member-profiles/${created.id}`, 'PUT', { profile_data: {} }, token || undefined).catch(() => {});
+          await apiPut(`/api/member-profiles/${created.id}`, { profile_data: {} }).catch(() => {});
           creds.push({ name: member.name, email: member.email, password });
         }
         setCreatedCreds(creds);
-        await request('/api/setup/complete', 'POST', {}, token || undefined);
+        // "완료" 표시용 백엔드 엔드포인트는 없다 — `configured`(GET /api/setup/status)는 admin·address·
+        // spaces 데이터 존재로 파생되므로, step1~4 완료로 자동 충족된다(구 /api/setup/complete=phantom 제거).
         setStep(6);
       }
     } catch (err: any) {
@@ -442,30 +403,21 @@ export function SetupWizard() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await request('/idp/auth/login', 'POST', {
-        email: loginEmail,
-        password: loginPassword
-      });
-      console.log('[Login API Response]', res);
-      
-      const newToken = res.accessToken || res.token || res.access_token || '';
-      if (!newToken) {
-        throw new Error(`인증에 성공했으나 토큰을 수령하지 못했습니다. (Response keys: ${Object.keys(res).join(', ')})`);
+      // 로그인 = SDK 단일 경로(authClient.login → /idp/auth/login). 세션 토큰은 SDK 가
+      // BrowserLocalStorage 에 보관하고, 이후 gateway 호출(api.ts=fetchWithStepUp)·admin 작업이 공유한다.
+      const res = await authClient.login({ email: loginEmail, passwordHash: loginPassword });
+      // MFA 챌린지(mfaRequired/mfaSetupRequired)면 세션 미확립 — setup 마법사는 MFA 검증 UI 미구현이라
+      // 본 로그인(/login)으로 안내한다(부트스트랩 직후 관리자는 MFA 미설정이라 평시 미발생).
+      if (!('accessToken' in res)) {
+        throw new Error('이 계정은 추가 인증(MFA)이 필요합니다. 로그인 화면에서 진행해 주세요.');
       }
-      setToken(newToken);
-      localStorage.setItem('omnihub_token', newToken);
+      setAuthed(true);
       localStorage.setItem('admin_email', loginEmail);
 
-      // SDK 세션도 확립 — step5 세대원 생성은 authClient.admin.createUser(SDK 직접, /admin/* service 토큰 거부)
-      // 경로라 SDK 스토리지에 관리자 토큰이 있어야 한다(이 마법사는 그 외 호출은 raw-fetch 잔존, §11-12).
-      await authClient.login({ email: loginEmail, passwordHash: loginPassword }).catch((e) => {
-        console.warn('[Setup] SDK login(admin ops) failed — step5 세대원 추가가 제한될 수 있음', e);
-      });
-      
-      const recoveredName = res.username || res.name || loginEmail.split('@')[0] || '관리자';
+      const recoveredName = res.user?.name || loginEmail.split('@')[0] || '관리자';
       localStorage.setItem('admin_username', recoveredName);
       setMembers([{ name: `${recoveredName} (나)`, email: loginEmail, role: 'admin' }]);
-      
+
       setStep(3);
     } catch (err: any) {
       setErrorMsg(err.message || '로그인에 실패했습니다. 이메일과 비밀번호를 확인해 주세요.');
@@ -530,7 +482,7 @@ export function SetupWizard() {
 
         {step === 2 && (
           <div>
-            {token ? (
+            {authed ? (
               <div className="success-screen">
                 <span className="success-icon">🔑</span>
                 <p style={{ lineHeight: '1.6', fontSize: '0.9rem' }}>
@@ -812,7 +764,7 @@ export function SetupWizard() {
         ) : <div />}
         
         {step < 6 ? (
-          <button className="btn btn-primary" onClick={handleNext} disabled={loading || (step === 2 && !token)}>
+          <button className="btn btn-primary" onClick={handleNext} disabled={loading || (step === 2 && !authed)}>
             {loading ? '처리 중...' : '다음 단계'}
           </button>
         ) : (
