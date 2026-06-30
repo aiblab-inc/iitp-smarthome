@@ -66,7 +66,7 @@ type seed struct {
 	Household map[string]any `json:"household"`
 	Spaces    []seedSpace    `json:"spaces"`
 	Floorplan *seedFloorplan `json:"floorplan"` // 선택 — 평면도 geometry(P4b)
-	Admin     account        `json:"admin"`
+	Admin     resident       `json:"admin"`     // 대표거주자 겸용 — PIN·프로필·presence 보유(P6/P7 전원 처리)
 	Residents []resident     `json:"residents"`
 }
 
@@ -223,7 +223,9 @@ func main() {
 		log.Info("P1 bootstrap — already bootstrapped (skip)")
 	} else {
 		status := call(http.MethodPost, idp+"/setup/bootstrap", "",
-			map[string]any{"admin": s.Admin}, nil)
+			map[string]any{"admin": map[string]any{
+				"email": s.Admin.Email, "password": s.Admin.Password, "name": s.Admin.Name,
+			}}, nil)
 		if status < 200 || status >= 300 {
 			fatal("P1 bootstrap failed", "status", status)
 		}
@@ -261,21 +263,27 @@ func main() {
 		p5Resident(idp, adminToken, r)
 	}
 
-	// P6 — PINs [fixture]. 전원 PIN 강제(월패드 PIN-chat 전제). 토큰 캐시(P7 재사용).
-	tokens := map[string]string{}
-	for _, r := range s.Residents {
-		t := login(idp, r.Email, r.Password)
+	// P6 — 프로필 미러 + PIN [fixture]. admin(대표거주자) 포함 **전원** 처리(admin 토큰=P2 재사용·재로그인 불요).
+	// 전원 PIN 강제(월패드 PIN-chat 전제). 토큰 캐시(P7 재사용).
+	allUsers := append([]resident{s.Admin}, s.Residents...)
+	tokens := map[string]string{s.Admin.Email: adminToken}
+	for _, r := range allUsers {
+		t := tokens[r.Email]
 		if t == "" {
-			log.Warn("P6 resident login failed", "email", r.Email)
-			continue
+			t = login(idp, r.Email, r.Password)
+			if t == "" {
+				log.Warn("P6 login failed", "email", r.Email)
+				continue
+			}
+			tokens[r.Email] = t
 		}
-		tokens[r.Email] = t
 		// 프로필 미러 시드 — self PUT(B3 write-through → aib-auth + state:home:profiles + messenger_routing
 		// 투영). /me=토큰 신원이라 id 불요·멱등(merge). 시드 직후 메신저(텔레그램) 라우팅 동작 보장
 		// (flat account_telegram 키 = profileForm/projectMessengerRouting canon). setup.tsx 동형.
+		// primary_space(공간 이름)는 space_id 로 해석(서버 생성 id — profileForm 'space' kind 기대값).
 		if len(r.ProfileData) > 0 {
 			status := call(http.MethodPut, api+"/member-profiles/me", t,
-				map[string]any{"profile_data": r.ProfileData}, nil)
+				map[string]any{"profile_data": resolveProfile(r.ProfileData, nameToID)}, nil)
 			if status < 200 || status >= 300 {
 				log.Warn("P6 profile mirror seed failed", "email", r.Email, "status", status)
 			} else {
@@ -293,8 +301,8 @@ func main() {
 		}
 	}
 
-	// P7 — presence [fixture]. one-shot이라 토큰 미영속 → 재실행 시 새 행(설계 §5 수용).
-	for _, r := range s.Residents {
+	// P7 — presence [fixture]. admin 포함 전원. one-shot이라 토큰 미영속 → 재실행 시 새 행(설계 §5 수용).
+	for _, r := range allUsers {
 		if r.PresenceDevice == nil {
 			continue
 		}
@@ -499,6 +507,23 @@ func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string
 			}
 		}
 	}
+}
+
+// resolveProfile — profile_data 복사본. primary_space(공간 이름)를 space_id 로 치환(profileForm 'space'
+// kind 는 space_id 값 기대 — 서버 생성이라 시드는 이름으로 표기). 미매칭이면 키 제거(빈 값=미설정).
+func resolveProfile(pd map[string]any, nameToID map[string]string) map[string]any {
+	out := make(map[string]any, len(pd))
+	for k, v := range pd {
+		out[k] = v
+	}
+	if name, ok := out["primary_space"].(string); ok && name != "" {
+		if id := nameToID[name]; id != "" {
+			out["primary_space"] = id
+		} else {
+			delete(out, "primary_space")
+		}
+	}
+	return out
 }
 
 func simSpaceToID(simSpace string, spaces []seedSpace, nameToID map[string]string) string {
