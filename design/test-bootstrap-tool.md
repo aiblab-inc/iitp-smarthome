@@ -272,7 +272,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 
 ### 12-7. 구현 현황 (2026-06-22)
 - **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
-- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠) **전원 = PIN·presence·canon 프로필 15키**(민감 레이어⑤·telegram 포함, `primary_space`·`account_discord` 제외) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)**.
+- **`deploy/seeds/home.json`**: fixture — 세대원 2(admin 대표거주자=아빠 + 엄마) **전원 = PIN·presence·canon 프로필 15키**(민감 레이어⑤·telegram 포함, `primary_space`·`account_discord` 제외) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)**.
 - **`docker-compose.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
 - **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
 - 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.

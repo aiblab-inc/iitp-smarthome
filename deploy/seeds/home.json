@@ -30,8 +30,8 @@
   "admin": {
     "email": "admin@omnihub.test",
     "password": "Passw0rd!",
-    "name": "관리자(대표거주자)",
-    "pin": "1357",
+    "name": "아빠",
+    "pin": "5678",
     "profile_data": {
       "role_in_family": "parent",
       "age_group": "adult",
@@ -41,16 +41,16 @@
       "chronic_conditions": "",
       "medications": "",
       "preferred_temp_min": 20,
-      "preferred_temp_max": 24,
+      "preferred_temp_max": 23,
       "preferred_lux": 500,
-      "wake_time": "06:30",
-      "sleep_time": "23:00",
-      "quiet_start": "22:30",
+      "wake_time": "07:00",
+      "sleep_time": "23:30",
+      "quiet_start": "23:00",
       "quiet_end": "07:00",
-      "account_telegram": "333333333"
+      "account_telegram": "222222222"
     },
     "presence_device": {
-      "device_id": "admin-phone",
+      "device_id": "dad-phone",
       "home_bssids": ["aa:bb:cc:dd:ee:ff"]
     }
   },
@@ -80,33 +80,6 @@
       "presence_device": {
         "device_id": "mom-phone",
         "home_bssids": ["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"]
-      }
-    },
-    {
-      "email": "dad@omnihub.test",
-      "password": "Passw0rd!",
-      "name": "아빠",
-      "pin": "5678",
-      "profile_data": {
-        "role_in_family": "parent",
-        "age_group": "adult",
-        "dependency_level": "independent",
-        "mobility": "normal",
-        "cognitive_level": "normal",
-        "chronic_conditions": "",
-        "medications": "",
-        "preferred_temp_min": 20,
-        "preferred_temp_max": 23,
-        "preferred_lux": 500,
-        "wake_time": "07:00",
-        "sleep_time": "23:30",
-        "quiet_start": "23:00",
-        "quiet_end": "07:00",
-        "account_telegram": "222222222"
-      },
-      "presence_device": {
-        "device_id": "dad-phone",
-        "home_bssids": ["aa:bb:cc:dd:ee:ff"]
       }
     }
   ]
