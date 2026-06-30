@@ -336,6 +336,7 @@ def query_sensor_history(
 - **인가(L2)**: 실행 직전 `user.scopes ∋ omnihub:resident` 검사 — 미보유 시 ToolMessage 에러로 LLM이 정중히 거절 안내.
 - **등록 후**: SQLite INSERT(`source='user'`) → `omnihub:event:automation:rules_updated` PUBLISH (D14 기존 경로).
 - **게이팅**: scheduler 사망 시 시간형 트리거 등록·수정에 경고(ipc-contracts.md §8.3).
+- **폼(웹) 경로 = 도구와 동일 정본 재사용**: gRPC `CreateAutomationRule`(웹 `/automation` POST 프록시)는 chat `create_*_rule`와 **같은** 검증·삽입 경로(`_validate_trigger_events`·`_validate_direct_commands`·`_insert_automation_rule`)를 재사용한다 — 액션 3종 전체 필드 수용·전수 검증·이중 publish 회피. `_insert_automation_rule`의 `created_by` 인자로 작성자(Gateway가 전파한 세션 user_id) 기록(권한 분리 아님 — 표시·감사 전용, db-schema §3.1). chat 도구는 `current_user_id`가 닿지 않아 NULL.
 
 ### 규칙 관리 도구 — list/update/toggle/delete (D21-3)
 

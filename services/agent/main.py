@@ -40,6 +40,8 @@ from core import (
     HEALTH_TTL,
     HEALTH_INTERVAL,
     _validate_trigger_events,
+    _validate_direct_commands,
+    _insert_automation_rule,
     _TIME_TRIGGER_TYPES,
     _AUDIENCES_PREFIX,
 )
@@ -304,45 +306,60 @@ def _db_scheduled_rules():
     return rows
 
 
+# 전체 컬럼(메시지 직렬화 정본 — List/Create/Toggle/Update 공통). 순서 = _rule_row_to_msg 와 1:1.
+_RULE_MSG_COLS = (
+    "id, name, trigger_events, action, enabled, source, created_at, updated_at, "
+    "action_type, severity, audience, dedup_field, dedup_window, template, seed_key, "
+    "created_by, updated_by"
+)
+
+
+def _rule_row_to_msg(row):
+    """_RULE_MSG_COLS 순서 row → AutomationRuleMsg(None→"" / dedup_window None→0)."""
+    return agent_pb2.AutomationRuleMsg(
+        rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3] or "",
+        enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7],
+        action_type=row[8] or "control", severity=row[9] or "", audience=row[10] or "",
+        dedup_field=row[11] or "", dedup_window=row[12] or 0, template=row[13] or "",
+        seed_key=row[14] or "", created_by=row[15] or "", updated_by=row[16] or "")
+
+
 def _db_list_rules():
-    """B8: 자동화 룰 전체 목록 반환."""
+    """B8: 자동화 룰 전체 목록 반환(전체 컬럼)."""
     conn = db.connect_sqlite()
     cur = conn.cursor()
-    cur.execute(
-        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
-        "FROM automation_rules ORDER BY created_at DESC;"
-    )
+    cur.execute(f"SELECT {_RULE_MSG_COLS} FROM automation_rules ORDER BY created_at DESC;")
     rows = cur.fetchall()
     conn.close()
     return rows
 
 
-def _db_create_rule(rule_id, name, trigger_events, action, now):
-    """B9: 자동화 룰 INSERT + commit."""
+def _db_get_rule(rule_id):
+    """단일 룰 전체 컬럼 SELECT(없으면 None) — Create 직후 메시지 구성용."""
     conn = db.connect_sqlite()
-    conn.execute(
-        "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, 1, 'user', ?, ?);",
-        (rule_id, name, trigger_events, action, now, now)
-    )
-    conn.commit()
+    row = conn.execute(
+        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
+    ).fetchone()
     conn.close()
+    return row
 
 
-def _db_toggle_rule(enabled, now, rule_id):
-    """B10: enabled 업데이트 + commit + SELECT. 룰 부재 시 None 반환."""
+def _db_toggle_rule(enabled, now, rule_id, updated_by=None):
+    """B10: enabled 업데이트(+updated_by 스탬프) + commit + SELECT(전체 컬럼). 룰 부재 시 None 반환.
+    updated_by: 폼 경로 actor user_id(빈 값/None=미상 → updated_by 갱신 생략, 기존 보존)."""
     conn = db.connect_sqlite()
-    conn.execute(
-        "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
-        (1 if enabled else 0, now, rule_id)
-    )
+    if updated_by:
+        conn.execute(
+            "UPDATE automation_rules SET enabled = ?, updated_at = ?, updated_by = ? WHERE id = ?;",
+            (1 if enabled else 0, now, updated_by, rule_id))
+    else:
+        conn.execute(
+            "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
+            (1 if enabled else 0, now, rule_id))
     conn.commit()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at "
-        "FROM automation_rules WHERE id = ?;", (rule_id,)
-    )
-    row = cur.fetchone()
+    row = conn.execute(
+        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
+    ).fetchone()
     conn.close()
     return row  # None 이면 핸들러가 NOT_FOUND abort
 
@@ -354,9 +371,7 @@ def _db_update_rule(sets, params, rule_id):
     conn.commit()
     changed = cur.rowcount
     row = conn.execute(
-        "SELECT id, name, trigger_events, action, enabled, source, created_at, updated_at, "
-        "action_type, severity, audience, dedup_field, dedup_window, template, seed_key "
-        "FROM automation_rules WHERE id = ?;", (rule_id,)
+        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
     ).fetchone()
     conn.close()
     return changed, row
@@ -674,39 +689,72 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     async def ListAutomationRules(self, request, context):
         try:
             rows = await asyncio.to_thread(_db_list_rules)
-            rules = [
-                agent_pb2.AutomationRuleMsg(
-                    rule_id=r[0], name=r[1], trigger_events=r[2], action=r[3],
-                    enabled=bool(r[4]), source=r[5], created_at=r[6], updated_at=r[7]
-                ) for r in rows
-            ]
+            rules = [_rule_row_to_msg(r) for r in rows]
             return agent_pb2.ListAutomationRulesResponse(rules=rules)
         except Exception as e:
             log.error("ListAutomationRules failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
 
     async def CreateAutomationRule(self, request, context):
-        rule_id = f"rule-{uuid.uuid4().hex[:8]}"
-        now = datetime.now(timezone.utc).isoformat()
-        trigger_events = request.trigger_events or "[]"
+        # 폼(웹) 경로 생성 — chat create_*_rule 도구와 동일 검증·삽입 정본(_insert_automation_rule) 재사용.
+        # action_type 별 전수 검증: 트리거(전 클래스) + direct_control commands(D5) + notify severity/audience.
+        action_type = request.action_type or "control"
+        if action_type not in ("control", "notify", "direct_control"):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "action_type 는 control|notify|direct_control")
         try:
-            await asyncio.to_thread(_db_create_rule, rule_id, request.name, trigger_events, request.action, now)
+            triggers = json.loads(request.trigger_events or "[]")
+        except Exception:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trigger_events JSON 파싱 실패")
+            return
+        terr = _validate_trigger_events(self.core, triggers)
+        if terr:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"트리거 검증 실패: {terr}")
+        kwargs = {"created_by": request.created_by or None}
+        if action_type == "control":
+            kwargs["action"] = request.action
+        elif action_type == "notify":
+            if request.severity and request.severity not in ("normal", "critical"):
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "severity 는 normal|critical")
+            if request.audience and not (request.audience == "household" or request.audience.startswith(_AUDIENCES_PREFIX)):
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "audience 는 household|user:{id}")
+            kwargs.update(severity=request.severity or "normal", audience=request.audience or "household",
+                          dedup_field=request.dedup_field or None,
+                          dedup_window=request.dedup_window or None, template=request.template)
+        else:  # direct_control — commands JSON(=action) D5 전수 검증
+            try:
+                commands = json.loads(request.action or "[]")
+            except Exception:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "direct_control commands JSON 파싱 실패")
+                return
+            cerr = _validate_direct_commands(self.core, commands)
+            if cerr:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"명령 검증 실패: {cerr}")
+            kwargs["action"] = json.dumps(commands, ensure_ascii=False)
+            # direct_control 결과통지(선택)
+            if request.severity:
+                kwargs["severity"] = request.severity
+            if request.audience:
+                kwargs["audience"] = request.audience
+            if request.template:
+                kwargs["template"] = request.template
+        try:
+            # _insert_automation_rule 가 rules_updated PUBLISH 까지 수행(중복 발행 회피 — 핸들러 자체 publish 없음).
+            rule_id = await asyncio.to_thread(
+                _insert_automation_rule, action_type, request.name, triggers, **kwargs)
+            row = await asyncio.to_thread(_db_get_rule, rule_id)
         except Exception as e:
             log.error("CreateAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
-        try:
-            await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
-        except Exception as e:
-            log.warning("Failed to publish rules_updated", err=str(e))
-        return agent_pb2.AutomationRuleMsg(
-            rule_id=rule_id, name=request.name, trigger_events=trigger_events,
-            action=request.action, enabled=True, source="user", created_at=now, updated_at=now
-        )
+            return
+        log.info("CreateAutomationRule done", rule_id=rule_id, action_type=action_type,
+                 created_by=request.created_by or "", event="automation.rule_created")
+        return _rule_row_to_msg(row)
 
     async def ToggleAutomationRule(self, request, context):
         now = datetime.now(timezone.utc).isoformat()
         try:
-            row = await asyncio.to_thread(_db_toggle_rule, request.enabled, now, request.rule_id)
+            row = await asyncio.to_thread(_db_toggle_rule, request.enabled, now, request.rule_id,
+                                          request.updated_by or None)
         except Exception as e:
             log.error("ToggleAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -717,10 +765,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warning("Failed to publish rules_updated", err=str(e))
-        return agent_pb2.AutomationRuleMsg(
-            rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3],
-            enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7]
-        )
+        return _rule_row_to_msg(row)
 
     async def UpdateAutomationRule(self, request, context):
         # 웹 UI→Gateway 프록시 경로의 전필드 부분수정(채팅 update_automation_rule 도구와 동일 SQLite 경로).
@@ -756,6 +801,9 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         if not sets:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "수정할 필드를 1개 이상 지정하세요")
         sets.append("updated_at = ?"); params.append(datetime.now(timezone.utc).isoformat())
+        # 작성자 표시·감사: 폼 경로 actor 가 있으면 updated_by 스탬프(빈 값=chat→기존 보존).
+        if request.updated_by:
+            sets.append("updated_by = ?"); params.append(request.updated_by)
         params.append(request.rule_id)
         try:
             changed, row = await asyncio.to_thread(_db_update_rule, sets, params, request.rule_id)
@@ -770,12 +818,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.warning("Failed to publish rules_updated", err=str(e))
         log.info("UpdateAutomationRule done", rule_id=request.rule_id, fields=len(sets) - 1)
-        return agent_pb2.AutomationRuleMsg(
-            rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3] or "",
-            enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7],
-            action_type=row[8] or "", severity=row[9] or "", audience=row[10] or "",
-            dedup_field=row[11] or "", dedup_window=row[12] or 0, template=row[13] or "",
-            seed_key=row[14] or "")
+        return _rule_row_to_msg(row)
 
     async def DeleteAutomationRule(self, request, context):
         try:

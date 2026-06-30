@@ -1,19 +1,6 @@
-// placeholder 화면들(후속 단계 구현):
-//  - Automation: U-자동화 규칙 — 후속
-//  - Admin: M2~M9 (/admin/{household,spaces,devices,members,extensions,system}) — 구현 완료(AdminHome=인덱스)
-// (홈 2-pane=routes/Home.tsx · /profile=routes/Profile.tsx 로 구현됨.)
-function Placeholder({ title, note }: { title: string; note: string }) {
-  return (
-    <section className="placeholder">
-      <h2>{title}</h2>
-      <p>{note}</p>
-    </section>
-  );
-}
-
-export const Automation = () => (
-  <Placeholder title="자동화" note="자동화 규칙 화면은 후속 단계에서 구현됩니다." />
-);
+// placeholder/인덱스 화면:
+//  - Admin: M2~M9 (/admin/{household,spaces,members,extensions,system}) — 구현 완료(AdminHome=인덱스)
+// (홈 2-pane=routes/Home.tsx · /profile=routes/Profile.tsx · /automation=routes/Automation.tsx 로 구현됨.)
 // 관리 인덱스 — admin 화면 진입(관리▾ 드롭다운 골격). 구현된 화면은 링크, 미구현은 회색.
 export const AdminHome = () => (
   <section className="placeholder">
