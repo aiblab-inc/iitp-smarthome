@@ -30,7 +30,31 @@
   "admin": {
     "email": "admin@omnihub.test",
     "password": "Passw0rd!",
-    "name": "관리자(대표거주자)"
+    "name": "관리자(대표거주자)",
+    "pin": "1357",
+    "profile_data": {
+      "role_in_family": "parent",
+      "age_group": "adult",
+      "dependency_level": "independent",
+      "mobility": "normal",
+      "cognitive_level": "normal",
+      "chronic_conditions": "",
+      "medications": "",
+      "preferred_temp_min": 20,
+      "preferred_temp_max": 24,
+      "preferred_lux": 500,
+      "wake_time": "06:30",
+      "sleep_time": "23:00",
+      "quiet_start": "22:30",
+      "quiet_end": "07:00",
+      "primary_space": "안방",
+      "account_telegram": "333333333",
+      "account_discord": "admin#0001"
+    },
+    "presence_device": {
+      "device_id": "admin-phone",
+      "home_bssids": ["aa:bb:cc:dd:ee:ff"]
+    }
   },
   "residents": [
     {
@@ -41,11 +65,21 @@
       "profile_data": {
         "role_in_family": "parent",
         "age_group": "adult",
+        "dependency_level": "independent",
+        "mobility": "normal",
+        "cognitive_level": "normal",
+        "chronic_conditions": "고혈압",
+        "medications": "혈압약 아침 1정",
         "preferred_temp_min": 21,
         "preferred_temp_max": 24,
+        "preferred_lux": 450,
         "wake_time": "06:30",
         "sleep_time": "23:00",
-        "account_telegram": "111111111"
+        "quiet_start": "22:00",
+        "quiet_end": "06:30",
+        "primary_space": "안방",
+        "account_telegram": "111111111",
+        "account_discord": "mom#1234"
       },
       "presence_device": {
         "device_id": "mom-phone",
@@ -60,11 +94,21 @@
       "profile_data": {
         "role_in_family": "parent",
         "age_group": "adult",
+        "dependency_level": "independent",
+        "mobility": "normal",
+        "cognitive_level": "normal",
+        "chronic_conditions": "",
+        "medications": "",
         "preferred_temp_min": 20,
         "preferred_temp_max": 23,
+        "preferred_lux": 500,
         "wake_time": "07:00",
         "sleep_time": "23:30",
-        "account_telegram": "222222222"
+        "quiet_start": "23:00",
+        "quiet_end": "07:00",
+        "primary_space": "거실",
+        "account_telegram": "222222222",
+        "account_discord": "dad#5678"
       },
       "presence_device": {
         "device_id": "dad-phone",
