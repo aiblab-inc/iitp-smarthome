@@ -68,4 +68,32 @@ test.describe('거주자 mutation — 시드 스택·단방향', () => {
     await page.waitForTimeout(2500);
     await expect(toggle).toHaveText(before);
   });
+
+  // 2-탭 교차화면 실시간 동기 — WS 왕복의 결정적 증명. 탭 B 는 클릭하지 않으므로 낙관적 갱신이 전혀 없고,
+  // 오직 Gateway 의 device_state 브로드캐스트(toggle in A → 전 WS 클라이언트 팬아웃)로만 상태가 변한다.
+  test('2-탭 교차화면 동기 — A 토글이 B(무조작)에 WS 브로드캐스트로 반영 — 원복', async ({ page }) => {
+    const pageB = await page.context().newPage(); // 같은 context(storageState 공유)·독립 WS 연결
+    await page.goto('/');
+    await pageB.goto('/');
+    const toggleA = page.locator('.dev-card').filter({ hasText: '거실등' }).getByRole('button');
+    const toggleB = pageB.locator('.dev-card').filter({ hasText: '거실등' }).getByRole('button');
+    await expect(toggleA).toBeVisible();
+    await expect(toggleB).toBeVisible();
+
+    // 기준선: 두 탭은 같은 device_state 를 공유 → B 의 현재값 기준.
+    const before = (await toggleB.innerText()).trim();
+    const after = before === '켜짐' ? '꺼짐' : '켜짐';
+
+    // A 에서만 토글 → B 는 무조작(낙관적 없음) → 변화는 오직 WS device_state 브로드캐스트.
+    await toggleA.click();
+    await expect(toggleB).toHaveText(after, { timeout: 10_000 }); // ← 교차화면 WS 동기 증거
+    await expect(toggleA).toHaveText(after);
+
+    // 원복: A 에서 되돌림 → B 도 브로드캐스트로 복귀.
+    await toggleA.click();
+    await expect(toggleB).toHaveText(before, { timeout: 10_000 });
+    await expect(toggleA).toHaveText(before);
+
+    await pageB.close();
+  });
 });
