@@ -39,10 +39,10 @@
       "OPTIONS"
     ],
     "allowed_headers": [
-      "*"
+      "Content-Type"
     ],
     "exposed_headers": [],
-    "allow_credentials": true,
+    "allow_credentials": false,
     "max_age": 2400,
     "options_passthrough": true
   },

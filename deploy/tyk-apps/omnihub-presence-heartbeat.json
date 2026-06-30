@@ -32,9 +32,9 @@
     "enable": true,
     "allowed_origins": ["*"],
     "allowed_methods": ["POST", "OPTIONS"],
-    "allowed_headers": ["*"],
+    "allowed_headers": ["Content-Type", "X-Presence-Token"],
     "exposed_headers": [],
-    "allow_credentials": true,
+    "allow_credentials": false,
     "max_age": 2400,
     "options_passthrough": true
   },
