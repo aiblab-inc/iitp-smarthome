@@ -1678,6 +1678,12 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 		s.devicesCache.invalidate()
 		publishDeviceRegistryChanged(ctx)
 
+		// 배정 시 centroid 핀 자동배치(§12-3 A·§594 ④, 모바일 옵션 A): 공간 배정이고(space_id 명시·비빈값)
+		// placement 부재 & 그 공간에 평면도 방 존재 → 방 중심에 핀 자동 생성. best-effort(배정은 이미 성공).
+		if body.SpaceID != nil && mergedSpace != "" {
+			s.autoPlaceAtCentroid(ctx, nodeID, mergedSpace)
+		}
+
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
 
 	case http.MethodDelete:
