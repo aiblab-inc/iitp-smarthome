@@ -30,9 +30,21 @@ export default defineConfig({
       testMatch: /setup\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] }, // 데스크톱 고정(≥1024px, §11-7 — 모바일 리플로우 미지원)
     },
-    // ── 후속 project (시드 스택 전제 — home-seed 후) ──────────────────────────
-    // { name: 'web-admin',  testMatch: /admin\/.*\.spec\.ts/,  use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/admin.json' } },
-    // { name: 'web-user',   testMatch: /user\/.*\.spec\.ts/,   use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/resident.json' } },
-    // { name: 'wallpad',    testMatch: /wallpad\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WALLPAD_URL ?? `${BASE_URL}/wallpad/` } },
+    // ── 시드 스택 전제 project (home-seed 후) ─────────────────────────────────
+    // auth-admin: 실 /login 으로 admin 로그인 → storageState 저장(web-admin 의존). setup 과 별개 스택(시드됨).
+    {
+      name: 'auth-admin',
+      testMatch: /auth\.setup\.ts/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'web-admin',
+      testMatch: /admin\/.*\.spec\.ts/,
+      dependencies: ['auth-admin'],            // 먼저 admin 로그인 storageState 생성
+      use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/admin.json' },
+    },
+    // ── 후속 project ──
+    // { name: 'web-user', testMatch: /user\/.*\.spec\.ts/, dependencies: ['auth-user'], use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/resident.json' } },
+    // { name: 'wallpad',  testMatch: /wallpad\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WALLPAD_URL ?? `${BASE_URL}/wallpad/` } },
   ],
 });
