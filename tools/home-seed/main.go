@@ -65,6 +65,7 @@ func envOr(k, def string) string {
 type seed struct {
 	Household map[string]any `json:"household"`
 	Spaces    []seedSpace    `json:"spaces"`
+	Floorplan *seedFloorplan `json:"floorplan"` // 선택 — 평면도 geometry(P4b)
 	Admin     account        `json:"admin"`
 	Residents []resident     `json:"residents"`
 }
@@ -90,6 +91,19 @@ type resident struct {
 type presenceDevice struct {
 	DeviceID   string   `json:"device_id"`
 	HomeBssids []string `json:"home_bssids"`
+}
+
+// 평면도 geometry(선택, P4b) — rooms.space=공간 이름(→ space_id 해석). gateway PUT /api/floorplan.
+type seedFloorplan struct {
+	Width  float64                       `json:"width"`
+	Height float64                       `json:"height"`
+	Points map[string]map[string]float64 `json:"points"` // id → {x,y}
+	Rooms  []seedRoom                    `json:"rooms"`
+}
+type seedRoom struct {
+	ID      string   `json:"id"`
+	Space   string   `json:"space"` // 공간 이름(런타임 space_id 해석)
+	Corners []string `json:"corners"`
 }
 
 // ─────────────────────────── HTTP 클라이언트 ───────────────────────────
@@ -235,6 +249,13 @@ func main() {
 	// P4 — spaces (D19 ④). 이름 기준 diff 후 누락분만 생성. name→id 맵 구성.
 	nameToID := p4Spaces(api, adminToken, s.Spaces)
 
+	// P4b — floorplan geometry [선택]. rooms.space(이름)→space_id 해석 후 PUT /api/floorplan.
+	// space_id→centroid 맵을 반환해 P8 이 커미셔닝 기기를 해당 방에 배치(placement)한다.
+	var centroid map[string][2]float64
+	if s.Floorplan != nil {
+		centroid = p4bFloorplan(api, adminToken, s.Floorplan, nameToID)
+	}
+
 	// P5 — residents (D19 ⑤). email 존재(409)=skip.
 	for _, r := range s.Residents {
 		p5Resident(idp, adminToken, r)
@@ -294,8 +315,8 @@ func main() {
 		}
 	}
 
-	// P8 — 매터 시드(커미셔닝 + 공간 할당). admin=resident라 commission 가능(갭D).
-	p8Matter(cfg.simURL, api, adminToken, s.Spaces, nameToID)
+	// P8 — 매터 시드(커미셔닝 + 공간 할당 + 평면도 배치). admin=resident라 commission 가능(갭D).
+	p8Matter(cfg.simURL, api, adminToken, s.Spaces, nameToID, centroid)
 
 	log.Info("home-seed done")
 }
@@ -381,8 +402,44 @@ func p5Resident(idp, token string, r resident) {
 	}
 }
 
-// p8Matter — sim 기기를 기기별 직렬로 커미셔닝하고 시드 공간에 할당(순수 REST 폴링 상관).
-func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string]string) {
+// p4bFloorplan — floorplan geometry PUT(rooms.space 이름→space_id 해석) + space_id→centroid 맵 반환(P8 배치용).
+func p4bFloorplan(api, token string, fp *seedFloorplan, nameToID map[string]string) map[string][2]float64 {
+	centroid := map[string][2]float64{}
+	rooms := make([]map[string]any, 0, len(fp.Rooms))
+	for _, r := range fp.Rooms {
+		sid := nameToID[r.Space]
+		if sid == "" {
+			log.Warn("P4b floorplan room space unmatched (skip)", "space", r.Space)
+			continue
+		}
+		rooms = append(rooms, map[string]any{"id": r.ID, "space_id": sid, "corners": r.Corners})
+		var sx, sy, n float64
+		for _, pid := range r.Corners {
+			if p, ok := fp.Points[pid]; ok {
+				sx += p["x"]
+				sy += p["y"]
+				n++
+			}
+		}
+		if n > 0 {
+			centroid[sid] = [2]float64{sx / n, sy / n}
+		}
+	}
+	body := map[string]any{
+		"width": fp.Width, "height": fp.Height, "points": fp.Points,
+		"walls": []any{}, "doors": []any{}, "rooms": rooms,
+	}
+	status := call(http.MethodPut, api+"/floorplan", token, body, nil)
+	if status < 200 || status >= 300 {
+		log.Warn("P4b floorplan PUT failed", "status", status)
+	} else {
+		log.Info("P4b floorplan seeded", "rooms", len(rooms))
+	}
+	return centroid
+}
+
+// p8Matter — sim 기기를 기기별 직렬로 커미셔닝하고 시드 공간에 할당 + 평면도 centroid 에 배치(순수 REST 폴링 상관).
+func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string]string, centroid map[string][2]float64) {
 	var sims []simDevice
 	status := call(http.MethodGet, simURL+"/devices", "", nil, &sims)
 	if status < 200 || status >= 300 {
@@ -391,6 +448,7 @@ func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string
 	}
 
 	assignedLabels := assignedLabelSet(api, token)
+	placedPerSpace := map[string]int{} // 방별 배치 카운터(핀 겹침 방지용 소폭 오프셋)
 	for _, sd := range sims {
 		if assignedLabels[sd.Label] {
 			log.Info("P8 device already assigned (skip)", "label", sd.Label)
@@ -423,6 +481,22 @@ func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string
 				continue
 			}
 			log.Info("P8 device commissioned+assigned", "label", sd.Label, "node", node, "ep", ep, "space", spaceID)
+		}
+
+		// 평면도 배치(placement) — 방 centroid 에 핀 시드(노드당 1회·여러 기기는 3-wide 격자 오프셋으로
+		// 겹침 방지). centroid 없으면(평면도 미시드) skip. 평면도 E2E 가시화(웹 토글·월패드 1차뷰).
+		if c, ok := centroid[spaceID]; ok {
+			k := placedPerSpace[spaceID]
+			x := c[0] + float64(k%3-1)*0.7
+			y := c[1] + float64(k/3)*0.7
+			ps := call(http.MethodPut, fmt.Sprintf("%s/devices/%s/placement", api, node), token,
+				map[string]any{"x": x, "y": y}, nil)
+			if ps < 200 || ps >= 300 {
+				log.Warn("P8 placement failed", "label", sd.Label, "node", node, "status", ps)
+			} else {
+				placedPerSpace[spaceID] = k + 1
+				log.Info("P8 device placed", "label", sd.Label, "node", node, "x", x, "y", y)
+			}
 		}
 	}
 }

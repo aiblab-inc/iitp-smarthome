@@ -12,6 +12,21 @@
     { "name": "현관", "sim_space": "entrance" },
     { "name": "욕실", "sim_space": "bathroom" }
   ],
+  "floorplan": {
+    "width": 12, "height": 8,
+    "points": {
+      "a": { "x": 0, "y": 0 }, "b": { "x": 6, "y": 0 }, "c": { "x": 12, "y": 0 },
+      "d": { "x": 0, "y": 4 }, "e": { "x": 6, "y": 4 }, "f": { "x": 9, "y": 4 }, "g": { "x": 12, "y": 4 },
+      "h": { "x": 0, "y": 8 }, "i": { "x": 6, "y": 8 }, "j": { "x": 9, "y": 8 }, "k": { "x": 12, "y": 8 }
+    },
+    "rooms": [
+      { "id": "r-living", "space": "거실", "corners": ["a", "b", "e", "d"] },
+      { "id": "r-kitchen", "space": "주방", "corners": ["b", "c", "g", "e"] },
+      { "id": "r-bedroom", "space": "안방", "corners": ["d", "e", "i", "h"] },
+      { "id": "r-bathroom", "space": "욕실", "corners": ["e", "f", "j", "i"] },
+      { "id": "r-entrance", "space": "현관", "corners": ["f", "g", "k", "j"] }
+    ]
+  },
   "admin": {
     "email": "admin@omnihub.test",
     "password": "Passw0rd!",
