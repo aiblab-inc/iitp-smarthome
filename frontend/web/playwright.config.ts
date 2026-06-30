@@ -1,6 +1,6 @@
 // 브라우저 E2E 하네스(설계 §11-7 "UI 레벨 검증" 갭 — home-seed REST 쌍둥이가 못 보는 마법사/화면/WS 구동을 커버).
-// 단일 하네스 · project 분리(빌드/baseURL × 스택상태 × auth 신원). 구현: setup(클린) · web-admin·web-user(시드).
-// 후속: wallpad(baseURL /wallpad/, client토큰). e2e/README.md 참조.
+// 단일 하네스 · project 분리(빌드/baseURL × 스택상태 × auth 신원).
+// 구현: setup(클린) · web-admin·web-user(시드, storageState) · wallpad(시드, /wallpad/·자동 부트스트랩). e2e/README.md 참조.
 import { defineConfig, devices } from '@playwright/test';
 
 // 실 스택 진입점(Tyk ingress, web 은 `/`). 기본=로컬 compose Tyk. CI/원격은 E2E_BASE_URL 로 오버라이드.
@@ -55,7 +55,15 @@ export default defineConfig({
       dependencies: ['auth-user'],             // 먼저 resident 로그인 storageState 생성
       use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/resident.json' },
     },
-    // ── 후속 project ──
-    // { name: 'wallpad',  testMatch: /wallpad\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WALLPAD_URL ?? `${BASE_URL}/wallpad/` } },
+    // wallpad: 별도 빌드(/wallpad/ 진입)·로그인 폼 없음 — 앱이 Gateway 네트워크-게이트에서 client 토큰을
+    // 자동 부트스트랩(wallpadAuth.ts)하므로 storageState/의존 project 불요. baseURL 만 /wallpad/ 로 분기.
+    {
+      name: 'wallpad',
+      testMatch: /wallpad\/.*\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: process.env.E2E_WALLPAD_URL ?? `${BASE_URL}/wallpad/`,
+      },
+    },
   ],
 });
