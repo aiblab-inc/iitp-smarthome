@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, apiPut, apiDelete } from '../api';
 import { useWS } from '../WSContext';
-import { useToasts, ToastRail } from '../components/toast';
+import { useToasts } from '../components/toast';
 
 // 목록 스냅샷(sys:extensions 1-hop): status 배지 + config_version.
 interface ExtSnapshot { status?: string; desired?: string; actual?: string; config_version?: number }
@@ -62,7 +62,7 @@ export function ExtensionsAdmin() {
   const [showAdd, setShowAdd] = useState(false);
   const [addJson, setAddJson] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
-  const { toasts, push } = useToasts();
+  const { push } = useToasts();
 
   // 붙여넣은 entry JSON 파싱 프리뷰(name·image_url·env_schema·manifest 요약). 실패=null(프리뷰 없음).
   const addPreview = useMemo<CatalogEntry | null>(() => {
@@ -252,7 +252,6 @@ export function ExtensionsAdmin() {
           </section>
         </div>
       )}
-      <ToastRail toasts={toasts} fixed />
     </div>
   );
 }

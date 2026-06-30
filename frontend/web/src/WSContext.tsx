@@ -1,6 +1,6 @@
 // 셸 단일 /ws 소유(§11-7). auth=browser SDK OTT(web 전용), 라우팅=@omnihub/ui createWSRouter(§2-C 공유).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSRouter } from '@omnihub/ui';
+import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSNotifyMsg, type WSRouter } from '@omnihub/ui';
 import { authClient } from './auth';
 
 export interface WSApi {
@@ -13,6 +13,8 @@ export interface WSApi {
   onFloorplan: (h: (m: WSFloorplanChangedMsg) => void) => () => void;
   /** 확장 라이프사이클 변경 구독(§11-5). M9 확장 화면이 목록·상태 동기. */
   onExtensions: (h: (m: WSExtensionsChangedMsg) => void) => () => void;
+  /** 알림성 이벤트 구독(§11-7). 셸 ToastProvider 가 전역 토스트로 흡수. */
+  onNotify: (h: (m: WSNotifyMsg) => void) => () => void;
 }
 
 const Ctx = createContext<WSApi | null>(null);
@@ -58,6 +60,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
     onChat: (h) => routerRef.current?.onChat(h) ?? (() => {}),
     onFloorplan: (h) => routerRef.current?.onFloorplan(h) ?? (() => {}),
     onExtensions: (h) => routerRef.current?.onExtensions(h) ?? (() => {}),
+    onNotify: (h) => routerRef.current?.onNotify(h) ?? (() => {}),
   }), [store, connected]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;

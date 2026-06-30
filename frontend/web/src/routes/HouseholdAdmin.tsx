@@ -4,7 +4,7 @@
 // lat/lon 은 서버가 주소→Kakao 파생 read-only). not critical. WS 미구동 → 저장 후 refetch(②).
 import { useEffect, useState } from 'react';
 import { apiGet, apiPut } from '../api';
-import { useToasts, ToastRail } from '../components/toast';
+import { useToasts } from '../components/toast';
 
 // 백엔드 GET 응답 = map[string]string(미설정 키 부재, 빈 세대 `{}`). lat/lon 은 파생·read-only.
 type HouseholdSnapshot = Partial<Record<'household_name' | 'address' | 'timezone' | 'locale' | 'lat' | 'lon', string>>;
@@ -30,7 +30,7 @@ export function HouseholdAdmin() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const { toasts, push } = useToasts();
+  const { push } = useToasts();
 
   // prefill — 빈 세대(`{}`)면 tz·locale 은 기본값 유지(백엔드 set-if-missing 과 화면 일치).
   const load = () =>
@@ -118,7 +118,6 @@ export function HouseholdAdmin() {
           </label>
         </form>
       )}
-      <ToastRail toasts={toasts} fixed />
     </div>
   );
 }

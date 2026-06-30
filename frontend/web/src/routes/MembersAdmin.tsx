@@ -39,7 +39,7 @@ import type { AdminUser, UserPinStatus } from '@aiblab/auth-browser-sdk';
 import { authClient } from '../auth';
 import { apiGet, apiPut } from '../api';
 import { useAuth } from '../AuthContext';
-import { useToasts, ToastRail } from '../components/toast';
+import { useToasts } from '../components/toast';
 import { ProfileFields, hydrate, buildProfile, labelOf, type Space } from '../components/profileForm';
 
 // aib-auth 예약 admin role(seeder SystemRoleAdmin) — 로스터 멤버십 표기·last-admin 카운트의 기준.
@@ -55,7 +55,7 @@ const ROSTER_STATUSES = new Set(['ACTIVE', 'INACTIVE', 'SUSPENDED']);
 export function MembersAdmin() {
   const { user } = useAuth();
   const selfId = user?.id ?? '';
-  const { toasts, push } = useToasts();
+  const { push } = useToasts();
 
   const [members, setMembers] = useState<AdminUser[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -144,7 +144,6 @@ export function MembersAdmin() {
           onDone={() => { setConfirmDelete(null); setSelectedId(null); void load(); }}
         />
       )}
-      <ToastRail toasts={toasts} fixed />
     </div>
   );
 }

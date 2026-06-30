@@ -10,14 +10,14 @@ import { startRegistration } from '@simplewebauthn/browser';
 import { authClient } from '../auth';
 import { apiGet, apiPut } from '../api';
 import { useAuth } from '../AuthContext';
-import { useToasts, ToastRail } from '../components/toast';
+import { useToasts } from '../components/toast';
 import { ProfileFields, hydrate, buildProfile, type Space } from '../components/profileForm';
 
 type Push = (kind: 'info' | 'err', msg: string) => void;
 
 export function Profile() {
   const { user, refresh } = useAuth();
-  const { toasts, push } = useToasts();
+  const { push } = useToasts();
 
   // ① 신원
   const [name, setName] = useState(user?.name ?? '');
@@ -95,8 +95,6 @@ export function Profile() {
 
       {/* ④ 계정·보안 */}
       <AccountSecurity push={push} />
-
-      <ToastRail toasts={toasts} fixed />
     </div>
   );
 }

@@ -318,12 +318,39 @@ body {
   position: absolute; right: 14px; bottom: 14px; z-index: 20;
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
 }
+/* 셸 전역 토스트 뷰포트(§11-7) — 우상단 고정 스택. 활성 토스트만(이력은 종). */
+.toast-viewport {
+  position: fixed; top: 60px; right: 18px; z-index: 60;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
+}
 .toast {
-  padding: 8px 12px; border-radius: 8px; font-size: 0.82rem; max-width: 320px;
+  display: flex; align-items: center; gap: 8px; pointer-events: auto;
+  padding: 9px 12px; border-radius: 9px; font-size: 0.82rem; max-width: 360px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); backdrop-filter: blur(4px);
 }
-.toast.err { background: rgba(255, 107, 107, 0.16); border: 1px solid rgba(255, 107, 107, 0.5); color: var(--error); }
-.toast.info { background: rgba(63, 185, 80, 0.16); border: 1px solid rgba(63, 185, 80, 0.5); color: var(--ok); }
+.toast.err { background: rgba(255, 107, 107, 0.16); border-color: rgba(255, 107, 107, 0.5); color: var(--error); }
+.toast.success { background: rgba(63, 185, 80, 0.16); border-color: rgba(63, 185, 80, 0.5); color: var(--ok); }
+.toast.info { background: var(--surface); border-color: var(--accent); color: var(--text); }
+.toast-ico { flex: 0 0 auto; }
+.toast-text { flex: 1; line-height: 1.35; }
+.toast-x { background: none; border: none; color: inherit; opacity: 0.55; cursor: pointer; font-size: 1.1rem; line-height: 1; padding: 0 2px; }
+.toast-x:hover { opacity: 1; }
+
+/* 알림 종(셸 내비) + 이력 드롭다운(§11-7) */
+.bell-wrap { position: relative; }
+.bell-btn { background: none; border: none; cursor: pointer; font-size: 1.05rem; position: relative; padding: 4px; line-height: 1; }
+.bell-badge { position: absolute; top: -2px; right: -4px; background: var(--error); color: #fff; font-size: 0.6rem; min-width: 15px; height: 15px; border-radius: 8px; display: flex; align-items: center; justify-content: center; padding: 0 3px; }
+.bell-scrim { position: fixed; inset: 0; z-index: 55; }
+.bell-panel { position: absolute; top: 32px; right: 0; z-index: 56; width: 300px; max-height: 60vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); }
+.bell-head { padding: 10px 12px; font-size: 0.82rem; font-weight: 600; border-bottom: 1px solid var(--border); }
+.bell-empty { padding: 16px 12px; color: var(--text-dim); font-size: 0.82rem; }
+.bell-list { list-style: none; margin: 0; padding: 0; }
+.bell-item { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 0.8rem; }
+.bell-item:last-child { border-bottom: none; }
+.bell-item.err { color: var(--error); }
+.bell-item-text { flex: 1; line-height: 1.35; color: var(--text); }
+.bell-item-time { flex: 0 0 auto; color: var(--text-dim); font-size: 0.7rem; }
 
 /* 구조 편집 탭 디엠퍼사이즈(드문 setup-time 활동) + 평면도 없음 CTA */
 .view-toggle a.rare:not(.active) { opacity: 0.55; }

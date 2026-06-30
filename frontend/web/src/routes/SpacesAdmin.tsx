@@ -8,7 +8,7 @@ import { useWS } from '../WSContext';
 import type { AssignedDevice } from '../components/DeviceCard';
 import { FloorplanEditor } from '../components/FloorplanEditor';
 import { addRoom, renameRoom, deleteRoom, resizeRoom, moveRoom } from '../floorplanOps';
-import { useToasts, ToastRail } from '../components/toast';
+import { useToasts } from '../components/toast';
 
 interface Space { id: string; name: string; }
 interface Placement { node_id: string; x: number; y: number; }
@@ -69,7 +69,7 @@ function ListMode() {
   const [devices, setDevices] = useState<AssignedDevice[]>([]);
   const [unassigned, setUnassigned] = useState<AssignedDevice[]>([]);
   const [newSpace, setNewSpace] = useState('');
-  const { toasts, push } = useToasts();
+  const { push } = useToasts();
 
   const loadSpaces = () => apiGet<Space[]>('/api/spaces').then((s) => setSpaces(s ?? [])).catch(() => {});
   const loadDevices = () =>
@@ -156,7 +156,6 @@ function ListMode() {
         {unassigned.length > 0 && <div className="list-subhead">미할당 (커미셔닝됨 — 이름·공간 부여)</div>}
         {unassigned.map((u) => <AssignRow key={`${u.node_id}:${u.endpoint_id}`} card={u} spaces={spaces} onAssign={assign} />)}
       </section>
-      <ToastRail toasts={toasts} fixed />
     </div>
   );
 }
@@ -187,12 +186,12 @@ function StructureMode() {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { push } = useToasts();
   const dataRef = useRef<CartesianData | null>(null);
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const set = (d: CartesianData) => { dataRef.current = d; setData(d); };
-  const flash = (m: string) => { setErr(m); setTimeout(() => setErr(null), 4000); };
+  const flash = (m: string) => push('err', m); // 전역 토스트 레인(§11-7)
   const loadSpaces = () => apiGet<Space[]>('/api/spaces').then((s) => setSpaces(s ?? [])).catch(() => {});
 
   useEffect(() => {
@@ -292,7 +291,6 @@ function StructureMode() {
         resolveName={resolveName}
         busy={busy}
       />
-      {err && <div className="device-error">{err}</div>}
     </div>
   );
 }
@@ -308,14 +306,7 @@ function PinPlacement() {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [selected, setSelected] = useState<FloorplanPin | null>(null);
   const [labelDraft, setLabelDraft] = useState('');
-  // 토스트 스택 — 오버레이(absolute)라 도면을 리사이즈하지 않고, 여러 개를 한 번에 쌓아 표현.
-  const [toasts, setToasts] = useState<{ id: number; type: 'err' | 'info'; text: string }[]>([]);
-  const toastSeq = useRef(0);
-  const pushToast = (type: 'err' | 'info', text: string) => {
-    const id = ++toastSeq.current;
-    setToasts((prev) => [...prev, { id, type, text }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), type === 'err' ? 4000 : 2500);
-  };
+  const { push: pushToast } = useToasts(); // 전역 토스트 레인(§11-7) — 기존 pushToast(type,text) 시그니처 호환
 
   const loadFloorplan = () =>
     apiGet<{ data: CartesianData }>('/api/floorplan').then((r) => setFloorplan(r.data)).catch(() => setFloorplan(null));
@@ -488,11 +479,6 @@ function PinPlacement() {
           onPinDragEnd={onPinDragEnd}
           pinRadius={0.3}
         />
-      </div>
-      <div className="toast-rail">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
-        ))}
       </div>
     </div>
   );
