@@ -48,13 +48,26 @@ resident 계정 = `mom@omnihub.test`(home-seed 엄마, admin:* 없음).
 E2E_BASE_URL=http://localhost:8080 npm run e2e:user
 ```
 
-## ⚠️ setup vs web-admin/web-user = 스택 상태가 반대 (절대 동시 실행 금지)
-- **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user** → **시드(configured)** 스택.
+## wallpad project — ⚠️ 시드 스택 + 부트스트랩 네트워크 게이트 전제
+월패드 빌드(`/wallpad/` 진입)의 셸·제어 캔버스·chat PIN 드로어를 검증한다. **웹과 달리 로그인 폼이 없다**:
+앱이 Gateway 네트워크-게이트에서 client 토큰을 **자동 부트스트랩**(`wallpadAuth.ts` → `/api/wallpad/bootstrap-token`)
+하므로 storageState/의존 project 불요. baseURL 만 `/wallpad/` 로 분기.
+
+⚠️ **부트스트랩은 신뢰 네트워크(`WALLPAD_BOOTSTRAP_TRUSTED_CIDR`, dev=127.0.0.0/8 + Tyk XFF) 전제** — 브라우저
+요청이 게이트를 통과해야 기기/세대원 데이터가 로드된다. 게이트 미통과 시 헤더만 뜨고 캔버스·드로어 데이터는 빈다.
+
+```bash
+# 시드 스택(web-admin/web-user 와 동일 전제) 기동 후
+E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정 시 ${E2E_BASE_URL}/wallpad/
+```
+
+## ⚠️ setup vs (web-admin·web-user·wallpad) = 스택 상태가 반대 (절대 동시 실행 금지)
+- **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user·wallpad** → **시드(configured)** 스택.
 - 그래서 `playwright test`(전 project)를 그냥 돌리면 둘 중 하나는 반드시 실패. **항상 `--project` 로 분리 실행**
-  (`npm run e2e:setup` / `npm run e2e:admin` / `npm run e2e:user`). 바레 `e2e` 스크립트는 의도적으로 제거됨.
-- web-admin·web-user 는 **같은 시드 스택**을 공유하므로 함께 실행 가능(`playwright test --project=web-admin --project=web-user`).
-- CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin·web-user(+후속).
+  (`npm run e2e:setup` / `e2e:admin` / `e2e:user` / `e2e:wallpad`). 바레 `e2e` 스크립트는 의도적으로 제거됨.
+- web-admin·web-user·wallpad 는 **같은 시드 스택**을 공유하므로 함께 실행 가능
+  (`playwright test --project=web-admin --project=web-user --project=wallpad`).
+- CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin·web-user·wallpad.
 
 ## 후속 project
-- `wallpad`: baseURL `/wallpad/`(별도 빌드)·client 토큰+PIN 드로어 → `e2e/wallpad/*`.
-- `playwright.config.ts` 의 주석 스캐폴드를 활성화하면 된다.
+- (현재 4 project 구현 완료: setup · web-admin · web-user · wallpad.) 추가 시 `playwright.config.ts` 에 project 추가.
