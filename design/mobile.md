@@ -2,7 +2,7 @@
 
 > **이 문서의 성격 (정본 경계):** OmniHub 개인 모바일 앱(3종 #3, Capacitor 네이티브 래핑)이 **네이티브 레이어에서 짊어지는 고려사항**을 한곳에 모은 *구현 고려·결정 지원 레이어*다. 메커니즘·라우트·인가 등 **확정 스펙은 여기서 재서술하지 않는다** — 정본은 각 항목에 명시한 문서(`svc-matter.md`·`svc-gateway.md`·`frontend.md §12`·`auth.md`·`presence.md`)이며, 본 문서는 그것을 **참조**한다(D2 "같은 데이터를 두 곳에서 관리하지 않는다"). 작성: 2026-06-30.
 >
-> **모바일 앱의 본질:** `frontend/mobile`(Vite+React+`@omnihub/ui`) **웹 자산을 Capacitor로 네이티브 래핑**한 단일 산출물이다. UI·chat·제어는 웹 코드가, **BLE/Matter 커미셔닝·presence wake·BSSID 읽기·생체**는 네이티브 플러그인이 담당한다. 따라서 본 문서의 세 주제는 모두 **"웹 ↔ 네이티브 브리지" 위에서 성립**한다.
+> **모바일 앱의 본질:** `frontend/mobile`(Vite+React+`@omnihub/ui`) **웹 자산을 Capacitor로 네이티브 래핑**한 단일 산출물이다. UI·chat·제어는 웹 코드가, **BLE/Matter 커미셔닝·presence wake·BSSID 읽기**는 네이티브 플러그인이 담당한다(생체/Passkey 미사용 — critical=비밀번호 `frontend.md §12-1`, 2026-06-30). 따라서 본 문서의 세 주제는 모두 **"웹 ↔ 네이티브 브리지" 위에서 성립**한다.
 
 ---
 
@@ -89,7 +89,7 @@
 | UI·라우팅·chat·기기 제어 | **웹**(`@omnihub/ui` + `frontend/mobile`) | — |
 | Matter 커미셔닝(BLE/PASE/네트워크) | **네이티브** | 커스텀 Capacitor 플러그인(§1.3) → pairing code 반환 |
 | presence wake·BSSID 읽기·하트비트 | **네이티브** | 커스텀 플러그인 + 백그라운드 task(§2.3) |
-| 생체/Passkey(critical 승급) | **네이티브** | `frontend.md §12` — FaceID/지문 elevate 서명 |
+| critical 승급(기기 삭제 등) | **웹** | 비밀번호 재입력(PASSWORD elevate)·step-up 인터셉터 — 생체/Passkey 미사용(`frontend.md §12-1`, 2026-06-30) |
 | 기기 아이콘·정적 자산 | **로컬 번들**(오프라인) | 런타임 URL 의존 불가(`frontend.md §172`) — `packages/device-canon` 동봉 |
 
 ### 3.3 웹↔네이티브 브리지 동작 (정보 상호 전달)
@@ -99,9 +99,9 @@
 - **① 웹 → 네이티브 (요청/응답)**: 웹이 커스텀 플러그인 메서드를 호출하고 `await`로 결과 수신. 예: `const { pairingCode } = await OmniMatter.commissionDevice({ setupCode })` ← 네이티브가 BLE/PASE 수행 후 `call.resolve({pairingCode})`.
 - **② 네이티브 → 웹 (이벤트 푸시)**: 네이티브가 비동기 사건을 웹에 알림. 웹은 `addListener('event', cb)`로 구독. 예: 커미셔닝 진행 단계(`commissioningProgress`).
 
-커스텀 플러그인 = TS 인터페이스 + Swift/Kotlin 구현 한 쌍(웹뷰에서 직접 못 부르는 BLE·Matter SDK·BSSID·생체를 감쌈).
+커스텀 플러그인 = TS 인터페이스 + Swift/Kotlin 구현 한 쌍(웹뷰에서 직접 못 부르는 BLE·Matter SDK·BSSID를 감쌈).
 
-**★ 브리지는 한 벌·네이티브 구현은 두 벌 (공수 산정 직결).** Capacitor의 "한 번 작성"은 **웹 UI/로직·JS 브리지 호출부·플러그인 인터페이스(TS)까지**다 — iOS/Android 양쪽 웹뷰에서 동일 실행. 그러나 **플러그인 *구현*은 플랫폼당 한 번씩 총 두 벌**: 같은 `commissionDevice()` 시그니처라도 안쪽은 **iOS=Swift**(MatterSupport 익스텐션·`NEHotspotNetwork`·`BGTaskScheduler`·`LocalAuthentication`/Passkey) / **Android=Kotlin**(Home Mobile SDK `CommissioningService`·`WifiInfo.getBSSID`·foreground service/WorkManager·`BiometricPrompt`)로 **전혀 다른 플랫폼 SDK**를 부른다. 권한 선언(`Info.plist` vs `AndroidManifest.xml`)·빌드/서명(Xcode provisioning vs Gradle keystore)도 플랫폼별. 하필 우리 세 네이티브 능력(커미셔닝·presence 백그라운드·생체)이 **iOS/Android 차이가 가장 큰 영역**이라(특히 백그라운드 실행: iOS 강한 제약 vs Android 상대 수월 — §2.3), 네이티브 작업은 **플랫폼당 별도 구현·검증**으로 산정한다.
+**★ 브리지는 한 벌·네이티브 구현은 두 벌 (공수 산정 직결).** Capacitor의 "한 번 작성"은 **웹 UI/로직·JS 브리지 호출부·플러그인 인터페이스(TS)까지**다 — iOS/Android 양쪽 웹뷰에서 동일 실행. 그러나 **플러그인 *구현*은 플랫폼당 한 번씩 총 두 벌**: 같은 `commissionDevice()` 시그니처라도 안쪽은 **iOS=Swift**(MatterSupport 익스텐션·`NEHotspotNetwork`·`BGTaskScheduler`) / **Android=Kotlin**(Home Mobile SDK `CommissioningService`·`WifiInfo.getBSSID`·foreground service/WorkManager)로 **전혀 다른 플랫폼 SDK**를 부른다. 권한 선언(`Info.plist` vs `AndroidManifest.xml`)·빌드/서명(Xcode provisioning vs Gradle keystore)도 플랫폼별. 하필 우리 두 네이티브 능력(커미셔닝·presence 백그라운드)이 **iOS/Android 차이가 가장 큰 영역**이라(특히 백그라운드 실행: iOS 강한 제약 vs Android 상대 수월 — §2.3), 네이티브 작업은 **플랫폼당 별도 구현·검증**으로 산정한다.
 
 **★ 핵심: 모든 정보가 웹뷰를 거치지 않는다.** 백그라운드에선 웹뷰가 잠들어 있어, 일부 통신은 **네이티브가 Gateway와 직접** 수행한다(브리지·웹 무관). 능력별 정보 경로:
 
@@ -110,7 +110,7 @@
 | 일반 제어·chat | 웹이 직접 `fetch`(JWT) | **웹** |
 | 커미셔닝 | 웹(버튼)→네이티브(BLE/PASE)→pairingCode 반환→웹이 `POST /commission` | **웹** (네이티브는 pairingCode만 핸드오프) |
 | presence 하트비트 | **네이티브 백그라운드 task가 직접** `POST /heartbeat` | **네이티브** (웹뷰 잠듦) |
-| 생체 critical 승급 | 웹(필요)→네이티브(FaceID 프롬프트)→결과→웹 | **웹** |
+| critical 승급(삭제 등) | 웹(비밀번호 모달)→`elevate`→원요청 재개 | **웹** (네이티브 생체 미사용) |
 
 **presence 라이프사이클 (브리지 사용 경계 — 확정 멘탈 모델):**
 
@@ -123,12 +123,12 @@
 
 ### 3.4 연동 고려사항
 
-- **인증**: 일반 브라우저/모바일은 `aib-auth` **Browser SDK OAuth**(ID/PW)로 JWT 취득(`frontend.md §147`). 모바일은 **개인 세션 신원**(주머니 속 개인비서) → **chat PIN 위임 불요**(월패드와 대조, `frontend.md §12·§68`). 본인 데이터 **Auto Revealed**(생체 잠금 통과 개인 단말, §306-2).
-- **critical 승급**: 개인 모바일은 **네이티브 생체(Passkey) elevate 서명**으로 critical 수행(`frontend.md §96·§154`). 공용 월패드와 달리 critical 지원.
+- **인증**: 모바일은 `aib-auth` **Browser SDK 비밀번호 로그인만**(Passkey/생체·MFA 미지원 — 2026-06-30 단순화 `frontend.md §12-1`). **개인 세션 신원**(주머니 속 개인비서) → **chat PIN 위임 불요**(월패드와 대조, `frontend.md §12·§68`). **프로필·민감정보 surface는 모바일에 없음**(웹 전용 → §9-B 마스킹 N/A).
+- **critical 승급**: 개인 모바일은 **비밀번호 재입력**(PASSWORD elevate·step-up 인터셉터)으로 critical 수행(`frontend.md §96·§12-1`, 2026-06-30 — 생체/Passkey 미사용). 공용 월패드와 달리 critical 지원.
 - **WS·trace**: 전역 WS 레인·구조화 로그는 웹과 동일 계약 재사용(클라이언트 전용 중복 구현 금지, §248). correlation/request-id 전파는 로깅 규격 동일.
 - **평면도 미오서링**: 모바일은 평면도 오서링 미수행 → 평면도 템플릿 **미번들**(`frontend.md §173`).
 - **빌드 핀**: `@omnihub/ui` 워크스페이스(`*`), auth Browser SDK는 운영 핀(현 `^0.16.0`). Capacitor 플러그인은 네이티브 빌드 파이프라인(Xcode/Gradle)에 종속 — 웹 dist 빌드와 별개 단계.
 
 ### 3.5 ⚠️ 미착수 트랙
 
-**구현 페이징 (정본 `frontend.md §12` 구현 순서 노트, 2026-06-29 확정):** 현재 `frontend/mobile` 스캐폴드는 **plain Vite React 웹(웹/PWA)으로 먼저 착수** — 일반 앱 표면(제어·chat·프로필)을 웹 스택으로 세운다. **Capacitor 네이티브 래핑 + 단말 하드웨어 의존 임무(§1 커미셔닝 플러그인·§2 presence 백그라운드·생체 elevate)는 후속 네이티브 트랙(post-MVP)으로 이연**한다. 즉 본 문서의 "Capacitor 네이티브 래핑" 형상은 **최종 정본 형상**이고, 차이는 *구현 시점*뿐이다(그 사이 커미셔닝 개시는 비활성, 대시보드 미할당 배지·`commissioning_result` 토스트로만 노출). 현 스캐폴드는 **셸 스켈레톤**(탭 골격) 수준이며 위 네이티브 브리지는 **미착수**. 본 문서는 그 착수 전 고려사항 정리이고, 화면 사양 정본은 `frontend.md §12`다.
+**구현 페이징 (정본 `frontend.md §12` 구현 순서 노트, 2026-06-29 확정):** 현재 `frontend/mobile` 스캐폴드는 **plain Vite React 웹(웹/PWA)으로 먼저 착수** — 일반 앱 표면(제어·chat + 슬림 설정)을 웹 스택으로 세운다. **Capacitor 네이티브 래핑 + 단말 하드웨어 의존 임무(§1 커미셔닝 플러그인·§2 presence 백그라운드)는 후속 네이티브 트랙(post-MVP)으로 이연**한다. 즉 본 문서의 "Capacitor 네이티브 래핑" 형상은 **최종 정본 형상**이고, 차이는 *구현 시점*뿐이다(그 사이 커미셔닝 개시는 비활성, 대시보드 미할당 배지·`commissioning_result` 토스트로만 노출). 현 스캐폴드는 **셸 스켈레톤**(탭 골격) 수준이며 위 네이티브 브리지는 **미착수**. 본 문서는 그 착수 전 고려사항 정리이고, 화면 사양 정본은 `frontend.md §12`다.
