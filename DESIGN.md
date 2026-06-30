@@ -1467,11 +1467,11 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 ## D28 — 브라우저 E2E 하네스 (Playwright) ✅
 
-> `home-seed`(REST 쌍둥이, D26 §9)가 못 보는 **UI 레벨**(마법사 코드·화면 렌더·WS 구동 갱신·scope 게이팅)을 실 브라우저로 검증한다. **단일 하네스**(`frontend/web/playwright.config.ts`, 워크스페이스 단일 `@playwright/test`) + **project 분리**(빌드/baseURL × 스택상태 × auth 신원). 정본=`frontend/web/e2e/README.md`. **하네스 코드 완결 + 라이브 검증 완료(2026-06-30, 11/11 green — 아래)**.
+> `home-seed`(REST 쌍둥이, D26 §9)가 못 보는 **UI 레벨**(마법사 코드·화면 렌더·WS 구동 갱신·scope 게이팅)을 실 브라우저로 검증한다. **단일 하네스**(`frontend/web/playwright.config.ts`, 워크스페이스 단일 `@playwright/test`) + **project 분리**(빌드/baseURL × 스택상태 × auth 신원). 정본=`frontend/web/e2e/README.md`. **하네스 코드 완결 + 라이브 검증 완료(2026-06-30, 15/15 green — 아래)**.
 
-**✅ 라이브 검증 완료(2026-06-30)**: 클린 슬레이트(`down -v`→재기동) 상태에서 setup(1/1) → home-seed 시드 후 web-admin·web-user·wallpad(10/10 deps 포함) 전 project 그린. 첫 라이브 실행이 하네스 버그 3건 적발·수정: ⓐ `page.getByDisplayValue`는 Playwright 미존재 API(@testing-library 것) → `toHaveValue`로 교체 · ⓑ `getByText('아빠')` strict 위반(셸 계정명 `.shell-user` ⋈ 로스터 `.roster-name`) → `getByRole('button',{name:/아빠/})`로 로스터 스코프 · ⓒ HouseholdAdmin 주소 placeholder는 `서울시 강남구 …`(setup 마법사 `서울특별시…`와 다름). 선결: chromium build 1208→1228 매칭 설치(`npx playwright install chromium`).
+**✅ 라이브 검증 완료(2026-06-30)**: 클린 슬레이트(`down -v`→재기동) 상태에서 setup(1/1) → home-seed 시드 후 web-admin·web-user·wallpad(14/14 deps 포함) 전 project 그린. **읽기 11 + mutation 4(아래)**. 첫 라이브 실행이 하네스 버그 3건 적발·수정: ⓐ `page.getByDisplayValue`는 Playwright 미존재 API(@testing-library 것) → `toHaveValue`로 교체 · ⓑ `getByText('아빠')` strict 위반(셸 계정명 `.shell-user` ⋈ 로스터 `.roster-name`) → `getByRole('button',{name:/아빠/})`로 로스터 스코프 · ⓒ HouseholdAdmin 주소 placeholder는 `서울시 강남구 …`(setup 마법사 `서울특별시…`와 다름). 선결: chromium build 1208→1228 매칭 설치(`npx playwright install chromium`).
 
-**4 project (6 project 노드 / 11 test, 2026-06-30):**
+**4 project (6 project 노드 / 15 test, 2026-06-30):**
 
 | 스택 상태 | project | auth 신원 | 검증 핵심 |
 |---|---|---|---|
@@ -1479,6 +1479,8 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 | **시드**(configured) | `auth-admin`→`web-admin` | admin(아빠, `admin@omnihub.test`) | 세대 설정(M2)·구성원(M6) 시드 prefill, **'관리' 내비 노출** |
 | **시드** | `auth-user`→`web-user` | resident(엄마, `mom@omnihub.test`) | 홈 2-pane·프로필(이메일 read-only 시드값), **'관리' 내비 부재**(scope 게이팅) |
 | **시드** | `wallpad` | client 토큰(자동 부트스트랩) | 셸·제어 캔버스([평면도\|그리드])·chat PIN 드로어(이름선택 아빠·엄마→PIN) |
+
+**mutation 커버리지(2026-06-30 추가, 쓰기·승격·CRUD — 읽기 spec과 분리):** 읽기 spec(렌더/prefill)은 멱등·무한재실행이고, 상태변경은 별 spec(`admin/mutations.spec.ts`·`user/mutations.spec.ts`)으로 분리(읽기보다 알파벳 뒤 → 읽기 먼저). 전략=단방향(재시드 전제)이나, 각 테스트가 **원복(이름변경) 또는 자기정리(create→delete)**라 실제로는 재시드 없이 재실행 가능. ① **critical 승격(step-up)** = 빈 공간 생성→삭제 시 `fetchWithStepUp` 403→`StepUpModal` 비밀번호 재입력→elevate→DELETE 재시도 성공(행 소멸로 검증). repo 밖 aib-auth 승격 정책(비밀번호→`omnihub:critical` 발급·PASSWORD 메서드 제공)을 실증하는 유일 경로라 **단독 최우선 실행**으로 검증. ② **쓰기+토스트** = 세대 설정 저장(admin)·프로필 이름 변경(resident) → 토스트 + 재진입 영속 확인 후 baseline 원복. ③ **자동화 CRUD** = control 규칙 생성(기본 recurring 08:00=유효 cron)→목록 반영→삭제(행 소멸). 토스트는 auto-dismiss(3s) 라 단언은 **durable outcome(행 소멸·영속값)** 중심.
 
 **설계 결정:**
 
