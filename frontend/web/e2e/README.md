@@ -24,7 +24,26 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:setup    # frontend/web 에서
 - `E2E_BASE_URL` 미지정 시 `http://localhost:8080`(로컬 compose Tyk).
 - **setup 은 home-seed 후 실행 금지**(configured 스택). 시드 기반 검증은 후속 project(web-admin/web-user/wallpad).
 
-## 후속 project (시드 스택 전제 — home-seed 후)
-- `web-admin` / `web-user`: 같은 web 빌드, `storageState`(admin/resident 로그인)만 분기 → `e2e/admin/*`·`e2e/user/*`.
+## web-admin project — ⚠️ 시드(configured) 스택 전제
+admin:* 세션으로 `/admin/*` 화면을 **home-seed 데이터**에 대해 검증한다. Playwright auth 패턴:
+`auth-admin`(setup 의존)이 실 `/login` 으로 admin 로그인 → `e2e/.auth/admin.json` storageState 저장 →
+각 admin 테스트가 재로그인 없이 재사용. admin 계정 = `admin@omnihub.test`(home-seed 대표거주자 아빠).
+
+```bash
+# 1) 시드 스택 — 코어 기동 후 home-seed 1회
+docker compose up -d
+docker compose --profile seed run --rm home-seed
+# 2) web-admin E2E (auth-admin 이 자동 선행 — storageState 생성)
+E2E_BASE_URL=http://localhost:8080 npm run e2e:admin
+```
+
+## ⚠️ setup vs web-admin = 스택 상태가 반대 (절대 동시 실행 금지)
+- **setup** project → **클린(미부트스트랩)** 스택. **web-admin** → **시드(configured)** 스택.
+- 그래서 `playwright test`(전 project)를 그냥 돌리면 둘 중 하나는 반드시 실패. **항상 `--project` 로 분리 실행**
+  (`npm run e2e:setup` / `npm run e2e:admin`). 바레 `e2e` 스크립트는 의도적으로 제거됨.
+- CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin(+후속).
+
+## 후속 project
+- `web-user`: 같은 web 빌드, resident `storageState` 만 분기 → `e2e/user/*` + `auth-user` setup.
 - `wallpad`: baseURL `/wallpad/`(별도 빌드)·client 토큰+PIN 드로어 → `e2e/wallpad/*`.
-- `playwright.config.ts` 의 주석 처리된 project 정의를 활성화하고 auth fixture(storageState) 추가하면 된다.
+- `playwright.config.ts` 의 주석 스캐폴드를 활성화하면 된다.

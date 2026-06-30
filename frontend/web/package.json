@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "e2e": "playwright test",
     "e2e:setup": "playwright test --project=setup",
+    "e2e:admin": "playwright test --project=web-admin",
     "e2e:report": "playwright show-report"
   },
   "devDependencies": {
