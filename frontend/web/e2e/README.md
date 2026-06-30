@@ -61,8 +61,9 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:user
 E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정 시 ${E2E_BASE_URL}/wallpad/
 ```
 
-월패드 spec: `shell`(헤더·캔버스)·`chat`(PIN 드로어)·`control`(기기 토글 WS 왕복 — 그리드 전환 후 거실등 토글,
-device 세션=client 토큰으로 sync+control 허용·PIN 불요. web 과 동일 `DeviceCardView` 선택자·롤백창 경과 후 유지로 WS 왕복 검증).
+월패드 spec: `shell`(헤더·캔버스)·`chat`(PIN 드로어 UI)·`control`(기기 토글 WS 왕복 — 그리드 전환 후 거실등 토글,
+device 세션=client 토큰으로 sync+control 허용·PIN 불요. web 과 동일 `DeviceCardView` 선택자·롤백창 경과 후 유지로 WS 왕복 검증)·
+`chat-auth`(PIN 위임 전체 흐름 — 이름 선택→PIN `1234`→`/api/wallpad/chat-auth`→OTT→chat WS→active composer. 발화=LLM 의존이라 제외).
 
 ## ⚠️ setup vs (web-admin·web-user·wallpad) = 스택 상태가 반대 (절대 동시 실행 금지)
 - **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user·wallpad** → **시드(configured)** 스택.
@@ -78,7 +79,7 @@ device 세션=client 토큰으로 sync+control 허용·PIN 불요. web 과 동�
 - **critical 승격(step-up)**: 빈 공간 생성→삭제 시 403→`StepUpModal` 비밀번호(`Passw0rd!`)→elevate→삭제 성공.
   ⚠️ aib-auth 승격 정책(비밀번호→`omnihub:critical`)에 의존 — 비밀번호 수락 후에도 재차 403이면 **테스트 버그 아닌 auth-config 갭**.
 - **쓰기+토스트**: 세대 설정 저장 / 프로필 이름 변경 → 토스트 + 재진입 영속 → baseline 원복.
-- **자동화 CRUD**: control 규칙 생성→목록 반영→삭제. (`window.confirm` 은 `page.on('dialog', d=>d.accept())` 로 수락.)
+- **자동화 CRUD(3종)**: control(자연어)·notify(템플릿)·direct_control(node-1 invoke on) 각 생성→목록→삭제. (`window.confirm` 은 `page.on('dialog', d=>d.accept())` 로 수락.)
 - **기기 제어 토글 WS 왕복**: 거실등 토글 → 낙관적 갱신(2000ms 롤백창) → matter-sim `device_state` 확정.
   **롤백창(2.5s) 경과 후에도 토글 상태 유지** = WS 왕복 도착 증거(낙관적 단독과 구분) + `응답 없음` 에러배너 부재.
   ⚠️ `commissioning_result` 토스트(web 유일 WS→토스트)는 범위 제외 — 실 커미셔닝 유발 필요·flaky.

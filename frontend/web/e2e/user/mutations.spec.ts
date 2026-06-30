@@ -96,4 +96,39 @@ test.describe('거주자 mutation — 시드 스택·단방향', () => {
 
     await pageB.close();
   });
+
+  // 자동화 notify 변형 — 알림 동작(severity/audience/template). create→목록→삭제(자기정리).
+  test('자동화 규칙 CRUD — notify 변형(템플릿 알림)', async ({ page }) => {
+    page.on('dialog', (d) => void d.accept());
+    await page.goto('/automation');
+    const RULE = 'E2E알림규칙';
+    await page.getByRole('button', { name: '+ 규칙 추가' }).click();
+    await page.getByPlaceholder(/평일 아침/).fill(RULE);
+    // 동작 유형 → notify(라벨 행으로 스코프 — 모달에 select 여러 개).
+    await page.locator('label.pf').filter({ hasText: '동작 유형' }).locator('select').selectOption('notify');
+    await page.getByPlaceholder(/현관문이 열렸/).fill('테스트 알림 메시지'); // 메시지 템플릿(severity/audience 기본)
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+
+    const ruleRow = page.locator('.auto-row').filter({ hasText: RULE });
+    await expect(ruleRow).toBeVisible();
+    await ruleRow.getByRole('button', { name: '삭제' }).click();
+    await expect(ruleRow).toHaveCount(0, { timeout: 15_000 });
+  });
+
+  // 자동화 direct_control 변형 — 정해진 명령 즉시 실행. node-1(거실등 cl6 OnOff)에 invoke on(기본 ep1/cl6/on).
+  test('자동화 규칙 CRUD — direct_control 변형(직접 명령)', async ({ page }) => {
+    page.on('dialog', (d) => void d.accept());
+    await page.goto('/automation');
+    const RULE = 'E2E직접제어규칙';
+    await page.getByRole('button', { name: '+ 규칙 추가' }).click();
+    await page.getByPlaceholder(/평일 아침/).fill(RULE);
+    await page.locator('label.pf').filter({ hasText: '동작 유형' }).locator('select').selectOption('direct_control');
+    await page.getByPlaceholder('node-id').fill('node-1'); // 거실등 — 기본 op=invoke·ep1·cl6·command=on
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+
+    const ruleRow = page.locator('.auto-row').filter({ hasText: RULE });
+    await expect(ruleRow).toBeVisible();
+    await ruleRow.getByRole('button', { name: '삭제' }).click();
+    await expect(ruleRow).toHaveCount(0, { timeout: 15_000 });
+  });
 });
