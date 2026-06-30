@@ -186,6 +186,21 @@ def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
         conn.close()
 
 
+def _sync_load_pending_suggestions(now_iso: str) -> list:
+    """미해결 자동화 제안 (id, suggestion_text) — 인라인 SuggestionCard(frontend.md §11-6 ④ B1) done 동봉용."""
+    conn = db.connect_sqlite()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, suggestion_text FROM pending_suggestions "
+            "WHERE status = 'pending' AND expires_at > ? ORDER BY created_at;",
+            (now_iso,)
+        )
+        return [(str(r[0]), r[1]) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def _detect_device_patterns(home, now: datetime) -> list:
     """device_state_log source='user' 에서 반복 제어 패턴을 감지해 제안 목록을 반환한다."""
     if now.tzinfo is None:
@@ -512,7 +527,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     req_id=request_id,
                     token=control_msg
                 )
-                yield agent_pb2.ChatStreamResponse(req_id=request_id, done=True)
+                # 인라인 DeviceControlCard(§11-6 ④ A1) — fast-path 는 제어 대상이 자명하다.
+                yield agent_pb2.ChatStreamResponse(
+                    req_id=request_id, done=True,
+                    device_refs=[agent_pb2.DeviceRef(node_id=node_id, ep=ep)],
+                )
                 return  # Fast-Path Zero-Downtime Early Exit
 
             # 2. Run LangGraph chat graph with Streaming (astream_events) (Slow-Path Fallback)
@@ -530,6 +549,10 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             
             # gRPC Server Streaming을 통해 LLM 스트림 토큰을 실시간으로 클라이언트에 중계 (R12)
             has_sent_tokens = False
+            # 인라인 DeviceControlCard(§11-6 ④ A1) — control_device 도구 호출의 targets({node_id,ep})를
+            # 이벤트 스트림에서 포착(LLM 이 인자로 직접 전달하므로 결정적). 순서·중복 제거.
+            touched_devices: list = []
+            touched_seen: set = set()
             async for event in self.core.chat_graph.astream_events(
                 {
                     "messages": [HumanMessage(content=message)],
@@ -551,6 +574,21 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                             req_id=request_id,
                             token=content
                         )
+                elif kind == "on_tool_start" and event.get("name") == "control_device":
+                    tool_input = (event.get("data") or {}).get("input") or {}
+                    for tgt in (tool_input.get("targets") or []):
+                        if not isinstance(tgt, dict):
+                            continue
+                        nid, ep_v = tgt.get("node_id"), tgt.get("ep")
+                        if nid is None or ep_v is None:
+                            continue
+                        try:
+                            key = (str(nid), int(ep_v))
+                        except (TypeError, ValueError):
+                            continue
+                        if key not in touched_seen:
+                            touched_seen.add(key)
+                            touched_devices.append(key)
 
             # 만어 하나 아무 토큰도 나가지 않았을 경우 대체 조치
             if not has_sent_tokens:
@@ -559,8 +597,30 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     token="네, 요청하신 내용을 처리 완료하였습니다."
                 )
 
+            # done 프레임에 인라인 카드 ref 동봉(§11-6 ④). device_refs=이번 턴 제어 기기,
+            # suggestions=미해결 자동화 제안(세션당 1회만 — 매 턴 재노출 방지).
+            device_refs = [agent_pb2.DeviceRef(node_id=n, ep=e) for (n, e) in touched_devices]
+            suggestions = []
+            try:
+                if not hasattr(self, "_shown_suggestions"):
+                    self._shown_suggestions = set()
+                pend = await asyncio.to_thread(
+                    _sync_load_pending_suggestions, datetime.now(timezone.utc).isoformat()
+                )
+                for sid, text in pend:
+                    sk = f"{thread_id}:{sid}"
+                    if sk in self._shown_suggestions:
+                        continue
+                    self._shown_suggestions.add(sk)
+                    suggestions.append(agent_pb2.PendingSuggestionMsg(id=sid, suggestion_text=text))
+            except Exception as se:
+                log.warning("Failed to load pending suggestions for inline card", err=str(se))
+
             # done = True 마커 반환하여 스트림 채널 정상 종료 고지
-            yield agent_pb2.ChatStreamResponse(req_id=request_id, done=True)
+            yield agent_pb2.ChatStreamResponse(
+                req_id=request_id, done=True,
+                device_refs=device_refs, suggestions=suggestions,
+            )
 
         except Exception as e:
             log.error("Error occurred in Chat stream handler", err=str(e))

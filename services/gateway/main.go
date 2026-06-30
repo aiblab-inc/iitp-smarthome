@@ -272,6 +272,19 @@ type WSResponse struct {
 	Token string `json:"token,omitempty"`
 	Done  bool   `json:"done,omitempty"`
 	Error string `json:"error,omitempty"`
+	// 인라인 액션 카드(frontend.md §11-6 ④) — done 프레임에서만 채워 전달(agent 권위).
+	DeviceRefs  []wsDeviceRef  `json:"device_refs,omitempty"`
+	Suggestions []wsSuggestion `json:"suggestions,omitempty"`
+}
+
+// 인라인 카드 와이어(WS chat done) — agent ChatStreamResponse 의 device_refs/suggestions 를 lean 투영.
+type wsDeviceRef struct {
+	NodeID string `json:"node_id"`
+	Ep     uint32 `json:"ep"`
+}
+type wsSuggestion struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
 }
 
 // responseCache is a simple in-memory cache with ETag and 60-second TTL.
@@ -2256,6 +2269,13 @@ func (s *GatewayServer) handleWebSocket(w http.ResponseWriter, r *http.Request) 
 						wsResp.Token = p.Token
 					case *pbAgent.ChatStreamResponse_Done:
 						wsResp.Done = p.Done
+						// done 프레임 동봉 인라인 카드 ref 패스스루(§11-6 ④). agent 가 비우면 omitempty 로 미전송.
+						for _, d := range resp.GetDeviceRefs() {
+							wsResp.DeviceRefs = append(wsResp.DeviceRefs, wsDeviceRef{NodeID: d.GetNodeId(), Ep: d.GetEp()})
+						}
+						for _, sg := range resp.GetSuggestions() {
+							wsResp.Suggestions = append(wsResp.Suggestions, wsSuggestion{ID: sg.GetId(), Text: sg.GetSuggestionText()})
+						}
 					case *pbAgent.ChatStreamResponse_Error:
 						wsResp.Error = p.Error
 					}
