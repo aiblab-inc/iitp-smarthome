@@ -76,7 +76,10 @@ E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정
   ⚠️ aib-auth 승격 정책(비밀번호→`omnihub:critical`)에 의존 — 비밀번호 수락 후에도 재차 403이면 **테스트 버그 아닌 auth-config 갭**.
 - **쓰기+토스트**: 세대 설정 저장 / 프로필 이름 변경 → 토스트 + 재진입 영속 → baseline 원복.
 - **자동화 CRUD**: control 규칙 생성→목록 반영→삭제. (`window.confirm` 은 `page.on('dialog', d=>d.accept())` 로 수락.)
-- 토스트는 auto-dismiss(3s)라 단언은 **durable outcome**(행 소멸·영속값) 중심으로 작성.
+- **기기 제어 토글 WS 왕복**: 거실등 토글 → 낙관적 갱신(2000ms 롤백창) → matter-sim `device_state` 확정.
+  **롤백창(2.5s) 경과 후에도 토글 상태 유지** = WS 왕복 도착 증거(낙관적 단독과 구분) + `응답 없음` 에러배너 부재.
+  ⚠️ `commissioning_result` 토스트(web 유일 WS→토스트)는 범위 제외 — 실 커미셔닝 유발 필요·flaky.
+- 토스트는 auto-dismiss(3s)라 단언은 **durable outcome**(행 소멸·영속값·토글 상태) 중심으로 작성.
 
 ## 후속 project
 - (현재 4 project 구현 완료: setup · web-admin · web-user · wallpad.) 추가 시 `playwright.config.ts` 에 project 추가.

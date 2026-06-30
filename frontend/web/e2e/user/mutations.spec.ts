@@ -43,4 +43,29 @@ test.describe('거주자 mutation — 시드 스택·단방향', () => {
     await ruleRow.getByRole('button', { name: '삭제' }).click();
     await expect(ruleRow).toHaveCount(0, { timeout: 15_000 });
   });
+
+  // 기기 제어 토글 WS 왕복 — onToggle 은 낙관적 갱신(2000ms 내 미확정 시 롤백+에러배너) 후 ws.sendControl.
+  // matter-sim 이 device_state 로 확정하면 값 유지, 미확정이면 롤백된다. 따라서 "롤백창 경과 후에도 유지"가
+  // WS 왕복(낙관적 단독과 구분)의 증거. 성공 경로엔 토스트 없음(web 은 실패만 인라인 에러) → 에러배너 부재도 단언.
+  test('기기 제어 토글 → WS 왕복 확정(낙관적 롤백 없음·에러 없음) — 원복', async ({ page }) => {
+    await page.goto('/');
+    // 거실(기본 탭) 거실등 = 제어 가능(cl6 OnOff). 카드 내 토글 버튼 텍스트 켜짐/꺼짐.
+    const card = page.locator('.dev-card').filter({ hasText: '거실등' });
+    await expect(card).toBeVisible();
+    const toggle = card.getByRole('button');
+    const before = (await toggle.innerText()).trim();      // '켜짐' | '꺼짐'
+    const after = before === '켜짐' ? '꺼짐' : '켜짐';
+
+    await toggle.click();
+    await expect(toggle).toHaveText(after);                // 낙관적 즉시 반영
+    await page.waitForTimeout(2500);                       // 낙관적 롤백창(2000ms) 경과 대기
+    await expect(toggle).toHaveText(after);                // 유지 = matter-sim device_state 확정 도착(WS 왕복)
+    await expect(page.getByText('응답 없음')).toHaveCount(0); // 성공 경로 = 롤백 에러배너 부재
+
+    // 원복(멱등) — 동일 왕복으로 baseline 복귀.
+    await toggle.click();
+    await expect(toggle).toHaveText(before);
+    await page.waitForTimeout(2500);
+    await expect(toggle).toHaveText(before);
+  });
 });
