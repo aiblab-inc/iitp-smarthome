@@ -538,6 +538,10 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):  # 비-POSIX 플랫폼 방어
             loop.add_signal_handler(sig, stop.set)
 
+    # 하트비트(liveness)는 캐시 워밍(readiness)과 분리 — initialize_cache 가 KMA API 429/다운으로
+    # 블록돼도 health(omnihub:sys:health:kma)는 즉시·지속 기록된다. relay lazy-connect + 자체 재시도(5s).
+    heartbeat_task = asyncio.create_task(heartbeat_loop(relay, log))
+
     try:
         while not stop.is_set():
             try:
@@ -549,7 +553,6 @@ async def main() -> None:
                 worker = asyncio.gather(
                     loop_current(provider, relay, log),
                     loop_forecast(provider, relay, log),
-                    heartbeat_loop(relay, log),
                 )
                 stopper = asyncio.create_task(stop.wait())
                 await asyncio.wait({worker, stopper}, return_when=asyncio.FIRST_COMPLETED)
@@ -569,6 +572,9 @@ async def main() -> None:
                 outer_delay = min(outer_delay * 2, REDIS_OUTER_RETRY_MAX_S)
     finally:
         log.info("종료 신호 수신, relay 채널 정리")
+        heartbeat_task.cancel()  # relay.close() 전에 하트비트 정리(relay 사용처)
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await heartbeat_task
         with contextlib.suppress(Exception):
             await relay.close()
         # 종료 시 sys:health:kma TTL 만료로 자연 사망 판정. sys:services 해제는 Supervisor(disable/remove) 소관.
