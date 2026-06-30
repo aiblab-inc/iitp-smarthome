@@ -249,6 +249,18 @@ func main() {
 			continue
 		}
 		tokens[r.Email] = t
+		// 프로필 미러 시드 — self PUT(B3 write-through → aib-auth + state:home:profiles + messenger_routing
+		// 투영). /me=토큰 신원이라 id 불요·멱등(merge). 시드 직후 메신저(텔레그램) 라우팅 동작 보장
+		// (flat account_telegram 키 = profileForm/projectMessengerRouting canon). setup.tsx 동형.
+		if len(r.ProfileData) > 0 {
+			status := call(http.MethodPut, api+"/member-profiles/me", t,
+				map[string]any{"profile_data": r.ProfileData}, nil)
+			if status < 200 || status >= 300 {
+				log.Warn("P6 profile mirror seed failed", "email", r.Email, "status", status)
+			} else {
+				log.Info("P6 profile mirror seeded", "email", r.Email)
+			}
+		}
 		if r.Pin != "" {
 			status := call(http.MethodPut, idp+"/auth/me/pin", t,
 				map[string]any{"current_password": r.Password, "new_pin": r.Pin}, nil)
@@ -349,14 +361,14 @@ func p4Spaces(api, token string, want []seedSpace) map[string]string {
 }
 
 func p5Resident(idp, token string, r resident) {
+	// minimal 생성(setup.tsx 동형) — profile_data 는 P6 가 self PUT /api/member-profiles/me 로 단일 권위
+	// write(B3 write-through → aib-auth + gateway 미러 + messenger_routing 투영). 여기서 직접 넣으면
+	// aib-auth 에만 쓰여 gateway 미러가 비어(messenger 라우팅 단절) remirror 전까지 E2E 가 깨진다.
 	body := map[string]any{
 		"email":    r.Email,
 		"password": r.Password,
 		"name":     r.Name,
 		"status":   "ACTIVE",
-	}
-	if r.ProfileData != nil {
-		body["profile_data"] = r.ProfileData
 	}
 	status := call(http.MethodPost, idp+"/admin/users", token, body, nil)
 	switch {
