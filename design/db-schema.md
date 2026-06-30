@@ -153,7 +153,7 @@ CREATE TABLE automation_rules (
 **direct_control 룰 규약** (결정 기록: DESIGN.md D21 §21.1-8):
 
 - **action 형식**: 명령 시퀀스 JSON 배열 — `[{op:"invoke", node_id, ep, cl, command, params?} | {op:"write", node_id, ep, cl, attribute, value}]`. 무LLM 즉시 실행(의존성 = Redis 이벤트 + Matter gRPC).
-- **검증**: 생성(INSERT) 시점과 실행 시점 모두 D5 라우터 검증(HomeContext min/max/enum·오프라인 차단) — LLM만 생략.
+- **검증**: 생성(INSERT)·수정(action 변경) 시점과 실행 시점 모두 D5 라우터 검증(HomeContext min/max/enum·오프라인 차단) — LLM만 생략.
 - **실패 처리**: 전 항목 best-effort(항목 간 독립 명령). 재시도는 gRPC ServiceConfig(D8)만. 이력 result = `success`(전부) / `partial_failure`(일부) / `error`(전부 실패).
 - **결과 통지(선택)**: `severity`·`audience`·`template` 설정 시 실행 직후 템플릿+항목별 결과로 무LLM `NotificationEvent` 발행(critical=전 채널 강제). 비워두면 통지 없음.
 

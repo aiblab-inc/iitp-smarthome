@@ -783,7 +783,21 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"트리거 검증 실패: {err}")
             sets.append("trigger_events = ?"); params.append(request.trigger_events)
         if request.HasField("action"):
-            sets.append("action = ?"); params.append(request.action)
+            # 저장된 action_type 이 direct_control 이면 commands 재검증(생성과 대칭 — D5, advisor 2026-06-30).
+            # _db_get_rule 은 _RULE_MSG_COLS 순서 → action_type=row[8].
+            row0 = await asyncio.to_thread(_db_get_rule, request.rule_id)
+            if row0 and (row0[8] or "control") == "direct_control":
+                try:
+                    cmds = json.loads(request.action or "[]")
+                except Exception:
+                    await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "direct_control commands JSON 파싱 실패")
+                    return
+                cerr = _validate_direct_commands(self.core, cmds)
+                if cerr:
+                    await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"명령 검증 실패: {cerr}")
+                sets.append("action = ?"); params.append(json.dumps(cmds, ensure_ascii=False))
+            else:
+                sets.append("action = ?"); params.append(request.action)
         if request.HasField("severity"):
             if request.severity not in ("normal", "critical"):
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "severity 는 normal|critical")
