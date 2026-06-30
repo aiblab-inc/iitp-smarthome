@@ -128,11 +128,13 @@ export function SetupWizard() {
   const pxToMX = (px: number) => (px - offsetX) / scale;
   const pxToMY = (py: number) => (py - offsetY) / scale;
 
-  // 세대원 = 이름·역할·이메일만(setup 은 minimal 생성 — admin.createUser, §11-13 "신규 이메일만").
-  // 상세 5레이어 프로필은 운영 화면 M6(/admin/members)에서 편집한다(setup 에서 수집 안 함).
+  // 세대원 = 이름·이메일만(setup 은 minimal 생성 — admin.createUser, §11-13 "신규 이메일만").
+  // 전원 resident 자동배정(seed assign_on_activation) — caregiver/admin 지정은 운영 화면 M6/M7
+  // (/admin/members) 책임(setup 은 역할 선택을 두지 않는다 — createUser 가 role 미전달이라 무동작이었음).
+  // 상세 5레이어 프로필도 M6 에서 편집한다(setup 에서 수집 안 함).
   interface MemberProfile {
     name: string;
-    role: string;
+    role: string;               // 'admin'(본인 skip 마커) | 'resident' — setup 내부용(사용자 선택 아님)
     email?: string;             // Member's login email (required by aib-auth)
   }
 
@@ -144,7 +146,6 @@ export function SetupWizard() {
   });
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState('resident');
   // step5 에서 SDK 로 생성한 세대원의 임시 자격 — step6(완료)에서 관리자에게 핸드오프용으로 표시.
   const [createdCreds, setCreatedCreds] = useState<{ name: string; email: string; password: string }[]>([]);
 
@@ -389,7 +390,7 @@ export function SetupWizard() {
   const addMember = () => {
     if (newMemberName.trim()) {
       const email = newMemberEmail.trim() || `${newMemberName.trim().replace(/\s+/g, '').toLowerCase()}-${Date.now()}@family.local`;
-      setMembers([...members, { name: newMemberName.trim(), email, role: newMemberRole }]);
+      setMembers([...members, { name: newMemberName.trim(), email, role: 'resident' }]);
       setNewMemberName('');
       setNewMemberEmail('');
     }
@@ -700,10 +701,6 @@ export function SetupWizard() {
             <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
               <input type="text" className="form-input" style={{ flex: 1 }} value={newMemberName} onChange={(e) => setNewMemberName(e.target.value)} placeholder="이름" onKeyDown={(e) => e.key === 'Enter' && addMember()} />
               <input type="email" className="form-input" style={{ flex: 1.5 }} value={newMemberEmail} onChange={(e) => setNewMemberEmail(e.target.value)} placeholder="이메일 (미입력 시 가상 생성)" onKeyDown={(e) => e.key === 'Enter' && addMember()} />
-              <select className="form-input" value={newMemberRole} onChange={(e) => setNewMemberRole(e.target.value)} style={{ maxWidth: '120px', background: '#100d23' }}>
-                <option value="resident">거주자</option>
-                <option value="caregiver">돌봄보호자</option>
-              </select>
               <button className="btn btn-secondary" onClick={addMember} style={{ whiteSpace: 'nowrap' }}>등록</button>
             </div>
             <div className="spaces-list">
