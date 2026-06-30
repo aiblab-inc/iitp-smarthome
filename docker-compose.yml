@@ -6,7 +6,8 @@
 # gateway 는 양 네트워크에 걸쳐 Tyk(auth-net)·auth-server(auth-net)·제어망(core-net)을 잇는다.
 # 진입점: Tyk http://localhost:8080  (→ gateway:8080 로 프록시)
 #
-# 전제: aib-auth 이미지 pull 권한(GitLab registry) — starter-kit 와 동일.
+# 전제: aib-auth 이미지 pull 권한(GitLab registry).
+# auth/tyk 런타임 설정 정본: deploy/auth/{keys,config} · deploy/tyk/{tyk.conf,policies} · deploy/tyk-apps.
 
 services:
   # ───────────────────────── 인증 평면 (auth-net) ─────────────────────────
@@ -32,7 +33,7 @@ services:
 
   auth-server:
     restart: unless-stopped
-    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.15.0
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.16.0
     environment:
       DATABASE_URL: "file:/app/data/dev.db"
       PORT: "3000"
@@ -68,9 +69,9 @@ services:
       WALLPAD_S2S_CLIENT_ID: "${WALLPAD_S2S_CLIENT_ID:-wallpad-s2s}"
       WALLPAD_S2S_CLIENT_SECRET: "${WALLPAD_S2S_CLIENT_SECRET:-dev-wallpad-secret-change-in-prod}"
     volumes:
-      - ./starter-kit/keys:/app/keys
+      - ./deploy/auth/keys:/app/keys
       - dev-auth-db:/app/data
-      - ./starter-kit/config:/app/config
+      - ./deploy/auth/config:/app/config
     depends_on:
       auth-redis: { condition: service_healthy }
       mailpit: { condition: service_started }
@@ -87,9 +88,9 @@ services:
     image: tykio/tyk-gateway:v5.8.14
     ports: ["8080:8080"]   # 외부 진입점
     volumes:
-      - ./starter-kit/tyk/tyk.conf:/opt/tyk-gateway/tyk.conf:ro
+      - ./deploy/tyk/tyk.conf:/opt/tyk-gateway/tyk.conf:ro
       - ./deploy/tyk-apps:/opt/tyk-gateway/apps:ro          # ← 컨테이너 변형(gateway:8080 타깃)
-      - ./starter-kit/tyk/policies:/opt/tyk-gateway/policies:ro
+      - ./deploy/tyk/policies:/opt/tyk-gateway/policies:ro
     depends_on:
       auth-redis: { condition: service_healthy }
       auth-server: { condition: service_healthy }

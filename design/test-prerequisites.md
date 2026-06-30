@@ -48,7 +48,7 @@
 |---|---|---|---|---|
 | 1 | **S2S 시크릿** `GATEWAY_S2S_CLIENT_SECRET`·`WALLPAD_S2S_CLIENT_SECRET`(+id) | env(compose `auth-server`) | 배포 env(`${ENV_VAR}`), dev 기본값 존재 | dev 기본값 OK |
 | 2 | **auth 도메인 seed** (scope·role `resident`·group·`gateway-s2s`[`impersonation_ceiling`]·`wallpad-s2s`) | `SEED_FILE=omnihub-seed.json` | aib-auth 기동 시 자동 | **정합 완료** |
-| 3 | **profile-definitions** 18필드 | `PROFILE_DEFINITIONS_PATH` | `starter-kit/config/profile-definitions.json` | **존재** |
+| 3 | **profile-definitions** 18필드 | `PROFILE_DEFINITIONS_PATH` | `deploy/auth/config/profile-definitions.json` | **존재** |
 | 4 | **bootstrap admin 1명**(대표거주자) | aib-auth(런타임) | `POST /setup/bootstrap` — **seed로 불가**, 수동 1회 | 수동 |
 | 5 | **household 행**(주소·타임존·locale) | gateway.db + Redis 미러 | `PUT /api/household` (또는 setup 마법사) | 수동 |
 | 6 | **공간 N개**(거실·안방…) | gateway.db `spaces` | `POST /api/spaces` | 수동 |
@@ -113,7 +113,7 @@
 ## 6. 풀 통합 부트스트랩 순서 (수동 첫 단계 — 스크립트화 가능)
 
 ```
-① aib-auth 스택 기동 (starter-kit / full.yml auth-server+tyk+redis+mailpit)
+① aib-auth 스택 기동 (`docker-compose.yml` auth-server+tyk+redis+mailpit)
    → SEED_FILE(omnihub-seed.json) 자동 적용: scope·role·group·S2S client
 ② POST /setup/bootstrap {admin:{email,password,name}}   → 첫 admin(__admin__=admin:*)
    ※ 이 admin이 대표거주자: omnihub:resident(resident role assign_on_activation)도 부여되는지 확인
@@ -138,8 +138,8 @@
 | 격리·mock 스위치 | `design/decoupled-development-strategy.md §2` |
 | dev 스택(모킹) | `docker-compose.yml` |
 | 풀 통합 스택 | `docker-compose.yml` |
-| auth seed | `starter-kit/config/omnihub-seed.json` |
-| 프로필 정의(18필드) | `starter-kit/config/profile-definitions.json` · `design/member-profiles.md §2` |
+| auth seed | `deploy/auth/config/omnihub-seed.json` |
+| 프로필 정의(18필드) | `deploy/auth/config/profile-definitions.json` · `design/member-profiles.md §2` |
 | 인증 흐름 | `design/auth.md §2.1·§2.9` |
 | 재실 | `design/presence.md` · `design/db-schema.md §2.4` |
 | B3 핸드오프 | `design/archive/handoff-aib-auth-B3-profile-write.md` (아카이브) |
