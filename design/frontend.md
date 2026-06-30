@@ -467,7 +467,7 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
 *   **트리거 빌더**(배열=OR, 여러 개 추가): ① **반복**(요일 토글 + 시각 + 간격 + 기간[없음/N회/날짜]) — 간격·기간 없으면 `cron`, 있으면 `rrule`(DTSTART;TZID + RRULE 대문자, 단순화 = 서수·SETPOS 제외) 자동 emit · ② **특정 일시**(`datetime`) · ③ **상태 이벤트**(`event` — source·entity·attribute·comparison·value, `evt:` 접두는 비교 생략) · ④ **부재**(`absence` — entity·window_minutes) · ⑤ **고급**(raw JSON — 미인식 트리거 무손실 보존·복잡 rrule 직접입력). 편집 로드 시 cron(단순형)·datetime·event·absence는 구조화 hydrate, 그 외(rrule 등)는 raw 폴백.
 *   **액션 3종 폼**: **제어**(control — 자연어 textarea) · **알림**(notify — severity·audience·template·dedup) · **직접제어**(direct_control — commands[] 빌더: op invoke/write × node·ep·cl·command|attribute·value). 값 검증(트리거·기기 실재·명령)은 **Agent 정본 경로**(chat 도구와 동일)에 위임 → 실패 시 Gateway 400 → 폼이 안내.
 *   **작성자 표시·감사(attribution) — 권한 분리 아님**: 단일세대 동등권(누구나 모든 룰 편집·토글·삭제) 보존. `created_by`/`updated_by`(user_id)는 표시·감사 전용. 이름 해석 = `GET /api/wallpad/members`(`{id,name}` resident-gated). 폼 경로만 actor 기록(Gateway가 세션 user_id 전파), chat 생성 룰은 NULL("—"). 정본 = `db-schema.md §3.1`·`svc-gateway.md` 자동화 REST·`svc-agent.md` 규칙 등록 도구.
-*   **라이브 갱신**: 현재 mutation 후 refetch(낙관 없음). 교차 클라 라이브 구독(`rules_updated`→WS)은 WS 레인 미배선이라 후속(잔여).
+*   **라이브 갱신**: mutation 후 refetch(낙관 없음) + **여러 화면 실시간 동기화 ✅ 구현(2026-06-30)**: 누군가(다른 탭·월패드·세대원·chat 도구·확장 시드)가 규칙을 바꾸면 모든 열린 화면이 자동 refetch. 배선 = agent `rules_updated` 발행(기존) → Gateway 구독 goroutine(8.2.6)이 `{type:automation_rules_changed}` `broadcastToAll` → `@omnihub/ui onRules` → `/automation` 화면 `load()`. signal-only(floorplan·extensions live-sync와 동형 패턴).
 
 ### 7) 라우팅·셸 골격 (2026-06-20 확정)
 chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 정한다 — 홈이 이미 좌우 2-pane이라 좌측 사이드바를 더하면 3열이 되어 chat·패널이 모두 비좁아지기 때문이다.
