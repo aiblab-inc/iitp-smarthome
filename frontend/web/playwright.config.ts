@@ -1,6 +1,6 @@
 // 브라우저 E2E 하네스(설계 §11-7 "UI 레벨 검증" 갭 — home-seed REST 쌍둥이가 못 보는 마법사/화면/WS 구동을 커버).
-// 단일 하네스 · project 분리(빌드/baseURL × 스택상태 × auth 신원). 1단계: setup project(클린 스택 전제).
-// 후속: web-admin·web-user(storageState, 시드 스택) · wallpad(baseURL /wallpad/, client토큰). e2e/README.md 참조.
+// 단일 하네스 · project 분리(빌드/baseURL × 스택상태 × auth 신원). 구현: setup(클린) · web-admin·web-user(시드).
+// 후속: wallpad(baseURL /wallpad/, client토큰). e2e/README.md 참조.
 import { defineConfig, devices } from '@playwright/test';
 
 // 실 스택 진입점(Tyk ingress, web 은 `/`). 기본=로컬 compose Tyk. CI/원격은 E2E_BASE_URL 로 오버라이드.
@@ -43,8 +43,19 @@ export default defineConfig({
       dependencies: ['auth-admin'],            // 먼저 admin 로그인 storageState 생성
       use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/admin.json' },
     },
+    // auth-user: 실 /login 으로 resident(엄마) 로그인 → storageState 저장(web-user 의존). admin:* 없음.
+    {
+      name: 'auth-user',
+      testMatch: /auth\.user\.setup\.ts/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'web-user',
+      testMatch: /user\/.*\.spec\.ts/,
+      dependencies: ['auth-user'],             // 먼저 resident 로그인 storageState 생성
+      use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/resident.json' },
+    },
     // ── 후속 project ──
-    // { name: 'web-user', testMatch: /user\/.*\.spec\.ts/, dependencies: ['auth-user'], use: { ...devices['Desktop Chrome'], storageState: 'e2e/.auth/resident.json' } },
     // { name: 'wallpad',  testMatch: /wallpad\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WALLPAD_URL ?? `${BASE_URL}/wallpad/` } },
   ],
 });

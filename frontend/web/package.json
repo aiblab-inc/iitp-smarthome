@@ -7,6 +7,7 @@
     "build": "tsc && vite build",
     "e2e:setup": "playwright test --project=setup",
     "e2e:admin": "playwright test --project=web-admin",
+    "e2e:user": "playwright test --project=web-user",
     "e2e:report": "playwright show-report"
   },
   "devDependencies": {

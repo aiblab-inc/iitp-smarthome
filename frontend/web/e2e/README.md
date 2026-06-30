@@ -37,13 +37,24 @@ docker compose --profile seed run --rm home-seed
 E2E_BASE_URL=http://localhost:8080 npm run e2e:admin
 ```
 
-## ⚠️ setup vs web-admin = 스택 상태가 반대 (절대 동시 실행 금지)
-- **setup** project → **클린(미부트스트랩)** 스택. **web-admin** → **시드(configured)** 스택.
+## web-user project — ⚠️ 시드(configured) 스택 전제
+resident:* 세션으로 **사용자 화면**(홈 2-pane·프로필)을 검증한다. 핵심 = **admin/user 신원 분기**:
+거주자는 홈/자동화/프로필만 보고 **'관리' 내비는 노출되지 않아야** 한다(클라 scope 게이팅 불변식).
+`auth-user`(의존)가 실 `/login` 으로 resident 로그인 → `e2e/.auth/resident.json` 저장.
+resident 계정 = `mom@omnihub.test`(home-seed 엄마, admin:* 없음).
+
+```bash
+# 시드 스택(web-admin 과 동일 전제) — docker compose up -d + home-seed 후
+E2E_BASE_URL=http://localhost:8080 npm run e2e:user
+```
+
+## ⚠️ setup vs web-admin/web-user = 스택 상태가 반대 (절대 동시 실행 금지)
+- **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user** → **시드(configured)** 스택.
 - 그래서 `playwright test`(전 project)를 그냥 돌리면 둘 중 하나는 반드시 실패. **항상 `--project` 로 분리 실행**
-  (`npm run e2e:setup` / `npm run e2e:admin`). 바레 `e2e` 스크립트는 의도적으로 제거됨.
-- CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin(+후속).
+  (`npm run e2e:setup` / `npm run e2e:admin` / `npm run e2e:user`). 바레 `e2e` 스크립트는 의도적으로 제거됨.
+- web-admin·web-user 는 **같은 시드 스택**을 공유하므로 함께 실행 가능(`playwright test --project=web-admin --project=web-user`).
+- CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin·web-user(+후속).
 
 ## 후속 project
-- `web-user`: 같은 web 빌드, resident `storageState` 만 분기 → `e2e/user/*` + `auth-user` setup.
 - `wallpad`: baseURL `/wallpad/`(별도 빌드)·client 토큰+PIN 드로어 → `e2e/wallpad/*`.
 - `playwright.config.ts` 의 주석 스캐폴드를 활성화하면 된다.
