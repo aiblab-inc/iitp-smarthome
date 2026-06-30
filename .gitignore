@@ -125,6 +125,10 @@ frontend/web/public/assets/floorplan-templates/
 # =============================================================================
 /gateway
 /scheduler
+/supervisor
+/relay
+/home-seed
+/ext-seed
 services/gateway/gateway
 services/gateway/gateway_test_build
 services/scheduler/scheduler
