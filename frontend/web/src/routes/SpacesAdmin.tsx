@@ -300,6 +300,7 @@ function PinPlacement() {
   const ws = useWS();
   const states = useDeviceStore(ws.store);
   const [floorplan, setFloorplan] = useState<CartesianData | null>(null);
+  const [fpLoaded, setFpLoaded] = useState(false); // 첫 GET 완료 latch — 로딩 중 CTA 플래시 방지. WS 재로드엔 불변(in-place 갱신).
   const [placements, setPlacements] = useState<Placement[]>([]);
   const [devices, setDevices] = useState<AssignedDevice[]>([]);
   const [unregistered, setUnregistered] = useState<AssignedDevice[]>([]);
@@ -309,7 +310,7 @@ function PinPlacement() {
   const { push: pushToast } = useToasts(); // 전역 토스트 레인(§11-7) — 기존 pushToast(type,text) 시그니처 호환
 
   const loadFloorplan = () =>
-    apiGet<{ data: CartesianData }>('/api/floorplan').then((r) => setFloorplan(r.data)).catch(() => setFloorplan(null));
+    apiGet<{ data: CartesianData }>('/api/floorplan').then((r) => setFloorplan(r.data)).catch(() => setFloorplan(null)).finally(() => setFpLoaded(true));
   const loadPlacements = () =>
     apiGet<{ placements: Placement[] }>('/api/placements').then((r) => setPlacements(r.placements ?? [])).catch(() => setPlacements([]));
   const loadDevices = () =>
@@ -426,6 +427,9 @@ function PinPlacement() {
       .catch(() => { pushToast('err', '추가 실패'); });
   };
 
+  // 첫 GET 완료 전에는 로딩 표시(StructureMode 와 정합) — null 을 "없음"으로 단정해 CTA 를 플래시하지 않는다.
+  if (!fpLoaded) return <div className="admin-body"><p className="admin-note">불러오는 중…</p></div>;
+
   if (!floorplan) {
     return (
       <div className="admin-body admin-empty-cta">
@@ -473,6 +477,7 @@ function PinPlacement() {
         <FloorplanView
           data={floorplan}
           pins={pins}
+          spaces={spaces}
           selectedSpaceId={null}
           selectedPinKey={selected?.key ?? null}
           onPinClick={(p) => setSelected(p)}
