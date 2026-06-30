@@ -1,18 +1,51 @@
 #!/usr/bin/env bash
 # OmniHub 가상 Matter 기기 전체 자동 커미셔닝 스크립트
+# 커미셔닝은 omnihub:resident 인가가 필요(2026-06-24 MOCK_AUTH 폐지 후) → admin 로그인으로 Bearer 토큰을 선취득한다.
+# admin 은 대표거주자 겸용이라 JWT 에 omnihub:resident 포함(D19②/G1) → commission 게이트(resident) 통과.
+# ⚠️ 부트스트랩(setup) 완료 후에만 동작 — admin 계정이 있어야 로그인 가능.
 # 사용법:
-#   ./commission-all.sh
-#   GATEWAY_URL=http://192.168.1.10:8080 SIM_URL=http://192.168.1.20:5600 ./commission-all.sh
+#   ADMIN_EMAIL=admin@omnihub.test ADMIN_PASSWORD='Passw0rd!' ./commission-all.sh
+#   ADMIN_EMAIL=... ADMIN_PASSWORD=... GATEWAY_URL=http://192.168.1.10:8080 SIM_URL=http://192.168.1.20:5600 ./commission-all.sh
 set -euo pipefail
 
 GATEWAY_URL="${GATEWAY_URL:-http://localhost:8080}"
 SIM_URL="${SIM_URL:-http://localhost:5600}"
 DELAY="${COMMISSION_DELAY:-3}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+
+if [[ -z "$ADMIN_EMAIL" || -z "$ADMIN_PASSWORD" ]]; then
+  echo "ADMIN_EMAIL / ADMIN_PASSWORD 환경변수가 필요합니다 (setup 으로 만든 대표거주자 계정)." >&2
+  echo "예) ADMIN_EMAIL=admin@omnihub.test ADMIN_PASSWORD='Passw0rd!' ./commission-all.sh" >&2
+  exit 1
+fi
 
 node --input-type=module - << NODEVARS
 const simUrl = '${SIM_URL}';
 const gwUrl  = '${GATEWAY_URL}';
 const delay  = ${DELAY};
+const email  = '${ADMIN_EMAIL}';
+const pass   = '${ADMIN_PASSWORD}';
+
+// ── admin 로그인 → Bearer 토큰(home-seed P2 동형: POST /idp/auth/login → access_token) ──
+let token;
+try {
+  const lr = await fetch(\`\${gwUrl}/idp/auth/login\`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password: pass }),
+  });
+  if (!lr.ok) {
+    console.error(\`로그인 실패 (\${lr.status}) — setup 부트스트랩 완료·자격증명을 확인하세요.\`);
+    process.exit(1);
+  }
+  token = (await lr.json()).access_token;
+  if (!token) { console.error('로그인 응답에 access_token 없음'); process.exit(1); }
+} catch (e) {
+  console.error('aib-auth(/idp) 에 연결할 수 없습니다:', gwUrl, e.message);
+  process.exit(1);
+}
+console.log(\`로그인 OK (\${email}) — Bearer 토큰 취득\n\`);
 
 let res;
 try {
@@ -32,7 +65,7 @@ for (const dev of devices) {
   try {
     const r = await fetch(\`\${gwUrl}/api/devices/commission\`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Authorization': \`Bearer \${token}\` },
       body: JSON.stringify({ pairing_code: dev.pairing_code }),
     });
     console.log(r.ok ? 'OK' : \`FAIL (\${r.status})\`);
