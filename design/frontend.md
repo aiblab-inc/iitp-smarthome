@@ -451,6 +451,13 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
 *   **Passkey 등록 UI(§6 미결)**도 SDK `passkeyRegisterInitiate/Verify`로 backed → 본 섹션에 귀속(항목4).
 *   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
+**✅ `/profile` 화면 구현 설계 확정(2026-06-30) — U6(본인 profileData)+U7(메신저)+U12(계정·보안) 묶음 4섹션:**
+*   **① 신원**: 이름 편집 = `updateMe({name})`(top-level User, 미러 무관·self). 이메일 = **read-only 표시**(self 변경 경로 부재 — SDK `updateMe`·aib-auth `PATCH /auth/me` 모두 email 미포함; 변경은 admin 이 M6 `updateUserEmail`, v0.16.0).
+*   **② 프로필(U6)+③ 메신저(U7)**: M6 의 **5레이어 폼을 공유 컴포넌트로 추출**(현 `MembersAdmin.tsx` LAYERS·hydrate·buildProfile → web `components/` 공유, 중복 0)해 재사용. 메신저(account_telegram/discord)는 M6 와 동일하게 profileData ⑥ 레이어로 포함. **쓰기 = Gateway `PUT /api/member-profiles/me`**(self scope-gate + **미러 write-through**) — SDK `updateMe(profileData)` 는 미러(`state:home:profiles`) 미갱신이라 Agent 미독 → 불채택. 읽기 = `GET /api/member-profiles/me`. **민감정보(🔴 레이어5) = 본인이라 auto-revealed**(§9-B, 개인 단말) — 공유 폼의 `revealSensitive` prop 으로 M6(게이트)↔/profile(자동) 분기.
+*   **④ 계정·보안(U12)**: 위 표 SDK 직접. **`deletePasskey` 는 OTT 선발급 필요** — `issueOneTimeToken({scope:'tmp:auth:account:execute'})` → `deletePasskey(passkeyId, ott)`. 패스키 목록 = `getMFAStatus().passkeys`.
+*   **self-delete 제외(2026-06-30 결정)**: 본인 계정 삭제(`deleteMe`)는 미포함 — 세대원 계정 생명주기는 admin M6 담당(자가삭제=운영 혼란·마지막 admin 잠금 위험). §11-6-b 범위는 비번·MFA·Passkey·PIN 자격 관리로 한정.
+*   **데이터 일관**: name·email 표시는 `AuthContext`(SDK `getCachedUser`/`fetchMe`) 소스. 저장 후 profileData 는 refetch(M6 ② 패턴).
+
 ### 7) 라우팅·셸 골격 (2026-06-20 확정)
 chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 정한다 — 홈이 이미 좌우 2-pane이라 좌측 사이드바를 더하면 3열이 되어 chat·패널이 모두 비좁아지기 때문이다.
 
