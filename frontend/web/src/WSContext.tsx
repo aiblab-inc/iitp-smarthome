@@ -1,6 +1,6 @@
 // 셸 단일 /ws 소유(§11-7). auth=browser SDK OTT(web 전용), 라우팅=@omnihub/ui createWSRouter(§2-C 공유).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSAutomationRulesChangedMsg, type WSNotifyMsg, type WSRouter } from '@omnihub/ui';
+import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSAutomationRulesChangedMsg, type WSDeviceRegistryChangedMsg, type WSNotifyMsg, type WSRouter } from '@omnihub/ui';
 import { authClient } from './auth';
 
 export interface WSApi {
@@ -15,6 +15,8 @@ export interface WSApi {
   onExtensions: (h: (m: WSExtensionsChangedMsg) => void) => () => void;
   /** 자동화 규칙 변경 구독(§11-2). /automation 화면이 목록 refetch(여러 화면 실시간 동기화). */
   onRules: (h: (m: WSAutomationRulesChangedMsg) => void) => () => void;
+  /** 기기 레지스트리 변경 구독. 수신 클라가 /api/devices refetch(grid 재그룹·핀 라벨·신규 핀). */
+  onDeviceRegistry: (h: (m: WSDeviceRegistryChangedMsg) => void) => () => void;
   /** 알림성 이벤트 구독(§11-7). 셸 ToastProvider 가 전역 토스트로 흡수. */
   onNotify: (h: (m: WSNotifyMsg) => void) => () => void;
 }
@@ -63,6 +65,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
     onFloorplan: (h) => routerRef.current?.onFloorplan(h) ?? (() => {}),
     onExtensions: (h) => routerRef.current?.onExtensions(h) ?? (() => {}),
     onRules: (h) => routerRef.current?.onRules(h) ?? (() => {}),
+    onDeviceRegistry: (h) => routerRef.current?.onDeviceRegistry(h) ?? (() => {}),
     onNotify: (h) => routerRef.current?.onNotify(h) ?? (() => {}),
   }), [store, connected]);
 

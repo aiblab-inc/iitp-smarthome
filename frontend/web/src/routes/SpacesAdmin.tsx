@@ -322,6 +322,7 @@ function PinPlacement() {
   useEffect(() => { loadFloorplan(); loadPlacements(); loadDevices(); loadSpaces(); }, []);
   useEffect(() => { setLabelDraft(selected?.label ?? ''); }, [selected]);
   useEffect(() => ws.onFloorplan((m) => { if (m.scope === 'geometry') loadFloorplan(); else loadPlacements(); }), [ws]);
+  useEffect(() => ws.onDeviceRegistry(() => { loadDevices(); loadSpaces(); }), [ws]);
 
   const byNode = useMemo(() => {
     const map = new Map<string, AssignedDevice>();

@@ -7,6 +7,9 @@ export interface WSExtensionsChangedMsg { type: 'extensions_changed'; name: stri
 // 자동화 규칙 변경 신호(여러 화면 실시간 동기화, §11-2). signal-only — 수신 클라가 목록 refetch.
 export interface WSAutomationRulesChangedMsg { type: 'automation_rules_changed' }
 
+// 기기 레지스트리 변경 신호(공간배정·라벨·신규등록, §13-6). signal-only — 수신 클라가 /api/devices refetch.
+export interface WSDeviceRegistryChangedMsg { type: 'device_registry_changed' }
+
 // 알림성 이벤트(셸 전역 토스트 레인, §11-7). 현재 = 커미셔닝 결과. 향후 추가 시 union 확장.
 export interface WSCommissioningResultMsg { type: 'commissioning_result'; success: boolean; node_id?: string; reason?: string }
 export type WSNotifyMsg = WSCommissioningResultMsg;
@@ -30,6 +33,8 @@ export interface WSRouter {
   onExtensions: (h: (m: WSExtensionsChangedMsg) => void) => () => void;
   /** 자동화 규칙 변경 구독(여러 화면 실시간 동기화, §11-2). 수신 시 목록 refetch. */
   onRules: (h: (m: WSAutomationRulesChangedMsg) => void) => () => void;
+  /** 기기 레지스트리 변경 구독(공간배정·라벨·신규등록). 수신 시 /api/devices refetch. */
+  onDeviceRegistry: (h: (m: WSDeviceRegistryChangedMsg) => void) => () => void;
   /** 알림성 이벤트 구독(셸 전역 토스트, §11-7). commissioning_result 등. */
   onNotify: (h: (m: WSNotifyMsg) => void) => () => void;
   close: () => void;
@@ -40,6 +45,7 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
   const floorplanHandlers = new Set<(m: WSFloorplanChangedMsg) => void>();
   const extensionsHandlers = new Set<(m: WSExtensionsChangedMsg) => void>();
   const rulesHandlers = new Set<(m: WSAutomationRulesChangedMsg) => void>();
+  const deviceRegistryHandlers = new Set<(m: WSDeviceRegistryChangedMsg) => void>();
   const notifyHandlers = new Set<(m: WSNotifyMsg) => void>();
   let ws: WebSocket | null = null;
   let cancelled = false;
@@ -78,6 +84,8 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
         extensionsHandlers.forEach((h) => h(msg as WSExtensionsChangedMsg));
       } else if (msg.type === 'automation_rules_changed') {
         rulesHandlers.forEach((h) => h(msg as WSAutomationRulesChangedMsg));
+      } else if (msg.type === 'device_registry_changed') {
+        deviceRegistryHandlers.forEach((h) => h(msg as WSDeviceRegistryChangedMsg));
       } else if (NOTIFY_TYPES.has(msg.type)) {
         notifyHandlers.forEach((h) => h(msg as WSNotifyMsg));
       } else {
@@ -97,6 +105,7 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
     onFloorplan: (h) => { floorplanHandlers.add(h); return () => floorplanHandlers.delete(h); },
     onExtensions: (h) => { extensionsHandlers.add(h); return () => extensionsHandlers.delete(h); },
     onRules: (h) => { rulesHandlers.add(h); return () => rulesHandlers.delete(h); },
+    onDeviceRegistry: (h) => { deviceRegistryHandlers.add(h); return () => deviceRegistryHandlers.delete(h); },
     onNotify: (h) => { notifyHandlers.add(h); return () => notifyHandlers.delete(h); },
     close: () => { cancelled = true; if (reauthTimer) clearInterval(reauthTimer); ws?.close(); },
   };

@@ -222,6 +222,19 @@ func publishFloorplanChanged(ctx context.Context, msg FloorplanChangedMsg) {
 	}
 }
 
+// publishDeviceRegistryChanged emits the device-registry live-bound signal (best-effort).
+// space_id/label assign 직후 호출 — 수신 대시보드가 /api/devices refetch.
+func publishDeviceRegistryChanged(ctx context.Context) {
+	if GlobalRedis == nil {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := GlobalRedis.PublishDeviceRegistryChanged(pubCtx, []byte(`{"type":"device_registry_changed"}`)); err != nil {
+		log.Warn("device_registry_changed publish failed (best-effort)", "err", err)
+	}
+}
+
 // CommissioningResultMsg is the WS payload pushed to clients when a Matter
 // device commissioning completes (success/failure). 'device_state'와 동일하게
 // type 디스크리미네이터 기반 flat JSON.
@@ -646,6 +659,24 @@ func main() {
 	// 그대로 팬아웃한다. 페이로드는 이미 WS-ready JSON(FloorplanChangedMsg)이라 verbatim 전달.
 	go func() {
 		sub := GlobalRedis.client.Subscribe(ctx, RedisChannelFloorplanChanged)
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				broadcastToAll([]byte(msg.Payload))
+			}
+		}
+	}()
+
+	// 기기 레지스트리 live-bound: device_registry_changed 신호를 구독해 전 대시보드 WS 클라에 verbatim 팬아웃.
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, RedisChannelDeviceRegistryChanged)
 		defer sub.Close()
 		ch := sub.Channel()
 		for {
@@ -1645,6 +1676,7 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.devicesCache.invalidate()
+		publishDeviceRegistryChanged(ctx)
 
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "device assigned successfully"})
 

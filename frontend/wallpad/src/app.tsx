@@ -32,6 +32,11 @@ function App() {
     apiGet<{ data: CartesianData }>('/api/floorplan').then((r) => setFloorplan(r.data)).catch(() => setFloorplan(null));
   const loadPlacements = () =>
     apiGet<{ placements: Placement[] }>('/api/placements').then((r) => setPlacements(r.placements ?? [])).catch(() => setPlacements([]));
+  const loadSpaces = () => apiGet<Space[]>('/api/spaces').then((d) => setSpaces(d ?? [])).catch(console.error);
+  const loadDevices = () =>
+    apiGet<{ assigned: WallpadDevice[]; unassigned?: unknown[] }>('/api/devices')
+      .then((d) => { setDevices(d.assigned ?? []); setUnassignedCount(d.unassigned?.length ?? 0); })
+      .catch(console.error);
 
   useEffect(() => {
     const ws = createBaselineWS(store, setConnected);
@@ -46,14 +51,13 @@ function App() {
     });
     // 평면도 live-bound(§13-6): 오서링 변경을 실시간 반영. scope=geometry→도면, 그 외→placement.
     const offFp = ws.onFloorplan((m) => { if (m.scope === 'geometry') loadFloorplan(); else loadPlacements(); });
-    return () => { off(); offFp(); ws.close(); };
+    const offReg = ws.onDeviceRegistry(() => loadDevices());
+    return () => { off(); offFp(); offReg(); ws.close(); };
   }, [store]);
 
   useEffect(() => {
-    apiGet<Space[]>('/api/spaces').then((d) => setSpaces(d ?? [])).catch(console.error);
-    apiGet<{ assigned: WallpadDevice[]; unassigned?: unknown[] }>('/api/devices')
-      .then((d) => { setDevices(d.assigned ?? []); setUnassignedCount(d.unassigned?.length ?? 0); })
-      .catch(console.error);
+    loadSpaces();
+    loadDevices();
     apiGet<{ summary?: string }>('/api/weather').then((w) => setWeather(w.summary ?? null)).catch(() => {});
     loadFloorplan();
     loadPlacements();
