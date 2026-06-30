@@ -86,8 +86,12 @@ function parseTrigger(d: Record<string, unknown>): EdTrigger {
   const type = d.type;
   if (type === 'cron' && typeof d.expression === 'string') {
     const f = d.expression.trim().split(/\s+/);
-    if (f.length === 5 && f[2] === '*' && f[3] === '*' && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1])) {
-      const dows = f[4] === '*' ? [] : f[4].split(',').map((x) => parseInt(x, 10)).filter((n) => n >= 0 && n <= 6);
+    // 단순 반복형만 구조화 hydrate — 분/시는 단일 정수, dow 는 '*' 또는 콤마목록(0-6)만.
+    // 범위(1-5)·스텝(*/2)·이름(MON) 등은 손실 변환 위험(예: parseInt("1-5")→1=월요일만)이라
+    // raw 행으로 무손실 폴백한다(advisor 2026-06-30).
+    const dowOk = f[4] === '*' || /^[0-6](,[0-6])*$/.test(f[4]);
+    if (f.length === 5 && f[2] === '*' && f[3] === '*' && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1]) && dowOk) {
+      const dows = f[4] === '*' ? [] : f[4].split(',').map((x) => parseInt(x, 10));
       return { kind: 'recurring', time: `${pad(+f[1])}:${pad(+f[0])}`, dows, interval: 1, start: '', endMode: 'none', count: 3, until: '' };
     }
   }
