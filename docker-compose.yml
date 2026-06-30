@@ -98,15 +98,14 @@ services:
     networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
 
   # 프론트 정적 진입(`/`) — Tyk omnihub-frontend 앱 타깃. SPA 폴백 + /wallpad/ + /assets/.
-  # 실 빌드 산출물 바인드마운트(옵션1, 2026-06-30) — web dist=루트 / wallpad dist=비중첩 경로(nginx root).
-  # 갱신은 각 프론트 `npm run build`(dist 라이브 반영). svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
+  # 단일 nginx 이미지가 web(/)+wallpad(/wallpad/) 동봉(deploy/web/Dockerfile, 2026-06-30 in-image 빌드 전환).
+  # 멀티스테이지(npm install→vite build)에서 dist 산출·nginx.conf 내장. svc-gateway.md "Tyk Ingress 라우팅 토폴로지".
   web:
     restart: unless-stopped
-    image: nginx:alpine
-    volumes:
-      - ./deploy/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./frontend/web/dist:/usr/share/nginx/html:ro            # web SPA(base=/)
-      - ./frontend/wallpad/dist:/usr/share/nginx/wp/wallpad:ro  # 월패드(base=/wallpad/) — nginx root=/usr/share/nginx/wp
+    build:
+      context: .
+      dockerfile: deploy/web/Dockerfile
+      secrets: [npmrc]   # @aiblab(GitLab 사설 레지스트리) 인증 — 빌드 시 .npmrc 주입, 이미지 미잔존
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/"]   # IPv4 고정(localhost→::1 회피)
       interval: 5s
@@ -313,6 +312,11 @@ services:
       matter: { condition: service_started }
       matter-sim: { condition: service_started }
     networks: [auth-net, core-net]                       # Tyk(auth-net) + matter-sim(core-net) 브리지(gateway 동형)
+
+# web 빌드 시 @aiblab(GitLab 사설 npm 레지스트리) 인증 주입 — BuildKit secret(이미지 미잔존). .npmrc 는 gitignore.
+secrets:
+  npmrc:
+    file: ./.npmrc
 
 volumes:
   dev-auth-db:
