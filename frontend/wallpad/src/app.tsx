@@ -1,7 +1,7 @@
 // frontend/wallpad/src/app.tsx (전체 교체 — prototype 폐기)
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createDeviceStore, useDeviceStore, type WSRouter } from '@omnihub/ui';
+import { createDeviceStore, useDeviceStore, type WSRouter, type CartesianData } from '@omnihub/ui';
 import { createBaselineWS } from './wallpadWS';
 import { apiGet } from './wallpadAuth';
 import { Header } from './components/Header';
@@ -11,6 +11,7 @@ import './app.css';
 
 interface Space { id: string; name: string; }
 interface WallpadDevice { node_id: string; endpoint_id: number; label: string; space_id: string; device_type: number; }
+interface Placement { node_id: string; x: number; y: number; }
 
 function App() {
   const store = useMemo(() => createDeviceStore(), []);
@@ -22,7 +23,15 @@ function App() {
   const [unassignedCount, setUnassignedCount] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [floorplan, setFloorplan] = useState<CartesianData | null>(null);
+  const [placements, setPlacements] = useState<Placement[]>([]);
   const wsRef = useRef<WSRouter | null>(null);
+
+  // 평면도 geometry/placements 로드(없으면 null/[] → 그리드 폴백). scope-aware live-bound 재fetch.
+  const loadFloorplan = () =>
+    apiGet<{ data: CartesianData }>('/api/floorplan').then((r) => setFloorplan(r.data)).catch(() => setFloorplan(null));
+  const loadPlacements = () =>
+    apiGet<{ placements: Placement[] }>('/api/placements').then((r) => setPlacements(r.placements ?? [])).catch(() => setPlacements([]));
 
   useEffect(() => {
     const ws = createBaselineWS(store, setConnected);
@@ -35,7 +44,9 @@ function App() {
         setTimeout(() => setToast(null), 4000);
       }
     });
-    return () => { off(); ws.close(); };
+    // 평면도 live-bound(§13-6): 오서링 변경을 실시간 반영. scope=geometry→도면, 그 외→placement.
+    const offFp = ws.onFloorplan((m) => { if (m.scope === 'geometry') loadFloorplan(); else loadPlacements(); });
+    return () => { off(); offFp(); ws.close(); };
   }, [store]);
 
   useEffect(() => {
@@ -44,6 +55,8 @@ function App() {
       .then((d) => { setDevices(d.assigned ?? []); setUnassignedCount(d.unassigned?.length ?? 0); })
       .catch(console.error);
     apiGet<{ summary?: string }>('/api/weather').then((w) => setWeather(w.summary ?? null)).catch(() => {});
+    loadFloorplan();
+    loadPlacements();
   }, []);
 
   const onControl = (d: WallpadDevice, on: boolean) => {
@@ -60,7 +73,7 @@ function App() {
       {!connected && <div className="wp-banner">실시간 연결 중…</div>}
       {toast && <div className="wp-toast">{toast}</div>}
       <main className="wp-canvas">
-        <ControlCanvas spaces={spaces} devices={devices} states={states} onToggle={onControl} />
+        <ControlCanvas spaces={spaces} devices={devices} states={states} store={store} floorplan={floorplan} placements={placements} onToggle={onControl} />
       </main>
       <ChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
