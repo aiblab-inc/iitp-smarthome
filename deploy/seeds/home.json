@@ -24,15 +24,13 @@
       "name": "엄마",
       "pin": "1234",
       "profile_data": {
-        "birthdate": "1985-03-01",
-        "gender": "female",
         "role_in_family": "parent",
         "age_group": "adult",
         "preferred_temp_min": 21,
         "preferred_temp_max": 24,
         "wake_time": "06:30",
         "sleep_time": "23:00",
-        "accounts": { "telegram": "111111111" }
+        "account_telegram": "111111111"
       },
       "presence_device": {
         "device_id": "mom-phone",
@@ -45,15 +43,13 @@
       "name": "아빠",
       "pin": "5678",
       "profile_data": {
-        "birthdate": "1983-07-15",
-        "gender": "male",
         "role_in_family": "parent",
         "age_group": "adult",
         "preferred_temp_min": 20,
         "preferred_temp_max": 23,
         "wake_time": "07:00",
         "sleep_time": "23:30",
-        "accounts": { "telegram": "222222222" }
+        "account_telegram": "222222222"
       },
       "presence_device": {
         "device_id": "dad-phone",

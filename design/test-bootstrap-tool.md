@@ -49,7 +49,7 @@
 > 🔑 **결론**: `home-seed`는 **순수 외부 클라이언트**로 충분하다(`TYK_URL` 단독). 모든 경로가 Tyk를 통해 도달하므로 내부망 직결·init 컨테이너 강제가 불요하다.
 
 - **토큰 캐시**: admin 1개 + 거주자별 1개(login 결과 메모리 보관) + presence_token(device별, 멱등 재등록용).
-- **`accounts`(메신저 ID)는 `createUser`의 `profile_data`에 포함**(1콜) — `/internal`(B3)·직접경로 불요.
+- **프로필(메신저 ID 포함)은 P6 가 self `PUT /api/member-profiles/me`로 시드**(B3 write-through → aib-auth + gateway 미러 `state:home:profiles` + `messenger_routing` 투영). ⚠️ **`createUser`의 `profile_data`만으로는 gateway 미러·messenger_routing 이 비어**(createUser=aib-auth만 기록, 미러는 gateway 소유) remirror 전까지 메신저 라우팅이 끊긴다(2026-06-30 갭 정정) → P5 는 **minimal 생성**, 프로필은 P6 가 단일 권위 write. 메신저 키 = **flat `account_telegram`/`account_discord`**(projectMessengerRouting canon, nested `accounts` 아님).
 
 ---
 
@@ -81,7 +81,7 @@
 ```
 
 - `spaces`는 **`{name}`만** 서버로 전송(갭B — 서버가 불투명 `space-<uuid>` 생성). **`sim_space`(선택)**는 매터 시드(P8) 전용 로컬 노브 — 서버 미전송, home-seed가 sim 기기의 `space`(5종 `living/bedroom/kitchen/entrance/bathroom`)를 이 키와 매칭해 해당 공간의 `space_id`로 할당(매핑 방식 (i), §12). `sim_space` 없는 공간엔 자동 할당 없음.
-- 모든 `profile_data` 키는 `profile-definitions.json` 18필드 규칙 준수(특히 **flat `preferred_temp_min/max`**, enum 정규식). `accounts`는 자유 키(검증 미적용).
+- 모든 `profile_data` 키는 `profile-definitions.json` 규칙 준수(특히 **flat `preferred_temp_min/max`·`account_telegram`/`account_discord`**, enum 정규식). 비-canon 키(`birthdate`·`gender` 등)는 소비자(agent·gateway 투영)가 안 읽으므로 넣지 않는다.
 - `presence_device`는 **`{device_id, home_bssids[]}`**(갭C 정본 register 바디). `home_bssids`=등록 홈 BSSID 집합(db-schema §2.4).
 - `admin`은 **대표거주자 겸용** — bootstrap이 `__admin__`(admin:*) + `resident` role 부여(D19 ②/G1, P2 로그인 JWT에 `omnihub:resident` 포함).
 
@@ -96,8 +96,10 @@ P1 bootstrap  (D19 ①) : GET /idp/setup/status → {bootstrapped}? skip
 P2 admin login(D19 ②) : POST /idp/auth/login {admin} → admin_token  ※ JWT에 omnihub:resident 포함(D19②/G1) → ③④ 게이트 통과
 P3 household  (D19 ③) : PUT /api/household {...} (admin Bearer, Tyk→Gateway, upsert=멱등)
 P4 spaces     (D19 ④) : GET /api/spaces → 이름 누락분만 POST /api/spaces {name} (Tyk→Gateway, 갭B)
-P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email,password,name,status:"ACTIVE",profile_data} (admin Bearer)
-P6 PINs  [테스트 fixture]: resident별 login → PUT /idp/auth/me/pin {current_password, new_pin}(4~6자리) (user Bearer, self·멱등)
+P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email,password,name,status:"ACTIVE"} (admin Bearer, minimal — profile_data 는 P6)
+P6 profile+PIN[fixture]: resident별 login →
+                       (a) PUT /api/member-profiles/me {profile_data} (user Bearer, self·멱등 — gateway 미러+messenger_routing 투영. 메신저 라우팅 동작 전제)
+                       (b) PUT /idp/auth/me/pin {current_password, new_pin}(4~6자리) (user Bearer, self·멱등)
                        ※ 마법사 스텝5(본인·선택)를 넘어 **전원 PIN** 강제(월패드 PIN-chat 테스트 전제)
 P7 presence[테스트 fixture]: presence_device resident → POST /api/presence/device/register {device_id, home_bssids} (user Bearer, 갭C)
                        ※ 프로세스내 토큰캐시 보유 시 X-Presence-Token 동봉 → home_bssids in-place 갱신(토큰 재발급 없음).
