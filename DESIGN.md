@@ -143,6 +143,7 @@ graph TD
 *   **[member-profiles.md](design/member-profiles.md)**: 가족 구성원 프로필 설계 — 레이어별 정보 항목, 저장소 소유권 분리, aib-auth 동적 프로필 연동 방안
 *   **[features.md](design/features.md)**: 스마트홈 특화 자동화 시나리오(에코세이버, 리마인더 등) 카탈로그
 *   **[presence.md](design/presence.md)** (D23-2 G2 — ✅ 확정): 재실 판정 분석·근거·옵션 레이어 — HA `device_tracker` 참조모델, exit 분석, 옵션 1/2/3 트레이드오프·스캐너 사이드카 윤곽. **결정=옵션 1(앱 BSSID 자가보고+TTL)**, 정본 스펙은 svc-gateway 재실 §
+*   **[mobile.md](design/mobile.md)** (고려사항 레이어): 개인 모바일 앱(Capacitor) 네이티브 측 고려사항 정리 — ① Matter 커미셔닝(BLE/PASE/OpCred = **플랫폼 SDK 프로비저닝 + matter.js IP 세컨드 어드민**, Model B 기각 근거) ② presence 네이티브 빌드(BSSID 읽기·iOS 백그라운드 wake·토큰 보안저장) ③ Capacitor 웹↔네이티브 능력 분할. 정본 스펙은 svc-matter §98·svc-gateway 재실 §·frontend.md §12
 *   **[automation-predictive.md](design/archive/automation-predictive.md)** (아카이브): 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계 (post-MVP)
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
 *   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계

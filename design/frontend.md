@@ -484,20 +484,25 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 (인증 셸 — omnihub:resident 필수, 결여 세션은 진입 자체 403 §2-1단계)
   /                        ★ chat 홈 = 2-pane (chat 스파인 + 상시 기기 패널)  [U1~U3·U11]
   /automation              자동화 규칙 전체 보기·편집 (단건은 chat, 전체 관리는 라우트)  [U4·U5]
+  /devices                 ★ 기기 배정·배치 (resident 가시 — 2026-06-30 /admin/spaces에서 분리)  [M4]
+    /devices                 └ 배치 (기본): 도면 backdrop + 핀 드래그·자동배정·라벨수정·미할당 등록 (resident; 기존 공간/평면도 위에 배정만 — 평면도 미작성 시 그리드 폴백·"관리자에게 평면도 요청" 힌트)
+    /devices/list            └ 목록: 기기 배정/라벨/삭제 — 평면도 불요(폴백). 배정·라벨=resident, **삭제=critical 승급**(생체/elevate 인터셉터 §11-3, resident가 승급으로 수행)
   /profile                 본인 프로필·민감정보(§9-B Revealed)·메신저 ID self-assert·계정·보안(비밀번호·MFA·Passkey·PIN, aib-auth 위임)  [U6·U7·U12]
 
   (관리 — admin:* 게이트, 표/폼 중심)
   /admin/household         주소·타임존  [M2]
-  /admin/spaces            공간·기기 통합 오서링 (3-모드, 라벨 "공간·기기") [M3+M4 통합, 2026-06-29]
-    /admin/spaces            └ 기기 배치 (기본): 도면 backdrop + 핀 드래그·자동배정·라벨수정·등록 — 우선순위 최상(평면도 없으면 "작성하기" CTA)
-    /admin/spaces/list       └ 목록: 공간 CRUD + 기기 배정/라벨/삭제 — 평면도 불요(폴백)
+  /admin/spaces            공간·평면도 구조 오서링 (라벨 "공간") [M3 — 기기 배정/배치는 /devices 분리 2026-06-30]
+    /admin/spaces            └ 공간 목록: 공간 CRUD(생성·이름변경·삭제) — 방=공간 단위
     /admin/spaces/structure  └ 평면도 편집: 방 작도 + 공간 CRUD(방=공간) — setup-time·드묾(탭 디엠퍼사이즈)
   /admin/members           구성원 프로필·온보딩  [M6·M7]
   /admin/extensions        확장 서비스 설정 (§11-5)  [M9]
   /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
 ```
 
-**상단 내비**: `홈 | 자동화 | 프로필` + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·**공간·기기**(`/admin/spaces`, M3+M4 통합)·members·extensions·system) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+**상단 내비**: `홈 | 자동화 | 기기 | 프로필`(전부 **resident 가시**) + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·**공간**(`/admin/spaces`, M3 공간·평면도 구조)·members·extensions·system) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+
+> **★ 기기 배정/배치 = resident 분리, 공간 구조 = admin 큐레이션 (2026-06-30 확정 · ✅ 웹 구현 2026-06-30).**
+> **구현**: `routes/Devices.tsx` 신설(`/devices`·`/devices/list` — 배치=PinPlacement·목록=기기 배정/라벨/삭제, resident NavLink) + `SpacesAdmin.tsx` 축소(공간 목록 CRUD·평면도 구조만, admin) + `Shell.tsx` 기기 탭 + `app.tsx` 라우트 + AdminHome 인덱스 정리. tsc·vite build·컨테이너 라이브(`/devices` 200) 검증. 분리 원리 ↓. `/admin/spaces`(구 M3+M4 통합)가 `admin:*` 드롭다운에 묶여 있어, **API는 resident인데 메뉴는 admin**이라 비-admin 거주자가 자기 권한의 기기 배정/배치에 메뉴로 못 닿던 비대칭을 해소한다. 분리 원리: **resident = 기존 공간/평면도 위에 기기를 배정·배치**(`/devices`, 누구나 가시 — `PUT /api/devices/{node}/{ep}`·placement = resident, **삭제만 critical 승급**), **admin = 방(공간)·평면도 구조를 큐레이트**(`/admin/spaces` — 공간 CRUD·방 작도). 모바일 §12-3 A(커미셔닝 직후 즉시 배정, resident)와 일관. **공간 CRUD = nav만 admin 상향한 의도적 "stricter-nav" (2026-06-30 확정 — 옵션 나).** 공간 생성/이름변경의 **API scope는 `omnihub:resident` 유지**(svc-gateway 라우트표·DESIGN §22 거주자 행 무변경 — cascade 없음); 메뉴만 `관리▾`(admin:*)에 두어 **공간 구조 큐레이션을 admin 책임으로** 운영한다. 더 엄격한 UI 게이트가 더 느슨한 API 위에 얹히는 건 보안 손상이 없으며(stricter UI 허용), resident scope 헤드룸은 setup 마법사·잠재 자동화가 소비. (기기 배정/배치는 nav·API 모두 resident로 정합 — 비대칭 해소 대상은 기기뿐이었다.)
 
 **⌘K 커맨드 팔레트 (2026-06-20 확정)**: 셸 전역 단축키. **chat과 역할 분담** — 팔레트=*정밀·결정적(deterministic)* 명령(라우트 점프·특정 기기 즉시 토글·설정 점프, LLM 미경유 즉시 실행), chat=*자연어·모호/복합 의도*(LLM 경유 대화). 명령 레지스트리 + 퍼지 검색은 `@omnihub/ui` 공유 컴포넌트로 두어 월패드/모바일이 선택적 재사용한다. (scope 게이팅 동일 — 팔레트가 노출하는 명령도 보유 scope로 필터.)
 
@@ -599,7 +604,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **검증** `name` 필수. **동시성** `event:home:profile_updated` 발행·WS §3 미포함 → refetch(②).
 *   **bootstrap 초기 등록(2026-06-20 확정)**: 공간 초기 등록은 **household와 동격으로 first-run setup 마법사(M1)에 포함**한다(`POST /api/spaces`, DESIGN.md D19 setup 흐름). 즉 household·공간 모두 **bootstrap이 초기 구성**하고 이후 `/admin/household`·`/admin/spaces`에서 **수정**하는 동일 패턴. setup 마법사 화면 흐름은 §11-12에서 설계.
 
-**✅ M4 devices (`/admin/spaces` 목록 모드, 구 `/admin/devices` 흡수) — 2-섹션 컬렉션**(2026-06-20 확정 · 통합 2026-06-29). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, admin 웹은 **할당·편집·삭제만**. 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
+**✅ M4 devices (`/devices` — resident 가시, 2026-06-30 `/admin/spaces`에서 분리) — 2-섹션 컬렉션**(2026-06-20 확정 · 통합 2026-06-29 · 분리 2026-06-30). **커미셔닝(기기 추가)은 모바일 앱 전담(§12-3)**, 웹 `/devices`는 **할당·편집·삭제만**(배정·라벨=resident, 삭제=critical 승급). **거주자 누구나 메뉴 노출**(구 admin:* 게이트 해제 — 기기 배정/배치는 resident scope이므로, §11-7 분리 노트). 미할당은 WS(`unassigned_changed` U9·`commissioning_result` U10)로 등장. 모델(proto): 노드=`NodeInfo`(vendor/product)+복수 `NodeEndpoint`(ep별 `device_type`+`clusters`).
 *   **① 미할당 섹션(per-node)**: 행=노드(NodeInfo + ep별 canon ko 타입·역할 미리보기 §5). `[할당]` 모달 = 노드의 **할당 가능 ep 열거**, 각 ep `label`+`space` 입력 → ep별 `PUT /api/devices/{node_id}/{ep}`(device_type 서버 스냅샷). 단일 ep 축약, **infra(RootNode/Aggregator) ep 제외**(§5). resident.
 *   **② 할당됨 섹션(per-endpoint, node로 그룹)**: NodeInfo 헤더 + ep 행(다엔드포인트 가독성, 단일 ep=단일 행). 열 `label`·`타입`(canon ko §5)·**`역할` 배지**(target/controller/sensor 파생; infra 미표시)·`공간`·`[편집][삭제]`. **편집 모달** `label`+`space` 재-PUT(resident). **partial 분리(2026-06-29)**: 라우트가 부분 갱신을 지원하므로 이름 변경(`{label}`)·공간 이동(`{space_id}`)을 **독립 액션**으로 분해 가능(둘 다 단일 모달로 묶지 않아도 됨). 미할당 온보딩은 둘 다 보내고, 라벨만 부여하면 공간 미지정이라도 제어 가능(svc-gateway 라우트 표).
 *   **③ 삭제(critical, per-NODE)**: ⚠️ 할당/편집은 ep 단위지만 삭제는 **node 전체** — `DELETE /api/devices/{node_id}`→`MatterService.RemoveNode`(물리 기기 패브릭 영구 제거, 전 ep 소멸). 확인 다이얼로그 "**기기 전체(모든 엔드포인트) Matter 패브릭 영구 제거 — 복구 불가**" → `403 critical-required` → 인터셉터(§11-1) 승격·재개.
@@ -747,16 +752,16 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 ### 3) Matter 커미셔닝 네트워크 설정
 *   앱이 **신규 Matter 기기의 네트워크 설정(WiFi 자격 전달 등)을 단말에서 수행**한 뒤, Gateway를 통해 Matter 커미셔닝을 요청한다(2026-06-18 확정). 커미셔닝 결과는 WebSocket `commissioning_result`로 수신(§10-B).
 *   네이티브 Matter SDK 연동은 Capacitor 플러그인 경로(`DESIGN.md` 프론트엔드 스택).
-*   **커미셔닝 UI 상태머신 (2026-06-21 확정, 제어 탭 `[+ 기기 추가]`)**:
+*   **커미셔닝 UI 상태머신 (2026-06-21 확정, 제어 탭 `[+ 기기 추가]`, ⚠️ 2026-06-30 critical 단계 제거 정정)**:
     ```
-    [IDLE]→[ELEVATE] Passkey 생체→critical (취소/실패→IDLE)
-      →[NATIVE_PROVISION] OS 커미셔닝 시트(BLE 탐색·QR 스캔·Wi-Fi/Thread 자격, 플랫폼 UI 주도)
+    [IDLE]→[NATIVE_PROVISION] OS 커미셔닝 시트(BLE 탐색·QR 스캔·Wi-Fi/Thread 자격, 플랫폼 UI 주도)
          실패/취소→에러 / 성공→commissioning window 개방·pairing code
       →[BACKEND_COMMISSION] POST /api/devices/commission{pairing_code}→matter.js IP 세컨드어드민(202)
       →[WAITING] WS commissioning_result 대기(matter.js 60s 타임아웃 DM2)
          ├[SUCCESS] 토스트+기기목록 refetch → ★즉시 배정 프롬프트
          └[FAILURE] 에러+재시도 (TIMEOUT/DELIVERY_FAILED)
     ```
+    *   **⚠️ critical 승급 단계 제거(2026-06-30 정정)**: 구 상태머신(2026-06-21)은 `[ELEVATE] Passkey→critical`로 시작했으나, **2026-06-22 커미셔닝 critical→`omnihub:resident` 하향**(DESIGN.md G1·§384, auth.md §2.5, 본 §12-6 흐름1)을 반영하지 못한 stale 잔존이었다. 커미셔닝은 거주자 baseline로 수행되므로 별도 승급 없이 `[IDLE]→[NATIVE_PROVISION]`으로 직행한다. (생체/Passkey elevate는 DELETE 기기·게스트 PIN 등 critical 유지 op 전용 — §12-1.)
     *   **두 페이즈·두 실패원 분리**: 네이티브 프로비저닝(BLE/네트워크 — OS 시트 처리·표시) vs 백엔드 커미셔닝(matter.js IP — "OmniHub 등록 중…" 60s). 사용자 표시=`스캔→프로비저닝(OS)→등록 중→완료`.
     *   **A. 성공 직후 즉시 배정 프롬프트(확정)**: 커미셔닝된 기기는 미할당 → **바로 label+space 배정 폼**(M4 `PUT /api/devices/{node}/{ep}`, 모바일이 방금 추가했으니 자연). skip 시 미할당 잔존(나중 배정).
     *   **B. 재시도 = 백엔드부터(확정)**: 60s `TIMEOUT`/`DELIVERY_FAILED` → **pairing code 유효 시 `BACKEND_COMMISSION`부터 재시도**, 만료 시 `NATIVE_PROVISION`부터 재스캔. 네이티브 실패(BLE/네트워크)는 OS 시트 자체 재시도.
@@ -788,7 +793,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
    ↕ (모든 레이어 동일) Gateway REST/WS
 ```
 
-*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK)이 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
+*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK) 호출 ② 네이티브가 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
 *   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
 
