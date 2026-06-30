@@ -61,6 +61,9 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:user
 E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정 시 ${E2E_BASE_URL}/wallpad/
 ```
 
+월패드 spec: `shell`(헤더·캔버스)·`chat`(PIN 드로어)·`control`(기기 토글 WS 왕복 — 그리드 전환 후 거실등 토글,
+device 세션=client 토큰으로 sync+control 허용·PIN 불요. web 과 동일 `DeviceCardView` 선택자·롤백창 경과 후 유지로 WS 왕복 검증).
+
 ## ⚠️ setup vs (web-admin·web-user·wallpad) = 스택 상태가 반대 (절대 동시 실행 금지)
 - **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user·wallpad** → **시드(configured)** 스택.
 - 그래서 `playwright test`(전 project)를 그냥 돌리면 둘 중 하나는 반드시 실패. **항상 `--project` 로 분리 실행**
