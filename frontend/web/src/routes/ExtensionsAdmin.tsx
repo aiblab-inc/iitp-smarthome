@@ -1,7 +1,8 @@
 // M9 extensions (`/admin/extensions`) — master-detail 상세 패널(§11-10 M9, 공통패턴 ① 예외).
 // 좌 마스터 목록(상태배지·config_version) + 우 상세(정보·env_schema 구동 config 폼·라이프사이클).
 // 실시간 = WS extensions_changed 구독(§11-5, removed:true→제거). remove=critical(전역 인터셉터 승격).
-// "확장 추가(AddCatalogEntry)"는 백엔드 forward-spec(미구현, §11-5 line 581) → 본 라운드 미노출.
+// "확장 추가" = 수동 entry JSON 입력(① §11-5, POST /api/extensions→Supervisor.AddCatalogEntry,
+//   구현 완료 2026-06-29). 외부 카탈로그 URL fetch(②)만 forward-spec(post-MVP).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, apiPut, apiDelete } from '../api';
 import { useWS } from '../WSContext';
