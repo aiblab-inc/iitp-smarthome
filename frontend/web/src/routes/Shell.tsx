@@ -37,6 +37,7 @@ export function Shell() {
           <nav className="shell-links">
             <NavLink to="/" end>홈</NavLink>
             <NavLink to="/automation">자동화</NavLink>
+            <NavLink to="/devices">기기</NavLink>
             <NavLink to="/profile">프로필</NavLink>
             {isAdmin && <NavLink to="/admin">관리</NavLink>}
           </nav>

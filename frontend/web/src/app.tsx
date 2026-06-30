@@ -13,6 +13,7 @@ import { Home } from './routes/Home';
 import { AdminHome } from './routes/placeholders';
 import { Automation } from './routes/Automation';
 import { Profile } from './routes/Profile';
+import { Devices } from './routes/Devices';
 import { SpacesAdmin } from './routes/SpacesAdmin';
 import { HouseholdAdmin } from './routes/HouseholdAdmin';
 import { SystemAdmin } from './routes/SystemAdmin';
@@ -101,6 +102,8 @@ function App() {
             <Route element={<AuthedLayout />}>
               <Route path="/" element={<Home />} />
               <Route path="/automation" element={<Automation />} />
+              <Route path="/devices" element={<Devices />} />
+              <Route path="/devices/:mode" element={<Devices />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/admin/household" element={<HouseholdAdmin />} />
               <Route path="/admin/system" element={<SystemAdmin />} />
