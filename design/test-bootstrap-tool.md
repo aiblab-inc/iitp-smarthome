@@ -84,6 +84,7 @@
 - 모든 `profile_data` 키는 `profile-definitions.json` 규칙 준수(특히 **flat `preferred_temp_min/max`·`account_telegram`/`account_discord`**, enum 정규식). 비-canon 키(`birthdate`·`gender` 등)는 소비자(agent·gateway 투영)가 안 읽으므로 넣지 않는다.
 - `presence_device`는 **`{device_id, home_bssids[]}`**(갭C 정본 register 바디). `home_bssids`=등록 홈 BSSID 집합(db-schema §2.4).
 - `admin`은 **대표거주자 겸용** — bootstrap이 `__admin__`(admin:*) + `resident` role 부여(D19 ②/G1, P2 로그인 JWT에 `omnihub:resident` 포함).
+- `floorplan`(선택)은 `{width, height, points{id:{x,y}}, rooms:[{id, space, corners[]}]}` — `rooms[].space`=공간 **이름**(런타임 `space_id` 해석, walls/doors 는 P4b 가 빈 배열로 채움). 있으면 평면도 E2E(웹·월패드 렌더, P8 기기 배치)까지 시드, 없으면 그리드 폴백.
 
 ---
 
@@ -96,6 +97,9 @@ P1 bootstrap  (D19 ①) : GET /idp/setup/status → {bootstrapped}? skip
 P2 admin login(D19 ②) : POST /idp/auth/login {admin} → admin_token  ※ JWT에 omnihub:resident 포함(D19②/G1) → ③④ 게이트 통과
 P3 household  (D19 ③) : PUT /api/household {...} (admin Bearer, Tyk→Gateway, upsert=멱등)
 P4 spaces     (D19 ④) : GET /api/spaces → 이름 누락분만 POST /api/spaces {name} (Tyk→Gateway, 갭B)
+P4b floorplan [선택]   : seed.floorplan 있으면 rooms.space(이름)→space_id 해석 후 PUT /api/floorplan
+                       {width,height,points,walls:[],doors:[],rooms:[{id,space_id,corners}]} (admin Bearer).
+                       space_id→centroid(corner 평균) 맵 산출 → P8 배치에 사용. 없으면 그리드 폴백(평면도 E2E 생략).
 P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email,password,name,status:"ACTIVE"} (admin Bearer, minimal — profile_data 는 P6)
 P6 profile+PIN[fixture]: resident별 login →
                        (a) PUT /api/member-profiles/me {profile_data} (user Bearer, self·멱등 — gateway 미러+messenger_routing 투영. 메신저 라우팅 동작 전제)
@@ -115,6 +119,8 @@ P8 matter[fixture]    : sim /devices(SIM_URL:5600) 읽어 [{id,label,space,type,
                        : 카탈로그 endpoints[].ep 추출 → ep별 PUT /api/devices/{node_id}/{ep} {label: sim.label, space_id: map(sim.space)} (resident)
                        ※ map: sim.space ⟶ spaces[].sim_space 일치 공간의 space_id (§12). 미매칭 sim.space=미할당+로그
                        ※ 순수 REST 폴링 상관(Redis/WS 미구독 — 외부 클라이언트 원칙). 직렬이라 미할당 diff=1개로 명확
+                       : (평면도 시드 시) PUT /api/devices/{node_id}/placement {x,y} — P4b centroid[space_id]에 핀 배치
+                         (노드당 1회·방별 3-wide 격자 오프셋으로 겹침 방지). 웹 그리드⇄평면도 토글·월패드 1차뷰 E2E 가시화.
 P9 (범위 밖)          : 확장(ext-seed) → §6
 ```
 
@@ -265,7 +271,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 
 ### 12-7. 구현 현황 (2026-06-22)
 - **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
-- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠, 전원 PIN) · 5 공간(sim 5종 매핑) · presence 2 · profile_data(18필드 규칙 준수).
+- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠, 전원 PIN) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)** · presence 2 · profile_data(canon 키 규칙 준수).
 - **`docker-compose.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
 - **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
 - 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.
