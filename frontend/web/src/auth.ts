@@ -58,3 +58,10 @@ export function decodeExp(token: string | null): number | null {
 export function hasAdminScope(scopes: string[]): boolean {
   return scopes.some((s) => s === 'admin:*' || s.startsWith('admin:'));
 }
+
+// 거주자 baseline 게이팅: omnihub:resident 보유(seed auto-grant — 단일세대 등록자 전원). hasAdminScope 와
+// 동형(같은 decode 소스라 신뢰성 동일). ⚠️ 결여 시 셸 차단이라 호출측은 fail-open(빈 scopes=디코드 실패
+// 의심 시 미차단·서버 403 위임) + admin 예외(세대주 lockout 방지)로 lockout 위험을 줄인다(app.tsx 가드).
+export function isResident(scopes: string[]): boolean {
+  return scopes.includes('omnihub:resident');
+}

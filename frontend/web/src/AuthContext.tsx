@@ -2,7 +2,7 @@
 // 별도 localStorage 키를 두지 않는다(floorplan space_id 때 겪은 dual-owner desync 회피).
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import type { UserProfile } from '@aiblab/auth-browser-sdk';
-import { authClient, decodeScopes, hasAdminScope } from './auth';
+import { authClient, decodeScopes, hasAdminScope, isResident } from './auth';
 
 interface AuthState {
   loading: boolean;            // 초기 부트스트랩(토큰 복원) 진행 중
@@ -11,6 +11,7 @@ interface AuthState {
   scopes: string[];
   isAuthed: boolean;
   isAdmin: boolean;
+  isResident: boolean;
   refresh: () => Promise<void>; // 로그인/로그아웃 직후 SDK 상태 재동기화
   logout: () => Promise<void>;
 }
@@ -52,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     scopes,
     isAuthed: !!token,
     isAdmin: hasAdminScope(scopes),
+    isResident: isResident(scopes),
     refresh,
     logout,
   };
