@@ -77,7 +77,7 @@ const hhmm = (ts: number) => { const d = new Date(ts); return `${String(d.getHou
 export function NotificationBell() {
   const { history, unread, markAllRead } = useToasts();
   const [open, setOpen] = useState(false);
-  const toggle = () => { setOpen((o) => { if (!o) markAllRead(); return !o; }); };
+  const toggle = () => { if (!open) markAllRead(); setOpen((o) => !o); };
   return (
     <div className="bell-wrap">
       <button type="button" className="bell-btn" onClick={toggle} aria-label="알림" title="알림">
