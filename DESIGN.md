@@ -1465,3 +1465,25 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **현재 소유자별 재미러 정합 상태(2026-06-24):** matter `reMirrorOwnedState`(manifest·cluster_meta·availability·**attr 콜드스타트 백필** L1) · gateway `reMirrorAll`(spaces·reg·household·profiles·**messenger_routing** L5) · messenger `ReconnectHealer`(manifest·역색인 rebuild). 신규 키 추가 시 본 표에 소유자·재미러 포함 여부를 갱신한다.
 
+## D28 — 브라우저 E2E 하네스 (Playwright) ✅
+
+> `home-seed`(REST 쌍둥이, D26 §9)가 못 보는 **UI 레벨**(마법사 코드·화면 렌더·WS 구동 갱신·scope 게이팅)을 실 브라우저로 검증한다. **단일 하네스**(`frontend/web/playwright.config.ts`, 워크스페이스 단일 `@playwright/test`) + **project 분리**(빌드/baseURL × 스택상태 × auth 신원). 정본=`frontend/web/e2e/README.md`. 하네스 코드 완결, **라이브 실행만 이연**(브라우저 설치 + 스택 기동 필요).
+
+**4 project (6 project 노드 / 11 test, 2026-06-30):**
+
+| 스택 상태 | project | auth 신원 | 검증 핵심 |
+|---|---|---|---|
+| **클린**(미부트스트랩) | `setup` | 무인증 | `/setup` first-run 마법사 6스텝(부트스트랩→keystone 로그인→세대→평면도→세대원→완료+PIN 안내) |
+| **시드**(configured) | `auth-admin`→`web-admin` | admin(아빠, `admin@omnihub.test`) | 세대 설정(M2)·구성원(M6) 시드 prefill, **'관리' 내비 노출** |
+| **시드** | `auth-user`→`web-user` | resident(엄마, `mom@omnihub.test`) | 홈 2-pane·프로필(이메일 read-only 시드값), **'관리' 내비 부재**(scope 게이팅) |
+| **시드** | `wallpad` | client 토큰(자동 부트스트랩) | 셸·제어 캔버스([평면도\|그리드])·chat PIN 드로어(이름선택 아빠·엄마→PIN) |
+
+**설계 결정:**
+
+1. **auth 패턴 = storageState(웹) vs 자동 부트스트랩(월패드).** web-admin/web-user 는 의존 project(`auth-admin`/`auth-user`)가 실 `/login` UI 로 로그인 → `e2e/.auth/*.json` storageState 저장 → 각 테스트가 재로그인 없이 재사용. **월패드는 로그인 폼이 없다** — 앱이 Gateway 네트워크-게이트에서 client 토큰을 자동 부트스트랩(`wallpadAuth.ts`)하므로 storageState/의존 불요, baseURL 만 `/wallpad/` 로 분기.
+2. **신원 분기 불변식(web-admin ⊥ web-user).** 같은 web 빌드를 admin/resident 두 신원으로 구동해 admin:* scope 게이팅을 **양방향**으로 고정 — admin 은 '관리' 내비가 **보이고**, resident 는 **안 보이는** 것을 각각 단언.
+3. **단일 하네스에 월패드 포섭.** 월패드는 별도 vite 빌드(`/wallpad/` 서빙)지만 E2E 는 `frontend/web/e2e/wallpad/` 에 두고 web 의 config 가 baseURL 분기로 일괄 구동(별도 config·node_modules 없음). 별도 빌드는 **서빙 관심사**, 단일 하네스는 **테스트 관심사**로 분리.
+4. **스택 상태 반대 → `--project` 분리 실행 강제.** `setup`(클린) ↔ 시드 3종(`web-admin`·`web-user`·`wallpad`)은 부트스트랩 상태가 반대라 전 project 동시 실행 시 한쪽 필연 실패. 바레 `e2e` 스크립트 의도적 제거, `e2e:setup`/`e2e:admin`/`e2e:user`/`e2e:wallpad` 만 노출. 시드 3종은 같은 스택 공유 → 함께 실행 가능. **CI 2단계**: ① 클린→setup → ② `down -v` 후 시드→나머지.
+
+**전제·이연:** web 시드 데이터 = `deploy/seeds/home.json`(home-seed 가 적재) · 월패드 = 부트스트랩 신뢰 네트워크(`WALLPAD_BOOTSTRAP_TRUSTED_CIDR`+Tyk XFF) 통과 전제(미통과 시 헤더만·데이터 빔) · 라이브 실행 = `npx playwright install chromium` + 클린/시드 스택 기동 필요(코드 완결, 실행 이연).
+
