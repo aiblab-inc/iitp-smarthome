@@ -1,7 +1,7 @@
 // 격리된 인증 모듈 — aib-auth Browser SDK(@aiblab/auth-browser-sdk) 단일 진입점.
 // 셸/라우트는 SDK 를 직접 만지지 않고 여기서 export 한 authClient·헬퍼만 쓴다(교체 시 1파일).
 // 설계 §11-3·§11-7: OAuth(ID/PW)+MFA+패스키, critical 승격(elevate)도 SDK 위임.
-import { AuthClient, BrowserLocalStorage } from '@aiblab/auth-browser-sdk';
+import { AuthClient, AuthSetupClient, BrowserLocalStorage } from '@aiblab/auth-browser-sdk';
 import { stepUp } from './stepUp';
 
 // pathPrefix='/idp' — Tyk/Vite 가 /idp/* → aib-auth 로 프록시하고 SDK 는 `${pathPrefix}/auth/...` 호출.
@@ -12,6 +12,11 @@ export const authClient = new AuthClient({
   storage: new BrowserLocalStorage(),
   onStepUp: (ctx) => stepUp.request(ctx),
 });
+
+// first-run 부트스트랩 전용 클라이언트(설계 §11-12·frontend.md:387) — 최초 관리자 생성은
+// authClient(세션 기반)가 아니라 무세션 setup 엔드포인트(`/idp/setup/{status,bootstrap}`)를 쓴다.
+// pathPrefix='/idp' → Tyk 가 aib-auth `/setup/*` 로 프록시. 부트스트랩 후 authClient.login 으로 세션 확립.
+export const setupClient = new AuthSetupClient('/idp');
 
 // --- JWT scopes (관리 게이팅) — 액세스 토큰의 `scopes` 클레임(CLAUDE.md 인가 규격). UserProfile 엔 미포함이라 토큰을 디코드. ---
 function b64urlDecode(seg: string): string {
