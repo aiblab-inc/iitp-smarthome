@@ -16,6 +16,7 @@ export interface FloorplanPin {
   type: string;            // 아이콘 canon 키 (앱이 device_type→canon 해석)
   label?: string;
   on?: boolean | null;     // true=켜짐 · false=꺼짐 · null/undefined=알수없음/판독전용
+  unassigned?: boolean;    // true=어느 공간에도 미배정(space_id 없음) → 상태색 대신 경고색(앰버)으로 표시
 }
 
 export interface FloorplanViewProps {
@@ -44,6 +45,8 @@ const C = {
   pinOn: '#6ea8fe',
   pinOff: '#5b6675',
   pinUnknown: '#7c8695',
+  pinUnassigned: '#e8b04b',   // 공간 미배정 경고색(앰버) — on/off 상태색을 대체
+
   pinBg: '#0e1116',
   label: 'rgba(230,237,243,0.85)',
   roomLabel: 'rgba(230,237,243,0.55)',
@@ -193,7 +196,7 @@ export function FloorplanView({
 
       {/* 기기 핀 (circle + 아이콘 + 라벨). 색=on/off 상태. */}
       {pins.map((p) => {
-        const col = pinColor(p.on);
+        const col = p.unassigned ? C.pinUnassigned : pinColor(p.on); // 미배정 = 상태색 대신 앰버(ring+아이콘)
         const sel = selectedPinKey != null && p.key === selectedPinKey;
         const dp = dragPos && dragPos.key === p.key ? dragPos : p; // 드래그 중이면 transient 위치
         const editProps = editable

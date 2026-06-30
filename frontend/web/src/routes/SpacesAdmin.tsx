@@ -339,6 +339,7 @@ function PinPlacement() {
         key: `${d.node_id}:${d.endpoint_id}`, node_id: d.node_id, ep: d.endpoint_id,
         x: p.x, y: p.y, type: deviceTypeToIcon(d.device_type), label: d.label,
         on: raw == null ? null : Boolean(raw),
+        unassigned: !d.space_id, // 공간 미배정 → 앰버로 강조(방 안에 놓으면 자동 배정되어 해소)
       });
     }
     return out;
