@@ -48,15 +48,16 @@ export function DevicePane() {
   const [floorplan, setFloorplan] = useState<CartesianData | null>(null);
   const [placements, setPlacements] = useState<Placement[]>([]);
 
-  useEffect(() => {
-    apiGet<Space[]>('/api/spaces').then((d) => setSpaces(d ?? [])).catch(() => {});
+  const loadSpaces = () => apiGet<Space[]>('/api/spaces').then((d) => setSpaces(d ?? [])).catch(() => {});
+  const loadDevices = () =>
     apiGet<{ assigned: AssignedDevice[]; unassigned: UnassignedItem[] }>('/api/devices')
       .then((d) => {
         setDevices(d.assigned ?? []);
         setUnassigned((d.unassigned ?? []).map(unassignedToCard));
       })
       .catch(() => {});
-  }, []);
+
+  useEffect(() => { loadSpaces(); loadDevices(); }, []);
 
   // 평면도 geometry/placements 로드(없으면 null/[] → 토글 미노출·그리드 폴백). scope-aware live-bound 재fetch.
   const loadFloorplan = () =>
@@ -73,6 +74,8 @@ export function DevicePane() {
     () => ws.onFloorplan((m) => { if (m.scope === 'geometry') loadFloorplan(); else loadPlacements(); }),
     [ws]
   );
+  // 기기 레지스트리(공간배정·라벨·신규등록) 변경 → 기기 목록 refetch(그리드 재그룹·핀 라벨·신규 핀).
+  useEffect(() => ws.onDeviceRegistry(() => loadDevices()), [ws]);
 
   const tabs = [
     ...spaces.map((s) => ({ id: s.id, name: s.name })),

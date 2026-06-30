@@ -54,6 +54,10 @@ const (
 	// (Create/Update/Toggle/Delete + chat 도구·시드)에서 발행. signal-only(평문 "rules_updated") —
 	// 수신 클라가 GET /api/automation/rules 로 refetch.
 	RedisChannelAutomationRulesUpdated = "omnihub:event:automation:rules_updated"
+
+	// 기기 레지스트리 변경(공간배정·라벨·신규등록) → 대시보드(월패드·웹) 실시간 동기화(frontend.md §13-6).
+	// signal-only(고정 JSON) — 수신 클라가 GET /api/devices 로 refetch(grid 재그룹·핀 라벨·신규 핀).
+	RedisChannelDeviceRegistryChanged = "omnihub:event:home:device_registry_changed"
 )
 
 type RedisService struct {
@@ -263,4 +267,13 @@ func (r *RedisService) PublishFloorplanChanged(ctx context.Context, payload []by
 		return fmt.Errorf("control network Redis client is not initialized or offline")
 	}
 	return r.client.Publish(ctx, RedisChannelFloorplanChanged, payload).Err()
+}
+
+// PublishDeviceRegistryChanged 는 기기 레지스트리(공간배정·라벨·신규등록) 변경 신호를 발행한다(signal-only).
+// 수신 클라가 /api/devices 를 refetch(grid 재그룹·핀 라벨·신규 핀).
+func (r *RedisService) PublishDeviceRegistryChanged(ctx context.Context, payload []byte) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("control network Redis client is not initialized or offline")
+	}
+	return r.client.Publish(ctx, RedisChannelDeviceRegistryChanged, payload).Err()
 }
