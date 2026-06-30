@@ -11,7 +11,9 @@ interface ToastCtx {
   active: ToastItem[];
   history: ToastItem[];
   unread: number;
-  push: (kind: ToastKind, text: string) => void;
+  // persist=true 면 종 이력·unread 에 적재("놓친 이벤트"). err 은 항상 적재. 그 외(info/success
+  // 자기 작업 확인)는 기본 viewport 한정(이력 미적재) — 종은 err + WS 알림(commissioning)만 누적.
+  push: (kind: ToastKind, text: string, persist?: boolean) => void;
   dismiss: (id: number) => void;
   markAllRead: () => void;
 }
@@ -28,13 +30,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback((id: number) => setActive((p) => p.filter((t) => t.id !== id)), []);
 
-  const push = useCallback((kind: ToastKind, text: string) => {
+  const push = useCallback((kind: ToastKind, text: string, persist = false) => {
     const id = ++seq.current;
     const sticky = AUTO_MS[kind] === 0;
     const item: ToastItem = { id, kind, text, ts: Date.now(), sticky, read: false };
     setActive((p) => [...p, item]);
-    setHistory((p) => [item, ...p].slice(0, HISTORY_CAP));
-    setUnread((u) => u + 1);
+    // 종 이력·unread = "놓친 이벤트"만: err(항상) + persist(WS 알림). 일시 info/success 는 viewport 한정.
+    if (kind === 'err' || persist) {
+      setHistory((p) => [item, ...p].slice(0, HISTORY_CAP));
+      setUnread((u) => u + 1);
+    }
     if (!sticky) setTimeout(() => dismiss(id), AUTO_MS[kind]);
   }, [dismiss]);
 

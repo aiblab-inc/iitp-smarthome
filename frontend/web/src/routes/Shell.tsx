@@ -18,7 +18,8 @@ export function Shell() {
   useEffect(() => onNotify((m) => {
     if (m.type === 'commissioning_result') {
       const tag = m.node_id ? ` (${m.node_id})` : '';
-      if (m.success) push('success', `기기 등록 완료${tag}`);
+      // WS 알림 = "놓친 이벤트" → persist=true 로 종 이력 적재(err 은 항상 적재).
+      if (m.success) push('success', `기기 등록 완료${tag}`, true);
       else push('err', `기기 등록 실패${tag}${m.reason ? `: ${m.reason}` : ''}`);
     }
   }), [onNotify, push]);
