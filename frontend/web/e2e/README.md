@@ -79,6 +79,8 @@ E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정
 - **기기 제어 토글 WS 왕복**: 거실등 토글 → 낙관적 갱신(2000ms 롤백창) → matter-sim `device_state` 확정.
   **롤백창(2.5s) 경과 후에도 토글 상태 유지** = WS 왕복 도착 증거(낙관적 단독과 구분) + `응답 없음` 에러배너 부재.
   ⚠️ `commissioning_result` 토스트(web 유일 WS→토스트)는 범위 제외 — 실 커미셔닝 유발 필요·flaky.
+- **2-탭 교차화면 동기**: 같은 context 두 페이지(독립 WS) → 탭 A 토글이 무조작 탭 B 에 `device_state` 브로드캐스트로만 반영
+  (B 는 낙관적 갱신 없음 → WS 왕복·교차클라 실시간 동기의 결정적 증명). `page.context().newPage()` 로 둘째 탭 개설.
 - 토스트는 auto-dismiss(3s)라 단언은 **durable outcome**(행 소멸·영속값·토글 상태) 중심으로 작성.
 
 ## 후속 project
