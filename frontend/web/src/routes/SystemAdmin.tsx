@@ -2,7 +2,8 @@
 // 5섹션: ① 코어 서비스 헬스(resident) · ② 컨테이너 재시작 텔레메트리(admin:*, crash-loop) ·
 // ③ 확장 actual/config_version(resident) · ④ S2S 클라이언트 정적 목록(secret 비노출 §11-4) ·
 // ⑤ 내 WS 연결상태. 섹션별 독립 fetch — 실패는 해당 섹션만 degrade(admin:* 결여 시 ②만 403).
-// WS extensions_changed 라이브 구독은 M9(§11-5 주 소비자)로 이연 — 본 진단 화면은 fetch + 수동 새로고침.
+// 확장 섹션 ③은 WS extensions_changed 를 silent 구독해 라이브 갱신(M9 동형). 헬스①·컨테이너②는
+// WS 이벤트가 없어 마운트 + 수동 새로고침으로만 갱신한다.
 import { useCallback, useEffect, useState } from 'react';
 import { apiGet } from '../api';
 import { useWS } from '../WSContext';
@@ -40,6 +41,15 @@ export function SystemAdmin() {
   const [containers, setContainers] = useState<Sec<Containers>>(initSec);
   const [extensions, setExtensions] = useState<Sec<Extensions>>(initSec);
 
+  // 확장 섹션 refetch. silent=true(WS 트리거) 는 로딩 플래시·에러 degrade 없이 표만 in-place 갱신
+  // (전이 실패 시 직전 데이터 보존). silent=false(마운트·수동 새로고침) 는 로딩/에러 표시.
+  const loadExtensions = useCallback((silent = false) => {
+    if (!silent) setExtensions({ data: null, loading: true, error: false });
+    apiGet<Extensions>('/api/extensions')
+      .then((d) => setExtensions({ data: d, loading: false, error: false }))
+      .catch(() => { if (!silent) setExtensions({ data: null, loading: false, error: true }); });
+  }, []);
+
   const loadAll = useCallback(() => {
     const fetchInto = <T,>(path: string, set: (s: Sec<T>) => void) => {
       set({ data: null, loading: true, error: false });
@@ -49,10 +59,14 @@ export function SystemAdmin() {
     };
     fetchInto<Health>('/api/health/services', setHealth);
     fetchInto<Containers>('/api/admin/system/containers', setContainers);
-    fetchInto<Extensions>('/api/extensions', setExtensions);
-  }, []);
+    loadExtensions();
+  }, [loadExtensions]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
+
+  // WS extensions_changed → 확장 섹션만 silent refetch(라이브 진단, M9 동형·read-only). 컨테이너·헬스는
+  // WS 이벤트가 없어 수동 새로고침 유지. 구독 해제는 onExtensions 반환 cleanup.
+  useEffect(() => ws.onExtensions(() => loadExtensions(true)), [ws, loadExtensions]);
 
   const extEntries = extensions.data ? Object.entries(extensions.data) : [];
 
