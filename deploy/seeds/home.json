@@ -47,9 +47,7 @@
       "sleep_time": "23:00",
       "quiet_start": "22:30",
       "quiet_end": "07:00",
-      "primary_space": "안방",
-      "account_telegram": "333333333",
-      "account_discord": "admin#0001"
+      "account_telegram": "333333333"
     },
     "presence_device": {
       "device_id": "admin-phone",
@@ -77,9 +75,7 @@
         "sleep_time": "23:00",
         "quiet_start": "22:00",
         "quiet_end": "06:30",
-        "primary_space": "안방",
-        "account_telegram": "111111111",
-        "account_discord": "mom#1234"
+        "account_telegram": "111111111"
       },
       "presence_device": {
         "device_id": "mom-phone",
@@ -106,9 +102,7 @@
         "sleep_time": "23:30",
         "quiet_start": "23:00",
         "quiet_end": "07:00",
-        "primary_space": "거실",
-        "account_telegram": "222222222",
-        "account_discord": "dad#5678"
+        "account_telegram": "222222222"
       },
       "presence_device": {
         "device_id": "dad-phone",

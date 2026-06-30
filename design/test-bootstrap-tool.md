@@ -81,7 +81,7 @@
 ```
 
 - `spaces`는 **`{name}`만** 서버로 전송(갭B — 서버가 불투명 `space-<uuid>` 생성). **`sim_space`(선택)**는 매터 시드(P8) 전용 로컬 노브 — 서버 미전송, home-seed가 sim 기기의 `space`(5종 `living/bedroom/kitchen/entrance/bathroom`)를 이 키와 매칭해 해당 공간의 `space_id`로 할당(매핑 방식 (i), §12). `sim_space` 없는 공간엔 자동 할당 없음.
-- 모든 `profile_data` 키는 `profile-definitions.json` 규칙 준수(특히 **flat `preferred_temp_min/max`·`account_telegram`/`account_discord`**, enum 정규식). 비-canon 키(`birthdate`·`gender` 등)는 소비자(agent·gateway 투영)가 안 읽으므로 넣지 않는다.
+- 모든 `profile_data` 키는 `profile-definitions.json` 규칙 준수(특히 **flat `preferred_temp_min/max`·`account_telegram`**, enum 정규식). 비-canon 키(`birthdate`·`gender` 등)는 소비자(agent·gateway 투영)가 안 읽으므로 넣지 않는다. **`primary_space`(agent 미소비·UI 표시 전용)·`account_discord`(텔레그램만 라이브 E2E)는 시드에서 제외**(2026-06-30) — canon 정의엔 존재하나 시드 fixture 가 안 채움.
 - `presence_device`는 **`{device_id, home_bssids[]}`**(갭C 정본 register 바디). `home_bssids`=등록 홈 BSSID 집합(db-schema §2.4).
 - `admin`은 **대표거주자 겸용** — bootstrap이 `__admin__`(admin:*) + `resident` role 부여(D19 ②/G1, P2 로그인 JWT에 `omnihub:resident` 포함). **스키마는 `resident`와 동형**(pin·profile_data·presence_device 보유) — bootstrap 바디엔 `{email,password,name}`만 보내고 PIN·프로필·presence 는 P6/P7 이 admin 토큰으로 시드(전원 동일 처리). 단, 본인 프로필 편집은 `/profile` self(§9-B).
 - `floorplan`(선택)은 `{width, height, points{id:{x,y}}, rooms:[{id, space, corners[]}]}` — `rooms[].space`=공간 **이름**(런타임 `space_id` 해석, walls/doors 는 P4b 가 빈 배열로 채움). 있으면 평면도 E2E(웹·월패드 렌더, P8 기기 배치)까지 시드, 없으면 그리드 폴백.
@@ -103,7 +103,7 @@ P4b floorplan [선택]   : seed.floorplan 있으면 rooms.space(이름)→space_
 P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email,password,name,status:"ACTIVE"} (admin Bearer, minimal — profile_data 는 P6)
 P6 profile+PIN[fixture]: **admin(대표거주자) 포함 전원** 처리(admin 토큰=P2 재사용, residents 만 login) →
                        (a) PUT /api/member-profiles/me {profile_data} (user Bearer, self·멱등 — gateway 미러+messenger_routing 투영. 메신저 라우팅 동작 전제)
-                           ※ profile_data 는 canon 전 키 시드(민감 레이어⑤·quiet·preferred_* 포함). `primary_space`=공간 **이름** → space_id 해석(미매칭=키 제거).
+                           ※ profile_data 는 canon 키 시드(민감 레이어⑤·quiet·preferred_* 포함). `primary_space`(agent 미소비)·`account_discord`(텔레그램만 E2E)는 제외(2026-06-30).
                        (b) PUT /idp/auth/me/pin {current_password, new_pin}(4~6자리) (user Bearer, self·멱등)
                        ※ 마법사 스텝5(본인·선택)를 넘어 **전원 PIN** 강제(월패드 PIN-chat 테스트 전제)
 P7 presence[테스트 fixture]: **admin 포함 전원** presence_device → POST /api/presence/device/register {device_id, home_bssids} (user Bearer, 갭C)
@@ -272,7 +272,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 
 ### 12-7. 구현 현황 (2026-06-22)
 - **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
-- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠) **전원 = PIN·presence·canon 17키 프로필**(민감 레이어⑤ 포함) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)** · profile_data(canon 키 규칙 준수, `primary_space`=공간 이름).
+- **`deploy/seeds/home.json`**: fixture — 세대원 3(admin 대표거주자 + 엄마·아빠) **전원 = PIN·presence·canon 프로필 15키**(민감 레이어⑤·telegram 포함, `primary_space`·`account_discord` 제외) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)**.
 - **`docker-compose.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
 - **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
 - 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.
