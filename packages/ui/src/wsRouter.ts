@@ -4,6 +4,9 @@ import type { WSChatMsg, WSFloorplanChangedMsg } from './types';
 
 export interface WSExtensionsChangedMsg { type: 'extensions_changed'; name: string; removed?: boolean; extension?: unknown }
 
+// 자동화 규칙 변경 신호(여러 화면 실시간 동기화, §11-2). signal-only — 수신 클라가 목록 refetch.
+export interface WSAutomationRulesChangedMsg { type: 'automation_rules_changed' }
+
 // 알림성 이벤트(셸 전역 토스트 레인, §11-7). 현재 = 커미셔닝 결과. 향후 추가 시 union 확장.
 export interface WSCommissioningResultMsg { type: 'commissioning_result'; success: boolean; node_id?: string; reason?: string }
 export type WSNotifyMsg = WSCommissioningResultMsg;
@@ -25,6 +28,8 @@ export interface WSRouter {
   onChat: (h: (m: WSChatMsg) => void) => () => void;
   onFloorplan: (h: (m: WSFloorplanChangedMsg) => void) => () => void;
   onExtensions: (h: (m: WSExtensionsChangedMsg) => void) => () => void;
+  /** 자동화 규칙 변경 구독(여러 화면 실시간 동기화, §11-2). 수신 시 목록 refetch. */
+  onRules: (h: (m: WSAutomationRulesChangedMsg) => void) => () => void;
   /** 알림성 이벤트 구독(셸 전역 토스트, §11-7). commissioning_result 등. */
   onNotify: (h: (m: WSNotifyMsg) => void) => () => void;
   close: () => void;
@@ -34,6 +39,7 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
   const chatHandlers = new Set<(m: WSChatMsg) => void>();
   const floorplanHandlers = new Set<(m: WSFloorplanChangedMsg) => void>();
   const extensionsHandlers = new Set<(m: WSExtensionsChangedMsg) => void>();
+  const rulesHandlers = new Set<(m: WSAutomationRulesChangedMsg) => void>();
   const notifyHandlers = new Set<(m: WSNotifyMsg) => void>();
   let ws: WebSocket | null = null;
   let cancelled = false;
@@ -70,6 +76,8 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
         floorplanHandlers.forEach((h) => h(msg as WSFloorplanChangedMsg));
       } else if (msg.type === 'extensions_changed') {
         extensionsHandlers.forEach((h) => h(msg as WSExtensionsChangedMsg));
+      } else if (msg.type === 'automation_rules_changed') {
+        rulesHandlers.forEach((h) => h(msg as WSAutomationRulesChangedMsg));
       } else if (NOTIFY_TYPES.has(msg.type)) {
         notifyHandlers.forEach((h) => h(msg as WSNotifyMsg));
       } else {
@@ -88,6 +96,7 @@ export function createWSRouter(opts: WSRouterOpts): WSRouter {
     onChat: (h) => { chatHandlers.add(h); return () => chatHandlers.delete(h); },
     onFloorplan: (h) => { floorplanHandlers.add(h); return () => floorplanHandlers.delete(h); },
     onExtensions: (h) => { extensionsHandlers.add(h); return () => extensionsHandlers.delete(h); },
+    onRules: (h) => { rulesHandlers.add(h); return () => rulesHandlers.delete(h); },
     onNotify: (h) => { notifyHandlers.add(h); return () => notifyHandlers.delete(h); },
     close: () => { cancelled = true; if (reauthTimer) clearInterval(reauthTimer); ws?.close(); },
   };

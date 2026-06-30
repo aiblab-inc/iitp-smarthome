@@ -661,6 +661,27 @@ func main() {
 		}
 	}()
 
+	// 8.2.6 자동화 규칙 live-sync(§11-2): agent 가 발행하는 rules_updated 신호를 구독해 전 대시보드
+	// WS 클라에 고정 신호 {type:automation_rules_changed} 를 팬아웃한다. 평문 페이로드("rules_updated")는
+	// 무시(signal-only) — 수신 클라가 GET /api/automation/rules 로 refetch. 여러 화면 실시간 동기화.
+	go func() {
+		sub := GlobalRedis.client.Subscribe(ctx, RedisChannelAutomationRulesUpdated)
+		defer sub.Close()
+		ch := sub.Channel()
+		signal := []byte(`{"type":"automation_rules_changed"}`)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-ch:
+				if !ok {
+					return
+				}
+				broadcastToAll(signal)
+			}
+		}
+	}()
+
 	// 8.3 Presence backstop sweep (G2) — stale present=true → 외출 전환(exit 이벤트 유실 대비)
 	server.startPresenceBackstop(ctx)
 

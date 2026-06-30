@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api';
 import { useToasts } from '../components/toast';
+import { useWS } from '../WSContext';
 
 // ── 서버 계약 (AutomationRuleMsg json, proto omitempty → 빈 값은 생략될 수 있어 전부 optional) ──
 interface AutomationRule {
@@ -154,6 +155,7 @@ export function Automation() {
   const [members, setMembers] = useState<Member[]>([]);
   const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
   const { push } = useToasts();
+  const { onRules } = useWS();
 
   const nameOf = useMemo(() => {
     const map = new Map(members.map((m) => [m.id, m.name]));
@@ -171,6 +173,9 @@ export function Automation() {
     void load();
     apiGet<{ members: Member[] }>('/api/wallpad/members').then((d) => setMembers(d.members || [])).catch(() => setMembers([]));
   }, []);
+
+  // 여러 화면 실시간 동기화(§11-2): 누군가(다른 탭·월패드·세대원·chat·시드)가 규칙을 바꾸면 목록 refetch.
+  useEffect(() => onRules(() => { void load(); }), [onRules]);
 
   const onToggle = async (r: AutomationRule) => {
     try { await apiPatch(`/api/automation/rules/${r.rule_id}`, { enabled: !(r.enabled ?? false) }); await load(); }

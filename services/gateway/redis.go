@@ -49,6 +49,11 @@ const (
 	// 평면도 live-bound(frontend.md §13-6): floorplan/placement 재오서링을 대시보드(월패드·웹)에
 	// 실시간 전파. signal-only(geometry 본문 미포함) — 수신 클라가 GET /api/floorplan 으로 refetch.
 	RedisChannelFloorplanChanged = "omnihub:event:home:floorplan_changed"
+
+	// 자동화 규칙 변경 → 여러 화면 실시간 동기화(frontend.md §11-2). agent 가 모든 룰 변경
+	// (Create/Update/Toggle/Delete + chat 도구·시드)에서 발행. signal-only(평문 "rules_updated") —
+	// 수신 클라가 GET /api/automation/rules 로 refetch.
+	RedisChannelAutomationRulesUpdated = "omnihub:event:automation:rules_updated"
 )
 
 type RedisService struct {
