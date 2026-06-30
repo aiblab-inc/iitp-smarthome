@@ -40,6 +40,7 @@ import { authClient } from '../auth';
 import { apiGet, apiPut } from '../api';
 import { useAuth } from '../AuthContext';
 import { useToasts, ToastRail } from '../components/toast';
+import { ProfileFields, hydrate, buildProfile, labelOf, type Space } from '../components/profileForm';
 
 // aib-auth 예약 admin role(seeder SystemRoleAdmin) — 로스터 멤버십 표기·last-admin 카운트의 기준.
 const ADMIN_ROLE = '__admin__';
@@ -48,76 +49,8 @@ const RESIDENT_ROLE = 'resident';
 const RESIDENT_GROUP = 'omnihub-residents';
 const ROSTER_STATUSES = new Set(['ACTIVE', 'INACTIVE', 'SUSPENDED']);
 
-interface Space { id: string; name: string }
-
-// --- 프로필 스키마 = aib-auth profile-definitions.json 과 1:1(키·enum 값·타입). 5레이어 그룹핑은 표시용
-//     (member-profiles.md §2 의도). 모든 필드 flat(NUMBER/STRING/enum/time/date) — 복합 키 없음. ---
-type FieldKind = 'num' | 'text' | 'time' | 'date' | 'enum' | 'textarea' | 'space';
-interface FieldDef { key: string; label: string; kind: FieldKind; unit?: string; step?: string; options?: { v: string; l: string }[] }
-interface Layer { title: string; sensitive?: boolean; fields: FieldDef[] }
-
-const opt = (...pairs: [string, string][]) => pairs.map(([v, l]) => ({ v, l }));
-
-const LAYERS: Layer[] = [
-  {
-    title: '① 신체 특성',
-    fields: [
-      { key: 'mobility', label: '신체 이동성', kind: 'enum', options: opt(['normal', '정상'], ['limited', '제한적'], ['wheelchair', '휠체어']) },
-    ],
-  },
-  {
-    title: '② 가족 관계',
-    fields: [
-      { key: 'role_in_family', label: '가족 역할', kind: 'enum', options: opt(['parent', '부모'], ['child', '자녀'], ['grandparent', '조부모'], ['other', '기타']) },
-      { key: 'age_group', label: '연령대', kind: 'enum', options: opt(['infant', '영아'], ['child', '아동'], ['teen', '청소년'], ['adult', '성인'], ['senior', '고령']) },
-      { key: 'dependency_level', label: '의존도 수준', kind: 'enum', options: opt(['independent', '독립'], ['assisted', '보조 필요'], ['dependent', '의존']) },
-      { key: 'primary_space', label: '주거 공간', kind: 'space' },
-    ],
-  },
-  {
-    title: '③ 생활 패턴',
-    fields: [
-      { key: 'wake_time', label: '기상 시각', kind: 'time' },
-      { key: 'sleep_time', label: '취침 시각', kind: 'time' },
-    ],
-  },
-  {
-    title: '④ 개인 선호',
-    fields: [
-      { key: 'preferred_temp_min', label: '최소 선호 온도', kind: 'num', unit: '°C', step: '0.5' },
-      { key: 'preferred_temp_max', label: '최대 선호 온도', kind: 'num', unit: '°C', step: '0.5' },
-      { key: 'preferred_lux', label: '선호 작업 조도', kind: 'num', unit: 'lux' },
-      { key: 'quiet_start', label: '방해금지 시작', kind: 'time' },
-      { key: 'quiet_end', label: '방해금지 종료', kind: 'time' },
-    ],
-  },
-  {
-    title: '⑤ 건강 및 안전',
-    sensitive: true,
-    fields: [
-      { key: 'cognitive_level', label: '인지 수준', kind: 'enum', options: opt(['normal', '정상'], ['mild', '경도'], ['moderate', '중등도']) },
-      { key: 'chronic_conditions', label: '만성 질환', kind: 'textarea' },
-      { key: 'medications', label: '복약 스케줄', kind: 'textarea' },
-    ],
-  },
-  {
-    // 메신저 계정 = aib-auth profile definition 의 평탄 스칼라 키(다른 필드와 동일 처리). Gateway 가
-    // messenger_routing 투영 시 nested accounts{telegram,discord} 로 조립한다(auth_s2s.projectMessengerRouting).
-    title: '⑥ 메신저 연동',
-    fields: [
-      { key: 'account_telegram', label: 'Telegram ID', kind: 'text' },
-      { key: 'account_discord', label: 'Discord ID', kind: 'text' },
-    ],
-  },
-];
-
-// 폼이 관리하는 전 키(hydrate/serialize 공통 소스 — 스키마 정본과 동일 순서).
-const ALL_FIELDS: FieldDef[] = LAYERS.flatMap((l) => l.fields);
-const NUM_KEYS = new Set(ALL_FIELDS.filter((f) => f.kind === 'num').map((f) => f.key));
-
-// 빈값 직렬화: 폼이 관리하는 키는 authoritative — 비우면 null 로 보내 미러에서 삭제(coarse merge 미지정=유지 회피).
-const numOrNull = (s: string) => { const t = s.trim(); if (t === '') return null; const n = Number(t); return Number.isFinite(n) ? n : null; };
-const orNull = (s: string) => (s.trim() === '' ? null : s.trim());
+// 프로필 폼 스키마(LAYERS)·직렬화(hydrate/buildProfile)·필드 렌더(ProfileFields)·요약 라벨(labelOf)·
+// Space 타입은 공유 모듈 `components/profileForm` 로 추출(2026-06-30) — M6·/profile(U6/U7) 공용, 중복 0.
 
 export function MembersAdmin() {
   const { user } = useAuth();
@@ -216,13 +149,6 @@ export function MembersAdmin() {
   );
 }
 
-// enum 코드 → 한글 라벨(로스터 요약용). 미설정·미매칭은 '—'.
-function labelOf(key: string, v: unknown): string {
-  if (v == null || v === '') return '—';
-  const def = ALL_FIELDS.find((f) => f.key === key);
-  return def?.options?.find((o) => o.v === v)?.l ?? String(v);
-}
-
 type Push = (kind: 'info' | 'err', msg: string) => void;
 
 // ── 프로필 편집 + 생명주기 상세 ─────────────────────────────────────────────
@@ -232,7 +158,6 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
   const pd = member.profileData ?? {};
   // draft = 폼이 관리하는 전 키의 문자열 표현(스키마 정본 키와 1:1). 모든 필드 flat.
   const [draft, setDraft] = useState<Record<string, string>>(() => hydrate(pd));
-  const [revealSensitive, setRevealSensitive] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // 신원(이름·이메일) 편집 — top-level User 필드(미러 profileData-only 무영향, aib-auth v0.16.0 admin 직접).
@@ -370,22 +295,8 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
       </header>
       <p className="field-hint member-name-note">이름·이메일은 신원 정보로 아래 <b>계정 관리</b>에서 변경합니다(이메일은 로그인 ID — 서버가 형식·중복 검증). 비밀번호·위임 PIN 도 같은 곳에서 재설정합니다.</p>
 
-      <form className="profile-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        {LAYERS.map((layer) => (
-          <fieldset key={layer.title} className={`profile-layer${layer.sensitive ? ' sensitive' : ''}`}>
-            <legend>{layer.title}{layer.sensitive && <span className="sensitive-tag"> 🔴 민감</span>}</legend>
-            {layer.sensitive && !revealSensitive ? (
-              <button type="button" className="btn-link reveal" onClick={() => setRevealSensitive(true)}>민감 정보 표시·편집</button>
-            ) : (
-              <div className="field-grid">
-                {layer.fields.map((f) => (
-                  <ProfileField key={f.key} def={f} spaces={spaces} value={draft[f.key] ?? ''} onChange={(v) => set(f.key, v)} />
-                ))}
-              </div>
-            )}
-          </fieldset>
-        ))}
-      </form>
+      {/* M6 caregiver = 민감 레이어 reveal 게이트(autoReveal 미지정). 공유 폼(components/profileForm). */}
+      <ProfileFields draft={draft} set={set} spaces={spaces} />
 
       {/* ── 계정 관리(M7) ── */}
       <section className="account-actions">
@@ -444,35 +355,6 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
         </div>
       </section>
     </div>
-  );
-}
-
-// 단일 프로필 필드 — enum/num/date/time/text/textarea/space(동적 공간 옵션).
-function ProfileField({ def, spaces, value, onChange }: { def: FieldDef; spaces: Space[]; value: string; onChange: (v: string) => void }) {
-  return (
-    <label className={`pf${def.kind === 'textarea' ? ' pf-wide' : ''}`}>
-      {def.label}{def.unit && <span className="unit"> ({def.unit})</span>}
-      {def.kind === 'enum' ? (
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
-          <option value="">—</option>
-          {def.options!.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
-        </select>
-      ) : def.kind === 'space' ? (
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
-          <option value="">—</option>
-          {spaces.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-      ) : def.kind === 'textarea' ? (
-        <textarea value={value} rows={2} onChange={(e) => onChange(e.target.value)} />
-      ) : (
-        <input
-          type={def.kind === 'num' ? 'number' : def.kind === 'time' ? 'time' : def.kind === 'date' ? 'date' : 'text'}
-          step={def.step}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
-    </label>
   );
 }
 
@@ -568,21 +450,3 @@ function DeleteMemberModal({ member, push, onClose, onDone }: { member: AdminUse
   );
 }
 
-// ── 직렬화 헬퍼 ────────────────────────────────────────────────────────────
-// profileData(서버) → draft(폼 문자열). 전 키 문자열화(미설정=빈문자열). 메신저 account_telegram·
-// account_discord 도 평탄 스칼라라 ALL_FIELDS 로 동일 처리(특수 분해/조립 없음).
-function hydrate(pd: Record<string, any>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const f of ALL_FIELDS) out[f.key] = pd[f.key] == null ? '' : String(pd[f.key]);
-  return out;
-}
-
-// draft → profile_data 페이로드. 폼이 관리하는 키는 authoritative(빈값=null=삭제). NUMBER 키만 수치 변환.
-function buildProfile(draft: Record<string, string>): Record<string, any> {
-  const out: Record<string, any> = {};
-  for (const f of ALL_FIELDS) {
-    const raw = draft[f.key] ?? '';
-    out[f.key] = NUM_KEYS.has(f.key) ? numOrNull(raw) : orNull(raw);
-  }
-  return out;
-}

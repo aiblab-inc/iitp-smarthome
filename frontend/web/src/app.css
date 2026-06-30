@@ -539,6 +539,18 @@ button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
 
 .account-actions { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
 .account-actions h4 { margin: 0 0 10px; font-size: 0.92rem; }
+/* /profile (U6/U7/U12) — 섹션 카드 + 계정·보안 블록 */
+.profile-screen { max-width: 720px; }
+.profile-section { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+.profile-section > h3 { margin: 0 0 10px; font-size: 1rem; }
+.sec-block { padding: 12px 0; border-top: 1px solid var(--border); }
+.sec-block:first-of-type { border-top: none; padding-top: 4px; }
+.sec-block h4 { margin: 0 0 8px; font-size: 0.9rem; display: flex; align-items: center; gap: 8px; }
+.sec-badge { font-size: 0.72rem; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-dim); border: 1px solid var(--border); }
+.sec-badge.on { color: var(--accent); border-color: var(--accent); }
+.sec-setup, .sec-backup { margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.sec-secret, .sec-backup-codes { font-family: ui-monospace, monospace; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.85rem; word-break: break-all; }
+.sec-passkeys { list-style: none; margin: 0 0 8px; padding: 0; }
 .acct-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--border); }
 .acct-row:first-of-type { border-top: none; }
 .acct-row.danger { margin-top: 6px; }
