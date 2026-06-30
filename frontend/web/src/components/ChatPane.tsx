@@ -1,16 +1,53 @@
 // 좌측 chat 스파인(§11-6). 상태·WS 는 여기 소유, 표시/입력은 @omnihub/ui 공유 프리미티브(§2-B 추출).
+// 인라인 액션 카드(§11-6 ④): agent 가 done 프레임에 device_refs/suggestions 를 동봉하면 텍스트 직후
+// DeviceControlCard(=DeviceCardView, 전역 store controlled)·SuggestionCard 를 렌더한다. 카드 배선(store·
+// REST)은 앱이 소유(§436) — ChatLog 는 renderCards 슬롯만 제공.
 import { useEffect, useRef, useState } from 'react';
-import { ChatLog, ChatComposer, type ChatEntry, type WSChatMsg } from '@omnihub/ui';
+import {
+  ChatLog, ChatComposer, SuggestionCard, useDeviceStore,
+  type ChatEntry, type WSChatMsg, type InlineCard,
+} from '@omnihub/ui';
 import { useWS } from '../WSContext';
+import { apiGet, apiPost } from '../api';
+import { DeviceCard, type AssignedDevice } from './DeviceCard';
 
 const SESSION_ID = `web-${crypto.randomUUID()}`;
 
+interface UnassignedItem { node_id: string; metadata?: { info?: { product_name?: string }; endpoints?: { ep: number; device_type: number }[] } }
+
+// device_ref({node_id,ep}) → 카드 모델 enrichment. 미해결(미등록·stale)이면 fallback — 상태/제어는
+// 전역 store(node:ep:cl:attr)가 구동하므로 label/device_type 만 비는 것이라 카드는 정상 동작한다.
+function fallbackModel(node_id: string, ep: number): AssignedDevice {
+  return { node_id, endpoint_id: ep, label: '', space_id: '', device_type: 0 };
+}
+
 export function ChatPane() {
   const ws = useWS();
+  const states = useDeviceStore(ws.store);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [stickSignal, setStickSignal] = useState(0);
   const pendingId = useRef<string | null>(null);
+
+  // device_ref enrichment 맵(node:ep→모델). label/type 표시용이라 1회 fetch(라이브 동기 불요 — 상태는 store).
+  const [deviceMap, setDeviceMap] = useState<Map<string, AssignedDevice>>(new Map());
+  // 제안 카드 처리 상태(id별): 진행 중 busy·완료 결과(수락/거절).
+  const [sugBusy, setSugBusy] = useState<Set<string>>(new Set());
+  const [sugResolved, setSugResolved] = useState<Map<string, 'accepted' | 'rejected'>>(new Map());
+
+  useEffect(() => {
+    apiGet<{ assigned: AssignedDevice[]; unassigned: UnassignedItem[] }>('/api/devices')
+      .then((d) => {
+        const m = new Map<string, AssignedDevice>();
+        for (const a of d.assigned ?? []) m.set(`${a.node_id}:${a.endpoint_id}`, a);
+        for (const u of d.unassigned ?? []) {
+          const ep = u.metadata?.endpoints?.[0]?.ep ?? 1;
+          m.set(`${u.node_id}:${ep}`, { node_id: u.node_id, endpoint_id: ep, label: u.metadata?.info?.product_name || u.node_id, space_id: '', device_type: u.metadata?.endpoints?.[0]?.device_type ?? 0 });
+        }
+        setDeviceMap(m);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     return ws.onChat((msg: WSChatMsg) => {
@@ -21,7 +58,15 @@ export function ChatPane() {
         setBusy(false); pendingId.current = null; return;
       }
       if (msg.token) setEntries((p) => p.map((e) => (e.id === id ? { ...e, content: e.content + msg.token } : e)));
-      if (msg.done) { setEntries((p) => p.map((e) => (e.id === id ? { ...e, pending: false } : e))); setBusy(false); pendingId.current = null; }
+      if (msg.done) {
+        // §11-6 ④: done 프레임의 device_refs/suggestions → 텍스트 직후 인라인 카드로 부착.
+        const cards: InlineCard[] = [
+          ...(msg.device_refs ?? []).map((r) => ({ kind: 'device' as const, node_id: r.node_id, ep: r.ep })),
+          ...(msg.suggestions ?? []).map((s) => ({ kind: 'suggestion' as const, id: s.id, text: s.text })),
+        ];
+        setEntries((p) => p.map((e) => (e.id === id ? { ...e, pending: false, cards: cards.length ? cards : undefined } : e)));
+        setBusy(false); pendingId.current = null;
+      }
     });
   }, [ws]);
 
@@ -35,10 +80,48 @@ export function ChatPane() {
     ws.sendChat(text, SESSION_ID);
   };
 
+  // 인라인 기기 카드 직접 토글 = (가) 직접 조작 경로(§11-6 ②): 낙관 선반영→타임아웃 롤백 + sendControl.
+  // DevicePane 과 동일 store 인스턴스라 패널·스크롤백 카드가 동시에 갱신된다(§11-6 ③ live-bound).
+  const onToggle = (d: AssignedDevice, on: boolean) => {
+    ws.store.optimistic(d.node_id, d.endpoint_id, 6, 'onOff', on ? 1 : 0, 2000, () => {});
+    ws.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: 6, command: on ? 'on' : 'off' });
+  };
+
+  // 제안 수락/거절 = REST(§11-6 ④). 처리 후 카드에 결과 표기(resolved).
+  const resolveSuggestion = async (sugId: string, action: 'approve' | 'reject') => {
+    setSugBusy((s) => new Set(s).add(sugId));
+    try {
+      await apiPost(`/api/automation/suggestions/${sugId}/${action}`, {});
+      setSugResolved((m) => new Map(m).set(sugId, action === 'approve' ? 'accepted' : 'rejected'));
+    } catch {
+      /* 실패 시 결과 미표기 → 사용자가 재시도 가능(버튼 유지) */
+    } finally {
+      setSugBusy((s) => { const n = new Set(s); n.delete(sugId); return n; });
+    }
+  };
+
+  const renderCards = (cards: InlineCard[], entryId: string) =>
+    cards.map((c, i) => {
+      if (c.kind === 'device') {
+        const d = deviceMap.get(`${c.node_id}:${c.ep}`) ?? fallbackModel(c.node_id, c.ep);
+        return <DeviceCard key={`${entryId}-d-${i}`} device={d} states={states} onToggle={onToggle} />;
+      }
+      return (
+        <SuggestionCard
+          key={`${entryId}-s-${c.id}`}
+          text={c.text}
+          busy={sugBusy.has(c.id)}
+          resolved={sugResolved.get(c.id)}
+          onAccept={() => void resolveSuggestion(c.id, 'approve')}
+          onReject={() => void resolveSuggestion(c.id, 'reject')}
+        />
+      );
+    });
+
   return (
     <div className="chat-pane">
       <div className="pane-head"><span className="pane-title">대화</span></div>
-      <ChatLog entries={entries} emptyHint='무엇이든 물어보거나 명령해 보세요. 예) "거실 불 켜줘"' stickSignal={stickSignal} />
+      <ChatLog entries={entries} emptyHint='무엇이든 물어보거나 명령해 보세요. 예) "거실 불 켜줘"' stickSignal={stickSignal} renderCards={renderCards} />
       <ChatComposer disabled={!ws.connected || busy} placeholder={ws.connected ? '메시지 입력…' : '연결 중…'} onSend={send} />
     </div>
   );

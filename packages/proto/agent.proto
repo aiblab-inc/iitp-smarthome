@@ -43,6 +43,18 @@ message ChatStreamResponse {
     bool   done  = 3;  // 스트리밍 정상 종료 마커
     string error = 4;  // 예외 발생 시 에러 피드백
   }
+  // 인라인 액션 카드 트리거(frontend.md §11-6 ④ A1+B1) — done=true 프레임에만 채운다.
+  // device_refs = 이번 턴에 agent 가 제어·조회한 기기(→ DeviceControlCard 인라인),
+  // suggestions = 이번 응답이 제시한 자동화 제안(→ SuggestionCard 인라인). token/error 프레임은 빈 채로.
+  repeated DeviceRef device_refs = 5;
+  repeated PendingSuggestionMsg suggestions = 6;
+}
+
+// 인라인 DeviceControlCard 대상(node/endpoint 단위, frontend.md §11-6 ④). 카드 상태는 프론트
+// 전역 deviceStore(node:ep:cl:attr)가 device_state 로 채우므로 ref 는 node_id·ep 만 운반한다.
+message DeviceRef {
+  string node_id = 1;
+  uint32 ep      = 2;
 }
 
 message GetScheduledRulesRequest {}

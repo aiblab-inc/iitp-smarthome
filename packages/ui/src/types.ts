@@ -38,7 +38,15 @@ export interface WSChatMsg {
   token?: string;
   done?: boolean;
   error?: string;
+  // 인라인 액션 카드 ref(frontend.md §11-6 ④) — done 프레임에서만 동봉. Gateway WS chat passthrough.
+  device_refs?: { node_id: string; ep: number }[];
+  suggestions?: { id: string; text: string }[];
 }
+
+// chat 스트림에 인라인되는 액션 카드(§11-6 ④). 데이터만 — 렌더(스토어 배선)는 소비 앱이 renderCards 로 소유.
+export type InlineCard =
+  | { kind: 'device'; node_id: string; ep: number }
+  | { kind: 'suggestion'; id: string; text: string };
 
 // 평면도 live-bound 신호(frontend.md §13-6) — gateway FloorplanChangedMsg 와 와이어 정합.
 // signal-only: 수신 클라가 GET /api/floorplan 으로 geometry 를 refetch 한다.
@@ -68,6 +76,8 @@ export interface ChatEntry {
   role: 'user' | 'assistant';
   content: string;
   pending?: boolean;
+  // 이 메시지에 인라인되는 액션 카드(§11-6 ④). ChatLog 가 텍스트 직후 renderCards 로 렌더(앱 소유 배선).
+  cards?: InlineCard[];
 }
 
 export interface Point {
