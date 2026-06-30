@@ -280,10 +280,9 @@ func main() {
 		// 프로필 미러 시드 — self PUT(B3 write-through → aib-auth + state:home:profiles + messenger_routing
 		// 투영). /me=토큰 신원이라 id 불요·멱등(merge). 시드 직후 메신저(텔레그램) 라우팅 동작 보장
 		// (flat account_telegram 키 = profileForm/projectMessengerRouting canon). setup.tsx 동형.
-		// primary_space(공간 이름)는 space_id 로 해석(서버 생성 id — profileForm 'space' kind 기대값).
 		if len(r.ProfileData) > 0 {
 			status := call(http.MethodPut, api+"/member-profiles/me", t,
-				map[string]any{"profile_data": resolveProfile(r.ProfileData, nameToID)}, nil)
+				map[string]any{"profile_data": r.ProfileData}, nil)
 			if status < 200 || status >= 300 {
 				log.Warn("P6 profile mirror seed failed", "email", r.Email, "status", status)
 			} else {
@@ -507,23 +506,6 @@ func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string
 			}
 		}
 	}
-}
-
-// resolveProfile — profile_data 복사본. primary_space(공간 이름)를 space_id 로 치환(profileForm 'space'
-// kind 는 space_id 값 기대 — 서버 생성이라 시드는 이름으로 표기). 미매칭이면 키 제거(빈 값=미설정).
-func resolveProfile(pd map[string]any, nameToID map[string]string) map[string]any {
-	out := make(map[string]any, len(pd))
-	for k, v := range pd {
-		out[k] = v
-	}
-	if name, ok := out["primary_space"].(string); ok && name != "" {
-		if id := nameToID[name]; id != "" {
-			out["primary_space"] = id
-		} else {
-			delete(out, "primary_space")
-		}
-	}
-	return out
 }
 
 func simSpaceToID(simSpace string, spaces []seedSpace, nameToID map[string]string) string {
