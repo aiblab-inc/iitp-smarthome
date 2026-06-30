@@ -98,7 +98,7 @@ telegramId / discordId 수신 (메신저 API webhook/long-poll)
 근거 3개:
 - **① 메신저는 critical 을 구조적으로 지원 안 함**: 메신저 경로는 active-only 이고 승급 표면(`/auth/token/elevate` PIN/MFA·패스키)이 아예 없다(승급은 웹 UI 전용). 따라서 전달할 scope 는 항상 거주자 baseline 으로 고정이고, getUserScopes 의 `{active, elevatable}` 분리가 줄 정보가 없다.
 - **② 단일 세대 균일 권한**: 등록자 전원이 균일하게 `omnihub:resident`(거주자)다(`project_aib_auth_single_household`). 사용자별 scope 분기가 없으므로 per-message 조회가 무의미하다.
-- **③ S2S 인증 자체가 불가**: `messenger-s2s` 는 시드(`starter-kit/config/omnihub-seed.json`) 비대상이다(9b8dd19). client_credentials 자격이 없어 getUserScopes 호출이 **실제로 동작한 적이 없다**(항상 빈 scope 로 graceful degrade). 따라서 S2S 의존 제거는 단순화이자 정합화다.
+- **③ S2S 인증 자체가 불가**: `messenger-s2s` 는 시드(`deploy/auth/config/omnihub-seed.json`) 비대상이다(9b8dd19). client_credentials 자격이 없어 getUserScopes 호출이 **실제로 동작한 적이 없다**(항상 빈 scope 로 graceful degrade). 따라서 S2S 의존 제거는 단순화이자 정합화다.
 
 - **`omnihub:critical`은 메신저 경로로 승격 불가 (의도된 보안 경계, 불변)**: 승격 표면이 없어 고위험·파괴적 작업(게스트 도어 PIN·DELETE 기기/공간, `auth.md §157`)은 채팅 메신저로 발동되지 않는다(커미셔닝은 2026-06-22 resident 하향이나 메신저 노출 액션 자체가 아님). 명시적 보안 경계다(`auth.md §110`).
 - **forward-spec(seam) — groups 재도입**: 수평 권한(groups)을 도입해 거주자 사이에 scope 가 분기되는 날, **per-message getUserScopes(또는 동등 scope 해석)를 재도입**한다. 현 하드코딩은 "단일 세대 균일 거주자" 전제의 산물이며, 그 전제가 깨지는 지점이 seam 이다.

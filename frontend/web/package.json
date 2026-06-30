@@ -14,7 +14,7 @@
     "vite": "^8.0.14"
   },
   "dependencies": {
-    "@aiblab/auth-browser-sdk": "^0.15.0",
+    "@aiblab/auth-browser-sdk": "^0.16.0",
     "@omnihub/ui": "*",
     "@react-three/drei": "^10.7.7",
     "@react-three/fiber": "^9.6.1",

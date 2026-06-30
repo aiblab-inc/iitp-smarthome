@@ -4,6 +4,12 @@
 //   읽기(로스터+프로필)  : authClient.admin.getUsers()      — AdminUser[] {id,email,name,roles,groups,status,profileData}
 //   프로필 편집(타/본인) : PUT /api/member-profiles/{id}    — Gateway scope-gate(admin:*/self)→aib-auth /internal B3
 //                                                              + state:home:profiles write-through(Agent 미러)
+//   신원 편집(이름·이메일): admin.updateUserName·updateUserEmail (SDK 직접, aib-auth v0.16.0 /admin/users/{id}/{name,email})
+//                          — name·email 은 top-level User 필드라 미러(profileData-only) 무영향. 로스터·이름 피커는
+//                            라이브(getUsers/ListMembers) 라 별도 미러 동기 불요. email 은 서버가 형식·중복 검증.
+//   PIN 초기화           : admin.resetUserPin (SDK 직접, DELETE /admin/users/{id}/pin) — PIN·잠금(fail_count) 제거뿐,
+//                          관리자는 값을 설정 못 함(본인만 /profile setPin). 분실·연속실패 잠김 복구용.
+//                          상태(set/locked)는 admin.getUserPinStatus 로 조회(값 비노출).
 //   온보딩(M7)          : admin.createUser()(SDK)           — status=ACTIVE 면 resident role/group 자동배정
 //                                                              (seed assign_on_activation:true)→omnihub:resident 자동전파.
 //                                                              그 뒤 PUT 으로 미러 시드(getUsers 는 라이브라
@@ -11,7 +17,7 @@
 //   생명주기(M7)        : resetUserPassword·updateUserStatus·deleteUser (전부 SDK 직접 — /admin/* 는 service 토큰 거부)
 //                          delete 만 그 뒤 DELETE /api/member-profiles/{id} 로 Gateway 미러 고아 정리(멱등).
 //
-// ⚠️ 프로필 키 = aib-auth 정본 스키마(`starter-kit/config/profile-definitions.json`, PROFILE_DEFINITIONS_PATH)와
+// ⚠️ 프로필 키 = aib-auth 정본 스키마(`deploy/auth/config/profile-definitions.json`, PROFILE_DEFINITIONS_PATH)와
 //   1:1 정합해야 한다 — aib-auth 가 enabled 정의의 regex 를 검증하고, 소비자가 바로 그 키를 읽는다:
 //   Agent(core.py)=role_in_family·age_group·dependency_level·mobility·cognitive_level·chronic_conditions·
 //   medications·preferred_temp_min/max·preferred_lux·wake_time·sleep_time, Gateway→messenger 투영=
@@ -22,13 +28,14 @@
 //   핵심 관계라 유지(현재 미소비, 추후 자동화 배선 갭).
 //   메신저=평탄 스칼라 account_telegram·account_discord(profile definition 정의 필드, 다른 필드와 동일 처리)
 //   → Gateway projectMessengerRouting 이 nested accounts{telegram,discord} 로 조립해 messenger 에 투영.
-//   이름(name)은 top-level User 필드라 B3 미경유 → admin 대리변경 미지원, 본인이 /profile updateMe 로 변경(self-owned).
+//   이름(name)·이메일(email)은 top-level User 필드라 B3(profile_data)·미러 비경유 — admin 대리변경은 aib-auth v0.16.0
+//   전용 /admin/users/{id}/{name,email} (updateUserName/updateUserEmail)로 처리한다. 본인도 /profile updateMe 로 변경 가능.
 //
 // 웹 가드(load-bearing): aib-auth status 전환엔 last-admin 가드가 없으므로(delete 만 409 보호) 웹이 1차 방어선 —
 //   본인·마지막 admin 의 INACTIVE/SUSPENDED·삭제·멤버십해제를 사전 비활성(세대 lockout 방지). 로스터는
 //   status ∈ {ACTIVE,INACTIVE,SUSPENDED} 만(DELETED 익명화 고스트·PENDING 제외).
 import { useEffect, useMemo, useState } from 'react';
-import type { AdminUser } from '@aiblab/auth-browser-sdk';
+import type { AdminUser, UserPinStatus } from '@aiblab/auth-browser-sdk';
 import { authClient } from '../auth';
 import { apiGet, apiPut } from '../api';
 import { useAuth } from '../AuthContext';
@@ -228,10 +235,24 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
   const [revealSensitive, setRevealSensitive] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // 신원(이름·이메일) 편집 — top-level User 필드(미러 profileData-only 무영향, aib-auth v0.16.0 admin 직접).
+  const [name, setName] = useState(member.name ?? '');
+  const [email, setEmail] = useState(member.email ?? '');
+
   // 계정 액션 상태
   const [newStatus, setNewStatus] = useState(member.status);
   const [resetPw, setResetPw] = useState('');
+  const [pin, setPin] = useState<UserPinStatus | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // 위임 PIN 상태(set/locked) 조회 — 값은 비노출(getUserPinStatus). MemberDetail 은 member.id 로 remount 되므로 1회.
+  useEffect(() => {
+    let live = true;
+    authClient.admin.getUserPinStatus(member.id)
+      .then((s) => { if (live) setPin(s); })
+      .catch(() => { if (live) setPin(null); });
+    return () => { live = false; };
+  }, [member.id]);
 
   const set = (k: string, v: string) => setDraft((d) => ({ ...d, [k]: v }));
 
@@ -276,6 +297,51 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
     }
   };
 
+  const saveName = async () => {
+    const v = name.trim();
+    if (!v || v === member.name) return;
+    setBusy(true);
+    try {
+      await authClient.admin.updateUserName(member.id, v);
+      push('info', '이름 변경됨');
+      onChanged();
+    } catch (e: any) {
+      push('err', `이름 변경 실패: ${e?.message ?? ''}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveEmail = async () => {
+    const v = email.trim();
+    if (!v || v === member.email) return;
+    setBusy(true);
+    try {
+      await authClient.admin.updateUserEmail(member.id, v);
+      push('info', '이메일 변경됨 — 대상자는 새 이메일로 로그인');
+      onChanged();
+    } catch (e: any) {
+      push('err', `이메일 변경 실패: ${e?.message ?? '형식·중복 확인'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // PIN 초기화 = 값/잠금 제거뿐(admin 은 값 설정 불가 — 본인만 /profile setPin). 분실·연속실패 잠김 복구용.
+  const resetPinNow = async () => {
+    setBusy(true);
+    try {
+      await authClient.admin.resetUserPin(member.id);
+      const s = await authClient.admin.getUserPinStatus(member.id).catch(() => null);
+      setPin(s);
+      push('info', 'PIN 초기화됨 — 본인이 /프로필에서 재설정');
+    } catch (e: any) {
+      push('err', `PIN 초기화 실패: ${e?.message ?? ''}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const removeMembership = async () => {
     setBusy(true);
     try {
@@ -302,7 +368,7 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
         <span className="member-email">{member.email}</span>
         <button className="btn-cta" onClick={() => void save()} disabled={saving}>{saving ? '저장 중…' : '프로필 저장'}</button>
       </header>
-      <p className="field-hint member-name-note">이름은 신원 정보(self-owned)라 admin 대리 변경은 미지원이며, 본인이 <b>프로필</b>에서 변경합니다 <em>(프로필 화면 구현 전까지는 온보딩 시 지정값 고정)</em>. 비밀번호는 아래 <b>계정 관리</b>에서 재설정 가능합니다.</p>
+      <p className="field-hint member-name-note">이름·이메일은 신원 정보로 아래 <b>계정 관리</b>에서 변경합니다(이메일은 로그인 ID — 서버가 형식·중복 검증). 비밀번호·위임 PIN 도 같은 곳에서 재설정합니다.</p>
 
       <form className="profile-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         {LAYERS.map((layer) => (
@@ -326,6 +392,19 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
         <h4>계정 관리</h4>
 
         <div className="acct-row">
+          <span className="acct-label">이름</span>
+          <input type="text" value={name} placeholder="홍길동" onChange={(e) => setName(e.target.value)} disabled={busy} />
+          <button className="btn-sec" onClick={() => void saveName()} disabled={busy || !name.trim() || name.trim() === member.name}>변경</button>
+        </div>
+
+        <div className="acct-row">
+          <span className="acct-label">이메일(로그인 ID)</span>
+          <input type="email" value={email} placeholder="member@family.local" onChange={(e) => setEmail(e.target.value)} disabled={busy} />
+          <button className="btn-sec" onClick={() => void saveEmail()} disabled={busy || !email.trim() || email.trim() === member.email}>변경</button>
+          <span className="field-hint">변경 시 대상자는 새 이메일로 로그인</span>
+        </div>
+
+        <div className="acct-row">
           <span className="acct-label">계정 상태</span>
           <select value={newStatus} onChange={(e) => setNewStatus(e.target.value as AdminUser['status'])} disabled={busy}>
             <option value="ACTIVE">ACTIVE (정상)</option>
@@ -344,6 +423,13 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
             <span className="field-hint">대상자 전 세션 폐기 → 가족에 직접 전달, 본인이 /프로필에서 변경</span>
           </div>
         )}
+
+        <div className="acct-row">
+          <span className="acct-label">위임 PIN</span>
+          <span className="pin-status">{pin == null ? '상태 확인 중…' : pin.set ? (pin.locked ? '설정됨 · 🔒 잠김' : '설정됨') : '미설정'}</span>
+          <button className="btn-sec" onClick={() => void resetPinNow()} disabled={busy || (pin != null && !pin.set && !pin.locked)}>초기화</button>
+          <span className="field-hint">PIN·잠금 제거(값은 본인만 /프로필에서 설정) — 분실·연속실패 잠김 복구용</span>
+        </div>
 
         <div className="acct-row">
           <span className="acct-label">거주자 멤버십</span>

@@ -280,6 +280,6 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 | Tyk 토폴로지 정본 | `design/svc-gateway.md` "Tyk Ingress 라우팅 토폴로지" |
 | Gateway 대상 라우트 | `services/gateway/main.go`(`/api/household`·`/api/spaces`·`/api/presence/device/register`·`/api/setup/status`) |
 | aib-auth 라우트(Tyk `/idp/*`) | auth-server `/setup/bootstrap`·`/auth/login`·`/admin/users`·`/auth/me/pin`·`/setup/status` |
-| 프로필 18필드 | `starter-kit/config/profile-definitions.json` |
+| 프로필 18필드 | `deploy/auth/config/profile-definitions.json` |
 | presence 정본(갭C) | `services/gateway/{presence.go, db.go}` · `design/svc-gateway.md` §186-187 · `design/db-schema.md` §2.4 |
 | 단위 테스트 인증(Tyk 헤더 주입) | `services/gateway/header_parse_test.go`(`tykScopes`) · `*_test.go`(`X-User-*` set) |
