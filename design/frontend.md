@@ -195,7 +195,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 * **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis 기기 상태 변경을 감지하면 연결된 클라이언트 WebSocket 채널로 `device_state` 이벤트를 즉각 브로드캐스트하여 0.1초 만에 화면 UI를 동화한다.
 * **기술 스택 확정 (확정)**: **Vite + React + Vanilla CSS** · 3종 독립 코드베이스 + 공유 `@omnihub/ui`(§1). 모바일은 Capacitor 네이티브 래핑.
-*   **Passkey 등록 UI 흐름 (✅ 해소 2026-06-21)**: aib-auth Browser SDK `passkeyRegisterInitiate/Verify`·`deletePasskey`·`getMFAStatus().passkeys`로 backed. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12) + setup 마법사 스텝5(§11-12). 별도 규격 신설 불요.
+*   **Passkey 등록 UI 흐름 (✅ 해소 2026-06-21)**: aib-auth Browser SDK `passkeyRegisterInitiate/Verify`·`deletePasskey`·`getMFAStatus().passkeys`로 backed. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12). (setup 마법사는 인라인 등록 스텝을 두지 않는다 — PIN과 동일하게 본인만 설정 가능하므로 전원 `/profile` self-register, setup 은 완료 화면 안내만. 2026-06-30 확정.) 별도 규격 신설 불요.
 *   **모바일 앱 = Capacitor 네이티브 (확정)**: 단일 SPA의 반응형 리플로우/PWA 오프라인 방식은 폐기하고, 개인 모바일은 별도 Capacitor 앱(§12)으로 구현한다(네이티브 생체·Matter SDK·presence 백그라운드 wake 의존).
 
 ---
@@ -447,7 +447,7 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
     | **PIN 등록/수정** | **`setPin({currentPassword, newPin})`** → `PUT /auth/me/pin`(주 암호 인증 + 4~6자리, 브루트포스 잠금 해제) |
     | MFA 설정/해제/상태 | `setupMFAInitiate/Verify` · `disableMFA` · `getMFAStatus` |
     | Passkey 등록/삭제 | `passkeyRegisterInitiate/Verify` · `deletePasskey` |
-*   **PIN의 의의**: 월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제에 쓰이며 aib-auth가 검증(`IssuePinToken`). **PIN 미등록자는 월패드 chat·민감정보 해제 불가** → setup/온보딩 시 PIN 등록 유도(§11-12 마법사 스텝5). (PIN-set forward-spec 해소 — SDK `setPin` 직사용.)
+*   **PIN의 의의**: 월패드 chat 발화자 식별(§2.9)·§9-A 민감정보 잠금해제에 쓰이며 aib-auth가 검증(`IssuePinToken`). **PIN 미등록자는 월패드 chat·민감정보 해제 불가**. **등록 = 전원 self-service(확정 2026-06-30)**: PIN 은 본인만 설정 가능(관리자 대리 불가 — 관리자는 초기화만, auth.md §2.9)이므로, **관리자 본인 포함 모든 세대원이 각자 `/profile`(U12) `setPin` 으로 직접 등록**한다. setup 마법사는 **인라인 등록 스텝을 두지 않고 완료 화면(step6)에서 안내 문구로 유도**한다(전원 각자 등록 필요 — 마법사 운영자=관리자 1인뿐이라 타인 PIN 대리설정이 원천 불가). (PIN-set forward-spec 해소 — SDK `setPin` 직사용.)
 *   **Passkey 등록 UI(§6 미결)**도 SDK `passkeyRegisterInitiate/Verify`로 backed → 본 섹션에 귀속(항목4).
 *   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
@@ -687,7 +687,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
     5. `missing` 공백(`configured:true`) → 스텝5·6은 동일 세션 tail로만(아래 "완료 경계" 참조), 이미 이연됐으면 `/`.
 *   이 규칙은 §11-10 GAP A/B(prefill·reconcile) GET-우선 패턴의 전제다 — 각 컬렉션/폼 스텝은 진입 시 서버 상태를 먼저 GET해 prefill/리스트 렌더한다(맹목 재-POST 금지, 스텝3·4·5 상세는 해당 스텝 주석).
 
-**완료 경계(확인됨, 의도)**: `configured`는 **`spaces>0`에서 true로 뒤집힌다 = 스텝5·6(세대원·PIN) 이전**. 일단 공간이 생기면 `/setup`은 `/`로 리다이렉트되고 세대원·PIN은 `/admin/members`·`/profile`에서만 도달한다. 즉 스텝5·6은 **동일 세션 내 tail**로만 마법사에서 수행되며, 중단 시 후속 화면으로 조용히 이연된다(설계상 skip 가능 — 스텝4·5 `필수`=skip 가능 표기와 정합).
+**완료 경계(확인됨, 의도)**: `configured`는 **`spaces>0`에서 true로 뒤집힌다 = 스텝5(세대원) 이전**. 일단 공간이 생기면 `/setup`은 `/`로 리다이렉트되고 세대원은 `/admin/members`에서만 도달한다. 즉 스텝5는 **동일 세션 내 tail**로만 마법사에서 수행되며, 중단 시 후속 화면으로 조용히 이연된다(설계상 skip 가능 — 스텝4·5 `필수`=skip 가능 표기와 정합). **PIN 은 별도 마법사 스텝이 아니다(2026-06-30 확정)** — 본인만 설정 가능(대리 불가)이라 전원 `/profile` self-register, setup step6(완료 화면)은 **안내 문구로 유도**만 한다(§450).
 
 **선형 마법사 스텝:**
 | # | 스텝 | 메커니즘 | 필수 |
