@@ -739,9 +739,16 @@ export function SetupWizard() {
               모든 기본 설정이 마무리되었습니다.<br />
               이제 OmniHub 대시보드로 이동하여 기기 연동과 자연어 AI 대화 제어를 시작해 보세요.
             </p>
+            {/* PIN 등록 안내(§450·§11-7) — PIN 은 월패드 chat·민감정보 해제용이고 본인만 설정 가능(관리자 대리
+                불가)이라, 관리자 본인 포함 전원이 각자 self-register 해야 한다. 마법사는 안내만(인라인 등록 없음). */}
+            <div className="setup-pin-note">
+              🔑 <b>PIN 등록 안내</b> — 월패드에서 <b>대화(chat)·민감정보 잠금해제</b>를 사용하려면 PIN이 필요합니다.
+              보안상 본인만 설정할 수 있으므로(관리자가 대신 설정 불가), <b>관리자 본인을 포함한 모든 세대원이 각자
+              로그인 후 [프로필 &gt; 계정·보안]에서 PIN을 직접 등록</b>해 주세요.
+            </div>
             {createdCreds.length > 0 && (
               <div className="setup-creds">
-                <p className="setup-creds-note">아래 세대원 임시 비밀번호를 가족에게 직접 전달하세요. 본인이 로그인 후 <b>프로필 &gt; 계정·보안</b>에서 변경합니다. (이 화면을 벗어나면 다시 볼 수 없습니다.)</p>
+                <p className="setup-creds-note">아래 세대원 임시 비밀번호를 가족에게 직접 전달하세요. 본인이 로그인 후 <b>프로필 &gt; 계정·보안</b>에서 비밀번호 변경·PIN 등록을 합니다. (이 화면을 벗어나면 다시 볼 수 없습니다.)</p>
                 <ul>
                   {createdCreds.map((c) => (
                     <li key={c.email}><b>{c.name}</b> · {c.email} · <code>{c.password}</code></li>
