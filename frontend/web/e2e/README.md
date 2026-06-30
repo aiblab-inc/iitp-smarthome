@@ -69,5 +69,14 @@ E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정
   (`playwright test --project=web-admin --project=web-user --project=wallpad`).
 - CI 2단계 권장: ① 클린 스택 → setup → ② `down -v` 후 시드 스택 → web-admin·web-user·wallpad.
 
+## mutation 테스트 (쓰기·critical 승격·자동화 CRUD)
+읽기 spec(렌더/prefill, 멱등·무한재실행)과 **분리**해 `admin/mutations.spec.ts`·`user/mutations.spec.ts` 에 둔다
+(읽기보다 알파벳 뒤 → 읽기 먼저 실행). 각 테스트는 **원복(이름변경) 또는 자기정리(create→delete)**라 재시드 없이도 재실행 가능.
+- **critical 승격(step-up)**: 빈 공간 생성→삭제 시 403→`StepUpModal` 비밀번호(`Passw0rd!`)→elevate→삭제 성공.
+  ⚠️ aib-auth 승격 정책(비밀번호→`omnihub:critical`)에 의존 — 비밀번호 수락 후에도 재차 403이면 **테스트 버그 아닌 auth-config 갭**.
+- **쓰기+토스트**: 세대 설정 저장 / 프로필 이름 변경 → 토스트 + 재진입 영속 → baseline 원복.
+- **자동화 CRUD**: control 규칙 생성→목록 반영→삭제. (`window.confirm` 은 `page.on('dialog', d=>d.accept())` 로 수락.)
+- 토스트는 auto-dismiss(3s)라 단언은 **durable outcome**(행 소멸·영속값) 중심으로 작성.
+
 ## 후속 project
 - (현재 4 project 구현 완료: setup · web-admin · web-user · wallpad.) 추가 시 `playwright.config.ts` 에 project 추가.
