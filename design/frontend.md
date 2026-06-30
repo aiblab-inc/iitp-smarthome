@@ -19,7 +19,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 |---|---|---|---|
 | **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 로그인(Gateway 신원-매핑 `omnihub:resident` baseline — 기기 신원) + **chat 시 사용자 PIN 위임**(Gateway 중개, `auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
 | **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
-| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK OAuth + Passkey/생체 + presence(✅ G2 옵션 1 — 홈 WiFi BSSID+TTL 자가보고, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 · 민감정보 열람 |
+| **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK **비밀번호 로그인**(2026-06-30 단순화 — Passkey/생체·MFA 미지원) + presence(✅ G2 옵션 1 — 홈 WiFi BSSID+TTL 자가보고, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 (프로필·계정·민감정보 surface 없음 → 웹 전용 §12-1) |
 
 ```
 각 클라이언트 → Tyk API Gateway (Port 8080)
@@ -93,7 +93,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 *   **2단계: 고위험(critical) 재인증 장벽 — 단말별 분리 (2026-06-18 개정)**
     *   고위험 critical 작업(공간/기기 삭제, 게스트 도어 PIN 발급, **확장 삭제(remove/deprovision)**)은 `/auth/token/elevate`(**PASSWORD / MFA / PASSKEY**)로 얻는 5분 `omnihub:critical` 임시 승격을 요구합니다. (커미셔닝은 2026-06-22 resident 하향 — 승급 불요, auth.md §2.5.)
     *   ⚠️ **PIN은 승격에 쓸 수 없습니다**(v0.11.0 — PIN=위임/신원 전용). 따라서 **공용 월패드는 critical을 지원하지 않습니다** — 월패드는 **baseline 보기/제어 · 발화자 식별 chat(§2.9, PIN 위임) 전용**입니다. 자녀·손님이 공용 월패드에서 파괴적/물리 명령을 내릴 경로 자체가 없습니다.
-    *   *개인 모바일 앱(Capacitor)*: 네이티브 생체(**Passkey** FaceID/지문) elevate 서명으로 critical 승격을 수행합니다.
+    *   *개인 모바일 앱(Capacitor)*: **비밀번호 재입력**(PASSWORD elevate)으로 critical 승격을 수행합니다(2026-06-30 단순화 — 생체/Passkey 미사용, §12-1).
     *   *관리자/사용자 웹*: **PASSWORD** 또는 **MFA(TOTP)** elevate로 critical 승격을 수행합니다.
 
 
@@ -196,7 +196,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 * **대시보드 실시간 갱신 방식 (확정)**: **WebSocket 실시간 푸시(WebSocket Push)** 방식을 사용한다. Gateway가 Redis 기기 상태 변경을 감지하면 연결된 클라이언트 WebSocket 채널로 `device_state` 이벤트를 즉각 브로드캐스트하여 0.1초 만에 화면 UI를 동화한다.
 * **기술 스택 확정 (확정)**: **Vite + React + Vanilla CSS** · 3종 독립 코드베이스 + 공유 `@omnihub/ui`(§1). 모바일은 Capacitor 네이티브 래핑.
 *   **Passkey 등록 UI 흐름 (✅ 해소 2026-06-21)**: aib-auth Browser SDK `passkeyRegisterInitiate/Verify`·`deletePasskey`·`getMFAStatus().passkeys`로 backed. 귀속=웹 `/profile` 계정·보안 섹션(§11-6-b U12). (setup 마법사는 인라인 등록 스텝을 두지 않는다 — PIN과 동일하게 본인만 설정 가능하므로 전원 `/profile` self-register, setup 은 완료 화면 안내만. 2026-06-30 확정.) 별도 규격 신설 불요.
-*   **모바일 앱 = Capacitor 네이티브 (확정)**: 단일 SPA의 반응형 리플로우/PWA 오프라인 방식은 폐기하고, 개인 모바일은 별도 Capacitor 앱(§12)으로 구현한다(네이티브 생체·Matter SDK·presence 백그라운드 wake 의존).
+*   **모바일 앱 = Capacitor 네이티브 (확정)**: 단일 SPA의 반응형 리플로우/PWA 오프라인 방식은 폐기하고, 개인 모바일은 별도 Capacitor 앱(§12)으로 구현한다(네이티브 Matter SDK·presence 백그라운드 wake 의존; 생체는 미사용 — critical=비밀번호 §12-1).
 
 ---
 
@@ -303,11 +303,11 @@ stateDiagram-v2
 단말 성격은 **3종 코드베이스 자체로 구분**된다(별도 빌드, §1) — 단일 SPA 시절의 런타임 분기가 아니라 빌드 단위 분리다.
 
 1.  **공용 월패드 (Shared Wallpad — 3종 #1)**
-    *   *식별*: 월패드 앱 빌드(`VITE_DEVICE_TYPE === 'WALLPAD'`). ⚠️ **2026-06-21: 월패드는 세대원 프로필/민감정보 surface를 더 이상 렌더하지 않는다**(관리 모달·민감정보 열람 폐기 §2-3) → **아래 A 마스킹 정책은 적용 대상 소멸(N/A·vestigial)**. 프로필·민감정보는 개인 단말(웹 `/profile`·모바일) 전용.
+    *   *식별*: 월패드 앱 빌드(`VITE_DEVICE_TYPE === 'WALLPAD'`). ⚠️ **2026-06-21: 월패드는 세대원 프로필/민감정보 surface를 더 이상 렌더하지 않는다**(관리 모달·민감정보 열람 폐기 §2-3) → **아래 A 마스킹 정책은 적용 대상 소멸(N/A·vestigial)**. 프로필·민감정보는 개인 사용자 웹(`/profile`) 전용(모바일도 2026-06-30 제거 — 아래 2).
 2.  **개인 모바일 앱 (Personal Mobile — 3종 #3)**
-    *   *식별*: Capacitor 런타임(`@capacitor/device`) 또는 모바일 빌드. 기기 잠금(Passkey/생체) 통과 개인 단말이므로 **Auto Revealed**(아래 B).
+    *   *식별*: Capacitor 런타임(`@capacitor/device`) 또는 모바일 빌드. ⚠️ **2026-06-30: 모바일은 프로필·민감정보 surface를 더 이상 렌더하지 않는다**(§12-1 단순화 — 프로필·계정 웹 전용·비밀번호 로그인) → **아래 B 마스킹 정책은 모바일에 적용 대상 없음**(공용 월패드 §9-A와 동형 N/A·vestigial). B 정책은 이제 **개인 사용자 웹**에만 유효(아래 3).
 3.  **관리자/사용자 웹 (3종 #2)**
-    *   *식별*: 웹 빌드. 강인증(OAuth+MFA/패스키) **개인 로그인 세션**이므로 모바일과 동급으로 본인 데이터 **Auto Revealed**(B 정책 준용). 단, 공용 PC 우려가 있는 환경은 운영 정책으로 무활동 타임아웃 재마스킹을 적용할 수 있다.
+    *   *식별*: 웹 빌드. 강인증(OAuth+MFA/패스키) **개인 로그인 세션**이므로 본인 데이터 **Auto Revealed**(B 정책 — 2026-06-30 이후 B의 유일한 적용 클라이언트). 단, 공용 PC 우려가 있는 환경은 운영 정책으로 무활동 타임아웃 재마스킹을 적용할 수 있다.
     *   **admin:* = 전 세대원 caregiver 접근(2026-06-20 확정)**: 단일세대 홈오너(=aib-auth admin)는 부모가 아동·고령을 돌보는 정당한 관리 주체이므로, **admin:* 보유 시 전 세대원 profileData(🔴 민감 포함) 열람·편집**을 허용한다(§11-10 M6/7). 비-admin 거주자는 **본인 것만**(self-service `/profile` U6). 이는 §9-A가 이연했던 "타 세대원 열람"을 **웹 admin:* 한정으로 채택**하는 것이며, **공용 월패드는 프로필 surface 자체가 제거(A N/A 2026-06-21)**되어 타 세대원 열람 경로가 원천 없다.
 
 ### 2) 단말별 노출 통제 및 마스킹(Masking) 규격
@@ -323,10 +323,11 @@ stateDiagram-v2
     *   **자동 재마스킹**: 무활동 타임아웃 또는 세션 종료 시 즉시 `Masked` 상태로 복원한다. (critical 토큰 미사용 — 본인 데이터 열람은 baseline 신원 기반이며, 월패드는 critical 자체를 지원하지 않는다 — §2 3)-3단계.)
     *   **🔒 불변식 — 월패드는 admin:*·critical 구조적 제외(2026-06-20, B 안전 근거)**: 월패드는 양 경로 모두 거주자 baseline으로 강제 제한된다 — ① **Gateway 신원-매핑 기기 경로**=Gateway가 `omnihub:resident`만 매핑(critical·admin은 매핑 미포함, auth.md §2.1), ② **PIN 위임 경로(Gateway 중개)**=대상자 baseline ∩ `gateway-s2s ImpersonationCeiling`(거주자 baseline chat scope)이라 **대상자가 admin이어도 admin:* 탈락**(auth.md §2.9, critical도 elevatable로 제외). 따라서 §9-B의 admin:* caregiver 전원접근을 채택해도 **공용 월패드는 구조적으로 admin:*를 못 받는다**(전원접근=강인증 admin 웹·모바일 전용). **이중 안전**: 월패드는 ① admin:* 토큰을 못 받고(본 불변식) ② 프로필 surface 자체가 제거됨(§9-A N/A 2026-06-21) — 어느 한쪽만으로도 공용 단말 민감정보 노출이 불가하다.
 
-#### B. 개인 모바일 기기(Mobile) 환경 렌더링 정책 (Auto Revealed)
+#### B. 개인 단말 환경 렌더링 정책 (Auto Revealed)
+> ⚠️ **2026-06-30 — 적용 클라이언트 = 개인 사용자 웹뿐.** 모바일은 프로필·민감정보 surface 제거(§12-1·device-context 2)로 본 B 정책 **N/A**. 아래 "모바일" 표기는 역사적 보존이며 **웹으로 읽는다**(웹=OAuth+MFA 개인 로그인 세션).
 *   **즉시 노출 허용**:
-    *   이미 스마트폰 기기 자체 잠금(Passkey, FaceID, 지문 등) 통과 및 활성 모바일 세션 정보가 입증된 개인 기기 환경에서는, 별도의 오버레이 잠금 없이 **모든 민감 정보의 상시 노출 및 편집 입력을 즉시 허용**합니다.
-    *   모바일 환경에서도 앱이 비활성화(Background)된 후 다시 포그라운드로 복귀할 시점에는 안전을 위해 1회성 네이티브 생체 인식 재검증 팝업을 거치도록 설계합니다.
+    *   강인증 개인 로그인 세션(웹 OAuth+MFA/패스키)이 입증된 개인 단말 환경에서는, 별도 오버레이 잠금 없이 **모든 민감 정보의 상시 노출 및 편집 입력을 즉시 허용**합니다.
+    *   (구 "모바일 포그라운드 복귀 시 1회성 생체 재검증" 설계는 **N/A** — 모바일 민감정보 surface 없음. 웹은 공용 PC 우려 환경에서 **무활동 타임아웃 재마스킹**으로 대응 — device-context 3.)
 
 ---
 
@@ -591,7 +592,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 | **평면도 편집**(드묾·디엠퍼사이즈) | `/admin/spaces/structure` | 방 추가/이름변경/삭제 + 리사이즈(폼-구동 A안) + 공간 CRUD(방=공간) | **✅ 구현 2026-06-29**(`FloorplanEditor` 공유 컴포넌트 + `floorplanOps` 순수 ops[setup과 공유] + per-op 영속: 추가=`POST space`+`PUT floorplan`·이름=`PUT space`·삭제=`DELETE space` G1 409·리사이즈=`PUT floorplan` 디바운스 + hydration `space_id→이름`) |
 
 - **탭 순서·기본값(2026-06-29 확정)**: 빈도·우선순위순 `[기기 배치 | 목록 | 평면도 편집]`, **기본=기기 배치**(base `/admin/spaces`). 근거: 평면도는 보통 setup에서 생성되므로 평시 존재 → 기기 배치(주 작업)가 바로 동작. **평면도 편집은 setup-time·드묾이라 마지막·디엠퍼사이즈**(흐린 탭). 평면도 없는 예외 세대는 기기 배치 빈 상태가 dead-end가 아니라 **"평면도 작성하기 →" CTA**(→평면도 편집)로 안내(목록은 평면도 불요라 별도 진입 가능).
-- **분리 원칙(load-bearing)**: ① **API/데이터는 분리**(`handlePlacement`는 `space_id` 불변=시각 오버레이; assign은 별도 partial-update). 단 **기기 배치 모드 UX는 연결**(2026-06-29): 핀을 방 안에 드롭하면 그 방의 `space_id`로 **자동 배정**(placement PUT + assign PUT 2콜, "○○으로 배정됨" 피드백; 방 밖이면 공간 유지) — M3+M4 "드래그=배치+배정" 실현, 어긋남 자체를 차단(구 "재배정 제안"을 자동연결로 대체). ② partial-update(라벨·공간 독립)·평면도-less 폴백 보존. ③ **제어가능성=label+space(M4)지 placement 아님** — 미배치 기기도 정상 제어.
+- **분리 원칙(load-bearing)**: ① **API/데이터는 분리**(`handlePlacement`는 `space_id` 불변=시각 오버레이; assign은 별도 partial-update). 단 **기기 배치 모드 UX는 연결**(2026-06-29): 핀을 방 안에 드롭하면 그 방의 `space_id`로 **자동 배정**(placement PUT + assign PUT 2콜, "○○으로 배정됨" 피드백; 방 밖이면 공간 유지) — M3+M4 "드래그=배치+배정" 실현, 어긋남 자체를 차단(구 "재배정 제안"을 자동연결로 대체). ② partial-update(라벨·공간 독립)·평면도-less 폴백 보존. ③ **제어가능성=label+space(M4)지 placement 아님** — 미배치 기기도 정상 제어. ④ **역방향 seam — 배정 시 centroid 자동배치(2026-06-30, 모바일 옵션 A)**: 공간 배정(`PUT …/{ep}` `space_id`) 시 placement가 없고 그 공간에 평면도 방이 존재하면 **Gateway가 centroid placement를 자동 생성**(서버측 — 평면도 비렌더 클라(모바일)도 배정만으로 월패드/웹 평면도에 핀 등장). ①(핀 드롭→공간 자동배정, 클라 UX)의 역방향(공간 배정→핀 자동배치, 서버 seam). 다수 기기 겹침=시작 위치(넓은 화면 nudge).
 - **기기 편집 = 공유 인스펙터**: 라벨 수정·삭제(critical)·공간 재배정은 **목록 행/핀 양쪽에서 같은 인스펙터**로 접근(단일 write 경로=partial-update, UI 중복 0). 목록=라벨 인라인 1급, 기기 배치=핀 선택 시 인스펙터 2급(주 도구는 x/y 드래그). 인스펙터는 `@omnihub/ui` 공유 후보(홈 DeviceCard와 로직 겹침).
 - **`/admin/devices`(구 M4 단독 라우트)는 폐지·흡수**(greenfield). M4 기기 배정·삭제 기능은 본 화면 *목록 모드* + *기기 배치 모드*로 재귀속. nav `관리▾`는 단일 항목 "공간·기기".
 - 아래 M3/M4 상세 사양은 각각 **구조/목록 모드의 내용물**로 존속(2026-06-20 확정 detail 유효).
@@ -721,31 +722,31 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 
 ## 12. 개인 모바일 앱 클라이언트 (3종 #3 — Capacitor, 2026-06-18 확정)
 
-개인 스마트폰용 **Capacitor 래핑 앱**. 강인증 개인 단말이므로 critical 승격이 가능하고, 재실 presence·Matter 커미셔닝 네트워크 설정 등 **단말 하드웨어 의존 임무를 전담**하는 동시에, **일반 앱 표면(제어·Agent Chat·프로필/계정)도 갖춘다**(셸 레이아웃 §12-5, 공유 `@omnihub/ui` 소비). 별도 코드베이스(§1).
+개인 스마트폰용 **Capacitor 래핑 앱**. **비밀번호 로그인 개인 단말**로(2026-06-30 단순화 — 아래 §12-1) critical 승급은 비밀번호 재입력으로 가능하고, 재실 presence·Matter 커미셔닝 네트워크 설정 등 **단말 하드웨어 의존 임무를 전담**하는 동시에 **제어·Agent Chat 표면**을 갖춘다(셸 레이아웃 §12-5, 공유 `@omnihub/ui` 소비). **프로필·계정 관리는 웹 전용** — 모바일은 `제어 · 대화` 2탭 + 슬림 `설정`(presence·로그아웃)만. 별도 코드베이스(§1).
 
-> **구현 순서(2026-06-29 확정):** 현재 `frontend/mobile` 스캐폴드는 **plain Vite React-DOM(웹/PWA)**으로 착수했고, **Capacitor 네이티브 래핑 + 단말 하드웨어 의존 임무(§12-3 Matter 커미셔닝·§12-1 네이티브 생체 elevate·§12-2 백그라운드 presence wake)는 후속 네이티브 트랙(post-MVP)**으로 이연한다. 즉 일반 앱 표면(제어·chat·프로필)을 웹 스택으로 먼저 세우고, 네이티브 의존부는 Capacitor 단계에서 합류. 본 §12 설계(최종 형상=Capacitor 네이티브)는 그대로 정본이며, 차이는 *구현 시점*뿐이다(커미셔닝은 그 사이 대시보드 미할당 배지·`commissioning_result` 토스트로만 노출, 개시 경로는 네이티브 합류 시 활성).
+> **구현 순서(2026-06-29 확정):** 현재 `frontend/mobile` 스캐폴드는 **plain Vite React-DOM(웹/PWA)**으로 착수했고, **Capacitor 네이티브 래핑 + 단말 하드웨어 의존 임무(§12-3 Matter 커미셔닝·§12-2 백그라운드 presence wake)는 후속 네이티브 트랙(post-MVP)**으로 이연한다. 즉 일반 앱 표면(제어·chat)을 웹 스택으로 먼저 세우고, 네이티브 의존부는 Capacitor 단계에서 합류. 본 §12 설계(최종 형상=Capacitor 네이티브)는 그대로 정본이며, 차이는 *구현 시점*뿐이다(커미셔닝은 그 사이 대시보드 미할당 배지·`commissioning_result` 토스트로만 노출, 개시 경로는 네이티브 합류 시 활성).
 
-### 1) 인증·승격
-*   aib-auth Browser SDK OAuth 로그인 + **네이티브 생체(Passkey FaceID/지문)**. **critical 승격 가능** — `/auth/token/elevate`(PASSKEY 서명) → 5분 `omnihub:critical`(§2 3)-3단계). PIN 승격 불가(v0.11.0).
-*   민감정보는 **개인 단말이므로 Auto Revealed**(§9-B) — 마스킹 없음.
-*   **admin:* caregiver(2026-06-21)**: 강인증 개인 단말이라 **admin:* 보유 시 웹과 동급으로 전 세대원 profileData 열람·편집 가능**(§9-B caregiver B, §11-10 M6/7). 비-admin 거주자는 본인만. (공용 월패드만 admin:* 구조적 제외 — §9-A 불변식.)
+### 1) 인증·승격 (2026-06-30 단순화 — 비밀번호 로그인만)
+*   **로그인 = aib-auth Browser SDK 비밀번호 로그인만**. Passkey/생체·MFA 로그인 **미지원**(폰은 비밀번호 단일 경로 — 단순성). MFA·Passkey **설정 자체가 모바일에 없음**(계정·보안 surface 웹 전용, 아래).
+*   **critical 승급 = 비밀번호 재입력**: `/auth/token/elevate`(**PASSWORD**) → 5분 `omnihub:critical`. 웹 step-up 인터셉터(§11-3)와 동형 — critical op(기기 삭제·게스트 PIN 등)에서 `403 critical-required` → **비밀번호 모달** → elevate → 원요청 재개. 생체/Passkey 승급 미사용. (PIN 승격 불가 — v0.11.0.)
+*   **프로필·계정·민감정보 surface 없음(2026-06-30)**: 본인 프로필 편집·메신저 ID·계정보안(비번 변경·MFA·Passkey·**PIN setPin**)·세대원 관리(admin caregiver)·온보딩은 **전부 웹 전용**으로 이전. 모바일은 제어·대화 + 슬림 설정(presence·로그아웃)만(§12-5). → 모바일이 민감정보를 렌더하지 않으므로 **§9-B 마스킹 정책 적용 대상 없음**(공용 월패드 §9-A와 동형 N/A). ⚠️ §9-B·§306 모바일 귀속은 후속 정합 대상.
 
 ### 2) 재실 presence (D23-2 G2 — ✅ 옵션 1 확정 2026-06-21)
 *   ✅ **재실 판정 = 옵션 1(앱 BSSID 자가보고 + TTL)**(G2 2026-06-21 확정, 정본 `svc-gateway.md` 재실 §·근거 `design/presence.md`). 앱이 **현재 접속 AP의 BSSID가 등록 홈 BSSID 집합에 속하는 동안 주기 하트비트**(`/api/presence/heartbeat`, `X-Presence-Token`) + 외출=하트비트 침묵 TTL(기본 30분) 추론, 지오펜스는 iOS wake 보조(~100m). 옵션 2(서버 스캐너)는 seam 덕에 무비용 후속 업그레이드로 보류 — 채택 시에만 앱 역할이 IP-브릿지 바인딩으로 전환(presence.md §7.3).
 *   **앱이 하는 일(옵션 1 등뼈)**: ① **BSSID 읽기** — iOS `NEHotspotNetwork.fetchCurrent`(14+)·Android `WifiInfo.getBSSID()`(둘 다 Location 권한) ② **로컬 멤버십 매칭** — 현재 BSSID ∈ 홈 집합일 때만 하트비트(본문 `{present}`만, BSSID는 서버로 안 보냄) ③ **하트비트 펌프** — iOS region monitoring wake로 BSSID 확인 촉발 / Android foreground service·WorkManager ④ 등록 시 Gateway 발급 **장수명 기기 presence 토큰**으로 백그라운드 무재로그인 보고.
 *   **앱이 안 하는 일**: 자기 WiFi MAC 보고(iOS/Android 모두 읽기 불가)·"고정 Wi-Fi 주소" 안내 — 둘 다 옵션 2(스캐너 MAC 추적) 관심사라 옵션 1엔 불요.
 *   **홈 BSSID 집합 조립 = A(SSID-그룹 기회적 확장, 2026-06-21 확정)**: 앱은 한 번에 접속 AP 하나의 BSSID만 보므로 메시/다중 AP 세대에서 집합이 불완전 → false-away 위험. 조립 규칙: **등록 시 현재 BSSID + 그 SSID 저장 → 이후 presence ON·앱 포그라운드에서 같은 등록 SSID의 새 BSSID 관측 시 자동으로 집합에 추가**(SSID는 보안 식별자 아닌 **그룹핑 힌트**로만). 확장분은 authed 포그라운드 경로로 Gateway `presence_devices.home_bssids`에 upsert 동기(재설치 복구). **공유기 교체(SSID 변경)=재등록 프롬프트**. 자기유지·메시 커버·추가 UX 거의 0.
-*   **권한·등록 흐름 상태머신 (2026-06-21 확정, 프로필 탭)**:
+*   **권한·등록 흐름 상태머신 (2026-06-21 확정, 슬림 설정 ⚙ — 2026-06-30 프로필 탭 제거로 이동)**:
     ```
     [OFF] "재실 자동 감지" 토글 OFF (★기본 — 프라이버시)
       │ 사용자 ON →[EXPLAIN] 왜 필요한지 안내(재실 자동화·백그라운드 위치)
       →[PERMISSION] 위치 권한(foreground→background/Always; iOS 2단계·Android 백그라운드+foreground service) — BSSID 조회+iOS wake에 필수
          거부→[DEGRADED]
       →[REGISTER] POST /api/presence/device/register(인증, 홈 WiFi·현재 BSSID 동봉)→presence 토큰(X-Presence-Token) 발급·네이티브 저장
-      →[ACTIVE] 네이티브 백그라운드 하트비트(§12-2·§12-6) — 프로필 탭에 재실/외출·last-seen 표시
+      →[ACTIVE] 네이티브 백그라운드 하트비트(§12-2·§12-6) — 설정(⚙)에 재실/외출·last-seen 표시
          토글 OFF / 권한 회수 →[OFF]/[DEGRADED]
     ```
-    *   **A. 기본 OFF·명시적 opt-in(확정)**: 백그라운드 위치=프라이버시 민감 → **기본 비활성**, 프로필 탭에서 켤 때만. presence는 보조 자동화라 꺼도 시스템 동작.
+    *   **A. 기본 OFF·명시적 opt-in(확정)**: 백그라운드 위치=프라이버시 민감 → **기본 비활성**, 설정(⚙)에서 켤 때만. presence는 보조 자동화라 꺼도 시스템 동작.
     *   **B. 권한 거부/회수 → DEGRADED(확정)**: "재실 자동 감지 비활성 — 위치 권한 필요" + 재요청 CTA. 강제 안 함.
     *   **C. 권한 셋 확정(옵션 1)**: 백그라운드 **Location 권한**(iOS wake 보조 + BSSID 조회 — 양 플랫폼 공통). iOS=Always(region monitoring wake) 2단계 요청 / Android=백그라운드 위치 + foreground service. (옵션 2 업그레이드 시 앱 권한은 오히려 축소 — 스캐너가 등뼈.)
 
@@ -761,9 +762,10 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
          ├[SUCCESS] 토스트+기기목록 refetch → ★즉시 배정 프롬프트
          └[FAILURE] 에러+재시도 (TIMEOUT/DELIVERY_FAILED)
     ```
-    *   **⚠️ critical 승급 단계 제거(2026-06-30 정정)**: 구 상태머신(2026-06-21)은 `[ELEVATE] Passkey→critical`로 시작했으나, **2026-06-22 커미셔닝 critical→`omnihub:resident` 하향**(DESIGN.md G1·§384, auth.md §2.5, 본 §12-6 흐름1)을 반영하지 못한 stale 잔존이었다. 커미셔닝은 거주자 baseline로 수행되므로 별도 승급 없이 `[IDLE]→[NATIVE_PROVISION]`으로 직행한다. (생체/Passkey elevate는 DELETE 기기·게스트 PIN 등 critical 유지 op 전용 — §12-1.)
+    *   **⚠️ critical 승급 단계 제거(2026-06-30 정정)**: 구 상태머신(2026-06-21)은 `[ELEVATE] Passkey→critical`로 시작했으나, **2026-06-22 커미셔닝 critical→`omnihub:resident` 하향**(DESIGN.md G1·§384, auth.md §2.5, 본 §12-6 흐름1)을 반영하지 못한 stale 잔존이었다. 커미셔닝은 거주자 baseline로 수행되므로 별도 승급 없이 `[IDLE]→[NATIVE_PROVISION]`으로 직행한다. (critical 유지 op(DELETE 기기·게스트 PIN 등)는 **비밀번호 재입력 승급** — §12-1.)
     *   **두 페이즈·두 실패원 분리**: 네이티브 프로비저닝(BLE/네트워크 — OS 시트 처리·표시) vs 백엔드 커미셔닝(matter.js IP — "OmniHub 등록 중…" 60s). 사용자 표시=`스캔→프로비저닝(OS)→등록 중→완료`.
     *   **A. 성공 직후 즉시 배정 프롬프트(확정)**: 커미셔닝된 기기는 미할당 → **바로 label+space 배정 폼**(M4 `PUT /api/devices/{node}/{ep}`, 모바일이 방금 추가했으니 자연). skip 시 미할당 잔존(나중 배정).
+    *   **★ 모바일은 "배치(placement)"가 아니라 "배정(assignment)"만 한다 — 평면도 제외 유지(2026-06-30 확정, 옵션 A).** 커미셔닝 후 사용자가 원하는 "기기 배치"는 **공간 배정으로 충족**한다(제어·조직화의 본질=label+space, placement는 순수 시각 enhancement — §594 ③). 폰은 평면도를 렌더하지 않으며(§12-5·§13 제외 불변), 평면도 오서링은 admin/web 전용이라 **커미셔닝 시점에 평면도가 없는 경우가 흔하다**(그럼 어차피 배정 폴백). **배정 시 핀 centroid 자동배치(seam)**: 기기를 공간에 배정할 때 그 공간에 평면도 방이 존재하고 placement가 없으면 **방 중심(centroid)에 핀을 자동 생성** → 모바일이 평면도를 만지지 않고도 기기가 **월패드/웹 평면도에 "놓인 채" 등장**(평면도의 소비자=월패드 풀캔버스·웹 개요지 폰이 아님). 정밀 위치 조정은 넓은 화면(월패드/웹)에서. 한 방 다수 기기는 centroid에 겹쳐 쌓임(시작 위치 — 넓은 화면에서 nudge). 자동배치 위치 = **서버측(Gateway) seam**이 정본(모바일은 평면도·centroid 비계산 — 배정 PUT만). **옵션 B(폰 단일기기 포커스 핀 배치)·C(폰 전체 평면도) 기각**(폰 "너무 작게" 근거 보존, §12-5).
     *   **B. 재시도 = 백엔드부터(확정)**: 60s `TIMEOUT`/`DELIVERY_FAILED` → **pairing code 유효 시 `BACKEND_COMMISSION`부터 재시도**, 만료 시 `NATIVE_PROVISION`부터 재스캔. 네이티브 실패(BLE/네트워크)는 OS 시트 자체 재시도.
 
 ### 4) 알림 전달 — 네이티브 푸시 미도입 (2026-06-18 확정)
@@ -774,12 +776,12 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **앱 내(in-app) 알림**은 WebSocket 토스트(N6 웹 소비자와 동형)로 처리한다 — 앱이 포그라운드/연결 상태일 때 한정. off-network·백그라운드 도달은 메신저가 정본 채널이다.
 *   **재논의 트리거**: 메신저 미사용 사용자 비중이 높아지거나 원격 접근을 정식 도입하면 그때 푸시를 재검토한다(현재는 미도입으로 동결).
 
-### 5) 셸 레이아웃 — 하단 탭 바 (제어 홈·대화·프로필, 2026-06-21 확정)
-협소 세로 화면 + Capacitor 네이티브이므로 웹 2-pane·월패드 풀캔버스가 아닌 **네이티브 표준 하단 탭 바**를 쓴다. **3탭 — 기본(홈)=제어**:
+### 5) 셸 레이아웃 — 하단 탭 바 (제어·대화 + 슬림 설정, 2026-06-21 확정 · 2026-06-30 프로필 제거)
+협소 세로 화면 + Capacitor 네이티브이므로 웹 2-pane·월패드 풀캔버스가 아닌 **네이티브 표준 하단 탭 바**를 쓴다. **2탭(제어·대화) + 슬림 설정(⚙) — 기본(홈)=제어**:
 
 *   **① 제어(홈, 기본 탭)**: 공간별 매터 기기 **리스트/그리드**(세로 스크롤), 역할별 렌더(§5), §8 ICD 위젯 공유. **평면도 미적용** — 폰 협소화면은 "너무 작게" 재발하므로 **그리드만**(평면도 1차 타깃=월패드 풀캔버스 §2, 웹=개요 보조 §13; 모바일 제외). `[+ 기기 추가]` = Matter 커미셔닝 개시(§12-3, 모바일 전담).
 *   **② 대화 (Agent Chat — A 추가)**: **풀스크린** chat. **개인 OAuth 세션 신원 그대로 — PIN 위임 불요**(주머니 속 개인비서; 월패드 PIN 위임·웹 2-pane 스파인과 달리 모바일은 메신저앱식 풀스크린). 공유 chat 프리미티브(§11-11 `@omnihub/ui`/chat), WS 프로토콜(§3)·인라인 액션 카드(§8 위젯·§2-1 제안) 동일. OTT 발급도 본인 세션 JWT 직접(autoGrant·PIN 경유 없음).
-*   **③ 프로필 (B 추가)**: 본인 프로필(**§9-B Auto Revealed — 편집 허용**, profileData via aib-auth) + **계정·보안(U12와 동일, §11-6-b)**: 비밀번호·MFA·Passkey·**PIN `setPin`** 전부 aib-auth Browser SDK 메서드(`changePassword`·`setupMFA*`·`passkeyRegister*`·`setPin`) 위임 — 추가 백엔드 0. **PIN 설정은 모바일/웹에서**(월패드엔 PIN 설정 화면 없음 → 모바일·웹이 PIN 등록 경로). admin:* 보유 시 세대원 관리(M6/7 caregiver)·온보딩도 이 영역. presence 상태·설정도 여기.
+*   **⚙ 설정 (슬림, 2026-06-30 — 구 ③ 프로필 탭 대체)**: **presence(재실) 토글·권한·상태(§12-2) + 로그아웃**만. 프로필 편집·계정보안(비번/MFA/Passkey/PIN)·세대원 관리·온보딩 **없음 → 웹 전용**(§12-1). presence는 폰-기기 바인딩이라 웹으로 못 옮기므로(BSSID·백그라운드 wake) **모바일에 남는 유일한 설정 surface**다. (하단 탭 2개 + 헤더 ⚙ 또는 슬림 탭 어느 쪽이든 — 콘텐츠가 presence·로그아웃 2개뿐이라 경량.) **PIN setPin은 웹에서**(월패드·모바일 둘 다 PIN 설정 화면 없음 → 웹이 유일 PIN 등록 경로).
 
 *   **chat 표면 3종 정리**: 웹=2-pane 한쪽 스파인(§11-6) · 월패드=헤더 호출 드로어(PIN, §2) · **모바일=풀스크린 탭(개인 세션)**. 셸·신원 배선은 앱 전용, chat 프리미티브·WS 클라이언트는 공유(§11-11).
 
@@ -787,15 +789,15 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 모바일은 **WebView(웹 UI §12-5) + 네이티브 플러그인 + 공통 Gateway**의 3-레이어다. **원리: 웹 UI=오케스트레이션·표시 / 네이티브=하드웨어 능력 / Gateway(REST·WS)=공통 계약**. 결과는 WS 푸시로 UI에 역동기화돼 세 레이어가 한 상태를 공유한다.
 
 ```
-WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호작용
+WebView: 웹 UI(제어·대화·슬림 설정 §12-5) ── 포그라운드 상호작용
    ↕ Capacitor 브리지 (Promise=요청응답 · Event=네이티브→JS 푸시)
-네이티브 플러그인 ── Matter 커미셔닝 · presence · 생체/Passkey (모바일 전용 §11-11)
+네이티브 플러그인 ── Matter 커미셔닝 · presence (모바일 전용 §11-11; 생체/Passkey 미사용 — critical=비밀번호)
    ↕ (모든 레이어 동일) Gateway REST/WS
 ```
 
 *   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK) 호출 ② 네이티브가 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
-*   **흐름 2 — presence**(백그라운드 자율, 프로필 탭이 설정, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 프로필 탭: 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(프로필 탭)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
-*   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·프로필 UI=공유 `@omnihub/ui`, 커미셔닝·presence·생체=모바일 전용 플러그인(§11-11).
+*   **흐름 2 — presence**(백그라운드 자율, 설정 ⚙이 설정 UI, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 설정(⚙): 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(설정 ⚙)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
+*   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·설정 UI=공유 `@omnihub/ui`, 커미셔닝·presence=모바일 전용 플러그인(§11-11; 생체/Passkey 플러그인 없음 — critical=비밀번호 재입력 §12-1).
 
 ## 13. 평면도 공간배치 인프라 (공간 기하 — 설계 ✅ 완결 / 구현 post-MVP 이연, 3종 공유, 2026-06-21 · **JSON 전용 개정 2026-06-29**)
 
@@ -805,7 +807,7 @@ WebView: 웹 UI(제어·대화·프로필 §12-5) ── 포그라운드 상호�
 >
 > **2026-06-29 개정 — 이미지 BLOB → 구조화 geometry JSON 전용.** 평면도를 불투명 이미지(업로드 SVG/래스터 BLOB)가 아니라 **구조화 벡터 JSON**(벽·방 폴리곤·문, 클라 렌더)으로 저장한다(근거·결정 §13-1). **좌표계 = 미터**(정규화 0~1 폐기 — 물리량 `wall.height/thickness`·`door.width`와 단위 일관). 기준 구현 = 기존 편집기(`frontend/web` setup 스텝4·sandbox + `packages/ui` `CartesianData`). **이미지 업로드 경로·서버 SVG sanitize·래스터 처리는 전면 폐기.** 아래 본문에서 이미지/BLOB/정규화 0~1을 언급하는 구절은 본 개정으로 대체된다.
 
-기기를 아파트 평면도에 공간 배치로 표출한다. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). **MVP 출시는 카드 그리드**, 평면도는 구현 트랙에서 가산.
+기기를 아파트 평면도에 공간 배치로 표출한다. **소비 분기**: 월패드=풀 캔버스 평면도(1차 타깃·핀 직접제어·상태 표시, §2-1) · 웹=좁은 패널 개요/내비 보조(§11-6) · 모바일=제외(그리드만, 폰 협소 §12-5). **좌표 미설정·평면도 미작성 세대 = 그리드 폴백**(graceful degrade — 평면도는 순수 enhancement). **MVP 출시는 카드 그리드**, 평면도는 구현 트랙에서 가산. **모바일 제외 불변(2026-06-30 옵션 A 재확인)**: 모바일은 평면도를 만지지 않되, **공간 배정 시 Gateway가 centroid에 핀을 자동배치**(placement 부재 & 해당 공간에 평면도 방 존재 시)해 기기가 월패드/웹 평면도에 자동 등장한다(§12-3 A seam). 핀의 소비자=월패드/웹.
 
 **구성 3요소**: ① 평면도 geometry JSON(세대당 1장 단일 원자 문서 — canvas 치수 + points + walls + doors + 방 폴리곤, 단층 전제) · ② 기기 핀 좌표(x/y, 미터 — 별도 `device_placement`) · ③ 방 영역(방 폴리곤, geometry JSON에 포함 — 결정 1).
 
