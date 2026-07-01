@@ -38,7 +38,7 @@ style: |
 - **공간 모델:** 단순 방 목록 (거실, 안방, 주방 …)
 - **기본 LLM:** 호스트 **Ollama**로 로컬 추론 (`gemma4` 계열, `LLM_MODEL` env로 교체)
 
-> 클라우드/다세대 SaaS가 아님 — 단일 세대·온프레미스가 설계의 전제
+> 단일 세대·온프레미스가 설계의 전제
 
 ---
 
@@ -47,8 +47,8 @@ style: |
 | 축 | 결정 |
 |---|---|
 | **통신** | gRPC(동기 RPC) + Redis(비동기 이벤트·공유 캐시) **하이브리드** |
-| **언어** | 도메인별 최적 언어 — **Go / Python / Node.js** 다국어 MSA |
-| **보안** | Tyk 게이트웨이 경계 + **네트워크 세그멘테이션** 격리 (`core-net` / `ext-net`) |
+| **언어** | **Go / Python / Node.js** |
+| **보안** | Tyk API Gateway + **네트워크 세그멘테이션** 격리 (`core-net` / `ext-net`) |
 
 - 전 서비스 **컨테이너화**, gRPC는 TCP `service-name:port` 단일 모델
 - 상태 일관성: **Redis 공유 캐시(Hash)** + 동기화 복구·자가 치유(Self-Healing)
@@ -68,7 +68,8 @@ style: |
      └─────────┘
 
 ──[ 코어 서비스 ]────────────────────────────────────────────────
-     ┌─────────┐ ◀─gRPC─▶ ┌────────┐ ◀─gRPC─▶ ┌────────────┐
+                 ◀─gRPC─▶            ◀─gRPC─▶
+     ┌─────────┐          ┌────────┐          ┌────────────┐
      │ Gateway │          │ Agent  │          │ Matter Hub │
      │  (Go)   │          │ (Py)   │          │   (Node)   │
      └─────────┘          └────────┘          └────────────┘
@@ -125,7 +126,6 @@ style: |
 | **relay** | Go | 확장 → Redis 쓰기 중계 | `:50055` |
 | **ext-tools** | Python | 외부 도구 호스트 (MCP·webhook 멀티플렉서) | `:50054` |
 
-> Gateway · Scheduler · Supervisor · relay 는 Go 단일 스택으로 통일
 
 ---
 
@@ -219,6 +219,68 @@ Agent는 **durable(SQLite: 규칙·이력·체크포인트)** 과 **분석(DuckD
 
 ---
 
+## 6-5. 트리거 타입에 따른 그래프 분기
+
+**"트리거"가 그래프를 고른다** — 단일 LLM 라우터가 아니라 **진입점**이 결정.
+
+| 트리거(진입점) | 그래프 | 상태 | 온도 | 응답 |
+|---|---|---|---|---|
+| 사람 발화 (`Chat` gRPC · WS) | **chat_graph** | SqliteSaver (세션 유지) | 0.1 | 스트리밍 |
+| 무인 이벤트 (룰 발화) | **automation_graph** | Stateless | 0.0 | 단발 |
+| 시간 배치 (매일 03:30) | **analysis_graph** | Stateless | — | 제안 생성 |
+
+- 핵심 축 = **유인 대화(attended) ↔ 무인 자동(unattended)** → 상태성·스트리밍 여부까지 함께 갈림
+- 대화 이력(§6-4)에 남는 것은 **chat_graph 뿐** — 자동화·분석은 흔적 없음
+
+---
+
+## 6-6. 트리거 타입
+
+```
+┌─ chat ─────────────┐  ┌─ automation ──────┐   ┌─ timer ──────┐
+│ → Gateway          │  │ Scheduler cron    │   │ 주기 루프      │
+│ → AgentService.Chat│  │ 부재(absence) 스캔   │  │              │
+└────────┬───────────┘  └─────────┬──────────┘  └──────┬───────┘
+         ▼                        ▼                    ▼
+     chat_graph            automation_graph      analysis_graph
+   (대화·세션 누적)       (rule 실행·user 없음)       (대화 이력을 통해 제안)
+         ▼                        ▼                    ▼
+   checkpoints 기록        checkpoints 미기록    checkpoints 읽기전용
+```
+
+---
+
+## 6-7. 그래프 내부 분기 (Fast-Path · action_type)
+
+**② chat: Fast-Path ↔ Slow-Path**
+
+```
+발화 → 정규식 fast-path (µs · 무LLM)
+        ├ 매칭(켜줘·꺼줘·열어) → Matter 직접, 그래프 우회
+        └ 미스·모호·예약의도 → chat_graph (LLM)
+```
+
+**③ automation: `action_type` 3분기** (룰 실행 시)
+
+| action_type | 실행 | LLM |
+|---|---|---|
+| `notify` | 알림 직발송 | ✗ |
+| `direct_control` | 검증된 명령 시퀀스 → Matter 직접 | ✗ |
+| `control` | **automation_graph** 가 자연어 해석·실행 | ✅ |
+
+---
+
+## 6-8. 요약
+
+**분기 기준 = "누가/무엇이 트리거했는가" → 그래프**
+
+- 🧑 **사람 대화** → chat_graph (스트리밍·세션·checkpoint)
+- ⚙️ **무인 이벤트** → automation_graph (단발·무 user·무 checkpoint)
+- ⏰ **시간 배치** → analysis_graph (읽기전용)
+- ⚡ LLM 그래프(chat · automation `control`)는 **자연어 해석이 필요한 경로에만** 진입
+
+---
+
 ## 7. LLM 모델 비교 평가
 
 `eval/` 42케이스를 **실제 agent 구성**(시스템 프롬프트 + 13개 툴 + HomeContext)으로 평가 — production 거동 대표
@@ -234,8 +296,6 @@ Agent는 **durable(SQLite: 규칙·이력·체크포인트)** 과 **분석(DuckD
 - **결론:** 실제 13-툴 표면·제어 vs 자동화 구분 프롬프트에선 **`gemma4:26b-mlx`(현 기본값)가 최우수** — 큰 모델이 복잡한 도구 선택에 강함
 - 단순화한 2-툴 평가에선 `gemma4:latest`가 1등이었으나 실제 구성에선 역전 → **대표성 있는 평가가 결론을 바꿈**
 - 한계: 단일 실행 · macOS(mlx) 측정(지연 머신종속) · \*27b 타임아웃 6건 · 온도설정은 툴 미지원이라 평가 단순화
-
-> 재현: `python eval/run_eval_agent.py --model <name>`
 
 ---
 
@@ -321,7 +381,6 @@ Matter 프로토콜 기기와의 **직접 통신을 전담**하는 코어 서비
 
 ## 11. 프론트엔드 — 3종 클라이언트
 
-스택: Vite + React + Vanilla CSS · 공유 패키지 `@omnihub/ui`
 
 | 클라이언트 | 레이아웃 | 특징 |
 |---|---|---|
@@ -329,8 +388,6 @@ Matter 프로토콜 기기와의 **직접 통신을 전담**하는 코어 서비
 | **웹 (관리자/사용자)** | 전용 라우팅 (role/scope-gated) | chat-centric, `/admin/*` 관리 화면 |
 | **모바일 (Capacitor)** | 자체 네이티브 레이아웃 | iOS/Android Matter SDK · 생체 · presence wake |
 
-- 디바이스 특성별로 분리된 코드베이스 (단일 반응형 SPA 미채택)
-- 공유 로직은 `@omnihub/ui` 서브패스로, 인스턴스 앱이 화면 소유
 
 ---
 
@@ -359,7 +416,7 @@ Matter 프로토콜 기기와의 **직접 통신을 전담**하는 코어 서비
 - **인가 근거:** `X-User-Scopes`(`omnihub:resident` / `omnihub:critical`)가 **단일 기준**
 - **네트워크 격리:** `core-net` / `ext-net` 세그멘테이션 (확장은 코어망 직접 접근 불가)
 - **이중 Redis:** 코어용·확장용 물리 인스턴스 격리
-- **확장 Redis 쓰기:** relay 경유 (직접 쓰기 불가, ed25519 토큰 검증)
+- **확장 Redis 쓰기:** relay 경유 (직접 쓰기 불가)
 
 ---
 
@@ -391,15 +448,15 @@ Matter 프로토콜 기기와의 **직접 통신을 전담**하는 코어 서비
 
 ```text
  Gateway ──gRPC (Provision/Enable/Disable)──▶ Supervisor
-                                                 │ 컨테이너 런타임 제어
-                                                 ▼
-                                          확장 컨테이너 (OCI)
-                                                 │ publish_state / emit_event
-                                                 ▼
-                                              relay ──쓰기 중계 + 토큰 검증──▶ Redis(ext)
-                                                                                │ 이벤트 구독
-                                                                                ▼
-                                                                              Agent
+                                               │ 컨테이너 런타임 제어
+                                               ▼
+                                      확장 컨테이너 (OCI)
+                                        │ publish_state / emit_event
+                                        ▼
+                                    relay ──쓰기 중계 + 토큰 검증──▶ Redis(ext)
+                                                                 │ 이벤트 구독
+                                                                 ▼
+                                                              Agent
 ```
 
 - **Supervisor** — 컨테이너 런타임 독점 (Docker-compat Engine API)
@@ -416,12 +473,12 @@ Matter 프로토콜 기기와의 **직접 통신을 전담**하는 코어 서비
 
 ```text
  기상청 API ──폴링──▶ kma 확장 컨테이너 ──emit context──▶ relay
-                                                           │ state:ext:kma
-                                                           ▼
-                                                         Redis
-                                                           │
-                                                           ▼
-               Agent (HomeContext.extensions.kma) ──LLM 추론에 활용──▶ 예: 절전 제안·날씨 응답
+                                                     │ state:ext:kma
+                                                     ▼
+                                                   Redis
+                                                     │
+                                                     ▼
+  Agent (HomeContext.extensions.kma) ──LLM 추론에 활용──▶ 예: 절전 제안·날씨 응답
 ```
 
 - 기상청 API 주기 폴링 → relay가 `state:ext:kma:current` 기록 + `current_updated` 갱신 신호 발행
