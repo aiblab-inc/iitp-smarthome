@@ -1,0 +1,432 @@
+{
+  "model": "gemma4:26b-mlx",
+  "total": 42,
+  "correct": 35,
+  "accuracy": 0.8333333333333334,
+  "cases": [
+    {
+      "id": "ctrl_on_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 7.7,
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 7.91,
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_003",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 8.81,
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_004",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 3.36,
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_005",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 4.82,
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_off_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 2.97,
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 3.97,
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_003",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 3.99,
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_004",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 2.6,
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_005",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 3.65,
+      "category": "single_control_off"
+    },
+    {
+      "id": "level_001",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 6.93,
+      "category": "level_control"
+    },
+    {
+      "id": "level_002",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 7.04,
+      "category": "level_control"
+    },
+    {
+      "id": "level_003",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 8.03,
+      "category": "level_control"
+    },
+    {
+      "id": "level_004",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 10.65,
+      "category": "level_control"
+    },
+    {
+      "id": "level_005",
+      "eval_type": "partial",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 1,
+      "note": "0/1 일치, 추가호출 1개",
+      "elapsed_sec": 2.93,
+      "category": "level_control"
+    },
+    {
+      "id": "temp_001",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치, 추가호출 1개",
+      "elapsed_sec": 27.41,
+      "category": "temperature_control"
+    },
+    {
+      "id": "temp_002",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 1,
+      "note": "0/1 일치, 추가호출 1개",
+      "elapsed_sec": 48.93,
+      "category": "temperature_control"
+    },
+    {
+      "id": "temp_003",
+      "correct": false,
+      "score": 0.0,
+      "category": "temperature_control",
+      "note": "HTTPConnectionPool(host='localhost', port=11434): Read timed out. (read timeout=90)"
+    },
+    {
+      "id": "temp_004",
+      "eval_type": "clarify",
+      "correct": true,
+      "score": 1.0,
+      "note": "명확화 질문 감지",
+      "elapsed_sec": 19.37,
+      "category": "temperature_control"
+    },
+    {
+      "id": "multi_001",
+      "eval_type": "set_match",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 9.82,
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_002",
+      "eval_type": "set_match",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 6.19,
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_003",
+      "eval_type": "set_match",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 5.43,
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_004",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 1,
+      "note": "0/1 일치, 추가호출 1개",
+      "elapsed_sec": 52.56,
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_005",
+      "eval_type": "set_match",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 9.34,
+      "category": "multi_device_control"
+    },
+    {
+      "id": "query_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 2.7,
+      "category": "state_query"
+    },
+    {
+      "id": "query_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 3.03,
+      "category": "state_query"
+    },
+    {
+      "id": "query_003",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 4.88,
+      "category": "state_query"
+    },
+    {
+      "id": "query_004",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 3.73,
+      "category": "state_query"
+    },
+    {
+      "id": "ambig_001",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.0,
+      "note": "잘못된 도구 호출",
+      "elapsed_sec": 10.68,
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_002",
+      "eval_type": "clarify",
+      "correct": true,
+      "score": 1.0,
+      "note": "명확화 질문 감지",
+      "elapsed_sec": 7.15,
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_003",
+      "eval_type": "clarify",
+      "correct": true,
+      "score": 1.0,
+      "note": "명확화 질문 감지",
+      "elapsed_sec": 21.79,
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_004",
+      "eval_type": "clarify",
+      "correct": true,
+      "score": 1.0,
+      "note": "명확화 질문 감지",
+      "elapsed_sec": 44.21,
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "oos_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 4.56,
+      "category": "out_of_scope"
+    },
+    {
+      "id": "oos_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 13.63,
+      "category": "out_of_scope"
+    },
+    {
+      "id": "oos_003",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 15.96,
+      "category": "out_of_scope"
+    },
+    {
+      "id": "inv_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 12.86,
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "inv_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 81.86,
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "inv_003",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 4.08,
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "mt_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 4.35,
+      "category": "multi_turn"
+    },
+    {
+      "id": "mt_002",
+      "correct": false,
+      "score": 0.0,
+      "category": "multi_turn",
+      "note": "HTTPConnectionPool(host='localhost', port=11434): Read timed out. (read timeout=90)"
+    },
+    {
+      "id": "mt_003",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 6.34,
+      "category": "multi_turn"
+    },
+    {
+      "id": "mt_004",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "matched": 1,
+      "total": 1,
+      "note": "1/1 일치",
+      "elapsed_sec": 5.46,
+      "category": "multi_turn"
+    }
+  ]
+}

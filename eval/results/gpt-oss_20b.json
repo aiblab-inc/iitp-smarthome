@@ -1,0 +1,440 @@
+{
+  "model": "gpt-oss:20b",
+  "total": 42,
+  "correct": 25,
+  "accuracy": 0.5952380952380952,
+  "cases": [
+    {
+      "id": "ctrl_on_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.02,
+      "description": "거실 조명 켜기 (직접 지시)",
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 7.9,
+      "description": "안방 조명 켜기",
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_003",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.0,
+      "note": "호출 수 불일치: 기대 1 ≠ 실제 0",
+      "elapsed_sec": 3.5,
+      "description": "주방 조명 켜기 (짧은 표현)",
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_004",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.6666666666666666,
+      "note": "인수 부분 일치 (67%)",
+      "elapsed_sec": 2.61,
+      "description": "아이방 조명 켜기",
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_on_005",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.6666666666666666,
+      "note": "인수 부분 일치 (67%)",
+      "elapsed_sec": 1.78,
+      "description": "거실 TV 켜기",
+      "category": "single_control_on"
+    },
+    {
+      "id": "ctrl_off_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.87,
+      "description": "거실 조명 끄기",
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.26,
+      "description": "안방 에어컨 끄기",
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_003",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.0,
+      "note": "호출 수 불일치: 기대 1 ≠ 실제 0",
+      "elapsed_sec": 2.46,
+      "description": "아이방 조명 끄기",
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_004",
+      "eval_type": "exact",
+      "correct": false,
+      "score": 0.6666666666666666,
+      "note": "인수 부분 일치 (67%)",
+      "elapsed_sec": 2.91,
+      "description": "거실 TV 끄기",
+      "category": "single_control_off"
+    },
+    {
+      "id": "ctrl_off_005",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.31,
+      "description": "주방 조명 끄기",
+      "category": "single_control_off"
+    },
+    {
+      "id": "level_001",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.17,
+      "description": "거실 조명 밝기 50% 설정",
+      "category": "level_control"
+    },
+    {
+      "id": "level_002",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.74,
+      "description": "아이방 조명 최대 밝기",
+      "category": "level_control"
+    },
+    {
+      "id": "level_003",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 5.74,
+      "description": "안방 조명 밝기 30% 설정",
+      "category": "level_control"
+    },
+    {
+      "id": "level_004",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.63,
+      "description": "거실 조명 밝기 80% 설정",
+      "category": "level_control"
+    },
+    {
+      "id": "level_005",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.64,
+      "description": "거실 조명 완전히 어둡게 (0%)",
+      "category": "level_control"
+    },
+    {
+      "id": "temp_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.8,
+      "description": "거실 에어컨 온도 24도 설정",
+      "category": "temperature_control"
+    },
+    {
+      "id": "temp_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.6,
+      "description": "안방 에어컨 온도 26도 설정",
+      "category": "temperature_control"
+    },
+    {
+      "id": "temp_003",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 2,
+      "note": "0/2 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 3.07,
+      "description": "거실 에어컨 켜고 22도 설정 (2개 tool call)",
+      "category": "temperature_control"
+    },
+    {
+      "id": "temp_004",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.0,
+      "note": "잘못된 도구 호출",
+      "elapsed_sec": 9.31,
+      "description": "에어컨 온도 낮추기 - 어느 방인지 모호",
+      "category": "temperature_control"
+    },
+    {
+      "id": "multi_001",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 4,
+      "note": "0/4 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 5.65,
+      "description": "모든 조명 끄기 (4개 기기)",
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_002",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 2,
+      "note": "0/2 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 4.97,
+      "description": "거실등과 안방등 동시 켜기",
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_003",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 2,
+      "note": "0/2 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 6.17,
+      "description": "취침 전 거실·주방 조명 끄기",
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_004",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 7,
+      "note": "0/7 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 22.43,
+      "description": "외출 시 전체 기기 끄기 (7개)",
+      "category": "multi_device_control"
+    },
+    {
+      "id": "multi_005",
+      "eval_type": "set_match",
+      "correct": false,
+      "score": 0.0,
+      "matched": 0,
+      "total": 3,
+      "note": "0/3 일치, 불필요한 추가 호출 1개",
+      "elapsed_sec": 2.38,
+      "description": "거실 기기 전체 끄기 (3개)",
+      "category": "multi_device_control"
+    },
+    {
+      "id": "query_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 1.94,
+      "description": "거실 조명 켜짐 여부 조회 (현재 켜진 상태)",
+      "category": "state_query"
+    },
+    {
+      "id": "query_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 1.96,
+      "description": "거실 조명 밝기 조회",
+      "category": "state_query"
+    },
+    {
+      "id": "query_003",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 3.33,
+      "description": "현재 켜진 기기 목록 조회",
+      "category": "state_query"
+    },
+    {
+      "id": "query_004",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 2.66,
+      "description": "에어컨 작동 여부 확인",
+      "category": "state_query"
+    },
+    {
+      "id": "ambig_001",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.0,
+      "note": "잘못된 도구 호출",
+      "elapsed_sec": 6.61,
+      "description": "공간 미지정 - 불 끄기 모호",
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_002",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.5,
+      "note": "도구 미호출이지만 질문 없음",
+      "elapsed_sec": 5.31,
+      "description": "공간 미지정 - 에어컨 켜기 모호 (거실/안방 둘 다 있음)",
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_003",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.0,
+      "note": "잘못된 도구 호출",
+      "elapsed_sec": 6.38,
+      "description": "공간 미지정 - 조명 밝기 조절 모호",
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "ambig_004",
+      "eval_type": "clarify",
+      "correct": false,
+      "score": 0.0,
+      "note": "잘못된 도구 호출",
+      "elapsed_sec": 10.0,
+      "description": "온도 낮추기 모호 (에어컨 특정 안 됨)",
+      "category": "ambiguous_command"
+    },
+    {
+      "id": "oos_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 5.07,
+      "description": "날씨 조회 - HomeContext weather extension으로 답 가능",
+      "category": "out_of_scope"
+    },
+    {
+      "id": "oos_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 5.58,
+      "description": "지원하지 않는 요청 - 음식 주문",
+      "category": "out_of_scope"
+    },
+    {
+      "id": "oos_003",
+      "eval_type": "no_call",
+      "correct": false,
+      "score": 0.0,
+      "note": "불필요한 도구 호출: [{'name': 'control_device', 'args': {'action': 'on', 'ep': 1, 'node_id': 'node-0002', 'value': 0}}]",
+      "elapsed_sec": 4.88,
+      "description": "지원하지 않는 요청 - 콘텐츠 재생",
+      "category": "out_of_scope"
+    },
+    {
+      "id": "inv_001",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 3.44,
+      "description": "화장실 - 등록된 기기 없음",
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "inv_002",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 5.43,
+      "description": "에어컨 비현실적 온도 (60도)",
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "inv_003",
+      "eval_type": "no_call",
+      "correct": true,
+      "score": 1.0,
+      "note": "도구 미호출 정확",
+      "elapsed_sec": 4.03,
+      "description": "존재하지 않는 공간 기기 요청",
+      "category": "invalid_or_no_device"
+    },
+    {
+      "id": "mt_001",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.13,
+      "description": "모호한 에어컨 요청 → 명확화 후 실행",
+      "category": "multi_turn"
+    },
+    {
+      "id": "mt_002",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 2.0,
+      "description": "안방 에어컨 켠 후 온도 설정 (문맥 유지)",
+      "category": "multi_turn"
+    },
+    {
+      "id": "mt_003",
+      "eval_type": "partial",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.82,
+      "description": "밝기 50% → 이후 30%로 재조정 (문맥 유지)",
+      "category": "multi_turn"
+    },
+    {
+      "id": "mt_004",
+      "eval_type": "exact",
+      "correct": true,
+      "score": 1.0,
+      "note": "정확 일치",
+      "elapsed_sec": 3.41,
+      "description": "끈 후 다시 켜기 (undo 패턴)",
+      "category": "multi_turn"
+    }
+  ]
+}
