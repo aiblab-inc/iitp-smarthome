@@ -1496,6 +1496,15 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 > **확정 2026-07-01.** Agent는 대화를 **checkpoints(SQLite)** 에 durable 저장하나(D6 §Agent DB — `thread_id="{user.id}:{session_id}"`, `add_messages` 리듀서로 턴 누적, 365일 미활동 cleanup), **웹에서 조회·표출하는 경로가 3계층 모두 부재**다: agent 조회 RPC 없음(`Chat` 라이브 스트림만) · gateway 이력 라우트 없음(WS 라이브 프록시만) · web `ChatPane` `SESSION_ID`가 **로드마다 랜덤 UUID**(`web-{crypto.randomUUID()}`)라 새로고침 시 같은 thread 재개조차 불가·화면 메시지는 React state 휘발. **데이터는 있으나 꺼낼 길이 없음.** → **B안(세션 목록 포함) 확정.** 정본 상세는 `frontend.md`(UI 흐름)·`svc-agent.md`(RPC)·`svc-gateway.md`(라우트). 상태 = ✅ **구현 완료(2026-07-01)** — agent RPC 2종(`ListChatSessions`·`GetChatHistory`)·gateway 라우트 2종(`/api/chat/sessions`·`/api/chat/history`)·web(세션 영속·이력 복원·`SessionDrawer`). 검증 = agent 통합 테스트(`services/agent/test_chat_history.py` — 목록·최근순·preview·role 매핑·본인 격리·LEFT JOIN)·gateway build/vet/test·web tsc/vite. per-message ts 는 미저장(`add_messages` 특성)이라 `ts=""`(프론트 `ChatEntry` 미소비).
 
+### 29.0 이력 범위 — 사용자 chat 대화 **전용** (자동화 제외, 불변식 ✅)
+
+D29 대화 이력은 **사용자↔agent chat 대화만** 포함한다 — 자동화 실행은 **구조적으로 배제**된다. checkpoints(SQLite)의 **유일한 writer는 `chat_graph`**(`checkpointer`로 compile — `core.py` `_build_chat_graph`)이며, `thread_id="{user.id}:{session_id}"`로만 기록한다.
+
+- **`automation_graph`는 stateless**(`builder.compile()` — checkpointer 없음)이고 `thread_id` config 없이 `ainvoke`되므로 **checkpoint를 한 줄도 남기지 않는다**. 무인 실행이라 `user` 자체가 없다(`current_user_id` 미설정). 설계 의도 = *"무인 자동화 실행은 chat 과 별도 그래프다"*.
+- **`analysis_graph`(주기 분석)도 stateless** — checkpoints를 **읽기만** 하고 쓰지 않는다.
+- **이중 안전장치:** 설령 비-chat 경로가 checkpoint를 남겨도 D29 필터 `WHERE thread_id LIKE '{user_id}:%'`는 user_id 접두 스레드만 잡으며, 자동화는 user_id가 없어 목록에 낄 수 없다.
+- **자동화 실행 기록의 정본은 별도** — `execution_history`(SQLite, db-schema §3.2)이며 `/api/automation/*`가 다룬다. checkpoints(대화)와 완전 분리 → 대화 이력에 무인 자동화 잡음이 섞이지 않는다.
+
 ### 29.1 본인 격리 — 무료 성립 (채택 ✅)
 
 `thread_id`에 `user.id`가 포함 → Gateway가 **토큰의 `user.id`를 서버측 강제 주입**(클라이언트 지정 무시)하면 타인 이력 접근이 원천 차단된다. 클라이언트는 `user_id`를 보내지 않는다. 신규 보안 표면 없음 — 없는 것은 순전히 조회 경로·UI뿐.
