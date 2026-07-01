@@ -458,7 +458,7 @@ ChatPane
 └─ ChatInput
 ```
 
-> 정본: `DESIGN.md D29`(결정) · `svc-agent.md`(RPC `ListChatSessions`·`GetChatHistory`) · `svc-gateway.md`(라우트 `/api/chat/sessions`·`/api/chat/history`). 상태 = 🚧 설계 확정, 구현 미착수.
+> 정본: `DESIGN.md D29`(결정) · `svc-agent.md`(RPC `ListChatSessions`·`GetChatHistory`) · `svc-gateway.md`(라우트 `/api/chat/sessions`·`/api/chat/history`). 상태 = ✅ 구현 완료(2026-07-01, `components/ChatPane.tsx`·신규 `components/SessionDrawer.tsx`). tsc·vite build 통과, 라이브 E2E 는 dev 시드 자격 부재로 이연.
 
 ### 6-b) 본인 계정·보안 self-service (`/profile`, U12 — 2026-06-20 확정)
 거주자 본인의 계정 자격(비밀번호·MFA·Passkey·PIN)을 `/profile`의 **계정·보안 섹션**에서 self-service로 관리한다. §11-3 "계정 라이프사이클=aib-auth 도메인" 원칙을 지켜 **웹은 진입 UI만 제공하고 로직은 aib-auth에 위임**한다(M6/7 프로필 위임과 동일 패턴):

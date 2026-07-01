@@ -10,8 +10,20 @@ import {
 import { useWS } from '../WSContext';
 import { apiGet, apiPost } from '../api';
 import { DeviceCard, type AssignedDevice } from './DeviceCard';
+import { SessionDrawer } from './SessionDrawer';
 
-const SESSION_ID = `web-${crypto.randomUUID()}`;
+// 세션 영속(§11-6 항목5 · D29): SESSION_ID 를 localStorage 에 지속해 새로고침 시 같은 thread 재개.
+// 구 "로드마다 랜덤 UUID"(웹 세션 재개 불가) 폐기 — [새 대화] 로만 명시적 신규 세션 발급.
+const SESSION_KEY = 'omnihub.chat.session';
+function loadSessionId(): string {
+  try {
+    const v = localStorage.getItem(SESSION_KEY);
+    if (v) return v;
+  } catch { /* localStorage 불가 환경 — 휘발 세션으로 폴백 */ }
+  const id = `web-${crypto.randomUUID()}`;
+  try { localStorage.setItem(SESSION_KEY, id); } catch { /* ignore */ }
+  return id;
+}
 
 interface UnassignedItem { node_id: string; metadata?: { info?: { product_name?: string }; endpoints?: { ep: number; device_type: number }[] } }
 
@@ -28,6 +40,11 @@ export function ChatPane() {
   const [busy, setBusy] = useState(false);
   const [stickSignal, setStickSignal] = useState(0);
   const pendingId = useRef<string | null>(null);
+
+  // 세션 영속·이력·목록(§11-6 항목5 · D29).
+  const [sessionId, setSessionId] = useState<string>(loadSessionId);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sessionRefresh, setSessionRefresh] = useState(0); // 드로어 목록 재조회 트리거(대화 종료 후 preview 갱신)
 
   // device_ref enrichment 맵(node:ep→모델). label/type 표시용이라 1회 fetch(라이브 동기 불요 — 상태는 store).
   const [deviceMap, setDeviceMap] = useState<Map<string, AssignedDevice>>(new Map());
@@ -49,6 +66,25 @@ export function ChatPane() {
       .catch(() => {});
   }, []);
 
+  // 이력 복원(§11-6 항목5 · D29): 세션 마운트·전환 시 GET /api/chat/history 로 텍스트 버블 하이드레이트.
+  // 세션 전환은 in-flight 스트림도 종결(pendingId/busy 리셋) — 다른 세션 버블로 토큰이 새지 않게.
+  // 과거 턴 인라인 카드는 라이브 done 프레임 산물이라 복원하지 않는다(스코프 밖, live-bound 원칙).
+  useEffect(() => {
+    let alive = true;
+    pendingId.current = null;
+    setBusy(false);
+    apiGet<{ role: 'user' | 'assistant'; content: string; ts: string }[]>(
+      `/api/chat/history?session_id=${encodeURIComponent(sessionId)}`,
+    )
+      .then((msgs) => {
+        if (!alive) return;
+        setEntries((msgs ?? []).map((m, i) => ({ id: `h-${sessionId}-${i}`, role: m.role, content: m.content })));
+        setStickSignal((n) => n + 1);
+      })
+      .catch(() => { if (alive) setEntries([]); });
+    return () => { alive = false; };
+  }, [sessionId]);
+
   useEffect(() => {
     return ws.onChat((msg: WSChatMsg) => {
       const id = pendingId.current;
@@ -66,6 +102,7 @@ export function ChatPane() {
         ];
         setEntries((p) => p.map((e) => (e.id === id ? { ...e, pending: false, cards: cards.length ? cards : undefined } : e)));
         setBusy(false); pendingId.current = null;
+        setSessionRefresh((n) => n + 1); // 드로어 목록 preview·순서 갱신(대화 종료 반영)
       }
     });
   }, [ws]);
@@ -77,7 +114,21 @@ export function ChatPane() {
     setStickSignal((n) => n + 1);
     pendingId.current = aid;
     setBusy(true);
-    ws.sendChat(text, SESSION_ID);
+    ws.sendChat(text, sessionId);
+  };
+
+  // [새 대화]: 신규 UUID 발급·영속 → 세션 전환(이력 복원 effect 가 빈 화면으로 초기화).
+  const newSession = () => {
+    const id = `web-${crypto.randomUUID()}`;
+    try { localStorage.setItem(SESSION_KEY, id); } catch { /* ignore */ }
+    setSessionId(id);
+    setDrawerOpen(false);
+  };
+
+  // 드로어에서 과거 세션 선택 → 전환·영속(이력 복원 effect 가 해당 세션 로드).
+  const selectSession = (id: string) => {
+    try { localStorage.setItem(SESSION_KEY, id); } catch { /* ignore */ }
+    setSessionId(id);
   };
 
   // 인라인 기기 카드 직접 토글 = (가) 직접 조작 경로(§11-6 ②): 낙관 선반영→타임아웃 롤백 + sendControl.
@@ -120,9 +171,23 @@ export function ChatPane() {
 
   return (
     <div className="chat-pane">
-      <div className="pane-head"><span className="pane-title">대화</span></div>
+      <div className="pane-head">
+        <div className="pane-head-left">
+          <button className="pane-btn" onClick={() => setDrawerOpen(true)} aria-label="대화 이력">☰</button>
+          <span className="pane-title">대화</span>
+        </div>
+        <button className="pane-btn" onClick={newSession}>새 대화</button>
+      </div>
       <ChatLog entries={entries} emptyHint='무엇이든 물어보거나 명령해 보세요. 예) "거실 불 켜줘"' stickSignal={stickSignal} renderCards={renderCards} />
       <ChatComposer disabled={!ws.connected || busy} placeholder={ws.connected ? '메시지 입력…' : '연결 중…'} onSend={send} />
+      {drawerOpen && (
+        <SessionDrawer
+          currentSessionId={sessionId}
+          onSelect={selectSession}
+          onClose={() => setDrawerOpen(false)}
+          refreshSignal={sessionRefresh}
+        />
+      )}
     </div>
   );
 }

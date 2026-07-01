@@ -24,6 +24,10 @@ service AgentService {
   rpc ApproveSuggestion(ApproveSuggestionRequest) returns (ApproveSuggestionResponse);
   rpc RejectSuggestion(RejectSuggestionRequest) returns (RejectSuggestionResponse);
 
+  // 대화 이력 조회 (Chat History — D29). 읽기 전용. user_id 는 Gateway 가 토큰에서 주입(본인 격리 §29.1).
+  rpc ListChatSessions(ListChatSessionsRequest) returns (ListChatSessionsResponse);
+  rpc GetChatHistory(GetChatHistoryRequest) returns (GetChatHistoryResponse);
+
   // 전달불가 critical 알림 dead-letter 기록 (Messenger → Agent, D22-8b·db-schema §3.5 X1·N5)
   // Messenger(무상태)가 poison-cap K 초과·영구 실패 critical을 Agent 단일-writer SQLite에 durable 기록.
   // Messenger는 응답 ok=true 수신 후에만 XACK(durable-write-gated ack — Agent 다운 시 PEL 잔류·재청구).
@@ -168,6 +172,34 @@ message RejectSuggestionRequest {
 }
 message RejectSuggestionResponse {
   bool ok = 1;
+}
+
+// 대화 이력 조회 (Chat History — D29). 저장은 Chat 경로 그대로, 신규는 읽기 전용 조회만.
+// thread_id = "{user_id}:{session_id}" 라 user_id LIKE 필터가 곧 본인 격리 게이트(§29.1).
+message ListChatSessionsRequest {
+  string user_id = 1;  // Gateway 가 토큰 user.id 주입 (클라 지정 무시 — 본인 격리)
+  int32  limit   = 2;  // 0=서버 기본 상한
+}
+message ChatSessionMsg {
+  string session_id     = 1;
+  string last_active_at = 2;  // thread_registry.last_active_at (없으면 빈 문자열)
+  string preview        = 3;  // 자동 세션 제목 = 마지막 메시지 요약
+}
+message ListChatSessionsResponse {
+  repeated ChatSessionMsg sessions = 1;  // last_active_at 내림차순
+}
+
+message GetChatHistoryRequest {
+  string user_id    = 1;  // Gateway 주입 (본인 격리)
+  string session_id = 2;
+}
+message ChatMessageMsg {
+  string role    = 1;  // "user" | "assistant"
+  string content = 2;
+  string ts      = 3;  // best-effort — per-message ts 미저장 시 빈 문자열
+}
+message GetChatHistoryResponse {
+  repeated ChatMessageMsg messages = 1;
 }
 
 // Dead-letter 기록 (Messenger → Agent, db-schema §3.5 notification_dead_letter)

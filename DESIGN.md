@@ -1492,9 +1492,9 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **전제·이연:** web 시드 데이터 = `deploy/seeds/home.json`(home-seed 가 적재) · 월패드 = 부트스트랩 신뢰 네트워크(`WALLPAD_BOOTSTRAP_TRUSTED_CIDR`+Tyk XFF) 통과 전제(미통과 시 헤더만·데이터 빔) · 라이브 실행 = `npx playwright install chromium` + 클린/시드 스택 기동 필요(코드 완결, 실행 이연).
 
-## D29 — 대화 이력 웹 표출 (Chat History Web Surface) 🚧
+## D29 — 대화 이력 웹 표출 (Chat History Web Surface) ✅
 
-> **확정 2026-07-01.** Agent는 대화를 **checkpoints(SQLite)** 에 durable 저장하나(D6 §Agent DB — `thread_id="{user.id}:{session_id}"`, `add_messages` 리듀서로 턴 누적, 365일 미활동 cleanup), **웹에서 조회·표출하는 경로가 3계층 모두 부재**다: agent 조회 RPC 없음(`Chat` 라이브 스트림만) · gateway 이력 라우트 없음(WS 라이브 프록시만) · web `ChatPane` `SESSION_ID`가 **로드마다 랜덤 UUID**(`web-{crypto.randomUUID()}`)라 새로고침 시 같은 thread 재개조차 불가·화면 메시지는 React state 휘발. **데이터는 있으나 꺼낼 길이 없음.** → **B안(세션 목록 포함) 확정.** 정본 상세는 `frontend.md`(UI 흐름)·`svc-agent.md`(RPC)·`svc-gateway.md`(라우트)로 이관 예정. 상태 = 🚧 **설계 확정, 구현 미착수**.
+> **확정 2026-07-01.** Agent는 대화를 **checkpoints(SQLite)** 에 durable 저장하나(D6 §Agent DB — `thread_id="{user.id}:{session_id}"`, `add_messages` 리듀서로 턴 누적, 365일 미활동 cleanup), **웹에서 조회·표출하는 경로가 3계층 모두 부재**다: agent 조회 RPC 없음(`Chat` 라이브 스트림만) · gateway 이력 라우트 없음(WS 라이브 프록시만) · web `ChatPane` `SESSION_ID`가 **로드마다 랜덤 UUID**(`web-{crypto.randomUUID()}`)라 새로고침 시 같은 thread 재개조차 불가·화면 메시지는 React state 휘발. **데이터는 있으나 꺼낼 길이 없음.** → **B안(세션 목록 포함) 확정.** 정본 상세는 `frontend.md`(UI 흐름)·`svc-agent.md`(RPC)·`svc-gateway.md`(라우트). 상태 = ✅ **구현 완료(2026-07-01)** — agent RPC 2종(`ListChatSessions`·`GetChatHistory`)·gateway 라우트 2종(`/api/chat/sessions`·`/api/chat/history`)·web(세션 영속·이력 복원·`SessionDrawer`). 검증 = agent 통합 테스트(`services/agent/test_chat_history.py` — 목록·최근순·preview·role 매핑·본인 격리·LEFT JOIN)·gateway build/vet/test·web tsc/vite. per-message ts 는 미저장(`add_messages` 특성)이라 `ts=""`(프론트 `ChatEntry` 미소비).
 
 ### 29.1 본인 격리 — 무료 성립 (채택 ✅)
 

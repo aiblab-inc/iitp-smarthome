@@ -142,7 +142,7 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 | `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:resident` (거주자) | 제안 승인 → 규칙 생성 |
 | `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:resident` (거주자) | 제안 거절 |
 
-### 대화 이력 (Chat History — D29) 🚧
+### 대화 이력 (Chat History — D29) ✅
 
 사용자 본인의 대화 세션·이력을 조회한다. 모두 **Agent gRPC로 프록시**(`ListChatSessions`·`GetChatHistory` — `svc-agent.md` 대화 이력). 대화는 Agent checkpoints 에만 저장되며 Gateway는 조회 릴레이만 한다.
 

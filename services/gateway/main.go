@@ -507,6 +507,8 @@ func main() {
 	http.HandleFunc("/api/automation/rules/", loggingMiddleware(cors(server.handleAutomationRules)))
 	http.HandleFunc("/api/automation/suggestions", loggingMiddleware(cors(server.handleAutomationSuggestions)))
 	http.HandleFunc("/api/automation/suggestions/", loggingMiddleware(cors(server.handleAutomationSuggestions)))
+	http.HandleFunc("/api/chat/sessions", loggingMiddleware(cors(server.handleChatSessions)))  // GET 본인 세션 목록(Agent ListChatSessions 프록시, D29)
+	http.HandleFunc("/api/chat/history", loggingMiddleware(cors(server.handleChatHistory)))    // GET ?session_id= 본인 세션 이력(Agent GetChatHistory 프록시, D29)
 	http.HandleFunc("/api/household", loggingMiddleware(cors(server.handleHousehold)))
 	http.HandleFunc("/api/wallpad/members", loggingMiddleware(cors(server.handleWallpadMembers)))                // GET 로스터(월패드 이름 선택, resident)
 	http.HandleFunc("/api/wallpad/chat-auth", loggingMiddleware(cors(server.handleWallpadChatAuth)))             // POST PIN 위임→OTT (월패드 chat 승급, §2.9)
@@ -2431,6 +2433,59 @@ func automationErrToHTTP(err error) int {
 		}
 	}
 	return http.StatusBadGateway
+}
+
+// handleChatSessions proxies GET /api/chat/sessions → Agent ListChatSessions (D29).
+// 본인 격리(§29.1): user_id 는 클라가 지정하지 않는다 — 세션 user.id 를 서버측 강제 주입한다.
+func (s *GatewayServer) handleChatSessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sess, ok := s.authorize(w, r, "omnihub:resident")
+	if !ok {
+		return
+	}
+	rpcCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := s.agentClient.ListChatSessions(rpcCtx, &pbAgent.ListChatSessionsRequest{
+		UserId: sess.ID, // 토큰 신원 주입 — 클라 전달값 무시
+		Limit:  50,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	jsonResponse(w, http.StatusOK, resp.Sessions)
+}
+
+// handleChatHistory proxies GET /api/chat/history?session_id=… → Agent GetChatHistory (D29).
+// 본인 격리(§29.1): user_id 서버측 주입 → 타인 session_id 는 빈 결과(LIKE/thread_id 게이트).
+func (s *GatewayServer) handleChatHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "405 Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sess, ok := s.authorize(w, r, "omnihub:resident")
+	if !ok {
+		return
+	}
+	sessionID := r.URL.Query().Get("session_id")
+	if sessionID == "" {
+		http.Error(w, "400 Bad Request: session_id required", http.StatusBadRequest)
+		return
+	}
+	rpcCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := s.agentClient.GetChatHistory(rpcCtx, &pbAgent.GetChatHistoryRequest{
+		UserId:    sess.ID, // 토큰 신원 주입 — 클라 전달값 무시
+		SessionId: sessionID,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	jsonResponse(w, http.StatusOK, resp.Messages)
 }
 
 // handleAutomationRules proxies CRUD for automation rules to Agent gRPC.

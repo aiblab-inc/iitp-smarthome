@@ -511,7 +511,7 @@ AutomationState = {
 
 **Chat 타임아웃:** 60초 (Server Streaming 전체 deadline. D8).
 
-### 대화 이력 조회 RPC (Chat History — D29) 🚧
+### 대화 이력 조회 RPC (Chat History — D29) ✅
 
 대화는 `chat_graph`의 `SqliteSaver` checkpoints 에 durable 저장된다(`thread_id = "{user.id}:{session_id}"`, `add_messages` 누적, 365일 미활동 cleanup). 이를 웹에 표출하기 위한 **읽기 전용** RPC 2종 — 기존 `extract_messages_for_user`(main.py) 로직 재사용. **저장은 `Chat` 경로 그대로**, 신규는 조회만.
 

@@ -887,6 +887,53 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
         return agent_pb2.RejectSuggestionResponse(ok=True)
 
+    # ── 대화 이력 조회 (Chat History — D29) ────────────────────────────────────
+    # 읽기 전용. user_id 는 Gateway 가 토큰 user.id 를 주입(클라 지정 무시) → thread_id
+    # ("{user_id}:{session_id}") LIKE 필터가 곧 본인 격리 게이트(§29.1). PII(content) 로깅 금지.
+    async def ListChatSessions(self, request, context):
+        metadata = dict(context.invocation_metadata())
+        request_id = metadata.get("x-request-id", "")
+        bind_trace(request_id, metadata.get("x-correlation-id", request_id))
+        try:
+            limit = request.limit if request.limit and request.limit > 0 else ANALYSIS_MAX_SESSIONS
+            sessions = await list_chat_sessions_for_user(self.core._checkpointer, request.user_id, limit)
+            # PII: preview(발화 요약) 는 로깅하지 않는다 — 세션 수만(logging.md §5-1).
+            log.info("ListChatSessions served", user_id=request.user_id,
+                     count=len(sessions), event="chat.sessions_listed")
+            return agent_pb2.ListChatSessionsResponse(sessions=[
+                agent_pb2.ChatSessionMsg(
+                    session_id=s["session_id"],
+                    last_active_at=s["last_active_at"],
+                    preview=s["preview"],
+                ) for s in sessions
+            ])
+        except Exception as e:
+            log.error("ListChatSessions failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        finally:
+            clear_trace()
+
+    async def GetChatHistory(self, request, context):
+        metadata = dict(context.invocation_metadata())
+        request_id = metadata.get("x-request-id", "")
+        bind_trace(request_id, metadata.get("x-correlation-id", request_id))
+        try:
+            messages = await get_chat_history_for_session(
+                self.core._checkpointer, request.user_id, request.session_id
+            )
+            # PII: content 는 로깅하지 않는다 — 메시지 수만(logging.md §5-1).
+            log.info("GetChatHistory served", user_id=request.user_id,
+                     session_id=request.session_id, count=len(messages), event="chat.history_served")
+            return agent_pb2.GetChatHistoryResponse(messages=[
+                agent_pb2.ChatMessageMsg(role=m["role"], content=m["content"], ts=m["ts"])
+                for m in messages
+            ])
+        except Exception as e:
+            log.error("GetChatHistory failed", err=str(e))
+            await context.abort(grpc.StatusCode.INTERNAL, str(e))
+        finally:
+            clear_trace()
+
     async def RecordDeadLetter(self, request, context):
         # 전달불가 critical 알림 dead-letter 단일-writer 기록 (Messenger → Agent, db-schema §3.5 X1·N5).
         # Messenger는 이 응답 ok=true 수신 후에만 XACK → 여기서 실패(abort)하면 미-ack로 PEL 잔류·재청구.
@@ -1518,6 +1565,76 @@ async def extract_messages_for_user(checkpointer, user_id: str) -> list:
     except Exception as e:
         log.error("Failed to extract messages for user", user_id=user_id, err=str(e))
     return messages
+
+
+async def list_chat_sessions_for_user(checkpointer, user_id: str, limit: int) -> list:
+    """사용자 대화 세션 목록(최근순) — D29 ListChatSessions.
+
+    checkpoints(세션 존재) LEFT JOIN thread_registry(활성 시각). 레지스트리 upsert 가
+    실패한 세션(main.py Chat 559)도 목록에서 누락되지 않도록 LEFT JOIN(last_active_at NULL→"").
+    preview = 각 세션 마지막 메시지 요약(= 자동 세션 제목). 본인 격리 = user_id LIKE 필터(§29.1).
+    """
+    import aiosqlite
+    sessions = []
+    try:
+        async with aiosqlite.connect(SQLITE_DB_PATH) as db_:
+            async with db_.execute(
+                """
+                SELECT DISTINCT c.thread_id, r.last_active_at
+                FROM checkpoints c
+                LEFT JOIN thread_registry r ON r.thread_id = c.thread_id
+                WHERE c.thread_id LIKE ?
+                ORDER BY r.last_active_at DESC
+                LIMIT ?
+                """,
+                (f"{user_id}:%", limit),
+            ) as cursor:
+                rows = await cursor.fetchall()
+
+        # preview(마지막 메시지) 는 그래프 상태에서 추출 — 세션별 aget_tuple 병렬.
+        tuples = await asyncio.gather(*[
+            checkpointer.aget_tuple({"configurable": {"thread_id": tid}})
+            for (tid, _) in rows
+        ])
+        for (tid, last_active), tup in zip(rows, tuples):
+            _, _, session_id = tid.rpartition(":")  # user_id 내 ':' 안전(생성 규칙 대칭)
+            preview = ""
+            if tup:
+                msgs = tup.checkpoint.get("channel_values", {}).get("messages", [])
+                for msg in reversed(msgs):
+                    if getattr(msg, "content", None):
+                        preview = str(msg.content)[:80]
+                        break
+            sessions.append({
+                "session_id": session_id,
+                "last_active_at": last_active or "",
+                "preview": preview,
+            })
+    except Exception as e:
+        log.error("Failed to list chat sessions for user", user_id=user_id, err=str(e))
+    return sessions
+
+
+async def get_chat_history_for_session(checkpointer, user_id: str, session_id: str) -> list:
+    """단일 세션 메시지 이력 — D29 GetChatHistory. role∈user|assistant.
+
+    thread_id 에 user_id 가 포함되므로 타인 session_id 는 aget_tuple 이 None → 빈 목록(본인 격리).
+    per-message ts 는 미저장(add_messages 리듀서 특성) → 빈 문자열(프론트 ChatEntry 미소비).
+    """
+    from langchain_core.messages import HumanMessage, AIMessage
+    thread_id = f"{user_id}:{session_id}"
+    out = []
+    try:
+        tup = await checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+        if tup:
+            for msg in tup.checkpoint.get("channel_values", {}).get("messages", []):
+                if isinstance(msg, HumanMessage) and msg.content:
+                    out.append({"role": "user", "content": str(msg.content), "ts": ""})
+                elif isinstance(msg, AIMessage) and msg.content:
+                    out.append({"role": "assistant", "content": str(msg.content), "ts": ""})
+    except Exception as e:
+        log.error("Failed to get chat history for session", user_id=user_id, err=str(e))
+    return out
 
 
 async def run_periodic_analysis(home, checkpointer, analysis_graph):
