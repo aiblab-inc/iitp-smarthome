@@ -1621,6 +1621,35 @@ async def run_periodic_cleanup(home):
         await startup_cleanup(home.extensions)
 
 
+async def warmup_llm(agent_core):
+    """LLM 백엔드 프리로드 — 백엔드-무관(OpenAI 호환 어디든). 기동 시 최소 추론을 1회 날려
+    모델을 상주시켜, 첫 사용자 발화가 콜드 로드(대용량 모델 적재)를 떠안지 않게 한다.
+    비차단(_spawn)·재시도(백엔드 미기동 대비). 실경로(langchain→/v1)를 그대로 덥힌다.
+
+    상주(keep_alive)는 백엔드 소관이라 여기서 다루지 않는다 — Ollama면 호스트 `OLLAMA_KEEP_ALIVE`,
+    vLLM/TGI/llama.cpp면 프로세스 생명주기 상주(불필요), LM Studio/LocalAI면 각자 TTL.
+    클라우드·항상-웜 백엔드에선 낭비이므로 `LLM_WARMUP=0` 으로 끈다.
+    """
+    if os.getenv("LLM_WARMUP", "1").strip().lower() in ("0", "false", "no", "off"):
+        log.info("LLM warmup disabled", reason="LLM_WARMUP", event="llm.warmup_skipped")
+        return
+    attempts = int(os.getenv("LLM_WARMUP_ATTEMPTS", "10"))
+    delay = float(os.getenv("LLM_WARMUP_RETRY_SEC", "6"))
+    model = os.getenv("LLM_MODEL", "gemma4:26b-mlx")
+    for i in range(1, attempts + 1):
+        try:
+            t0 = time.monotonic()
+            await agent_core.llm.ainvoke("ping", max_tokens=1)   # 1토큰 — 생성 비용 최소
+            log.info("LLM warmup ok", attempt=i, model=model,
+                     elapsed_sec=round(time.monotonic() - t0, 1), event="llm.warmup_ok")
+            return
+        except Exception as e:
+            log.warning("LLM warmup attempt failed — retrying",
+                        attempt=i, attempts=attempts, err=str(e))
+            await asyncio.sleep(delay)
+    log.warning("LLM warmup gave up — first request will cold-load", event="llm.warmup_giveup")
+
+
 async def serve():
     configure()
 
@@ -1714,6 +1743,10 @@ async def serve():
         agent_core.fast_path.hot_compile()
     except Exception as e:
         log.warning("FastPathParser initialization failed — fast-path disabled", err=str(e))
+
+    # 6.6. LLM 워밍업 — 기동 시 모델 프리로드(비차단·재시도). 첫 발화 콜드 로드 방지.
+    #      백엔드-무관(프리로드만), keep_alive/상주는 백엔드 env 소관. LLM_WARMUP=0 으로 opt-out.
+    _spawn(warmup_llm(agent_core))
 
     # 7. Start Async gRPC Server over UDS
     server = grpc.aio.server()

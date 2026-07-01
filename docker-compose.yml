@@ -163,6 +163,11 @@ services:
       OMNIHUB_MATTER_GRPC: "matter:50053"
       LLM_BASE_URL: "http://host.docker.internal:11434/v1"
       LLM_MODEL: "${LLM_MODEL:-gemma4:26b-mlx}"        # 모델 선택(env 오버라이드, 기본=gemma4:26b-mlx — 4모델 벤치 종합 최우수: 최속+정확4/4+약국5/5)
+      # LLM 기동 워밍업(백엔드-무관 프리로드) — 첫 발화 콜드 로드 방지. 상주(keep_alive)는 백엔드 소관.
+      # 클라우드·항상-웜 백엔드에선 LLM_WARMUP=0 으로 끈다(재시작마다 유료 호출 낭비 방지).
+      LLM_WARMUP: "${LLM_WARMUP:-1}"                    # 0/false=비활성
+      LLM_WARMUP_ATTEMPTS: "${LLM_WARMUP_ATTEMPTS:-10}" # 백엔드 미기동 대비 재시도 횟수
+      LLM_WARMUP_RETRY_SEC: "${LLM_WARMUP_RETRY_SEC:-6}"
       TZ: "Asia/Seoul"
     volumes: ["agent-data:/tmp/omnihub"]
     extra_hosts: ["host.docker.internal:host-gateway"]
