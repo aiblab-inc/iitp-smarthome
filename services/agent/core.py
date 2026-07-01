@@ -114,7 +114,7 @@ CLUSTER_NAMES: Dict[int, str] = {
 }
 
 # control action → cluster ID 단일 정본 (D25 §25.5-c) — fast_path 와 공유(control_cl.py).
-from control_cl import ACTION_CL
+from control_cl import ACTION_CL, WRITE_ATTR
 
 # ── device_type canon (D25 §25.4) — device_type_id → {en, ko} 공유 정적 JSON ────────
 # en=LLM 추론(matter.js 표준명 미러) · ko=UI/응답(수기). 키=숫자 device_type_id(cluster_id 아님).
@@ -1118,7 +1118,7 @@ class AutomationEngine:
             elif op == "write":
                 req = matter_pb2.WriteAttributeRequest(
                     node_id=node_id, ep=ep, cl=cl, attribute=item.get("attribute", ""), transaction_id=tx)
-                self._set_write_value(req, item.get("value"))
+                _set_write_value(req, item.get("value"))
                 resp = await asyncio.to_thread(stub.WriteAttribute, req, timeout=5.0, metadata=md)
                 return bool(resp.ok)
             else:
@@ -1127,18 +1127,6 @@ class AutomationEngine:
         except Exception as e:
             log.error("direct_control item failed", node_id=node_id, op=op, err=str(e))
             return False
-
-    @staticmethod
-    def _set_write_value(req, value):
-        """WriteAttributeRequest oneof 를 값 타입으로 설정(AttributeChangedEvent 파서의 역)."""
-        if isinstance(value, bool):
-            req.bool_val = value
-        elif isinstance(value, int):
-            req.int32_val = value
-        elif isinstance(value, float):
-            req.double_val = value
-        else:
-            req.string_val = str(value)
 
     def _check_condition(self, current_val_str: str, operator: str, target_val: Any) -> bool:
         try:
@@ -1243,7 +1231,54 @@ def _build_invoke_params(action: str, value: Any) -> "Struct":
         p.update({"level": int(value), **_MATTER_CMD_DEFAULTS})
     elif action == "moveToColorTemperature":
         p.update({"colorTemperatureMireds": int(value), **_MATTER_CMD_DEFAULTS})
+    elif action == "moveToHue":
+        # direction=0(Shortest 최단경로). hue 0~254.
+        p.update({"hue": int(value), "direction": 0, **_MATTER_CMD_DEFAULTS})
+    elif action == "moveToSaturation":
+        p.update({"saturation": int(value), **_MATTER_CMD_DEFAULTS})
+    elif action == "goToLiftPercentage":
+        # value=닫힘 정도 %(0=완전 열림, 100=완전 닫힘) → Matter liftPercent100ths(0~10000).
+        p.update({"liftPercent100thsValue": int(value) * 100})
+    elif action == "setpointRaiseLower":
+        # value=증감 °C(부호, 예 +1/-2) → Matter amount=0.1°C 스텝(×10). mode=Both(2): 존재하는 setpoint 전부.
+        p.update({"mode": 2, "amount": int(round(float(value) * 10))})
     return p
+
+
+# ── 속성쓰기 값 인코딩 (WRITE_ATTR 소비, matter.js attribute 원시값) ───────────────
+_THERMOSTAT_MODE = {"off": 0, "auto": 1, "cool": 3, "heat": 4}                # SystemMode enum
+_FAN_MODE = {"off": 0, "low": 1, "medium": 2, "high": 3, "on": 4, "auto": 5}  # FanMode enum
+
+
+def _build_write_value(action: str, value: Any):
+    """속성쓰기 action+value → matter.js attribute 원시 스칼라.
+    setpoint °C→centi-°C(×100, 0.01°C 단위) · mode 문자열→enum 코드. 잘못된 값은 ValueError."""
+    if action in ("setCoolingSetpoint", "setHeatingSetpoint"):
+        return int(round(float(value) * 100))              # 26 → 2600
+    if action in ("setThermostatMode", "setFanMode"):
+        table = _THERMOSTAT_MODE if action == "setThermostatMode" else _FAN_MODE
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value                                    # enum 코드 직접 전달 허용
+        code = table.get(str(value).strip().lower())
+        if code is None:
+            raise ValueError(f"'{action}' 지원 값: {', '.join(table)} (받음: {value!r})")
+        return code
+    if action == "setFanPercent":
+        return int(value)
+    return value
+
+
+def _set_write_value(req, value) -> None:
+    """WriteAttributeRequest oneof 를 값 타입으로 설정(AttributeChangedEvent 파서의 역).
+    AutomationEngine(자동화 실행)·control_device(LLM 제어) 공용 단일 출처."""
+    if isinstance(value, bool):
+        req.bool_val = value
+    elif isinstance(value, int):
+        req.int32_val = value
+    elif isinstance(value, float):
+        req.double_val = value
+    else:
+        req.string_val = str(value)
 
 
 # ── 자동화 규칙 등록 공통 (create_*_rule 3종, db-schema §3.1 정본) ───────────────
@@ -1818,18 +1853,36 @@ class AgentCore:
         인수:
         - targets: 제어 대상 배열 — `[{"node_id": "node-0001", "ep": 1}, ...]` (단일 기기는 길이 1).
                    같은 action 을 모든 대상에 적용. 서로 다른 동작은 별도 호출.
-        - action: 실행할 명령 — 'on' | 'off' | 'toggle' | 'moveToLevel' | 'moveToColorTemperature'
-                  | 'lock' | 'unlock' | 'open' | 'close' | 'upOrOpen' | 'downOrClose' | 'stop'.
+        - action: 실행할 명령 —
+                  'on' | 'off' | 'toggle' | 'moveToLevel' (밝기)
+                  | 'moveToHue' | 'moveToSaturation' | 'moveToColorTemperature' (조명 색)
+                  | 'lock' | 'unlock' | 'open' | 'close'
+                  | 'upOrOpen' | 'downOrClose' | 'stopMotion' | 'goToLiftPercentage' (블라인드)
+                  | 'start' | 'pause' | 'resume' | 'stop' (세탁기·건조기 등 가전 운전)
+                  | 'setCoolingSetpoint' | 'setHeatingSetpoint' | 'setThermostatMode' (냉난방 절대)
+                  | 'setpointRaiseLower' (온도 상대 증감) | 'setFanMode' | 'setFanPercent' (팬).
                   (cl 은 지정하지 않습니다 — 라우터가 action 으로 클러스터를 해소합니다.)
-        - value: (선택) moveToLevel 시 0~254, moveToColorTemperature 시 미레드 값.
+        - value: (선택) moveToLevel 0~254 · moveToHue/moveToSaturation 0~254 ·
+                 moveToColorTemperature 미레드 · goToLiftPercentage 0~100(%, 100=완전 닫힘) ·
+                 setCoolingSetpoint/setHeatingSetpoint °C(예 26) ·
+                 setThermostatMode 'off'|'auto'|'cool'|'heat' · setpointRaiseLower ±°C(예 1=1도↑, -2=2도↓) ·
+                 setFanMode 'off'|'low'|'medium'|'high'|'on'|'auto' · setFanPercent 0~100.
+                 setCoolingSetpoint=냉방(에어컨) 목표, setHeatingSetpoint=난방 목표.
         대상별 성공/실패를 각각 보고합니다(best-effort — 한 대상 실패가 나머지를 막지 않음).
         """
         core = _get_global_agent_core()
         if not core:
             return "에러: 에이전트 코어에 접근할 수 없습니다."
         cl = ACTION_CL.get(action)
+        write_spec = None                                    # None=InvokeCommand, (cl,attr)=WriteAttribute
         if cl is None:
-            return f"에러: 알 수 없는 명령 '{action}'. 지원 명령: {', '.join(sorted(ACTION_CL))}"
+            write_spec = WRITE_ATTR.get(action)
+            if write_spec is None:
+                known = sorted(list(ACTION_CL) + list(WRITE_ATTR))
+                return f"에러: 알 수 없는 명령 '{action}'. 지원 명령: {', '.join(known)}"
+            cl = write_spec[0]
+            if value is None:
+                return f"에러: '{action}' 는 value 가 필요합니다."
         if not isinstance(targets, list) or not targets:
             return "에러: targets 는 최소 1개의 {node_id, ep} 항목을 가진 배열이어야 합니다."
 
@@ -1852,18 +1905,28 @@ class AgentCore:
             if not stub:
                 fails.append(f"'{label}'(Matter 제어 채널 비가용)"); continue
             try:
-                req = matter_pb2.InvokeCommandRequest(
-                    node_id=node_id, ep=ep, cl=cl, command=action,
-                    params=_build_invoke_params(action, value),
-                    transaction_id=uuid.uuid4().hex,
-                )
-                resp = stub.InvokeCommand(req, timeout=5.0)
-                if resp.ok and resp.queued:
+                if write_spec is None:
+                    req = matter_pb2.InvokeCommandRequest(
+                        node_id=node_id, ep=ep, cl=cl, command=action,
+                        params=_build_invoke_params(action, value),
+                        transaction_id=uuid.uuid4().hex,
+                    )
+                    resp = stub.InvokeCommand(req, timeout=5.0)
+                else:
+                    req = matter_pb2.WriteAttributeRequest(
+                        node_id=node_id, ep=ep, cl=cl, attribute=write_spec[1],
+                        transaction_id=uuid.uuid4().hex,
+                    )
+                    _set_write_value(req, _build_write_value(action, value))
+                    resp = stub.WriteAttribute(req, timeout=5.0)
+                if resp.ok and getattr(resp, "queued", False):  # WriteAttributeResponse 엔 queued 없음
                     oks.append(f"'{label}'(슬리핑 — 깨어날 때 실행)")
                 elif resp.ok:
                     oks.append(f"'{label}'")
                 else:
                     fails.append(f"'{label}'(제어 실패: {resp.error})")
+            except ValueError as ve:                            # _build_write_value 값 검증 실패
+                fails.append(f"'{label}'({ve})")
             except Exception as e:
                 log.error("Matter RPC error in control_device", node_id=node_id, err=str(e))
                 fails.append(f"'{label}'(통신 오류: {e})")
