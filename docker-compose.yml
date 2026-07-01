@@ -313,6 +313,26 @@ services:
       matter-sim: { condition: service_started }
     networks: [auth-net, core-net]                       # Tyk(auth-net) + matter-sim(core-net) 브리지(gateway 동형)
 
+  # 제어 E2E 드라이버(agent Chat 경유) — 1회성. 발화→AgentService.Chat→(LLM)→control_device→matter→sim,
+  # 상태확인=matter GetNodeState 능동-read 후 state:device:attr 캐시 assert. agent 이미지 재사용(proto·grpc·redis).
+  # 커미셔닝(home-seed) 선행 전제. 기본 up 제외 — `docker compose --profile e2e run --rm e2e-control`.
+  # ⚠️ agent LLM 필요(host Ollama). LLM 이 다른 tool/값 선택 시 FAIL 로 실제값 보고(경로는 실제 agent).
+  e2e-control:
+    profiles: [e2e]
+    build: { context: ., dockerfile: services/agent/Dockerfile }   # agent 이미지 = omnihub_shared.proto + grpc + redis
+    environment:
+      REDIS_ADDR: "omnihub-redis:6379"
+      OMNIHUB_AGENT_GRPC: "agent:50052"
+      OMNIHUB_MATTER_GRPC: "matter:50053"
+    volumes: ["./tools/e2e-control:/e2e:ro"]
+    entrypoint: ["python", "/e2e/e2e_control.py"]        # agent ENTRYPOINT(main.py) 오버라이드
+    depends_on:                                          # 기동 순서만 — 드라이버가 기기 준비 폴링
+      omnihub-redis: { condition: service_healthy }
+      agent: { condition: service_started }
+      matter: { condition: service_started }
+      matter-sim: { condition: service_started }
+    networks: [core-net]                                 # redis·agent·matter 전부 core-net
+
 # web 빌드 시 @aiblab(GitLab 사설 npm 레지스트리) 인증 주입 — BuildKit secret(이미지 미잔존). .npmrc 는 gitignore.
 secrets:
   npmrc:
