@@ -1,8 +1,9 @@
-# 제어 E2E 드라이버 (agent Chat 경유)
+# 제어 + 대화 이력 E2E 드라이버 (agent Chat 경유)
 
 발화 → `AgentService.Chat`(gRPC) → (Fast-Path 미스 → LLM) → `control_device` → `MatterService` → matter-sim
 경로를 **실제 agent로** 구동하고, `state:device:attr` Redis 캐시로 기기 상태 변화를 검증한다.
 `control_cl.py`에 추가한 명령(Thermostat setpoint·mode, WindowCovering 위치) 중 sim이 검증 가능한 것을 다룬다.
+이어서 그 발화들이 checkpoints 에 쌓인 것을 **대화 이력(D29)** 조회 RPC로 되짚어 검증한다(아래 §대화 이력).
 
 ## 전제
 
@@ -41,6 +42,20 @@ Redis 캐시를 강제 갱신 → `omnihub:state:device:attr:{node}:{ep}`의 `cl
 
 발화는 Fast-Path 미등록 동사(온도/퍼센트)를 골라 LLM 경로를 타게 했다. 시나리오·목표값은
 `e2e_control.py` 상단 `SCENARIOS` 에서 조정한다.
+
+## 대화 이력 (D29)
+
+제어 시나리오가 끝나면 같은 발화들이 `user_id="e2e"` 스레드의 checkpoints 에 durable 저장되어 있으므로,
+이어서 조회 RPC 를 실제 gRPC 로 왕복 검증한다(헬퍼 단위테스트 `test_chat_history.py` 가 못 보는 **서비서
+배선 + 실제 checkpointer** 실증):
+
+| 검증 | 방식 |
+|---|---|
+| `ListChatSessions` | 방금 전송한 세션이 목록에 전부 있고, `preview`(자동 세션 제목)·`last_active_at` 채워짐 |
+| `GetChatHistory` | 한 세션의 이력에 내 발화(`role:user`, 본문 매칭) + 응답(`role:assistant`) 왕복이 담김 |
+| 본인 격리 | 타 `user_id`("intruder")로 같은 `session_id` 조회 → **빈 이력**(thread_id LIKE 게이트, §29.1) |
+
+결과는 제어 결과와 합산되어 최종 종료 코드에 반영된다(`제어 N + 이력 3`).
 
 ## 커버리지 경계
 
