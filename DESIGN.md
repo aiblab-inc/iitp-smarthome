@@ -1492,3 +1492,36 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 
 **전제·이연:** web 시드 데이터 = `deploy/seeds/home.json`(home-seed 가 적재) · 월패드 = 부트스트랩 신뢰 네트워크(`WALLPAD_BOOTSTRAP_TRUSTED_CIDR`+Tyk XFF) 통과 전제(미통과 시 헤더만·데이터 빔) · 라이브 실행 = `npx playwright install chromium` + 클린/시드 스택 기동 필요(코드 완결, 실행 이연).
 
+## D29 — 대화 이력 웹 표출 (Chat History Web Surface) 🚧
+
+> **확정 2026-07-01.** Agent는 대화를 **checkpoints(SQLite)** 에 durable 저장하나(D6 §Agent DB — `thread_id="{user.id}:{session_id}"`, `add_messages` 리듀서로 턴 누적, 365일 미활동 cleanup), **웹에서 조회·표출하는 경로가 3계층 모두 부재**다: agent 조회 RPC 없음(`Chat` 라이브 스트림만) · gateway 이력 라우트 없음(WS 라이브 프록시만) · web `ChatPane` `SESSION_ID`가 **로드마다 랜덤 UUID**(`web-{crypto.randomUUID()}`)라 새로고침 시 같은 thread 재개조차 불가·화면 메시지는 React state 휘발. **데이터는 있으나 꺼낼 길이 없음.** → **B안(세션 목록 포함) 확정.** 정본 상세는 `frontend.md`(UI 흐름)·`svc-agent.md`(RPC)·`svc-gateway.md`(라우트)로 이관 예정. 상태 = 🚧 **설계 확정, 구현 미착수**.
+
+### 29.1 본인 격리 — 무료 성립 (채택 ✅)
+
+`thread_id`에 `user.id`가 포함 → Gateway가 **토큰의 `user.id`를 서버측 강제 주입**(클라이언트 지정 무시)하면 타인 이력 접근이 원천 차단된다. 클라이언트는 `user_id`를 보내지 않는다. 신규 보안 표면 없음 — 없는 것은 순전히 조회 경로·UI뿐.
+
+### 29.2 ① Agent gRPC — 신규 RPC 2종
+
+- **`ListChatSessions(user_id, limit) → [{session_id, last_active_at, preview}]`** — `SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE '{user_id}:%'` + `thread_registry.last_active_at` JOIN·내림차순. `preview` = 세션 마지막 메시지 요약(= **자동 세션 제목**).
+- **`GetChatHistory(user_id, session_id) → [{role, content, ts}]`** — `checkpointer.aget_tuple(thread_id)` 그래프 상태의 messages 추출(기존 `extract_messages_for_user` 로직의 단일 세션판 재사용).
+- 읽기 전용 · PII(content) 로깅 금지(Chat 핸들러 규약 동형) · `thread_id` 분리는 `rpartition(":")`(현 `f"{user.id}:{session_id}"` 생성 규칙과 대칭 — `user.id` 내 `:` 안전).
+
+### 29.3 ② Gateway REST — 신규 라우트 2종
+
+- `GET /api/chat/sessions` → `ListChatSessions`
+- `GET /api/chat/history?session_id=…` → `GetChatHistory`
+- 인가 = Tyk `omnihub:resident`, **`user.id`는 토큰에서 주입**(클라 지정 무시 → §29.1). 기존 `/api/` Tyk 앱(`omnihub-gateway.json`) 포섭이라 **별도 Tyk 앱 불요**. gRPC 프록시 패턴은 automation CRUD 라우트(`ListAutomationRules` 등)와 동형.
+
+### 29.4 ③ Frontend Web — `ChatPane` 개편
+
+- **세션 영속** — `SESSION_ID`를 `localStorage`에 지속(새로고침 시 같은 thread 재개) + **"새 대화" 버튼**으로 명시적 신규 세션.
+- **이력 복원** — 마운트 시 `GET /api/chat/history?session_id=현재` → `entries` 초기화(대화 복원).
+- **세션 목록 드로어** — 좌측 드로어: `GET /api/chat/sessions` → 마지막 메시지 preview·시각 표시 → 클릭 시 해당 세션 로드·전환.
+
+### 29.5 결정 기록 (채택 ✅)
+
+- **범위 = B안**(세션 목록 포함 — 과거 대화 여러 개 열람·전환). A안(단일 세션 새로고침 복원만) **기각**.
+- **세션 제목 = 자동**(마지막 메시지 preview). 사용자 지정 제목 미도입.
+- **보존 UI 표기 = 없음**(365일 cleanup은 침묵 처리 — 오래된 세션 소멸 안내 UI 불요).
+- **구현 순서** = agent RPC 2종 → gateway 라우트 2종 → web(세션 영속·이력 로드·목록 드로어). 각 계층은 기존 동형 패턴 재사용이라 규모 소~중.
+

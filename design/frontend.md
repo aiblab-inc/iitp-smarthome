@@ -439,6 +439,27 @@ HomePage  (2-pane 컨테이너 — 좌우 split)
 *   **③ 스크롤백 인라인 카드 = live-bound (확정)**. 인라인 카드도 동일 controlled 위젯이라 같은 스토어 키를 구독한다 → 과거 발화의 카드도 이후 `device_state`로 갱신된다("같은 기기는 어디서 보든 같은 상태"를 스크롤백까지 보장). 불변 텍스트 히스토리 안에서 액션 카드만 live 상태를 반영(frozen snapshot 안 폐기). A(단일 스토어)의 일관된 귀결.
 *   **④ 인라인 카드 트리거 프로토콜 = chat 스트림 `done` 메시지가 구조화 ref 운반 (확정 2026-06-30, A1+B1)**. 카드가 chat에 박히는 신호는 **agent가 권위**다 — 토큰 스트림(텍스트)과 분리해 **턴 종료(`done`) 메시지에 두 배열을 동봉**한다: `device_refs: [{node_id, ep}]`(이번 턴에 agent가 제어·조회한 기기) + `suggestions: [{id, text}]`(이번 응답이 제시하는 자동화 제안). 프론트는 텍스트 버블 직후 **device_refs→DeviceControlCard, suggestions→SuggestionCard**를 `InlineActionSlot`에 렌더한다. **와이어**: `agent.proto ChatResponse`에 `repeated DeviceRef device_refs` + `repeated Suggestion suggestions`(done=true 프레임에만 채움) → Gateway WS chat 메시지 JSON에 `device_refs`·`suggestions` 패스스루 → `@omnihub/ui WSChatMsg`에 `device_refs?`·`suggestions?` 가산. **카드 동작**: DeviceControlCard=§8 controlled 위젯(전역 스토어 구독, 직접 토글은 (가) optimistic·자연어 결과는 (나) device_state eventual) / SuggestionCard 수락=`POST /api/automation/suggestions/{id}/approve`·거절=agent `dismiss_suggestion`(또는 동등 REST). **§485 전역 토스트 레인의 `automation_suggestion`→카드 항목은 본 결정으로 대체**(제안=proactive 푸시가 아니라 chat 턴 in-band — agent의 현 대화형 제안 모델과 정합). proactive 제안 푸시(B2)는 後 셸 토스트 레인 ship 시 별도 채널로 재검토(선결 아님).
 
+#### 대화 이력·세션 (항목 5 — D29, 확정 2026-07-01)
+
+현재 `ChatPane`은 **라이브 세션 전용**이다 — `SESSION_ID = "web-{crypto.randomUUID()}"`(로드마다 새로 생성)이라 새로고침 시 같은 thread 재개조차 못 하고 `MessageStream`은 WS 토큰만 누적(휘발). 대화는 Agent checkpoints에 durable 저장되나(`thread_id="{user.id}:{session_id}"`, 정본 `svc-agent.md` 대화 이력·`DESIGN.md D29`) 웹 표출 경로가 없었다. **B안(세션 목록 포함) 확정** — 과거 대화 여러 개를 열람·전환.
+
+*   **세션 영속** — `SESSION_ID`를 `localStorage`에 지속(새로고침 시 같은 thread 재개) + **[새 대화]** 버튼으로 명시적 신규 세션(신규 UUID 발급·localStorage 갱신). 구 "로드마다 랜덤" 폐기.
+*   **이력 복원** — `ChatPane` 마운트 시 `GET /api/chat/history?session_id=현재`(`svc-gateway.md` 대화 이력) → `MessageStream`을 `[{role, content, ts}]`로 초기 하이드레이트한 뒤 WS 라이브 토큰을 이어붙인다. **복원 범위 = 텍스트 버블**; 과거 턴의 인라인 액션 카드(항목④)는 라이브 `done` 프레임 산물이라 이력 복원엔 재구성하지 않는다(스코프 밖 — live-bound 원칙 ③은 현 세션 이후 도착분에만 적용).
+*   **세션 목록 드로어(`SessionDrawer`)** — `GET /api/chat/sessions` → `[{session_id, last_active_at, preview}]`을 최근순 렌더. **자동 세션 제목 = `preview`**(마지막 메시지 요약, 사용자 지정 제목 미도입). 항목 클릭 → `SESSION_ID` 전환 + 이력 복원(위). 현재 세션 하이라이트.
+*   **본인 격리 = 백엔드 처리, 프론트는 `user_id` 미전송** — Gateway가 토큰 `user.id`를 Agent 요청에 서버측 주입(D29 §29.1·`svc-gateway.md` 본인 격리). 프론트는 세션 목록·이력을 **자기 것만** 수신하므로 클라 필터 불요.
+*   **보존 표기 없음** — 365일 cleanup으로 소멸하는 오래된 세션 안내 UI는 두지 않는다(D29 결정).
+
+**컴포넌트 트리 갱신**(항목1 트리에 가산):
+```
+ChatPane
+├─ SessionDrawer   ← 세션 목록(GET /api/chat/sessions) + [새 대화]      (신규 · D29)
+├─ MessageStream   ← 마운트 시 GET /api/chat/history 하이드레이트 + WS 라이브   (개편 · D29)
+│  ├─ MessageBubble / InlineActionSlot  (기존)
+└─ ChatInput
+```
+
+> 정본: `DESIGN.md D29`(결정) · `svc-agent.md`(RPC `ListChatSessions`·`GetChatHistory`) · `svc-gateway.md`(라우트 `/api/chat/sessions`·`/api/chat/history`). 상태 = 🚧 설계 확정, 구현 미착수.
+
 ### 6-b) 본인 계정·보안 self-service (`/profile`, U12 — 2026-06-20 확정)
 거주자 본인의 계정 자격(비밀번호·MFA·Passkey·PIN)을 `/profile`의 **계정·보안 섹션**에서 self-service로 관리한다. §11-3 "계정 라이프사이클=aib-auth 도메인" 원칙을 지켜 **웹은 진입 UI만 제공하고 로직은 aib-auth에 위임**한다(M6/7 프로필 위임과 동일 패턴):
 *   **계정 자격 전부 Browser SDK 메서드로 위임 확정(2026-06-21 SDK 확인)** — Gateway 엔드포인트 불요:

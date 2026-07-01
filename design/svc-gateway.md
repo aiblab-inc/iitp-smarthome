@@ -142,6 +142,17 @@ Agent가 생성한 자동화 제안(suggestion)을 조회·승인·거절한다.
 | `POST` | `/api/automation/suggestions/{id}/approve` | `omnihub:resident` (거주자) | 제안 승인 → 규칙 생성 |
 | `POST` | `/api/automation/suggestions/{id}/reject` | `omnihub:resident` (거주자) | 제안 거절 |
 
+### 대화 이력 (Chat History — D29) 🚧
+
+사용자 본인의 대화 세션·이력을 조회한다. 모두 **Agent gRPC로 프록시**(`ListChatSessions`·`GetChatHistory` — `svc-agent.md` 대화 이력). 대화는 Agent checkpoints 에만 저장되며 Gateway는 조회 릴레이만 한다.
+
+| 메서드 | 경로 | 요구 scope | 설명 |
+|---|---|---|---|
+| `GET` | `/api/chat/sessions` | `omnihub:resident` (거주자) | 본인 대화 세션 목록 (`ListChatSessions` 프록시) → `[{session_id, last_active_at, preview}]`. `preview`=자동 세션 제목(마지막 메시지 요약) |
+| `GET` | `/api/chat/history?session_id=…` | `omnihub:resident` (거주자) | 특정 세션 메시지 이력 (`GetChatHistory` 프록시) → `[{role, content, ts}]` |
+
+> **본인 격리 (핵심):** `user_id`는 **클라이언트가 지정하지 않는다** — Gateway가 인증 세션의 `user.id`를 Agent 요청에 **서버측 강제 주입**한다(클라 전달값 무시). Agent `thread_id`가 `"{user.id}:{session_id}"`라 이 주입만으로 타인 이력 접근이 원천 차단된다(신규 보안 표면 없음, D29 §29.1). `session_id`는 본인 소유가 아니면 결과가 비므로 추가 검사 불요(LIKE 필터가 곧 게이트). 정본 = `DESIGN.md D29`.
+
 ### 서비스 상태
 
 | 메서드 | 경로 | 요구 scope | 설명 |

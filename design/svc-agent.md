@@ -506,8 +506,24 @@ AutomationState = {
 |---|---|
 | `Chat` | 채팅 요청 수신 + `chat_graph` 실행 + Server Streaming 토큰 릴레이 |
 | `GetScheduledRules` | Scheduler 기동 시 cron/datetime/rrule 규칙 반환 (`_TIME_TRIGGER_TYPES`, main.py:403) |
+| `ListChatSessions` | 사용자 대화 세션 목록 반환 (🚧 D29 — 미구현) |
+| `GetChatHistory` | 특정 세션의 메시지 이력 반환 (🚧 D29 — 미구현) |
 
 **Chat 타임아웃:** 60초 (Server Streaming 전체 deadline. D8).
+
+### 대화 이력 조회 RPC (Chat History — D29) 🚧
+
+대화는 `chat_graph`의 `SqliteSaver` checkpoints 에 durable 저장된다(`thread_id = "{user.id}:{session_id}"`, `add_messages` 누적, 365일 미활동 cleanup). 이를 웹에 표출하기 위한 **읽기 전용** RPC 2종 — 기존 `extract_messages_for_user`(main.py) 로직 재사용. **저장은 `Chat` 경로 그대로**, 신규는 조회만.
+
+| RPC | 요청 → 응답 | 구현 |
+|---|---|---|
+| `ListChatSessions` | `(user_id, limit)` → `[{session_id, last_active_at, preview}]` | `SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE '{user_id}:%'` + `thread_registry.last_active_at` JOIN·내림차순. `preview` = 세션 마지막 메시지 요약(= **자동 세션 제목**) |
+| `GetChatHistory` | `(user_id, session_id)` → `[{role, content, ts}]` | `checkpointer.aget_tuple({thread_id})` 그래프 상태의 `messages` 추출(단일 세션판). `role` ∈ `user`\|`assistant` |
+
+- **본인 격리:** `thread_id`에 `user.id` 포함 — 호출자(Gateway)가 **토큰 `user.id`를 주입**하므로 타인 세션 접근 불가(§D29.1). Agent는 받은 `user_id`로만 `LIKE` 필터.
+- **`thread_id` 분리:** `rpartition(":")`(생성 규칙 `f"{user.id}:{session_id}"`와 대칭 — `user.id` 내 `:` 안전).
+- **PII:** `content`(발화 본문) 로깅 금지(`Chat` 핸들러 규약 동형 — logging.md §5-1).
+- 정본: `DESIGN.md D29`. Gateway 라우트 = `svc-gateway.md` 대화 이력.
 
 ---
 
