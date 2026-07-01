@@ -11,8 +11,27 @@ LLM 은 cl 을 모르고 action(Matter 명령)만 전달 → 라우터가 cl 해
 ACTION_CL: dict[str, int] = {
     "on": 6, "off": 6, "toggle": 6,                         # OnOff
     "moveToLevel": 8,                                       # LevelControl
-    "moveToColorTemperature": 768,                          # ColorControl
+    "setpointRaiseLower": 513,                              # Thermostat (상대 온도 증감 command)
+    "moveToHue": 768, "moveToSaturation": 768,             # ColorControl (색상 hue·채도)
+    "moveToColorTemperature": 768,                          # ColorControl (색온도)
     "lock": 257, "unlock": 257,                             # DoorLock
     "open": 129, "close": 129,                              # Valve
-    "upOrOpen": 258, "downOrClose": 258, "stop": 258,       # WindowCovering
+    "upOrOpen": 258, "downOrClose": 258,                    # WindowCovering (전개/전폐)
+    "stopMotion": 258, "goToLiftPercentage": 258,           # WindowCovering (정지·위치지정)
+    "pause": 96, "resume": 96, "start": 96, "stop": 96,     # OperationalState (가전 운전)
+}
+# ⚠️ action 키 = matter.js ClusterClient 메서드명(InvokeCommand command 필드로 그대로 전달).
+#    WindowCovering 정지 명령은 stopMotion (구 'stop' 은 matter.js 미존재 메서드 — 항상 실패했음).
+#    OperationalState(96) 는 실제 stop() 메서드 보유 → 'stop' 은 96 전용.
+
+# ── 속성쓰기(WriteAttribute) action → (cl, attribute명) ──────────────────────────
+# InvokeCommand 가 아닌 attribute write 로 제어하는 클러스터(Thermostat setpoint·FanControl 등).
+# ACTION_CL 과 키 공간 분리 — control_device 가 먼저 ACTION_CL(invoke), 없으면 WRITE_ATTR(write)로 해소.
+# 값 인코딩은 core._build_write_value (setpoint °C→centi-°C, mode 문자열→enum 코드).
+WRITE_ATTR: dict[str, tuple[int, str]] = {
+    "setCoolingSetpoint": (513, "occupiedCoolingSetpoint"),  # Thermostat 냉방 목표(°C)
+    "setHeatingSetpoint": (513, "occupiedHeatingSetpoint"),  # Thermostat 난방 목표(°C)
+    "setThermostatMode":  (513, "systemMode"),               # off/auto/cool/heat
+    "setFanMode":         (514, "fanMode"),                  # off/low/medium/high/on/auto
+    "setFanPercent":      (514, "percentSetting"),           # 0~100
 }
