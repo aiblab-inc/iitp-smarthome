@@ -3,6 +3,7 @@ import './setup.css';
 import { authClient, setupClient } from './auth';
 import { apiGet, apiPost, apiPut } from './api';
 import { addRoom, renameRoom, deleteRoom, resizeRoom, roomDimensions } from './floorplanOps';
+import { planSpaceReconcile } from './spaceReconcile';
 
 // 임시 비밀번호 생성(8자+ 보장) — 관리자가 가족에 직접 핸드오프, 세대원이 /프로필에서 변경(설계 §11-12·§11-13).
 function genTempPassword(): string {
@@ -322,23 +323,15 @@ export function SetupWizard() {
         
         // 1. Save standard spaces to backend & build ID mapping.
         // POST /api/spaces 는 append-only(중복명 허용) — 멱등은 클라 reconcile 책임(frontend.md §11-12).
-        // 재클릭·floorplan PUT 실패 후 재시도 시 중복 생성을 막기 위해 기존 목록을 먼저 받아
-        // 이름별 id 목록을 순서대로 소비한다(멀티맵 — 동명 방 여러 개도 각자 별도 공간으로 보존).
+        // reconcile 판단(재사용/신규)은 planSpaceReconcile 로 분리(회귀 테스트 가능), POST 만 여기서 수행.
         const existingSpaces = await apiGet<{ id: string; name: string }[]>('/api/spaces').catch(() => []);
-        const spaceIdsByName = new Map<string, string[]>();
-        for (const s of existingSpaces ?? []) {
-          const ids = spaceIdsByName.get(s.name);
-          if (ids) ids.push(s.id);
-          else spaceIdsByName.set(s.name, [s.id]);
-        }
+        const plan = planSpaceReconcile(existingSpaces ?? [], layoutData.rooms);
         const spaceIdMap: { [key: string]: string } = {};
-        for (const room of layoutData.rooms) {
-          const roomName = room.name || (room as any).default_name || room.id;
-          const existingId = spaceIdsByName.get(roomName)?.shift();
-          if (existingId) { spaceIdMap[room.id] = existingId; continue; } // 이미 존재 — 중복 생성 skip
-          const res = await apiPost<{ id?: string; space_id?: string }>('/api/spaces', { name: roomName });
+        for (const item of plan) {
+          if (item.reuseId) { spaceIdMap[item.roomId] = item.reuseId; continue; } // 이미 존재 — 중복 생성 skip
+          const res = await apiPost<{ id?: string; space_id?: string }>('/api/spaces', { name: item.name });
           const serverSpaceId = res.id || res.space_id;
-          spaceIdMap[room.id] = serverSpaceId || room.id;
+          spaceIdMap[item.roomId] = serverSpaceId || item.roomId;
         }
 
         // 2. floorplan geometry JSON 저장 (§13-1 데이터 모델). rooms 는 space_id 로 링크하고
