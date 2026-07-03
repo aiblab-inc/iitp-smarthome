@@ -4,18 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -30,34 +27,6 @@ import (
 )
 
 var log = logger.New("gateway")
-
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins for local development
-	},
-}
-
-// WebSocket in-band OTT 핸드셰이크 파라미터 (auth.md §2.1, svc-gateway.md §143-153).
-// keyless 연결 후 첫 in-band 메시지로 OTT를 검증하고, ~15분 창마다 재인증한다.
-// 테스트가 동시에 오버라이드하므로 atomic 접근(핸들러 읽기 ↔ 테스트 쓰기 race-free).
-var (
-	wsAuthDeadlineNs atomic.Int64 // 첫 auth 메시지 데드라인 (ns, ③)
-	wsReAuthWindowNs atomic.Int64 // 주기 재인증 창 (ns, ⑤)
-	wsMaxUnauthConns atomic.Int64 // 미인증 동시연결 상한 (③)
-	wsSendBufferN    atomic.Int64 // 연결당 송신 버퍼 크기 (§172)
-)
-
-const wsOTTVerifyTimeout = 2 * time.Second // OTT verify S2S 타임아웃 (svc-gateway.md §277)
-
-func init() {
-	wsAuthDeadlineNs.Store(int64(5 * time.Second))
-	wsReAuthWindowNs.Store(int64(15 * time.Minute))
-	wsMaxUnauthConns.Store(64)
-	wsSendBufferN.Store(64)
-}
-
-// pendingAuthWSConns counts upgraded-but-not-yet-authenticated sockets (atomic).
-var pendingAuthWSConns atomic.Int64
 
 // Native gRPC ServiceConfig for UDS robust resilience retries (D8)
 const grpcRetryConfig = `{
@@ -503,10 +472,3 @@ func main() {
 // -----------------------------------------------------------------------------
 // REST API Handlers
 // -----------------------------------------------------------------------------
-
-// -----------------------------------------------------------------------------
-// SafeWebSocket serializes ALL writes through a single writer goroutine (writePump):
-// 모든 producer(broadcast·toast·chat 스트림·sync)는 버퍼 send 채널로 enqueue만 하고,
-// 오직 writePump만 conn.WriteMessage를 호출한다(단일 writer, svc-gateway.md §165-173).
-// 느린 클라이언트로 버퍼가 차면 해당 연결만 종료해 producer를 블로킹하지 않는다(backpressure §172).
-var errWSClosed = errors.New("websocket connection closing")

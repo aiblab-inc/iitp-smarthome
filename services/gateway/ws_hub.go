@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pbAgent "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/agent"
@@ -23,6 +25,38 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+var upgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool {
+		return true // Allow all origins for local development
+	},
+}
+
+// WebSocket in-band OTT 핸드셰이크 파라미터 (auth.md §2.1, svc-gateway.md §143-153).
+// keyless 연결 후 첫 in-band 메시지로 OTT를 검증하고, ~15분 창마다 재인증한다.
+// 테스트가 동시에 오버라이드하므로 atomic 접근(핸들러 읽기 ↔ 테스트 쓰기 race-free).
+var (
+	wsAuthDeadlineNs atomic.Int64 // 첫 auth 메시지 데드라인 (ns, ③)
+	wsReAuthWindowNs atomic.Int64 // 주기 재인증 창 (ns, ⑤)
+	wsMaxUnauthConns atomic.Int64 // 미인증 동시연결 상한 (③)
+	wsSendBufferN    atomic.Int64 // 연결당 송신 버퍼 크기 (§172)
+)
+
+const wsOTTVerifyTimeout = 2 * time.Second // OTT verify S2S 타임아웃 (svc-gateway.md §277)
+
+func init() {
+	wsAuthDeadlineNs.Store(int64(5 * time.Second))
+	wsReAuthWindowNs.Store(int64(15 * time.Minute))
+	wsMaxUnauthConns.Store(64)
+	wsSendBufferN.Store(64)
+}
+
+// pendingAuthWSConns counts upgraded-but-not-yet-authenticated sockets (atomic).
+var pendingAuthWSConns atomic.Int64
+
+// errWSClosed 는 SafeWebSocket 버퍼가 가득 찬(느린 클라) 연결을 종료할 때 producer 에게 반환된다
+// (backpressure §172 — 단일 writer writePump 는 conn.WriteMessage 를 독점, producer 는 enqueue 만).
+var errWSClosed = errors.New("websocket connection closing")
 
 type SafeWebSocket struct {
 	ws        *websocket.Conn
