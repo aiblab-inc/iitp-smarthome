@@ -132,6 +132,7 @@ graph TD
 *   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
 *   **[extension-lifecycle.md](design/extension-lifecycle.md)** (D20): 확장 서비스 생명주기 — Supervisor·relay 코어, 컨테이너 패키징, enable/disable 인가, 데이터 격리
 *   **[god-module-decomposition.md](design/god-module-decomposition.md)** (2026-07-04): 갓모듈 분해 순수 코드이동 설계 — gateway `main.go`(2,724줄) 8파일 분할 + agent `main.py` DB 접근 `db.py` 통합. 동작·인터페이스 불변, 기존 테스트 무변경 통과가 증명. agent `core/` 패키지 전환은 이연 트랙
+*   **[redis-degradation.md](design/redis-degradation.md)** (2026-07-04): Redis SPOF 저하 동작 명문화(P3b) — 8서비스 startup 의존 계층(A hard/B lazy)·runtime degradation 서비스별 표·의도된 degradation 6대 불변식(재연결 자가치유·소유키 멱등 재미러·구독 루프 불사·heartbeat fail-open·critical Stream 무손실 vs normal 유실·확장 격리). 키 계약 정본 = redis-keys.md
 
 ### 2. 마이크로서비스 개별 설계 (Microservices)
 *   **[svc-gateway.md](design/svc-gateway.md)**: FastAPI 기반 WebSocket 클라이언트 인터페이스 및 API 라우터 설계
