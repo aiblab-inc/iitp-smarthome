@@ -290,6 +290,21 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     return StructuredTool.from_function(func=_fn, name=name, description=description, args_schema=ArgsModel)
 
 
+# 백그라운드 태스크 강참조 레지스트리 — asyncio 는 task 를 약참조로만 보유하므로(Python 공식
+# 문서 경고), 참조를 저장하지 않은 create_task 는 suspended 상태에서 GC 에 수거될 수 있다(main.py
+# _spawn 과 동형 — L3 회귀 가드 참조). core.py 는 main.py 를 import 하지 않으므로(순환 방지)
+# 동일 패턴을 자체 보유한다.
+_background_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn(coro) -> "asyncio.Task":
+    """create_task + 강참조 유지(GC 수거 방지). 완료 시 set 에서 자동 제거."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
 def _mirror_regs_to_duckdb(devices: dict):
     """B2 — DuckDB device_registrations_cache 전체 재구축 (DELETE+INSERT mutate).
     db.duckdb_mutate 경유(재시도 래퍼) 전용 sync 헬퍼."""
@@ -310,12 +325,14 @@ def _insert_state_log(node_id: str, ep: int, cl: int, attribute: str, value: str
     """B3 — DuckDB device_state_log append-only INSERT (firehose).
     asyncio.to_thread 직접 경유 — mutate 래퍼 불요(lock/retry-free 정책)."""
     conn = duckdb.connect(DUCKDB_PATH)
-    conn.execute(
-        "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
-        (datetime.now(timezone.utc), node_id, ep, cl, attribute, value, source)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            "INSERT INTO device_state_log (ts, node_id, endpoint_id, cluster_id, attribute, value, source) VALUES (?, ?, ?, ?, ?, ?, ?);",
+            (datetime.now(timezone.utc), node_id, ep, cl, attribute, value, source)
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 class HomeContext:
@@ -405,7 +422,7 @@ class HomeContext:
                 for k, v in regs_raw.items():
                     # k format: "node_id:ep"
                     try:
-                        node_id, ep_str = k.split(":")
+                        node_id, ep_str = k.rsplit(":", 1)
                         ep = int(ep_str)
                         info = json.loads(v)
                         temp_devices[(node_id, ep)] = {
@@ -573,14 +590,14 @@ class HomeContext:
 
         # 2. DuckDB 비동기 영속화 (triggered_by → source 도출)
         source = "rule" if triggered_by.startswith("rule") else "user"
-        asyncio.create_task(self._log_state_to_duckdb(node_id, ep, cl, attribute, value, source))
+        _spawn(self._log_state_to_duckdb(node_id, ep, cl, attribute, value, source))
 
     def log_matter_event(self, node_id: str, ep: int, cl: int, event_name: str, payload: dict):
         """M2 — Matter 프로토콜 Event 를 device_state_log 에 적재.
         attribute=`evt:{event_name}`, value=payload JSON, source='device'(db-schema §241).
         sensor_view 는 (cluster_id, attribute) 필터라 evt 행이 자동 제외(정규화 오염 없음)."""
         value = json.dumps(payload, ensure_ascii=False) if payload else "{}"
-        asyncio.create_task(
+        _spawn(
             self._log_state_to_duckdb(node_id, ep, cl, f"evt:{event_name}", value, source="device"))
 
     async def _log_state_to_duckdb(self, node_id: str, ep: int, cl: int, attribute: str, value: str, source: str = "user"):
@@ -871,7 +888,7 @@ class AutomationEngine:
                     evt = dict(payload)
                     if value is not None and "value" not in evt:
                         evt["value"] = value
-                    asyncio.create_task(
+                    _spawn(
                         self.process_rule_execution(rule, triggered_by, event=evt, trace=inherited_trace))
                     break  # 한 룰은 회당 1회만 디스패치
 
@@ -904,14 +921,17 @@ class AutomationEngine:
             if ep:
                 where.append("endpoint_id = ?"); params.append(int(ep))
         clause = (" WHERE " + " AND ".join(where)) if where else ""
+        conn = None
         try:
             conn = duckdb.connect(DUCKDB_PATH)
             row = conn.execute(f"SELECT max(ts) FROM device_state_log{clause};", params).fetchone()
-            conn.close()
             return row[0] if row and row[0] else None
         except Exception as e:
             log.error("absence lookback query failed", err=str(e))
             return None
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _active_window_start_utc(self, now_local: datetime, active_window: str):
         """active_window "HH:MM-HH:MM" 의 '오늘 시작'(household tz)을 UTC tz-aware 로 반환."""

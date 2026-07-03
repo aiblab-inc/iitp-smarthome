@@ -76,7 +76,7 @@ class KakaoLocalAdapter(BaseAdapter):
 
         body = r.json()
         places = [{
-            "name": d["place_name"],
+            "name": d.get("place_name", ""),
             "category": d.get("category_group_name") or d.get("category_name", ""),
             "phone": d.get("phone", ""),
             "address": d.get("road_address_name") or d.get("address_name", ""),

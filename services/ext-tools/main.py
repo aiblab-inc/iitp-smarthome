@@ -239,7 +239,11 @@ async def _control_pubsub_loop(redis, home, manifest):
                 if addr:
                     with contextlib.suppress(Exception):
                         new_xy = await geocode_address(key, addr)
-                home.xy = new_xy
+                if new_xy is not None:
+                    home.xy = new_xy
+                # else: 지오코딩 실패/비주소 시 기존 xy 유지(B6) — 주소가 실제로 바뀌었는데
+                # 지오코딩이 실패한 경우 stale xy 가 남을 수 있으나, 그게 xy 를 None 으로
+                # 지워 전국 검색으로 degrade 시키는 것보다 낫다는 판단.
                 log.info("household re-geocoded", has_xy=home.xy is not None)
         except Exception as e:
             log.warning("control pubsub loop error, retrying", err=str(e))

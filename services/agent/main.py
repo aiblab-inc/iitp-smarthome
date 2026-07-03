@@ -778,6 +778,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 triggers = json.loads(request.trigger_events)
             except Exception:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trigger_events JSON 파싱 실패")
+                return
             err = _validate_trigger_events(self.core, triggers)
             if err:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"트리거 검증 실패: {err}")
