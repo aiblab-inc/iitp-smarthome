@@ -29,10 +29,10 @@
 ## 🟠 HIGH / Important
 
 **agent**
-- bare `asyncio.create_task` (core.py:576,583) GC 취약 — main.py `_spawn` 미적용 → DuckDB 로그 task 유실
-- `_insert_state_log`(core.py:312)·`_duckdb_last_event_ts`(908)·`_sync_load_analysis_inputs`(main.py:127) **try/finally 누락 → DuckDB 연결 누수**
-- `UpdateAutomationRule`(main.py:671) trigger_events JSON 파싱 abort 후 **`return` 누락 → NameError 위험**(Task6 수정과 별개 경로)
-- self_heal devices 전면 교체 중 이벤트 덮어쓰기(MED)·`split(":")` vs `rsplit`(MED, 콜론 포함 node_id ValueError)
+- ✅ **수정 완료(e936ea6, 2026-07-04)** bare `asyncio.create_task` (core.py:576,583,874) GC 취약 — core.py 자체 `_spawn` 헬퍼(main 순환 회피) 적용 + `test_background_task_tracking.py` main·core 양 모듈 커버 확장
+- ✅ **수정 완료(e936ea6)** `_insert_state_log`(core.py:312)·`_duckdb_last_event_ts`(908) **try/finally 누락 → DuckDB 연결 누수** — finally close(+connect 실패 시 None 가드). `_sync_load_analysis_inputs`(main.py:127)는 선행 수정 확인(finally 기보유)
+- ✅ **수정 완료(e936ea6)** `UpdateAutomationRule`(main.py:671) trigger_events JSON 파싱 abort 후 `return` 추가 — 단 grpc.aio `abort`는 always-raise라 실질 benign(도달 불가), 793행 패턴 일관성 목적
+- self_heal devices 전면 교체 중 이벤트 덮어쓰기(MED)·✅ **`split(":")` 수정 완료(e936ea6)**(core.py:408 reg 폴백 `rsplit(":",1)` — attr-index 447행은 기수정, 잔여분 정합)
 
 **gateway**
 - ✅ **수정 완료(c98ed77)** `auth_s2s.go:54` GET의 async `mirrorToRedis`가 stale(60s 캐시) 프로파일로 PUT fresh 미러 덮어씀 → in-proc `updated_at` 가드 + `InvalidateUser`
@@ -56,8 +56,8 @@
 - ✅ **수정 완료(04af1aa)** `main.go` gRPC `Serve` 조기 종료 시 `<-sigCh` 영구 블로킹 → **조용한 서비스 불가**(heartbeat 정상 보고) → buffered serveErrCh + select, 비정상 종료 시 os.Exit(1). ⚠️ **동일 패턴 supervisor main.go 잔존**(audit 미플래그분 — 아래 추가발견). gateway(goroutine 내 os.Exit)·scheduler(gRPC 서버 없음)는 면역
 
 **ext-tools**
-- `kakao.py:79` `d["place_name"]` 직접 접근(유일 비-`.get()`) → 한 문서 필드 누락 시 **장소 검색 결과 전체 KeyError 소실**
-- `main.py:238` 비주소 `household_updated`에서 지오코딩 일시 실패 시 `home.xy=None` 덮어씀 → **위치 맥락 영구 소실**(전국 검색)
+- ✅ **수정 완료(e936ea6, 2026-07-04)** `kakao.py:79` `d["place_name"]` 직접 접근 → `.get("place_name","")` 방어(주변 필드 관례 정합)
+- ✅ **수정 완료(e936ea6)** `main.py:238` 지오코딩 일시 실패 시 `home.xy=None` 덮어씀 → 성공 시에만 갱신(실패/비주소=기존 값 유지, stale-vs-degrade 트레이드오프 주석 명시)
 
 **messenger**
 - `notify.py:263` XAUTOCLAIM `not claimed` 조기 break → min_idle 필터로 PEL 재청구 ~5초 지연
