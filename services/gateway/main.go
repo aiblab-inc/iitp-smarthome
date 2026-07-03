@@ -96,6 +96,8 @@ type GatewayServer struct {
 func main() {
 	// 1. Initialize configuration with intelligent fallbacks (config.go)
 	LoadConfig()
+	// 1b. 필수 설정 단일 게이트 — DB/Redis/gRPC 초기화 이전에 fail-fast (P2b, config.go).
+	ValidateRequiredConfig()
 
 	// 2. Initialize SQLite Database and apply migrations (db.go)
 	db, err := InitDatabase()
@@ -169,22 +171,8 @@ func main() {
 	}
 	_ = grpcServer // kept in life span via context management inside StartGRPCServer
 
-	authServerURL := os.Getenv("AUTH_SERVER_URL")
-	if authServerURL == "" {
-		log.Error("CRITICAL: AUTH_SERVER_URL environment variable is required")
-		os.Exit(1)
-	}
-	// S2S 자격(gateway-s2s 클라이언트)은 필수다. 과거의 silent 기본값
-	// (test-client-cc)은 env 누락을 조용히 통과시켜, seed의 gateway-s2s와 불일치한 채
-	// 토큰 발급/PIN 위임이 런타임 403으로 깨졌다
-	// (gateway-code-review-2026-06-03 §S2S). AUTH_SERVER_URL 가드와 동형으로 fail-fast.
-	s2sClientID := os.Getenv("S2S_CLIENT_ID")
-	s2sClientSecret := os.Getenv("S2S_CLIENT_SECRET")
-	if s2sClientID == "" || s2sClientSecret == "" {
-		log.Error("CRITICAL: S2S_CLIENT_ID and S2S_CLIENT_SECRET are required (gateway-s2s client)")
-		os.Exit(1)
-	}
-	s2sClient := NewAuthS2SClient(authServerURL, s2sClientID, s2sClientSecret)
+	// S2S 자격(gateway-s2s)은 ValidateRequiredConfig()에서 기동 시점에 이미 검증됨(P2b).
+	s2sClient := NewAuthS2SClient(GlobalConfig.AuthServerURL, GlobalConfig.S2SClientID, GlobalConfig.S2SClientSecret)
 
 	log.Info("Bootstrapping user profiles from auth-server")
 	if err := s2sClient.BootstrapProfiles(ctx); err != nil {

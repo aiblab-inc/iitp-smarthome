@@ -32,6 +32,12 @@ type Config struct {
 	// KakaoRESTKey 는 household 주소→lat/lon 파생용 Kakao Local 주소검색 키(GAP A 선택지 A).
 	// 비밀이라 env 전용·미로깅. 미설정 시 lat/lon 파생을 생략한다(graceful degrade).
 	KakaoRESTKey string
+	// AuthServerURL·S2SClientID·S2SClientSecret 는 aib-auth S2S(gateway-s2s) 자격 — 전부 필수.
+	// 미설정 시 토큰 발급·PIN 위임·프로필 미러가 런타임 403 으로 깨진다(과거 silent 기본값 회귀).
+	// ValidateRequiredConfig()가 기동 시점에 fail-fast 로 단언한다. Secret 은 비밀 — 미로깅.
+	AuthServerURL   string
+	S2SClientID     string
+	S2SClientSecret string
 }
 
 // GlobalConfig is the global configuration instance
@@ -107,6 +113,10 @@ func LoadConfig() {
 		WallpadS2SSecret:            os.Getenv("WALLPAD_S2S_CLIENT_SECRET"),
 		WallpadBootstrapTrustedCIDR: os.Getenv("WALLPAD_BOOTSTRAP_TRUSTED_CIDR"),
 		KakaoRESTKey:                os.Getenv("KAKAO_REST_API_KEY"),
+		// 필수 S2S 자격 — 존재 검증은 ValidateRequiredConfig()(미로깅).
+		AuthServerURL:   os.Getenv("AUTH_SERVER_URL"),
+		S2SClientID:     os.Getenv("S2S_CLIENT_ID"),
+		S2SClientSecret: os.Getenv("S2S_CLIENT_SECRET"),
 	}
 
 	log.Info("Configurations loaded",
@@ -120,6 +130,35 @@ func LoadConfig() {
 		"wallpad_s2s_client_id", GlobalConfig.WallpadS2SClientID,
 		"wallpad_bootstrap_trusted_cidr", GlobalConfig.WallpadBootstrapTrustedCIDR,
 	)
+}
+
+// ValidateRequiredConfig 는 기동 시점(LoadConfig 직후·DB/Redis/gRPC 초기화 이전)에 필수 설정을
+// 단일 지점에서 단언한다. 필수 S2S 자격이 없으면 fail-fast(os.Exit(1)) — 과거 이 검증이 gRPC 서버
+// 기동 이후에야 인라인으로 흩어져 있어, 누락 시 전체 초기화 후에야 실패했다(P2b: 조기·단일 게이트).
+//
+// 월패드 배포 설정(WALLPAD_*)은 "미설정 시 라우트 fail-closed"가 의도된 degrade 라 기동을 막지
+// 않는다 — 대신 조기 WARN 으로 운영자에게 신호를 줘, bootstrap 첫 호출 때의 런타임 502/500 이
+// 놀라움이 되지 않게 한다(정본 auth.md §2.1·svc-gateway).
+func ValidateRequiredConfig() {
+	if GlobalConfig.AuthServerURL == "" {
+		log.Error("CRITICAL: AUTH_SERVER_URL is required", "event", "service.startup_failed")
+		os.Exit(1)
+	}
+	if GlobalConfig.S2SClientID == "" || GlobalConfig.S2SClientSecret == "" {
+		log.Error("CRITICAL: S2S_CLIENT_ID and S2S_CLIENT_SECRET are required (gateway-s2s client)",
+			"event", "service.startup_failed")
+		os.Exit(1)
+	}
+
+	// 월패드 브로커 degrade 설정 — 조기 경고(비치명).
+	if GlobalConfig.WallpadS2SSecret == "" {
+		log.Warn("WALLPAD_S2S_CLIENT_SECRET unset — wallpad bootstrap-token route will fail (upstream 502)",
+			"event", "config.wallpad_degraded")
+	}
+	if _, err := parseTrustedCIDRs(GlobalConfig.WallpadBootstrapTrustedCIDR); err != nil {
+		log.Warn("WALLPAD_BOOTSTRAP_TRUSTED_CIDR unset/invalid — wallpad bootstrap-token route fail-closed (403/500)",
+			"err", err, "event", "config.wallpad_degraded")
+	}
 }
 
 // durableDir resolves the FHS durable data directory for persistent DBs (DESIGN.md "영속 DB 경로 규칙").
