@@ -14,7 +14,7 @@ import ast
 import os
 import pathlib
 
-FILES = ["core.py", "main.py"]
+FILES = ["core.py", "main.py", "db.py"]
 CONNECT_MODS = {"sqlite3", "duckdb", "_duckdb"}
 SYNC_GRPC = {"InvokeCommand", "WriteAttribute", "GetHomeProfile",
              "AssignDevice", "GrantGuestAccess"}

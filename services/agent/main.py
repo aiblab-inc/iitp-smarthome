@@ -2,7 +2,6 @@ import os
 import sys
 import time
 import json
-import sqlite3
 import asyncio
 import contextlib
 import signal
@@ -49,12 +48,6 @@ from core import (
 ANALYSIS_MAX_SESSIONS = 50
 SUGGESTION_EXPIRY_DAYS = 30
 
-# 데이터 보존 기간 (일)
-RETENTION_CHECKPOINTS_DAYS   = 365
-RETENTION_DEVICE_LOG_DAYS    = 365
-RETENTION_EXEC_HISTORY_DAYS  = 180
-RETENTION_EXTENSION_LOG_DAYS = 180
-
 log = get_logger("agent")
 
 # 백그라운드 태스크 강참조 레지스트리 — asyncio 는 task 를 약참조로만 보유하므로(Python 공식
@@ -88,62 +81,6 @@ async def _aclose_quietly(*closeables) -> None:
             pass
 
 
-def _insert_extension_log(svc_name: str, event_type: str, data_str: str) -> None:
-    """extension_log DuckDB 단건 INSERT (append-only, asyncio.to_thread 대상)."""
-    conn = duckdb.connect(DUCKDB_PATH)
-    try:
-        conn.execute(
-            "INSERT INTO extension_log (ts, service, event_type, data) VALUES (now(), ?, ?, ?);",
-            (svc_name, event_type, data_str),
-        )
-    finally:
-        conn.close()
-
-
-def _sync_load_analysis_inputs(now: datetime) -> tuple:
-    """run_periodic_analysis용 DB 조회를 동기 함수로 분리 (asyncio.to_thread 대상)."""
-    conn = db.connect_sqlite()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT name, trigger_events, action FROM automation_rules WHERE enabled = 1;")
-        existing_rules = [{"name": r[0], "trigger_events": r[1], "action": r[2]} for r in cur.fetchall()]
-        cur.execute(
-            "SELECT suggestion_text FROM pending_suggestions WHERE status = 'pending' AND expires_at > ?;",
-            (now.isoformat(),)
-        )
-        pending_texts = [{"suggestion_text": r[0]} for r in cur.fetchall()]
-        cur.execute(
-            """SELECT ar.name, ar.action, COUNT(eh.id) AS exec_count
-               FROM execution_history eh
-               JOIN automation_rules ar ON eh.rule_id = ar.id
-               WHERE eh.executed_at > ?
-               GROUP BY eh.rule_id ORDER BY exec_count DESC LIMIT 20;""",
-            ((now - timedelta(days=30)).isoformat(),)
-        )
-        execution_summary = [{"name": r[0], "action": r[1], "exec_count": r[2]} for r in cur.fetchall()]
-    finally:
-        conn.close()
-
-    extension_log_summary = []
-    try:
-        _dconn = duckdb.connect(DUCKDB_PATH)
-        _rows = _dconn.execute("""
-            SELECT service, event_type, COUNT(*) AS event_count, MAX(ts)::TEXT AS last_seen
-            FROM extension_log
-            WHERE ts > now() - INTERVAL '30 days'
-            GROUP BY service, event_type ORDER BY event_count DESC LIMIT 20;
-        """).fetchall()
-        _dconn.close()
-        extension_log_summary = [
-            {"service": r[0], "event_type": r[1], "event_count": r[2], "last_seen": r[3]}
-            for r in _rows
-        ]
-    except Exception as e:
-        log.warning("Failed to load extension_log summary for analysis", err=str(e))
-
-    return existing_rules, pending_texts, execution_summary, extension_log_summary
-
-
 async def _read_ext_state(redis, key):
     """확장 slot 상태를 Redis 타입에 맞게 읽어 (네이티브 dict, JSON 문자열) 튜플로 반환(계약 §114).
 
@@ -174,33 +111,6 @@ async def _read_ext_state(redis, key):
         raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         return json.loads(raw_str), raw_str
     return None, None
-
-
-def _sync_upsert_thread_registry(thread_id: str, last_active_at: str) -> None:
-    conn = db.connect_sqlite()
-    try:
-        conn.execute(
-            "INSERT OR REPLACE INTO thread_registry (thread_id, last_active_at) VALUES (?, ?);",
-            (thread_id, last_active_at)
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def _sync_load_pending_suggestions(now_iso: str) -> list:
-    """미해결 자동화 제안 (id, suggestion_text) — 인라인 SuggestionCard(frontend.md §11-6 ④ B1) done 동봉용."""
-    conn = db.connect_sqlite()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT id, suggestion_text FROM pending_suggestions "
-            "WHERE status = 'pending' AND expires_at > ? ORDER BY created_at;",
-            (now_iso,)
-        )
-        return [(str(r[0]), r[1]) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
 
 def _detect_device_patterns(home, now: datetime) -> list:
@@ -290,173 +200,6 @@ def _redis_tcp() -> tuple[str, int]:
     """제어망 Redis TCP 주소 (REDIS_ADDR=host:port, 미설정 시 127.0.0.1:6379)."""
     h, _, p = os.getenv("REDIS_ADDR", "127.0.0.1:6379").partition(":")
     return h or "127.0.0.1", int(p or 6379)
-
-
-# ---------------------------------------------------------------------------
-# SQLite sync helpers (B7~B16) — asyncio.to_thread 에서 호출. 순수 DB I/O만 담는다.
-# ---------------------------------------------------------------------------
-
-def _db_scheduled_rules():
-    """B7: 활성 자동화 룰 (id, trigger_events) 전체 반환. 필터링은 호출자(핸들러) 담당."""
-    conn = db.connect_sqlite()
-    cur = conn.cursor()
-    cur.execute("SELECT id, trigger_events FROM automation_rules WHERE enabled = 1;")
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-
-# 전체 컬럼(메시지 직렬화 정본 — List/Create/Toggle/Update 공통). 순서 = _rule_row_to_msg 와 1:1.
-_RULE_MSG_COLS = (
-    "id, name, trigger_events, action, enabled, source, created_at, updated_at, "
-    "action_type, severity, audience, dedup_field, dedup_window, template, seed_key, "
-    "created_by, updated_by"
-)
-
-
-def _rule_row_to_msg(row):
-    """_RULE_MSG_COLS 순서 row → AutomationRuleMsg(None→"" / dedup_window None→0)."""
-    return agent_pb2.AutomationRuleMsg(
-        rule_id=row[0], name=row[1], trigger_events=row[2], action=row[3] or "",
-        enabled=bool(row[4]), source=row[5], created_at=row[6], updated_at=row[7],
-        action_type=row[8] or "control", severity=row[9] or "", audience=row[10] or "",
-        dedup_field=row[11] or "", dedup_window=row[12] or 0, template=row[13] or "",
-        seed_key=row[14] or "", created_by=row[15] or "", updated_by=row[16] or "")
-
-
-def _db_list_rules():
-    """B8: 자동화 룰 전체 목록 반환(전체 컬럼)."""
-    conn = db.connect_sqlite()
-    cur = conn.cursor()
-    cur.execute(f"SELECT {_RULE_MSG_COLS} FROM automation_rules ORDER BY created_at DESC;")
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-
-def _db_get_rule(rule_id):
-    """단일 룰 전체 컬럼 SELECT(없으면 None) — Create 직후 메시지 구성용."""
-    conn = db.connect_sqlite()
-    row = conn.execute(
-        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
-    ).fetchone()
-    conn.close()
-    return row
-
-
-def _db_toggle_rule(enabled, now, rule_id, updated_by=None):
-    """B10: enabled 업데이트(+updated_by 스탬프) + commit + SELECT(전체 컬럼). 룰 부재 시 None 반환.
-    updated_by: 폼 경로 actor user_id(빈 값/None=미상 → updated_by 갱신 생략, 기존 보존)."""
-    conn = db.connect_sqlite()
-    if updated_by:
-        conn.execute(
-            "UPDATE automation_rules SET enabled = ?, updated_at = ?, updated_by = ? WHERE id = ?;",
-            (1 if enabled else 0, now, updated_by, rule_id))
-    else:
-        conn.execute(
-            "UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?;",
-            (1 if enabled else 0, now, rule_id))
-    conn.commit()
-    row = conn.execute(
-        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
-    ).fetchone()
-    conn.close()
-    return row  # None 이면 핸들러가 NOT_FOUND abort
-
-
-def _db_update_rule(sets, params, rule_id):
-    """B11: 동적 UPDATE + commit + SELECT. (changed, row) 반환. row=None 또는 changed=0 이면 NOT_FOUND."""
-    conn = db.connect_sqlite()
-    cur = conn.execute(f"UPDATE automation_rules SET {', '.join(sets)} WHERE id = ?;", params)
-    conn.commit()
-    changed = cur.rowcount
-    row = conn.execute(
-        f"SELECT {_RULE_MSG_COLS} FROM automation_rules WHERE id = ?;", (rule_id,)
-    ).fetchone()
-    conn.close()
-    return changed, row
-
-
-def _db_delete_rule(rule_id):
-    """B12: 자동화 룰 DELETE + commit."""
-    conn = db.connect_sqlite()
-    conn.execute("DELETE FROM automation_rules WHERE id = ?;", (rule_id,))
-    conn.commit()
-    conn.close()
-
-
-def _db_pending_suggestions(now_iso):
-    """B13: 만료되지 않은 pending 제안 목록 반환."""
-    conn = db.connect_sqlite()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id, pattern_json, suggestion_text, created_at, expires_at "
-        "FROM pending_suggestions WHERE status = 'pending' AND expires_at > ? "
-        "ORDER BY created_at DESC;",
-        (now_iso,)
-    )
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-
-def _db_approve_suggestion(sug_id, rule_id, now):
-    """B14: 제안 승인 — SELECT + INSERT automation_rules + UPDATE status, 단일 트랜잭션.
-    제안 미존재 시 None 반환(핸들러가 NOT_FOUND abort). 성공 시 True 반환."""
-    conn = db.connect_sqlite()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT pattern_json, suggestion_text FROM pending_suggestions "
-        "WHERE id = ? AND status = 'pending';",
-        (sug_id,)
-    )
-    row = cur.fetchone()
-    if not row:
-        conn.close()
-        return None  # 핸들러가 NOT_FOUND abort
-    pattern = json.loads(row[0])
-    trigger_events = json.dumps(
-        [{"type": "description", "description": pattern.get("trigger", "")}],
-        ensure_ascii=False
-    )
-    action = pattern.get("action", row[1])
-    conn.execute(
-        "INSERT INTO automation_rules (id, name, trigger_events, action, enabled, source, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, 1, 'suggestion', ?, ?);",
-        (rule_id, row[1], trigger_events, action, now, now)
-    )
-    conn.execute(
-        "UPDATE pending_suggestions SET status = 'approved' WHERE id = ?;",
-        (sug_id,)
-    )
-    conn.commit()
-    conn.close()
-    return True
-
-
-def _db_reject_suggestion(sug_id):
-    """B15: 제안 status = 'rejected' 업데이트 + commit."""
-    conn = db.connect_sqlite()
-    conn.execute(
-        "UPDATE pending_suggestions SET status = 'rejected' WHERE id = ?;",
-        (sug_id,)
-    )
-    conn.commit()
-    conn.close()
-
-
-def _db_record_dead_letter(dl_id, stream_id, target_user_id, message, severity,
-                            delivery_count, reason, correlation_id, failed_at):
-    """B16: notification_dead_letter INSERT + commit."""
-    conn = db.connect_sqlite()
-    conn.execute(
-        "INSERT INTO notification_dead_letter "
-        "(id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
-        (dl_id, stream_id, target_user_id, message, severity, delivery_count, reason, correlation_id, failed_at),
-    )
-    conn.commit()
-    conn.close()
 
 
 class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
@@ -553,7 +296,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             thread_id = f"{user.id}:{session_id}"
             try:
                 await asyncio.to_thread(
-                    _sync_upsert_thread_registry, thread_id, datetime.now(timezone.utc).isoformat()
+                    db._sync_upsert_thread_registry, thread_id, datetime.now(timezone.utc).isoformat()
                 )
             except Exception as e:
                 log.warning("Failed to update thread_registry", err=str(e))
@@ -620,7 +363,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                 if not hasattr(self, "_shown_suggestions"):
                     self._shown_suggestions = set()
                 pend = await asyncio.to_thread(
-                    _sync_load_pending_suggestions, datetime.now(timezone.utc).isoformat()
+                    db._sync_load_pending_suggestions, datetime.now(timezone.utc).isoformat()
                 )
                 for sid, text in pend:
                     sk = f"{thread_id}:{sid}"
@@ -658,7 +401,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
             rules_list = []
             try:
-                rows = await asyncio.to_thread(_db_scheduled_rules)
+                rows = await asyncio.to_thread(db._db_scheduled_rules)
                 for r in rows:
                     raw = r[1]
                     # 시간형 트리거(cron/datetime/rrule)를 하나라도 가진 룰만 Scheduler에 반환한다
@@ -688,8 +431,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def ListAutomationRules(self, request, context):
         try:
-            rows = await asyncio.to_thread(_db_list_rules)
-            rules = [_rule_row_to_msg(r) for r in rows]
+            rows = await asyncio.to_thread(db._db_list_rules)
+            rules = [db._rule_row_to_msg(r) for r in rows]
             return agent_pb2.ListAutomationRulesResponse(rules=rules)
         except Exception as e:
             log.error("ListAutomationRules failed", err=str(e))
@@ -741,19 +484,19 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             # _insert_automation_rule 가 rules_updated PUBLISH 까지 수행(중복 발행 회피 — 핸들러 자체 publish 없음).
             rule_id = await asyncio.to_thread(
                 _insert_automation_rule, action_type, request.name, triggers, **kwargs)
-            row = await asyncio.to_thread(_db_get_rule, rule_id)
+            row = await asyncio.to_thread(db._db_get_rule, rule_id)
         except Exception as e:
             log.error("CreateAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
             return
         log.info("CreateAutomationRule done", rule_id=rule_id, action_type=action_type,
                  created_by=request.created_by or "", event="automation.rule_created")
-        return _rule_row_to_msg(row)
+        return db._rule_row_to_msg(row)
 
     async def ToggleAutomationRule(self, request, context):
         now = datetime.now(timezone.utc).isoformat()
         try:
-            row = await asyncio.to_thread(_db_toggle_rule, request.enabled, now, request.rule_id,
+            row = await asyncio.to_thread(db._db_toggle_rule, request.enabled, now, request.rule_id,
                                           request.updated_by or None)
         except Exception as e:
             log.error("ToggleAutomationRule failed", err=str(e))
@@ -765,7 +508,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             await self.core.home.redis.publish("omnihub:event:automation:rules_updated", "rules_updated")
         except Exception as e:
             log.warning("Failed to publish rules_updated", err=str(e))
-        return _rule_row_to_msg(row)
+        return db._rule_row_to_msg(row)
 
     async def UpdateAutomationRule(self, request, context):
         # 웹 UI→Gateway 프록시 경로의 전필드 부분수정(채팅 update_automation_rule 도구와 동일 SQLite 경로).
@@ -785,8 +528,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             sets.append("trigger_events = ?"); params.append(request.trigger_events)
         if request.HasField("action"):
             # 저장된 action_type 이 direct_control 이면 commands 재검증(생성과 대칭 — D5, advisor 2026-06-30).
-            # _db_get_rule 은 _RULE_MSG_COLS 순서 → action_type=row[8].
-            row0 = await asyncio.to_thread(_db_get_rule, request.rule_id)
+            # db._db_get_rule 은 _RULE_MSG_COLS 순서 → action_type=row[8].
+            row0 = await asyncio.to_thread(db._db_get_rule, request.rule_id)
             if row0 and (row0[8] or "control") == "direct_control":
                 try:
                     cmds = json.loads(request.action or "[]")
@@ -821,7 +564,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             sets.append("updated_by = ?"); params.append(request.updated_by)
         params.append(request.rule_id)
         try:
-            changed, row = await asyncio.to_thread(_db_update_rule, sets, params, request.rule_id)
+            changed, row = await asyncio.to_thread(db._db_update_rule, sets, params, request.rule_id)
         except Exception as e:
             log.error("UpdateAutomationRule failed", rule_id=request.rule_id, err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -833,11 +576,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         except Exception as e:
             log.warning("Failed to publish rules_updated", err=str(e))
         log.info("UpdateAutomationRule done", rule_id=request.rule_id, fields=len(sets) - 1)
-        return _rule_row_to_msg(row)
+        return db._rule_row_to_msg(row)
 
     async def DeleteAutomationRule(self, request, context):
         try:
-            await asyncio.to_thread(_db_delete_rule, request.rule_id)
+            await asyncio.to_thread(db._db_delete_rule, request.rule_id)
         except Exception as e:
             log.error("DeleteAutomationRule failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -850,7 +593,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
     async def GetPendingSuggestions(self, request, context):
         try:
             now_iso = datetime.now(timezone.utc).isoformat()
-            rows = await asyncio.to_thread(_db_pending_suggestions, now_iso)
+            rows = await asyncio.to_thread(db._db_pending_suggestions, now_iso)
             suggestions = [
                 agent_pb2.PendingSuggestionMsg(
                     id=r[0], pattern_json=r[1], suggestion_text=r[2],
@@ -866,7 +609,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         now = datetime.now(timezone.utc).isoformat()
         rule_id = f"rule-{uuid.uuid4().hex[:8]}"
         try:
-            result = await asyncio.to_thread(_db_approve_suggestion, request.suggestion_id, rule_id, now)
+            result = await asyncio.to_thread(db._db_approve_suggestion, request.suggestion_id, rule_id, now)
         except Exception as e:
             log.error("ApproveSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -882,7 +625,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
 
     async def RejectSuggestion(self, request, context):
         try:
-            await asyncio.to_thread(_db_reject_suggestion, request.suggestion_id)
+            await asyncio.to_thread(db._db_reject_suggestion, request.suggestion_id)
         except Exception as e:
             log.error("RejectSuggestion failed", err=str(e))
             await context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -941,7 +684,7 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
         dl_id = f"dl-{uuid.uuid4().hex[:12]}"
         try:
             await asyncio.to_thread(
-                _db_record_dead_letter,
+                db._db_record_dead_letter,
                 dl_id,
                 request.stream_id or None,
                 request.target_user_id,
@@ -1411,7 +1154,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                         if matched_contrib.get("analyze_log"):
                                             # event_type 은 위에서 parts[4]로 추출됨(채널 type)
                                             try:
-                                                await asyncio.to_thread(_insert_extension_log, svc_name, event_type, data_str)
+                                                await asyncio.to_thread(db._insert_extension_log, svc_name, event_type, data_str)
                                             except Exception as le:
                                                 log.warning("Failed to insert extension_log", ext=svc_name, err=str(le))
                                 except Exception as e:
@@ -1426,116 +1169,11 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
         await asyncio.sleep(5.0)
 
 
-def _cleanup_sqlite(now: datetime) -> None:
-    """startup_cleanup의 SQLite DELETE 블록 — asyncio.to_thread 대상.
-    busy_timeout은 db.connect_sqlite()가 보장(SQLITE_BUSY 흡수)."""
-    # 1. pending_suggestions: 만료·거절된 제안 삭제
-    try:
-        conn = db.connect_sqlite()
-        conn.execute(
-            "DELETE FROM pending_suggestions WHERE expires_at < ? OR status = 'rejected';",
-            (now.isoformat(),)
-        )
-        conn.commit()
-        conn.close()
-        log.info("Cleaned up expired and rejected pending suggestions")
-    except Exception as e:
-        log.warning("Failed to clean up pending suggestions", err=str(e))
-
-    # 2. execution_history: 6개월 초과 실행 이력 제거
-    try:
-        conn = db.connect_sqlite()
-        conn.execute(
-            "DELETE FROM execution_history WHERE executed_at < ?;",
-            ((now - timedelta(days=RETENTION_EXEC_HISTORY_DAYS)).isoformat(),)
-        )
-        conn.commit()
-        conn.close()
-        log.info("Cleaned up expired execution history")
-    except Exception as e:
-        log.warning("Failed to clean up execution history", err=str(e))
-
-    # 3. LangGraph checkpoints: 1년 미활동 thread_id 삭제 (thread_registry 기반)
-    try:
-        cutoff = (now - timedelta(days=RETENTION_CHECKPOINTS_DAYS)).isoformat()
-        conn = db.connect_sqlite()
-        conn.execute("""
-            DELETE FROM checkpoints
-            WHERE thread_id IN (
-                SELECT thread_id FROM thread_registry WHERE last_active_at < ?
-            );
-        """, (cutoff,))
-        deleted_checkpoints = conn.execute("SELECT changes()").fetchone()[0]
-        conn.execute("""
-            DELETE FROM writes
-            WHERE checkpoint_id NOT IN (
-                SELECT checkpoint_id FROM checkpoints
-            );
-        """)
-        deleted_writes = conn.execute("SELECT changes()").fetchone()[0]
-        conn.execute("DELETE FROM thread_registry WHERE last_active_at < ?;", (cutoff,))
-        conn.commit()
-        conn.close()
-        log.info("Cleaned up LangGraph checkpoints", deleted_checkpoints=deleted_checkpoints, deleted_writes=deleted_writes)
-    except Exception as e:
-        log.warning("Failed to clean up LangGraph checkpoints", err=str(e))
-
-
-def _cleanup_duckdb(now: datetime) -> None:
-    """startup_cleanup의 DuckDB DELETE 블록 — db.duckdb_mutate 경유(재시도 보호) 대상.
-    TransactionException은 re-raise → duckdb_mutate 재시도 루프가 흡수.
-    broad except는 로그 후 계속(비치명적 cleanup 실패)."""
-    # 1. device_state_log: 1년 초과 레코드 제거
-    try:
-        conn = duckdb.connect(DUCKDB_PATH)
-        try:
-            conn.execute(f"DELETE FROM device_state_log WHERE ts < now() - INTERVAL '{RETENTION_DEVICE_LOG_DAYS}' DAY;")
-            conn.commit()
-        finally:
-            conn.close()
-        log.info("Cleaned up expired DuckDB device state logs")
-    except duckdb.TransactionException:
-        raise   # duckdb_mutate가 재시도
-    except Exception as e:
-        log.warning("Failed to clean up DuckDB device state logs", err=str(e))
-
-    # 2. extension_log: 6개월 초과 레코드 제거
-    try:
-        conn = duckdb.connect(DUCKDB_PATH)
-        try:
-            conn.execute(f"DELETE FROM extension_log WHERE ts < now() - INTERVAL '{RETENTION_EXTENSION_LOG_DAYS}' DAY;")
-            conn.commit()
-        finally:
-            conn.close()
-        log.info("Cleaned up expired DuckDB extension logs")
-    except duckdb.TransactionException:
-        raise   # duckdb_mutate가 재시도
-    except Exception as e:
-        log.warning("Failed to clean up DuckDB extension logs", err=str(e))
-
-
-def _db_insert_suggestions(rows: list) -> None:
-    """pending_suggestions 일괄 INSERT — asyncio.to_thread 대상.
-    rows: list of (id, created_at, pattern_json_str, suggestion_text, expires_at)"""
-    conn = db.connect_sqlite()
-    try:
-        for row in rows:
-            conn.execute(
-                "INSERT INTO pending_suggestions "
-                "(id, created_at, pattern_json, suggestion_text, status, expires_at) "
-                "VALUES (?, ?, ?, ?, 'pending', ?);",
-                row
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 async def startup_cleanup(extensions: dict):
     """기동 시 오래된 DB 레코드 정리 — HomeContext와 무관한 독립 유지보수 작업"""
     now = datetime.now(timezone.utc)
-    await asyncio.to_thread(_cleanup_sqlite, now)
-    await asyncio.to_thread(db.duckdb_mutate, _cleanup_duckdb, now)
+    await asyncio.to_thread(db._cleanup_sqlite, now)
+    await asyncio.to_thread(db.duckdb_mutate, db._cleanup_duckdb, now)
 
 
 async def extract_messages_for_user(checkpointer, user_id: str) -> list:
@@ -1671,7 +1309,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
             # 2. 기존 룰 + pending 제안 + 실행 빈도 + extension_log 집계 (스레드 풀)
             now = datetime.now(timezone.utc)
             existing_rules, pending_texts, execution_summary, extension_log_summary = \
-                await asyncio.to_thread(_sync_load_analysis_inputs, now)
+                await asyncio.to_thread(db._sync_load_analysis_inputs, now)
 
             # 3. 사용자별 분석 및 제안 저장
             for user_id in user_ids:
@@ -1700,7 +1338,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                         )
                         for s in suggestions
                     ]
-                    await asyncio.to_thread(_db_insert_suggestions, _rows_b23)
+                    await asyncio.to_thread(db._db_insert_suggestions, _rows_b23)
                     log.info("Automation suggestions created", user_id=user_id, count=len(suggestions), event="automation.suggested")
                 except Exception as e:
                     log.error("Failed to analyze user", user_id=user_id, err=str(e))
@@ -1719,7 +1357,7 @@ async def run_periodic_analysis(home, checkpointer, analysis_graph):
                     )
                     for s in device_suggestions
                 ]
-                await asyncio.to_thread(_db_insert_suggestions, _rows_b24)
+                await asyncio.to_thread(db._db_insert_suggestions, _rows_b24)
                 log.info("Device pattern suggestions created", count=len(device_suggestions), event="automation.suggested")
         except Exception as e:
             log.error("Periodic analysis failed", err=str(e))
