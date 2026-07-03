@@ -11,10 +11,11 @@ Task 3~7 이 수정 시 해당 함수를 KNOWN_PENDING 에서 제거 → 최종 
                      asyncio.to_thread 없이 직접 호출 금지인 함수 이름
                      (connect_sqlite: SQLite 연결+PRAGMA, _sync_redis_publish: sync Redis publish)"""
 import ast
+import glob
 import os
 import pathlib
 
-FILES = ["core.py", "main.py", "db.py"]
+FILES = sorted(glob.glob("core/*.py")) + ["main.py", "db.py"]
 CONNECT_MODS = {"sqlite3", "duckdb", "_duckdb"}
 SYNC_GRPC = {"InvokeCommand", "WriteAttribute", "GetHomeProfile",
              "AssignDevice", "GrantGuestAccess"}
