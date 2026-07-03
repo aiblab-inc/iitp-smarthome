@@ -21,7 +21,7 @@ from core.tasks import _spawn
 from core.matter_io import _set_write_value, _safe_formatter
 from core.grpc_targets import DUCKDB_PATH
 
-log = get_logger("agent")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 
 _RULE_COLS = "id, name, trigger_events, action_type, action, severity, audience, dedup_field, dedup_window, template"

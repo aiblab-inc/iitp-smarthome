@@ -8,7 +8,7 @@ from omnihub_shared.logger import get_logger
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
-log = get_logger("agent")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 
 class AnalysisGraph:

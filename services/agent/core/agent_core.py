@@ -30,11 +30,15 @@ from core.home_context import (
 )
 from core.matter_io import _build_invoke_params, _build_write_value, _set_write_value, SafeFormatter
 from core.grpc_targets import DUCKDB_PATH, LOCAL_TZ, REDIS_SOCKET
+# control action → cluster ID 단일 정본 (D25 §25.5-c) — fast_path 와 공유(control_cl.py).
 from control_cl import ACTION_CL, WRITE_ATTR
 
-log = get_logger("agent")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 
+# ── ext-tools 통일 에러 계약 (svc-ext-tools.md §5.1·§5.2, D23-5 E2) ────────────────
+# 와이어는 error=닫힌 코드 + result.detail(선택)만 운반하고, Agent가 코드→retriable을 도출해
+# 최종 ToolMessage {ok:false, error_code, message, retriable}를 조립한다(proto 무변경).
 _EXT_MAX_RESULT_CHARS = 4000  # §5.2 결과 직렬화 하드 캡 (MCP·미지 어댑터 컨텍스트 범람 백스톱)
 _EXT_RETRIABLE = {
     "invalid_args": True,         # 수정 후 재시도 가능 (detail로 1왕복 자가수정)

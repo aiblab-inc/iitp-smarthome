@@ -21,9 +21,10 @@ from core.grpc_targets import DUCKDB_PATH, LOCAL_TZ, GATEWAY_GRPC, MATTER_GRPC, 
 from core.tasks import _spawn
 from core.matter_io import SafeFormatter, _safe_formatter
 
-log = get_logger("agent")
+log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 
+# Matter 클러스터 ID → 표시명 (DM3 기준 21개)
 CLUSTER_NAMES: Dict[int, str] = {
     6:     "OnOff (전원 제어)",
     8:     "LevelControl (밝기 제어)",
@@ -48,6 +49,8 @@ CLUSTER_NAMES: Dict[int, str] = {
     1069:  "Pm10ConcentrationMeasurement (PM10 미세먼지)",
 }
 
+# ── device_type canon (D25 §25.4) — device_type_id → {en, ko} 공유 정적 JSON ────────
+# en=LLM 추론(matter.js 표준명 미러) · ko=UI/응답(수기). 키=숫자 device_type_id(cluster_id 아님).
 _CANON_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../packages/device-canon/device-types.json"))
 
 def _load_device_canon() -> Dict[str, Dict[str, str]]:
