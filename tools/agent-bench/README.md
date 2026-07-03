@@ -17,6 +17,17 @@
 각 라인은 공유 logger(structlog)가 `bind_trace`로 주입한 nested `trace.{request_id, correlation_id}`를
 자동 동봉하므로(X5 상관), 파서는 `trace.request_id`로 요청을 묶는다.
 
+## 자동화 경로 무-trace (리뷰 LOW)
+
+자동화 실행기(`run_automation_rule`, `services/agent/main.py`)는 `bind_trace`를 호출하지 않는다
+(호출은 `Chat`·`GetScheduledRules`·`ListChatSessions`·`GetChatHistory` gRPC 핸들러에 한정 — `main.py`).
+따라서 `_automation_llm_node`(`services/agent/core/agent_core.py`)가 방출하는 `metric.stage` 로그는
+structlog contextvars 에 바인딩된 `trace.request_id`가 없다(`stage_timer` 호출부도 `request_id`를
+넘기지 않는다). 이 벤치 드라이버는 gRPC `Chat`만 구동하므로 대상 유즈케이스(스테이지별 지연 분해)는
+정상 동작하지만, **라이브 로그창에 자동화가 동시 발화하면 무-trace `metric.stage` 라인이 파서의
+`None`(request_id 미상) 버킷에 섞일 수 있다.** 자동화 경로에 `bind_trace`를 추가하는 것은 이번
+범위 밖이다.
+
 ## 게이팅
 
 계측은 env **`AGENT_METRICS`** truthy 일 때만 방출(`log.debug`, 레벨 `debug`). 미설정 시 완전 no-op —

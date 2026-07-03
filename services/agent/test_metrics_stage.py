@@ -23,6 +23,20 @@ def test_enabled_emits_stage_duration():
     assert rec["stage"] == "llm_node" and rec["request_id"] == "r1"
     assert isinstance(rec["duration_ms"], int) and rec["duration_ms"] >= 0
 
+def test_enabled_reraises_and_still_emits():
+    m = _load(True); emitted = []
+    m._emit_for_test = emitted.append
+    raised = False
+    try:
+        with m.stage_timer("s", request_id="r"):
+            raise ValueError("boom")
+    except ValueError:
+        raised = True
+    assert raised is True                 # 예외 재-raise(미삼킴)
+    assert len(emitted) == 1 and emitted[0]["stage"] == "s"  # finally 방출
+    assert isinstance(emitted[0]["duration_ms"], int)
+
 if __name__ == "__main__":
     test_disabled_no_emit(); test_enabled_emits_stage_duration()
+    test_enabled_reraises_and_still_emits()
     print("OK — stage_timer")
