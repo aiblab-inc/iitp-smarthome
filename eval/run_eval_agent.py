@@ -16,6 +16,7 @@ from pathlib import Path
 import requests
 
 from agent_fixtures import TOOL_SCHEMAS, build_system_prompt
+from run_eval import tokens_per_sec
 
 EVAL_DIR = Path(__file__).parent
 HOME_CTX_PATH = EVAL_DIR / "home_context.json"
@@ -179,6 +180,10 @@ def run_eval(model, url, category_filter, verbose):
             sr = score_case(case, calls, text)
             sr["elapsed_sec"] = round(elapsed, 2)
             sr["category"] = case["category"]
+            usage = response.get("usage", {}) or {}
+            sr["completion_tokens"] = usage.get("completion_tokens")
+            sr["prompt_tokens"] = usage.get("prompt_tokens")
+            sr["tokens_per_sec"] = tokens_per_sec(usage, elapsed)
             results.append(sr)
             sym = "✓" if sr["correct"] else "✗"
             print(f"{sym} {prefix}  [{sr['score']:.0%}]  {sr['note']}  ({elapsed:.1f}s)")
@@ -221,6 +226,10 @@ def print_summary(results):
     el = [r.get("elapsed_sec", 0) for r in results if "elapsed_sec" in r]
     if el:
         print(f"  응답시간: 평균 {sum(el)/len(el):.1f}s  최대 {max(el):.1f}s")
+
+    tps = [r["tokens_per_sec"] for r in results if r.get("tokens_per_sec")]
+    if tps:
+        print(f"  처리량: 평균 {sum(tps)/len(tps):.1f} tok/s")
 
 
 def main():

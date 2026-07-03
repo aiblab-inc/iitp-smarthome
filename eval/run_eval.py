@@ -126,6 +126,14 @@ def call_ollama(url: str, model: str, system_prompt: str, messages: list, timeou
     return resp.json()
 
 
+def tokens_per_sec(usage: dict, elapsed_sec: float):
+    """OpenAI-compat usage.completion_tokens / 벽시계 elapsed → tok/s. usage 부재·0초는 None(graceful)."""
+    ct = (usage or {}).get("completion_tokens")
+    if not ct or elapsed_sec <= 0:
+        return None
+    return round(ct / elapsed_sec, 1)
+
+
 def parse_tool_calls(response: dict) -> list[dict]:
     choices = response.get("choices", [])
     if not choices:
@@ -273,6 +281,10 @@ def run_eval(model: str, url: str, category_filter: str | None, verbose: bool) -
             score_result["elapsed_sec"] = round(elapsed, 2)
             score_result["description"] = case["description"]
             score_result["category"]    = case["category"]
+            usage = response.get("usage", {}) or {}
+            score_result["completion_tokens"] = usage.get("completion_tokens")
+            score_result["prompt_tokens"] = usage.get("prompt_tokens")
+            score_result["tokens_per_sec"] = tokens_per_sec(usage, elapsed)
             results.append(score_result)
 
             symbol = "✓" if score_result["correct"] else "✗"
@@ -324,6 +336,10 @@ def print_summary(results: list[dict]) -> None:
     elapsed = [r.get("elapsed_sec", 0) for r in results if "elapsed_sec" in r]
     if elapsed:
         print(f"  응답시간: 평균 {sum(elapsed)/len(elapsed):.1f}s  최대 {max(elapsed):.1f}s")
+
+    tps = [r["tokens_per_sec"] for r in results if r.get("tokens_per_sec")]
+    if tps:
+        print(f"  처리량: 평균 {sum(tps)/len(tps):.1f} tok/s")
 
 
 def main() -> None:
