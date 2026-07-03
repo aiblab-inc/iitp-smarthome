@@ -80,11 +80,40 @@ MSA는 서비스 단위로 잘 쪼개졌으나 서비스 **내부**는 초기 �
 
 ---
 
-## 이연 트랙 — agent `core.py` → `core/` 패키지 (별도 사이클)
+## Part 3 — agent `core.py` → `core/` 패키지 (2026-07-04 설계 확정)
 
-`core.py`(2,597)의 4대 클래스(HomeContext·AutomationEngine·AgentCore·AnalysisGraph) + 모듈 헬퍼를 레이어드 패키지로 분리하고 `__init__.py`가 공개 이름을 재-export(import 표면 보존). **순환 import가 핵심 리스크** → `import core` 스모크 테스트 필수, ratchet FILES를 `core/*.py` 글롭으로 전환. 목표 모듈(잠정): `core/grpc_targets.py`·`core/tasks.py`·`core/home_context.py`·`core/automation_engine.py`·`core/agent_core.py`·`core/analysis.py`·`core/__init__.py`. **이번 사이클 미포함** — 별도 설계 확정 후 착수.
+`core.py`(2,597)의 4대 클래스 + 모듈 헬퍼를 **레이어드 패키지**로 분리하고 `core/__init__.py`가 공개 이름을 재-export해 import 표면을 보존한다(순수 코드이동). **의존 그래프 실측 결과 순환 import 위험은 구조적으로 없다** — core.py 안에서 어떤 클래스도 다른 클래스를 인스턴스화하지 않고(생성·전역 set·콜백 주입은 전부 main.py 오케스트레이션), 교차 결합은 타입 힌트·main.py 주입 콜백·전역 싱글턴(`_get_global_agent_core`)·덕타이핑 `core` 인자뿐이라 전부 import-time 결합이 아니다.
 
-## 다른 구조 개선 항목 (4번 잔여, 별도 사이클)
+### 클래스 의존(단방향 DAG, 실측)
+`HomeContext`(leaf) ← `AutomationEngine`·`AgentCore`. `AnalysisGraph` 완전 독립. AgentCore↔AutomationEngine 직접 결합 **없음**(main.py 콜백 + 전역 싱글턴 경유).
 
-- **P2** 경량 메트릭(핵심 카운터 Redis 게이지)·필수 env fail-fast 단일 게이트.
-- **P3** ratchet 글롭 전환(위 이연 트랙에 흡수)·Redis SPOF degradation 동작 문서화.
+### 목표 모듈 레이아웃 (7모듈)
+
+| 모듈 | 이동 심볼 | 계층 |
+|---|---|---|
+| `core/grpc_targets.py` | get_runtime_dir·resolve_grpc_target·grpc_bind_target·is_uds_target·uds_path·health_key + 관련 상수(SQLITE_DB_PATH·DUCKDB_PATH·LOCAL_TZ·HEALTH_TTL·HEALTH_INTERVAL) | leaf |
+| `core/tasks.py` | `_spawn`·`_background_tasks` (HomeContext·AutomationEngine 공용) | leaf |
+| `core/matter_io.py` | `_build_invoke_params`·`_build_write_value`·`_set_write_value` + `SafeFormatter`/`_safe_formatter` — **AutomationEngine·AgentCore 공유 헬퍼라 반드시 leaf**(agent_core에 두면 automation_engine→agent_core 계층 역전) | leaf |
+| `core/home_context.py` | HomeContext + `_mirror_regs_to_duckdb`·`_insert_state_log`·`_render_device_lines`·`_device_type_label`·`device_type_names`·`_load_device_canon`·`_DEVICE_CANON` (전용 소비) | mid |
+| `core/automation_engine.py` | AutomationEngine + `_row_to_rule`·`_RULE_COLS` (전용 소비) | top |
+| `core/agent_core.py` | AgentCore + `ChatState`·`AutomationState` + 검증기(`_validate_rrule_str`·`_validate_trigger_events`·`_validate_direct_commands`·`_scheduler_gate_note`·`_insert_automation_rule`) + 전역 싱글턴(`_global_agent_core`·`_get_global_agent_core`·`set_global_agent_core`) + ext-tool 헬퍼(make_ext_tool·`_build_ext_tool_message`·`_ext_retriable`·`_struct_to_pydict`)·`_tool_sig`·`_prior_tool_sigs`·`_sync_redis_publish` | top |
+| `core/analysis.py` | AnalysisGraph (완전 독립) | 독립 |
+| `core/__init__.py` | 공개 재-export (아래) | — |
+
+> 검증기 5종은 `core.home`/`core.is_dep_alive`를 **덕타이핑**(AgentCore·HomeContext를 import하지 않음)하므로 agent_core에 둬도 `agent_core → home_context` 단방향만 남는다. 계층 규칙: leaf(grpc_targets·tasks·matter_io) → home_context → {automation_engine, agent_core}, analysis 독립. **어떤 모듈도 agent_core를 위로 import하지 않아 DAG 유지.**
+
+### 성패 관건 — `__init__.py` 재-export 표면 (테스트 무변경의 조건)
+테스트 6종이 `import core; core.X`로 **언더스코어 내부 심볼**에 접근한다(`_build_invoke_params`·`_validate_rrule_str`·`_background_tasks`·`make_ext_tool`·cluster/sensor 상수 등). `__init__.py`는 **main.py `from core import (...)` 목록 + 테스트가 만지는 언더스코어 심볼 전부**를 재-export해야 "기존 테스트 무변경 통과"가 성립한다.
+
+### 제약·주의
+- core.py 상단 `from control_cl import ACTION_CL, WRITE_ATTR`(외부 leaf, fast_path와 공유) 보존. core.py는 main/fast_path를 import하지 않는다(순환 방지 — `_spawn`은 main.py가 별도 사본 보유).
+- `_query_analyze_log`(1450)는 **소비자 0 데드코드** — 순수 이동 시 방치 무해(agent_core 또는 grpc_targets 아무 leaf에 둬도 무관).
+- 검증 = `python -c "import core"` 스모크(순환 즉시 검출) + 13개 `test_*.py` 무변경 통과 + `python main.py` 기동.
+- **ratchet FILES 글롭 전환(P3a 흡수)**: `test_no_blocking_io_in_async.py`의 `FILES`를 하드코딩 목록에서 `core/*.py`(+main.py·db.py) 디렉터리 스캔으로 전환 — 향후 이동에도 안 깨짐.
+
+## 다른 구조 개선 항목 (4번 잔여)
+
+- **P2b env fail-fast 단일 게이트** — ✅ 완료(2026-07-04, 커밋 06ecb50, gateway `ValidateRequiredConfig`).
+- **P3b Redis SPOF degradation 문서화** — ✅ 완료(2026-07-04, 커밋 81c5064, `design/redis-degradation.md`).
+- **P2a 경량 메트릭**(핵심 카운터 Redis 게이지) — 별도 설계 사이클(신규 관측 표면·Redis 키).
+- **P3a ratchet 글롭 전환** — 위 Part 3(core/ 패키지) 사이클에 흡수.
