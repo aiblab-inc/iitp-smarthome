@@ -131,6 +131,7 @@ graph TD
 *   **[logging.md](design/logging.md)**: 교차 서비스 로깅 분석·정책 — 레벨/`event`/`src` 필드, `LOG_LEVEL` env(3 공유 로거), 서비스별 firehose 맵·통합 `event` taxonomy (전역 규약은 `CLAUDE.md` 로깅 규격 정본)
 *   **[auth.md](design/auth.md)**: Zero-Trust 기반 인증 흐름 및 Passkey 연동 메커니즘
 *   **[extension-lifecycle.md](design/extension-lifecycle.md)** (D20): 확장 서비스 생명주기 — Supervisor·relay 코어, 컨테이너 패키징, enable/disable 인가, 데이터 격리
+*   **[god-module-decomposition.md](design/god-module-decomposition.md)** (2026-07-04): 갓모듈 분해 순수 코드이동 설계 — gateway `main.go`(2,724줄) 8파일 분할 + agent `main.py` DB 접근 `db.py` 통합. 동작·인터페이스 불변, 기존 테스트 무변경 통과가 증명. agent `core/` 패키지 전환은 이연 트랙
 
 ### 2. 마이크로서비스 개별 설계 (Microservices)
 *   **[svc-gateway.md](design/svc-gateway.md)**: FastAPI 기반 WebSocket 클라이언트 인터페이스 및 API 라우터 설계
