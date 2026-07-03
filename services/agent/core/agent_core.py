@@ -23,6 +23,7 @@ from omnihub_shared.proto import gateway_pb2, matter_pb2
 from omnihub_shared.proto import ext_tools_pb2, ext_tools_pb2_grpc
 from omnihub_shared.logger import get_logger
 import db
+import metrics  # P2a Part2 — 파이프라인 스테이지 타이밍(AGENT_METRICS 게이팅, 순수 감싸기)
 
 from core.home_context import (
     HomeContext,
@@ -621,7 +622,8 @@ class AgentCore:
         system_instruction += self._build_health_notes()
         full_messages = [SystemMessage(content=system_instruction)] + messages
         tools_list = self._get_tools()
-        response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
+        with metrics.stage_timer("llm_node"):
+            response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
         return {"messages": [response], "tool_call_count": tool_call_count}
 
     def _llm_node(self, state: ChatState):
@@ -696,9 +698,10 @@ class AgentCore:
         # Bind tools to LLM
         llm_with_tools = self.llm.bind_tools(self._get_tools())
         
-        # Run LLM
-        response = llm_with_tools.invoke(full_messages)
-        
+        # Run LLM (스테이지 타이밍 — 순수 감싸기, 로직/반환 불변)
+        with metrics.stage_timer("llm_node"):
+            response = llm_with_tools.invoke(full_messages)
+
         # API Message를 state에 바인딩
         return {
             "messages": [response],
@@ -722,41 +725,44 @@ class AgentCore:
 
         tool_messages = []
         tool_call_count += 1  # action 라운드 1회 진입 = 1 카운트
-        for tool_call in last_message.tool_calls:
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]
-            sig = _tool_sig(tool_name, tool_args)
+        # 라운드 단위 스테이지 타이밍 — 순수 감싸기(루프 로직·반환·예외 흐름 불변).
+        with metrics.stage_timer("tool_loop_round", round=tool_call_count):
+            for tool_call in last_message.tool_calls:
+                tool_name = tool_call["name"]
+                tool_args = tool_call["args"]
+                sig = _tool_sig(tool_name, tool_args)
 
-            # 동일 (도구,인자) 가 이미 실행됐으면 재실행하지 않고, 직전 결과 + 중단 지시를 돌려준다.
-            # LLM 이 같은 호출을 반복(폭주)하다 캡까지 도달하거나 물리 기기를 거듭 제어하는 것을 막는다.
-            repeated = prior_sigs.get(sig)
-            if repeated is None:
-                repeated = seen_this_round.get(sig)
-            if repeated is not None:
-                log.warning("Tool-loop 가드 발동: 중복 호출 차단", tool=tool_name, count=tool_call_count, event="chat.tool_loop_guard")
-                res = ("[중복 호출 차단] 동일한 인자로 이미 호출한 도구입니다. 같은 도구를 반복 호출하지 말고, "
-                       "아래 이전 결과를 바탕으로 사용자에게 최종 답변을 작성하세요.\n이전 결과: " + repeated[:1500])
-                tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
-                continue
+                # 동일 (도구,인자) 가 이미 실행됐으면 재실행하지 않고, 직전 결과 + 중단 지시를 돌려준다.
+                # LLM 이 같은 호출을 반복(폭주)하다 캡까지 도달하거나 물리 기기를 거듭 제어하는 것을 막는다.
+                repeated = prior_sigs.get(sig)
+                if repeated is None:
+                    repeated = seen_this_round.get(sig)
+                if repeated is not None:
+                    log.warning("Tool-loop 가드 발동: 중복 호출 차단", tool=tool_name, count=tool_call_count, event="chat.tool_loop_guard")
+                    res = ("[중복 호출 차단] 동일한 인자로 이미 호출한 도구입니다. 같은 도구를 반복 호출하지 말고, "
+                           "아래 이전 결과를 바탕으로 사용자에게 최종 답변을 작성하세요.\n이전 결과: " + repeated[:1500])
+                    tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
+                    continue
 
-            # PII 보호: tool 인자 값(사용자 데이터 가능)은 로깅하지 않는다 — 키 목록만(logging.md §5-1).
-            arg_keys = list(tool_args.keys()) if isinstance(tool_args, dict) else None
-            log.debug("Agent invoking tool", name=tool_name, arg_keys=arg_keys, count=tool_call_count)
-            required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
-            if required_scope and current_user_id and required_scope not in user_scopes:
-                log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope, event="tool.authz_denied")
-                res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
-                       f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
-            else:
-                t = _tool_lookup.get(tool_name)
-                if t:
-                    res = t.invoke(tool_args)
+                # PII 보호: tool 인자 값(사용자 데이터 가능)은 로깅하지 않는다 — 키 목록만(logging.md §5-1).
+                arg_keys = list(tool_args.keys()) if isinstance(tool_args, dict) else None
+                log.debug("Agent invoking tool", name=tool_name, arg_keys=arg_keys, count=tool_call_count)
+                required_scope = _TOOL_REQUIRED_SCOPE.get(tool_name)
+                if required_scope and current_user_id and required_scope not in user_scopes:
+                    log.warning("Tool authorization denied", tool=tool_name, user_id=current_user_id, required=required_scope, event="tool.authz_denied")
+                    res = (f"[권한 거부] '{tool_name}' 도구는 '{required_scope}' 권한이 필요합니다. "
+                           f"사용자에게 권한 부족(필요 시 PIN/MFA 승격)을 정중히 안내하세요.")
                 else:
-                    res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
+                    t = _tool_lookup.get(tool_name)
+                    if t:
+                        with metrics.stage_timer("tool_call", tool=tool_name):
+                            res = t.invoke(tool_args)
+                    else:
+                        res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
 
-            res = str(res)
-            seen_this_round[sig] = res
-            tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
+                res = str(res)
+                seen_this_round[sig] = res
+                tool_messages.append(ToolMessage(content=res, tool_call_id=tool_call["id"], name=tool_name))
 
         return {
             "messages": tool_messages,
