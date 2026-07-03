@@ -227,7 +227,7 @@ def print_summary(results):
     if el:
         print(f"  응답시간: 평균 {sum(el)/len(el):.1f}s  최대 {max(el):.1f}s")
 
-    tps = [r["tokens_per_sec"] for r in results if r.get("tokens_per_sec")]
+    tps = [r["tokens_per_sec"] for r in results if r.get("tokens_per_sec") is not None]
     if tps:
         print(f"  처리량: 평균 {sum(tps)/len(tps):.1f} tok/s")
 
