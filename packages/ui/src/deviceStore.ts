@@ -55,7 +55,8 @@ export function createDeviceStore(): DeviceStore {
       const k = key(nodeId, ep, cl, attribute);
       const existing = pending.get(k);
       if (existing) clearTimeout(existing.timer);
-      const prev = state[k];
+      // 연타(pending 중 재호출) 시 롤백 기준은 최초 서버확정값 — 직전 낙관값이 아니라 기존 pending.prev 승계.
+      const prev = existing ? existing.prev : state[k];
       state = { ...state, [k]: value };
       emit();
       const timer = setTimeout(() => {

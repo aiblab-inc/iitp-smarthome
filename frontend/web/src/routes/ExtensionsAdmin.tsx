@@ -3,7 +3,7 @@
 // 실시간 = WS extensions_changed 구독(§11-5, removed:true→제거). remove=critical(전역 인터셉터 승격).
 // "확장 추가" = 수동 entry JSON 입력(① §11-5, POST /api/extensions→Supervisor.AddCatalogEntry,
 //   구현 완료 2026-06-29). 외부 카탈로그 URL fetch(②)만 forward-spec(post-MVP).
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, apiPut, apiDelete } from '../api';
 import { useWS } from '../WSContext';
 import { useToasts } from '../components/toast';
@@ -63,6 +63,10 @@ export function ExtensionsAdmin() {
   const [addJson, setAddJson] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
   const { push } = useToasts();
+  // 선택 추적 ref — loadDetail 응답 도착 시 현재 선택과 대조(A→B 빠른 전환 시 늦게 온 A 응답이
+  // B 선택 상태의 detail/envForm 을 오염시켜 A env 를 B config 로 저장하는 레이스 차단).
+  const selectedRef = useRef<string | null>(null);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
 
   // 붙여넣은 entry JSON 파싱 프리뷰(name·image_url·env_schema·manifest 요약). 실패=null(프리뷰 없음).
   const addPreview = useMemo<CatalogEntry | null>(() => {
@@ -80,8 +84,8 @@ export function ExtensionsAdmin() {
 
   const loadDetail = useCallback((name: string) =>
     apiGet<ExtDetail>(`/api/extensions/${name}`)
-      .then((d) => { setDetail(d); setEnvForm({ ...(d.env_values ?? {}) }); })
-      .catch(() => { setDetail(null); push('err', '상세를 불러오지 못했습니다'); }), [push]);
+      .then((d) => { if (name !== selectedRef.current) return; setDetail(d); setEnvForm({ ...(d.env_values ?? {}) }); })
+      .catch(() => { if (name !== selectedRef.current) return; setDetail(null); push('err', '상세를 불러오지 못했습니다'); }), [push]);
 
   useEffect(() => { loadList(); }, [loadList]);
 

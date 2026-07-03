@@ -41,18 +41,21 @@ function App() {
   useEffect(() => {
     const ws = createBaselineWS(store, setConnected);
     wsRef.current = ws;
-    // baseline WS 엔 chat 없음 → onChat 싱크를 시스템 이벤트(미할당·커미셔닝)에 전용.
+    // baseline WS 엔 chat 없음 → onChat 싱크를 미할당 신호(NOTIFY_TYPES 밖 → chat 레인 폴백)에 전용.
     const off = ws.onChat((m: any) => {
       if (m?.type === 'unassigned_changed') setUnassignedCount(m.unassigned_count ?? 0);
-      else if (m?.type === 'commissioning_result') {
-        setToast(m.ok ? `새 기기 추가됨: ${m.name ?? ''}` : `커미셔닝 실패`);
+    });
+    // 커미셔닝 결과는 알림 레인(wsRouter NOTIFY_TYPES) → onNotify 로 구독하고 실제 필드(success/node_id/reason)로 정합.
+    const offNotify = ws.onNotify((m) => {
+      if (m.type === 'commissioning_result') {
+        setToast(m.success ? `새 기기 추가됨: ${m.node_id ?? ''}` : `커미셔닝 실패${m.reason ? `: ${m.reason}` : ''}`);
         setTimeout(() => setToast(null), 4000);
       }
     });
     // 평면도 live-bound(§13-6): 오서링 변경을 실시간 반영. scope=geometry→도면, 그 외→placement.
     const offFp = ws.onFloorplan((m) => { if (m.scope === 'geometry') loadFloorplan(); else loadPlacements(); });
     const offReg = ws.onDeviceRegistry(() => loadDevices());
-    return () => { off(); offFp(); offReg(); ws.close(); };
+    return () => { off(); offNotify(); offFp(); offReg(); ws.close(); };
   }, [store]);
 
   useEffect(() => {

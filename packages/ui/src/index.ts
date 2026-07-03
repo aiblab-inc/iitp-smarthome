@@ -1,6 +1,7 @@
 export * from './types';
 export * from './utils';
 export * from './deviceStore';
+export * from './deviceMapping';
 export * from './DeviceIcon';
 export * from './deviceCanon';
 export * from './DeviceCardView';

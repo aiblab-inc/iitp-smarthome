@@ -40,6 +40,9 @@ export function ChatPane() {
   const [busy, setBusy] = useState(false);
   const [stickSignal, setStickSignal] = useState(0);
   const pendingId = useRef<string | null>(null);
+  // pending 스트림의 소유 세션. gateway WS 의 req_id 는 연결 단위(main.go:2075 — 매 메시지 동일)라
+  // 프레임 단위 상관에 못 쓴다. 대신 소유 세션으로 검증: 세션 전환 후 도착한 이전 스트림 프레임을 드랍한다.
+  const pendingSession = useRef<string | null>(null);
 
   // 세션 영속·이력·목록(§11-6 항목5 · D29).
   const [sessionId, setSessionId] = useState<string>(loadSessionId);
@@ -72,6 +75,7 @@ export function ChatPane() {
   useEffect(() => {
     let alive = true;
     pendingId.current = null;
+    pendingSession.current = null;
     setBusy(false);
     apiGet<{ role: 'user' | 'assistant'; content: string; ts: string }[]>(
       `/api/chat/history?session_id=${encodeURIComponent(sessionId)}`,
@@ -89,6 +93,8 @@ export function ChatPane() {
     return ws.onChat((msg: WSChatMsg) => {
       const id = pendingId.current;
       if (!id) return;
+      // 소유 세션 검증 — 세션 전환 후 남은 이전 스트림 프레임이 새 세션 버블에 섞이지 않게 드랍.
+      if (pendingSession.current !== sessionId) return;
       if (msg.error) {
         setEntries((p) => p.map((e) => (e.id === id ? { ...e, content: msg.error!, pending: false } : e)));
         setBusy(false); pendingId.current = null; return;
@@ -105,7 +111,7 @@ export function ChatPane() {
         setSessionRefresh((n) => n + 1); // 드로어 목록 preview·순서 갱신(대화 종료 반영)
       }
     });
-  }, [ws]);
+  }, [ws, sessionId]);
 
   const send = (text: string) => {
     const uid = `u-${Date.now()}`;
@@ -113,6 +119,7 @@ export function ChatPane() {
     setEntries((p) => [...p, { id: uid, role: 'user', content: text }, { id: aid, role: 'assistant', content: '', pending: true }]);
     setStickSignal((n) => n + 1);
     pendingId.current = aid;
+    pendingSession.current = sessionId;
     setBusy(true);
     ws.sendChat(text, sessionId);
   };

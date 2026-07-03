@@ -320,17 +320,25 @@ export function SetupWizard() {
           throw new Error('최소 하나 이상의 공간을 등록해야 합니다.');
         }
         
-        // 1. Save standard spaces to backend & build ID mapping
+        // 1. Save standard spaces to backend & build ID mapping.
+        // POST /api/spaces 는 append-only(중복명 허용) — 멱등은 클라 reconcile 책임(frontend.md §11-12).
+        // 재클릭·floorplan PUT 실패 후 재시도 시 중복 생성을 막기 위해 기존 목록을 먼저 받아
+        // 이름별 id 목록을 순서대로 소비한다(멀티맵 — 동명 방 여러 개도 각자 별도 공간으로 보존).
+        const existingSpaces = await apiGet<{ id: string; name: string }[]>('/api/spaces').catch(() => []);
+        const spaceIdsByName = new Map<string, string[]>();
+        for (const s of existingSpaces ?? []) {
+          const ids = spaceIdsByName.get(s.name);
+          if (ids) ids.push(s.id);
+          else spaceIdsByName.set(s.name, [s.id]);
+        }
         const spaceIdMap: { [key: string]: string } = {};
         for (const room of layoutData.rooms) {
           const roomName = room.name || (room as any).default_name || room.id;
+          const existingId = spaceIdsByName.get(roomName)?.shift();
+          if (existingId) { spaceIdMap[room.id] = existingId; continue; } // 이미 존재 — 중복 생성 skip
           const res = await apiPost<{ id?: string; space_id?: string }>('/api/spaces', { name: roomName });
           const serverSpaceId = res.id || res.space_id;
-          if (serverSpaceId) {
-            spaceIdMap[room.id] = serverSpaceId;
-          } else {
-            spaceIdMap[room.id] = room.id;
-          }
+          spaceIdMap[room.id] = serverSpaceId || room.id;
         }
 
         // 2. floorplan geometry JSON 저장 (§13-1 데이터 모델). rooms 는 space_id 로 링크하고
@@ -357,20 +365,28 @@ export function SetupWizard() {
         // 자동배정(seed assign_on_activation:true)→omnihub:resident 자동전파. 대표 관리자(role==='admin')는
         // 이미 부트스트랩 생성됐으므로 건너뛴다. 설계 §11-13 "추가=신규 이메일만"대로 minimal 생성하고,
         // 상세 5레이어 프로필은 운영 화면 M6(/admin/members)에서 편집한다.
-        const creds: { name: string; email: string; password: string }[] = [];
-        for (const member of members) {
-          if (member.role === 'admin' || !member.email) continue;
-          const password = genTempPassword();
-          const created = await authClient.admin.createUser({ email: member.email, name: member.name, password, profileData: {} });
-          // Gateway 미러 시드(state:home:profiles) — SearchUsers 는 라이브라 로스터엔 즉시 보이지만 Agent
-          // 미러는 PUT write-through 전까지 비어있다. best-effort(실패해도 M6 저장 시 정합).
-          await apiPut(`/api/member-profiles/${created.id}`, { profile_data: {} }).catch(() => {});
-          creds.push({ name: member.name, email: member.email, password });
+        // 재시도 시 이미 성공한 세대원의 임시 자격을 승계하고(부분 성공분 유실 방지), 그들은 건너뛴다.
+        const creds: { name: string; email: string; password: string }[] = [...createdCreds];
+        const doneEmails = new Set(creds.map((c) => c.email));
+        try {
+          for (const member of members) {
+            if (member.role === 'admin' || !member.email) continue;
+            if (doneEmails.has(member.email)) continue; // 이미 생성됨 — 재시도 시 중복 생성 방지
+            const password = genTempPassword();
+            const created = await authClient.admin.createUser({ email: member.email, name: member.name, password, profileData: {} });
+            // Gateway 미러 시드(state:home:profiles) — SearchUsers 는 라이브라 로스터엔 즉시 보이지만 Agent
+            // 미러는 PUT write-through 전까지 비어있다. best-effort(실패해도 M6 저장 시 정합).
+            await apiPut(`/api/member-profiles/${created.id}`, { profile_data: {} }).catch(() => {});
+            creds.push({ name: member.name, email: member.email, password });
+            doneEmails.add(member.email);
+          }
+          // "완료" 표시용 백엔드 엔드포인트는 없다 — `configured`(GET /api/setup/status)는 admin·address·
+          // spaces 데이터 존재로 파생되므로, step1~4 완료로 자동 충족된다(구 /api/setup/complete=phantom 제거).
+          setStep(6);
+        } finally {
+          // 성공·실패 모두 부분 성공분을 화면에 반영(중간 실패 시 이미 생성된 임시 비밀번호 유실 방지).
+          setCreatedCreds(creds);
         }
-        setCreatedCreds(creds);
-        // "완료" 표시용 백엔드 엔드포인트는 없다 — `configured`(GET /api/setup/status)는 admin·address·
-        // spaces 데이터 존재로 파생되므로, step1~4 완료로 자동 충족된다(구 /api/setup/complete=phantom 제거).
-        setStep(6);
       }
     } catch (err: any) {
       setErrorMsg(err.message);

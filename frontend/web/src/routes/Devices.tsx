@@ -3,31 +3,13 @@
 // 배정·라벨·핀 배치 = resident, 삭제 = critical 승급(인터셉터 §11-3). 공간 CRUD는 /admin/spaces(admin).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useParams } from 'react-router-dom';
-import { useDeviceStore, FloorplanView, deviceTypeToIcon, deviceTypeToKo, getDeviceRoomId, type CartesianData, type FloorplanPin, type Room } from '@omnihub/ui';
+import { useDeviceStore, FloorplanView, deviceTypeToKo, getDeviceRoomId, unassignedToCard, buildDevicePins, type CartesianData, type FloorplanPin, type Room, type Placement, type UnassignedItem } from '@omnihub/ui';
 import { apiGet, apiPut, apiDelete } from '../api';
 import { useWS } from '../WSContext';
 import type { AssignedDevice } from '../components/DeviceCard';
 import { useToasts } from '../components/toast';
 
 interface Space { id: string; name: string; }
-interface Placement { node_id: string; x: number; y: number; }
-
-// 미등록(커미셔닝됐으나 라벨 없는) 기기 카탈로그(state:device:unassigned) → 등록 카드.
-interface UnassignedItem {
-  node_id: string;
-  metadata?: { info?: { product_name?: string }; endpoints?: { ep: number; device_type: number; clusters?: { cl: number }[] }[] };
-}
-function unassignedToCard(u: UnassignedItem): AssignedDevice {
-  const eps = u.metadata?.endpoints ?? [];
-  const ctrl = eps.find((e) => e.clusters?.some((c) => c.cl === 6)) ?? eps[0];
-  return {
-    node_id: u.node_id,
-    endpoint_id: ctrl?.ep ?? 1,
-    label: u.metadata?.info?.product_name || u.node_id,
-    space_id: '',
-    device_type: ctrl?.device_type ?? 0,
-  };
-}
 
 // 우선순위·빈도순: 핀 배치(주 작업·기본) > 목록(보조·평면도 불요).
 const MODES: { seg: string; label: string }[] = [
@@ -176,21 +158,11 @@ function PinPlacement() {
     return map;
   }, [devices]);
 
-  const pins = useMemo<FloorplanPin[]>(() => {
-    const out: FloorplanPin[] = [];
-    for (const p of placements) {
-      const d = byNode.get(p.node_id);
-      if (!d) continue;
-      const raw = states[ws.store.key(d.node_id, d.endpoint_id, 6, 'onOff')];
-      out.push({
-        key: `${d.node_id}:${d.endpoint_id}`, node_id: d.node_id, ep: d.endpoint_id,
-        x: p.x, y: p.y, type: deviceTypeToIcon(d.device_type), label: d.label,
-        on: raw == null ? null : Boolean(raw),
-        unassigned: !d.space_id, // 공간 미배정 → 앰버로 강조(방 안에 놓으면 자동 배정되어 해소)
-      });
-    }
-    return out;
-  }, [placements, byNode, states, ws.store]);
+  // 공유 조립기(§11-6 R1). 핀 배치 화면은 공간 미배정 기기를 앰버로 강조(방 안에 놓으면 자동 배정되어 해소).
+  const pins = useMemo<FloorplanPin[]>(
+    () => buildDevicePins(placements, devices, states, ws.store.key, { flagUnassigned: true }),
+    [placements, devices, states, ws.store],
+  );
 
   // 미배치(할당됐으나 placement 없는) 기기 — 트레이.
   const placedNodes = useMemo(() => new Set(placements.map((p) => p.node_id)), [placements]);
