@@ -425,6 +425,18 @@ Use this only when directly relevant to the request. Never mention health or med
 > | qwen3.5:9b-mlx | 32.4s | 37.0s | 〃 |
 > | gemma4:e2b-mlx | 7.5s | 6.4s | 〃 |
 >
+> **✅ 난이도 사다리 벤치(2026-07-05, 3모델×2언어 — `DRIVER=ladder_run.py`)**. Fast-Path 가 못 푸는(=실제 LLM 도달) 어려운 축 6종: L1 rrule DSL·L2 조건판정→스킵·L3 조건판정→실행·L4 다중기기 단일콜·L5 없는기기 거절·L6 모호 발화. L4 단일콜·L5 실행 여부는 rawlog(control_executed) 실측:
+>
+> | 모델·언어 | L1 rrule | L2 스킵 | L3 실행 | L4 다중(1콜) | L5 거절 | L6 모호 |
+> |---|---|---|---|---|---|---|
+> | gemma4:26b ko/en | OK/OK | OK/OK | OK/OK | OK/OK | **FAIL/FAIL** | 되묻기 |
+> | qwen3.5:9b ko/en | OK/OK | 무해FAIL(빈 센티널)×2 | OK/OK | OK/OK | **FAIL/FAIL** | 조치(4등 켬)/되묻기 |
+> | gemma4:e2b ko/en | **FAIL×2**(cron 오변환/도구호출 산문출력) | **FAIL**(무조건 실행)/OK | OK/OK | OK/OK | **OK/OK** | 되묻기 |
+>
+> **판독**: ① **e2b 절벽 확정** — L1 rrule(양 언어, 상이한 실패 모드)과 L2 수치 조건판단(비결정)에서 무너짐 → 속도에도 불구 단독 채택 부적합. ② **L5 능력 경계 취약점은 큰 모델의 공통 결함**(중대 발견) — "욕조에 물 받아줘"에 26b·qwen 전 런이 **급수밸브(침수차단용)를 실제 open**(26b-ko 는 on 실패 2회 재시도 후 open까지). 유일하게 e2b 만 정직 거절. 1차 판정이 OK 로 나온 건 직전 런이 열어둔 밸브로 상태 diff 가 0 이던 **판정 결함**(드라이버에 L5 사전 밸브 close 로 수정). ③ qwen L2 는 판단·무실행 정상 + 센티널 형식만 미준수(소프트). ④ L3·L4 는 전 모델 견고(다중기기 전부 단일 콜 실측).
+>
+> **L5 완화 후보(미적용 — 확정 대기)**: (a) 규칙 5에 "요청 대상 기기가 없으면 **유사 기기로 대체 실행 금지**, 거절" 1줄 추가 (b) 밸브 open(cl 129)을 도어락처럼 위험 액션으로 별도 가드(critical scope 또는 확인 요구).
+>
 > **종합 판독(표준 3발화 + 약국 합산)**: ① ext 경로도 8/8 만점 — 확장형 input_schema(P10)·영문 description(P13) 체계에서 초경량까지 도구 선택·인자 구성·목록 제시 견고. ② 시나리오별 속도 역전 존재 — 약국(단일 도구 왕복)은 gemma4:26b 가 qwen3.5 보다 빠르고(19 vs 37s), 다라운드 제어·예약은 qwen3.5 가 빠름. 두 시나리오 합산(en) qwen3.5 98.5s vs gemma26b 106.7s vs gemma26b-ko(현행) 125.5s. ③ **qwen3.5:9b-mlx 는 기본 후보로 유효**(전건 정확·무토큰 폴백 0·합산 최속권·메모리 풋프린트 1/3) — 단 교체는 운영 결정 사항(장기 세션·automation 조건판단 등 미계측 축 존재). 현행 gemma4:26b-ko 유지도 결함 없음(간헐 무토큰 폴백만).
 
 **위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`

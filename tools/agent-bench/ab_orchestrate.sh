@@ -12,8 +12,11 @@ DRIVER="${DRIVER:-ab_run.py}"        # ab_run.py=표준 3발화 | ph_run.py=약�
 OUT="${OUT:-$HERE/ab_results}"       # 드라이버별로 분리 권장 (예: OUT=$HERE/ph_results)
 mkdir -p "$OUT"
 
-MODELS=("gemma4:26b-mlx" "qwen3.6:27b-mlx" "qwen3.5:9b-mlx" "gemma4:e2b-mlx")
-LANGS=("ko" "en")
+# env 오버라이드(공백 구분) — ${=VAR:-"…"} 는 인용 기본값을 분리하지 않아(zsh) 2단계로 확장
+_models="${MODELS_STR:-gemma4:26b-mlx qwen3.6:27b-mlx qwen3.5:9b-mlx gemma4:e2b-mlx}"
+_langs="${LANGS_STR:-ko en}"
+MODELS=(${=_models})
+LANGS=(${=_langs})
 TEMP=21
 RUN=0
 TOTAL=$(( ${#MODELS[@]} * ${#LANGS[@]} ))
@@ -44,6 +47,10 @@ for m in "${MODELS[@]}"; do
       python - < "$HERE/$DRIVER" > "$OUT/$tag.result" 2>&1
     docker logs nextomnihome-agent-1 --since "$T0" 2>&1 | \
       .venv/bin/python3 "$HERE/bench.py" > "$OUT/$tag.stage" 2>&1
+    # 후처리 판정용 원시 라인(요청별 도구 실행·가드) — L4 단일-콜 판정 등에 사용
+    docker logs nextomnihome-agent-1 --since "$T0" 2>&1 | \
+      grep -E 'metric\.stage|control_device executed|tool_loop_guard|authz_denied' \
+      > "$OUT/$tag.rawlog" 2>/dev/null || true
     echo "--- $tag done: $(grep -c RESULT "$OUT/$tag.result" || true) result line(s)"
     TEMP=$((TEMP+1))
   done

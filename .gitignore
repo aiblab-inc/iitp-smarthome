@@ -142,3 +142,4 @@ tools/matter-sim/*.tar
 .npmrc
 tools/agent-bench/ab_results/
 tools/agent-bench/ph_results/
+tools/agent-bench/ladder_results/
