@@ -94,7 +94,7 @@ body {
 }
 .shell-nav-left { display: flex; align-items: center; gap: 26px; }
 .shell-brand { font-weight: 700; letter-spacing: 0.5px; }
-.shell-links { display: flex; gap: 6px; }
+.shell-links { display: flex; align-items: center; gap: 6px; } /* center — 드롭다운 래퍼(.nav-dd)와 링크 높이 통일(stretch 어긋남 방지) */
 .shell-links a {
   padding: 7px 12px;
   border-radius: 8px;
@@ -107,7 +107,7 @@ body {
 
 /* 관리▾ 드롭다운(§11-7) — admin 하위 화면 어디서든 동급 메뉴로 즉시 이동. hover/focus-within 개폐
    (데스크톱 고정 전제). 메뉴는 top:100% 밀착(간극 없음 — hover 이탈로 닫히는 dropout 방지). */
-.nav-dd { position: relative; }
+.nav-dd { position: relative; display: flex; align-items: center; }
 .nav-dd .nav-dd-caret { font-size: 0.72em; opacity: 0.75; }
 .nav-dd-menu {
   position: absolute; top: 100%; left: 0; z-index: 60;
@@ -282,10 +282,18 @@ body {
 .admin-head { display: flex; align-items: center; justify-content: space-between; }
 .admin-head h2 { margin: 0; font-size: 1.1rem; }
 .admin-note { color: var(--text-dim); font-size: 0.88rem; line-height: 1.5; }
-.admin-index { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-direction: column; gap: 10px; }
-.admin-index a { color: var(--accent); text-decoration: none; }
-.admin-index a:hover { text-decoration: underline; }
-.admin-todo { color: var(--text-dim); }
+/* /admin 인덱스 — 카드 타일 그리드(구 리스트 대체). 타일 = 라벨+설명, 전체가 링크. */
+.admin-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-top: 18px; }
+.admin-tile {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 16px 18px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  text-decoration: none; transition: border-color 0.15s, background 0.15s;
+}
+.admin-tile:hover { background: var(--surface-2); border-color: var(--accent); }
+.admin-tile-icon { font-size: 1.25rem; line-height: 1; margin-bottom: 3px; }
+.admin-tile-label { color: var(--text); font-weight: 600; }
+.admin-tile-desc { color: var(--text-dim); font-size: 0.8rem; line-height: 1.45; }
 
 .pin-layout { position: relative; display: flex; gap: 16px; height: calc(100vh - 56px - 36px - 66px); min-height: 420px; }
 .pin-tray {

@@ -7,10 +7,14 @@ export const AdminHome = () => (
   <section className="placeholder">
     <h2>관리</h2>
     <p>세대 구성·공간·구성원·확장·시스템 관리. (기기 배정/배치는 상단 <strong>기기</strong> 탭 — 거주자 누구나.)</p>
-    <ul className="admin-index">
+    <div className="admin-tiles">
       {ADMIN_MENU.map((m) => (
-        <li key={m.to}><Link to={m.to}>{m.label}</Link> — {m.desc}</li>
+        <Link key={m.to} to={m.to} className="admin-tile">
+          <span className="admin-tile-icon" aria-hidden="true">{m.icon}</span>
+          <span className="admin-tile-label">{m.label}</span>
+          <span className="admin-tile-desc">{m.desc}</span>
+        </Link>
       ))}
-    </ul>
+    </div>
   </section>
 );
