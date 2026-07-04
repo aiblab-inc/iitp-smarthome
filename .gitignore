@@ -143,3 +143,4 @@ tools/matter-sim/*.tar
 tools/agent-bench/ab_results/
 tools/agent-bench/ph_results/
 tools/agent-bench/ladder_results/
+tools/agent-bench/l5_results/
