@@ -28,6 +28,7 @@
     ]
   },
   "admin": {
+    "username": "admin",
     "email": "admin@omnihub.test",
     "password": "Passw0rd!",
     "name": "아빠",
@@ -56,6 +57,7 @@
   },
   "residents": [
     {
+      "username": "mom",
       "email": "mom@omnihub.test",
       "password": "Passw0rd!",
       "name": "엄마",

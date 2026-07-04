@@ -34,6 +34,7 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks
 | 헤더 | 값 |
 |---|---|
 | `X-User-Id` | 사용자 고유 ID (JWT `sub` 클레임) |
+| `X-User-Username` | 로그인 아이디 (JWT `username` 클레임, aib-auth v0.17.0 식별자 — 주입·위조제거만 하고 **gateway 미소비**(2026-07-04 확정): 백엔드 신원은 `sub`(id) 단일 기준, username 은 웹 표시용) |
 | `X-User-Name` | 사용자 표시 이름 (Tyk가 해석 가능 시 주입, 선택적) |
 | `X-User-Role` | 표시용 신원 레이블 (JWT `role` 클레임) — **인가 미사용** |
 | `X-User-Email` | 사용자 이메일 (JWT `email` 클레임) |
@@ -140,7 +141,7 @@ Content-Type: application/json
 >   - **PIN-chat→baseline 강등**: PIN 사용자 토큰은 600s·refresh 없음이라 신선도 만료 시 user WS가 close된다 → 월패드는 상시 보유한 client 토큰으로 baseline 복귀(client 토큰은 PIN 세션과 독립·불멸).
 >   - **권장 월패드 클라이언트 패턴 = baseline device WS 상시 + PIN-chat user WS 임시 오버레이**: 같은 `/ws` endpoint에 두 연결을 운용한다(둘 다 `wsClients` 등록·`broadcastToAll` 수신·id별 `ws_active` refcount 분리). chat 만료 시 **user WS만 닫히고 device WS는 무중단** → device_state·baseline 화면이 깜빡임 없이 유지되고 chat 패널만 "PIN 재입력"으로 복귀한다. (단일-소켓 재연결도 동작하나 잠깐 끊김 — 오버레이가 우월.) **endpoint 분리 아님**: 연결 수는 클라이언트 선택이고 Gateway는 무변경으로 지원한다.
 
-> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18):** `{ active, user:{id, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. **월패드 2모드 (W1, 2026-06-21 정정)**: baseline 보기/제어·실시간 `device_state`는 **Gateway가 월패드 client 신원→`omnihub:resident` 세션 scope로 매핑**해 동작한다(REST=Tyk 경유 식별·WS=in-band client 토큰 Gateway 로컬 검증, ④[B]) — **사용자 없음(기기 신원)·aib-auth scope 무관**. **chat은 사용자 PIN 위임(Gateway 중개, §2.9 (B))**으로 실사용자 신원을 바인딩한다. ⚠️ 과거 "device login 시 `auto_grant`로 대표거주자 `omnihub:resident` 주입(Verify)" 서술은 **aib-auth 미실재 동작이라 폐기**(2026-06-21 1차소스 검증): ① client-credentials 토큰엔 `scopes` 클레임 자체가 없고(`token.go` issueClientToken), ② `IssueOTT`는 `authenticateUser`로 **USER 토큰 전용**(S2S 거부)이며 요청 구조체에 `auto_grant` 필드가 없고 OTT는 항상 호출 USER에 바인딩(`ott.go`·`helpers.go`), ③ `auto_grant`는 RoleScope→USER 속성이지 client 주입 기능이 아니다. 표준 OAuth **per-client scope(D-1)**로 대체.
+> **verify 응답 (aib-auth — 정본 스펙 `0.0.0-dev`, 버전 핀 없이 능력 기준 의존; `swagger.json` 대조 검증 v0.11.0 2026-06-18, user 객체 `username` 가산 v0.17.0 2026-07-04):** `{ active, user:{id, username, email, name}, roles[], groups[], user_scopes[], scope, metadata }` (**v0.11.0 와이어 전면 snake_case** — `userScopes`→`user_scopes`. **v0.17.0**: 로그인 식별자 email→`username`(불변), user 응답 객체·JWT 클레임에 `username` 가산 — email 은 연락·복구 앵커로 존속). OmniHub는 `user.{id,name}` + `user_scopes[]`(active 권한)만 쓰고 `roles[]`는 무시(인가=scope). **verify가 name+user_scopes를 포함하므로 WS 경로의 별도 scope 조회는 불요**(단일콜). `omnihub:critical`은 elevatable이라 verify.user_scopes(active)엔 미포함 — `/internal/users/{id}/scopes`는 `{ user_id, active[], elevatable[] }`로 분리 반환(critical=elevatable)하며, 승격(`/auth/token/elevate`) 후 토큰에 반영되어 재인증 시 바인딩. **월패드 2모드 (W1, 2026-06-21 정정)**: baseline 보기/제어·실시간 `device_state`는 **Gateway가 월패드 client 신원→`omnihub:resident` 세션 scope로 매핑**해 동작한다(REST=Tyk 경유 식별·WS=in-band client 토큰 Gateway 로컬 검증, ④[B]) — **사용자 없음(기기 신원)·aib-auth scope 무관**. **chat은 사용자 PIN 위임(Gateway 중개, §2.9 (B))**으로 실사용자 신원을 바인딩한다. ⚠️ 과거 "device login 시 `auto_grant`로 대표거주자 `omnihub:resident` 주입(Verify)" 서술은 **aib-auth 미실재 동작이라 폐기**(2026-06-21 1차소스 검증): ① client-credentials 토큰엔 `scopes` 클레임 자체가 없고(`token.go` issueClientToken), ② `IssueOTT`는 `authenticateUser`로 **USER 토큰 전용**(S2S 거부)이며 요청 구조체에 `auto_grant` 필드가 없고 OTT는 항상 호출 USER에 바인딩(`ott.go`·`helpers.go`), ③ `auto_grant`는 RoleScope→USER 속성이지 client 주입 기능이 아니다. 표준 OAuth **per-client scope(D-1)**로 대체.
 
 > **④[B] client 토큰 로컬 검증 = aib-auth 공식 절차 (정본 `s2s_manual_integration_guide §5`, v0.14.0).** keyless WS는 **게이트웨이 우회 경로**(Tyk 헤더 주입 없음)이므로 Gateway가 in-band client 토큰을 **스스로 무상태 검증**한다. 이는 aib-auth가 공식 문서화한 "수신 client token 로컬 검증"이며, 공식 Node/Java SDK의 **`verifyServiceToken()`/`requireServiceToken()`** 와 동일 계약(서버 `utils.VerifyServiceToken`+`S2sAuthMiddleware` 미러)이다. **introspection 엔드포인트는 aib-auth가 명시 기각**(v0.14.0 `s2s_sdk_local_verification_design` — 검증마다 auth-server per-request 의존/SPOF, 단명(15분)·폐기범위 밖 토큰엔 실시간 폐기 이득 없음) → **위임검증이 아니라 로컬 검증이 정본**.
 >
@@ -282,7 +283,7 @@ aib-auth S2S API에 토큰 revoke 백채널이 부재하여 킬스위치는 전�
 
 aib-auth v0.11.0이 와이어 계약을 전면 정리했다. OmniHub 연동의 정합 규약:
 
-- **와이어 필드 = snake_case (바디 한정):** 모든 요청/응답 **JSON 바디** 필드는 snake_case다(`user_scopes`·`profile_data`·`expected_scope`·`token_type`·`ttl_seconds`·`auto_grant`·`access_token`·`refresh_token`·`mfa_token`·`is_elevated`·`updated_at`·`total_pages`·`user_id`). **단 쿼리 파라미터는 camelCase 유지**(`/internal/users/search?profileKey=...&profileValue=...`) — 바디와 구분한다. Go S2S 클라이언트(`packages/shared-go/auth_s2s`)의 JSON 태그가 정본이며 회귀는 `client_test.go`가 가드한다.
+- **와이어 필드 = snake_case (바디 한정):** 모든 요청/응답 **JSON 바디** 필드는 snake_case다(`user_scopes`·`profile_data`·`expected_scope`·`token_type`·`ttl_seconds`·`auto_grant`·`access_token`·`mfa_token`·`is_elevated`·`updated_at`·`total_pages`·`user_id`. ~~`refresh_token`~~ — v0.17.0 에서 바디 폐지, httpOnly 쿠키 이관 §2.10). **단 쿼리 파라미터는 camelCase 유지**(`/internal/users/search?profileKey=...&profileValue=...`) — 바디와 구분한다. Go S2S 클라이언트(`packages/shared-go/auth_s2s`)의 JSON 태그가 정본이며 회귀는 `client_test.go`가 가드한다.
 - **JWT access-token의 scope claim = 단수 `scope` 공백 구분 문자열 (v0.15.0):** Tyk 인가 경로 매핑이 `X-User-Scopes ← $tyk_context.jwt_claims_scope`로 정렬됐다(v0.15.0 RFC 정렬, 구 배열 클레임 `scopes` 폐지 — §2.5 와이어 포맷). 좌변 헤더명 `X-User-Scopes`는 유지. 주입 **포맷**은 공백 구분 문자열·verbatim(인코딩 없음)이라 Gateway `parseScopeHeader`가 공백 분리(`strings.Fields`)로 디코드 없이 파싱한다. snake_case 전환(v0.11.0)은 **S2S 백채널 바디**에만 영향하고 Tyk 헤더 경로와 무관. roles/groups는 배열 유지(§2.5).
 - **에러 envelope (M11):** S2S 에러 응답은 공통 `{ "error": "<머신코드 snake_case>", "message": "<i18n 메시지>" }`(ErrorResponse). OAuth2 토큰 엔드포인트(`/auth/token`)만 RFC 6749 형식 `{ "error": ..., "error_description": ... }`(OAuthErrorResponse). Gateway S2S는 비-200을 이 형태로 해석한다.
 - **S2S 인증 = Client Credentials Bearer:** `X-Service-Key` 폐기 확정(§2.1). `POST /auth/token`(grant_type=client_credentials) → `access_token` Bearer.
@@ -321,6 +322,17 @@ v0.11.0 primitive. 위임 인가된 S2S 클라이언트(`ImpersonationCeiling` �
 
 **PIN ≠ 승격(elevate), 공용 월패드 critical 경계 (2026-06-18 확정):** aib-auth PIN은 위임·신원 전용이며 **`/auth/token/elevate`(PASSWORD/MFA/PASSKEY)에 쓸 수 없다**(swagger). PIN 위임 토큰 scope = baseline ∩ 천장이라 `omnihub:critical`(elevatable) 미포함. 따라서 **공용 월패드는 critical을 지원하지 않는다** — baseline 보기/제어 · **본인 PIN 신원으로 본인 민감정보만 열람**(identity-gated, `frontend.md §9`) · chat 전용. 고위험 critical(파괴적/물리: DELETE 기기·공간, 게스트 도어 PIN)은 **개인 모바일 앱(Passkey)·관리자 웹(PASSWORD/MFA) elevate**로만 수행한다(공용 단말 신뢰 경계). (커미셔닝은 2026-06-22 resident로 하향 — 공용 월패드도 *기기 추가* 가능, §2.5 개정 노트.) 타 세대원 민감정보 열람은 §2.6 groups 확장으로 이연.
 
+### 2.10 aib-auth v0.17.0 정합 (2026-07-04) — username 로그인 식별자 + refresh httpOnly 쿠키
+
+auth-server `auth-server/v0.17.0` · 브라우저 SDK `sdk-browser/v0.17.0` 정합. sdk-node·backend S2S 는 refresh 미사용이라 무영향.
+
+- **로그인 식별자 = `username` (email 로그인 폐지).** `POST /auth/login`=`{username, password}`, 패스키 `login/initiate`도 username. `register`·`setup/bootstrap`·`POST /admin/users`(admin.createUser)에 username 필수. **username 은 가입 시 확정·불변**(셀프·관리자 편집 API 없음, 형식 3–30자 `[a-z0-9._-]`·소문자 정규화·유일). **email 은 연락·복구 앵커로 존속**(가입 OTP·비번 재설정은 email 기준 유지, admin `updateUserEmail` 도 유지). JWT 에 `username` 클레임 가산 → Tyk `X-User-Username` 주입+위조제거(§1 표) — **Gateway 는 미소비**(신원=`sub` 단일 기준, username 은 웹 표시용 — 확정 2026-07-04). 시드 계정 username = email 로컬파트(`deploy/seeds/home.json` — admin·mom).
+- **refresh token = httpOnly 쿠키 (body/localStorage 전면 폐지, clean cut).** 로그인 계열 5종+refresh 응답 바디에서 `refresh_token` 제거, `Set-Cookie: refresh_token=<JWT>; HttpOnly; Path; SameSite; [Secure]` 로만 발급. `POST /auth/refresh`·`/auth/logout`은 쿠키만 소비(바디 빈 `{}`, logout 멱등 200). 죽은 세션 401/403 에 쿠키 삭제 동봉. **웹은 Tyk/Vite 프록시로 항상 same-origin**(`/idp` 상대경로)이라 `SameSite=Lax` 로 동작하고 CORS credentials 는 개입하지 않는다. SDK 는 `withCredentials`+스토리지 refresh 제거, **부팅 세션 복원 = `restoreSession()`**(silent-refresh 서버 왕복 — 스토리지로 쿠키 생사 판정 불가; `AuthContext`·`/setup` 게이트 채택). access token(15분)·프로필 캐시는 종전대로 SDK localStorage.
+- **운영 env (`docker-compose.yml` auth-server, 확정 2026-07-04):** `REFRESH_COOKIE_PERSISTENT=false`(**세션 쿠키 — 브라우저 종료 시 로그아웃**, 구 localStorage 유지-로그인 UX 의도적 폐지) · `REFRESH_COOKIE_PATH=/idp`(브라우저 가시 경로 기준 — Tyk 프리픽스) · `REFRESH_COOKIE_SAMESITE=lax` · `REFRESH_COOKIE_SECURE=false`(dev http, prod HTTPS 에서 `.env` 로 true) · `SESSION_ABSOLUTE_EXPIRY=30d`(절대 수명 상한 — sliding 7d 와 별개, 도달 시 재로그인) · `CORS_ALLOWED_ORIGIN=<origin 콤마 목록>`(v0.17.0 의미 확장 — credentials CORS, `*` 는 쿠키 흐름 불가).
+- **로그인 MFA 게이트 기본 제거**: TOTP 는 step-up 전용 자격이 되고, `MFA_TOTP_REQUIRED=true`(opt-in) 배포에서만 로그인 202 MFA 챌린지 발생(§5.3). OmniHub 는 `false` — 평시 로그인은 단일 단계.
+- **무영향 경계**: S2S client_credentials·PIN 위임 토큰·월패드 client 토큰·OTT(refresh 개념 없음), Gateway(refresh 미취급)·member-profiles 미러(id 키). MembersAdmin 의 name·email 편집·PIN 초기화(v0.16.0)도 그대로.
+- **SDK 타입 정정 동반**: `setupMFAVerify` 응답 = `{message}`(백업 코드 프리미티브는 aib-auth 에 부재 — 웹의 backupCodes 표시 제거), `AdminUser` 타입엔 username 미노출(서버 응답엔 실림 — 웹 로컬 보강 `MemberUser`, aib-auth 타입 갭 리포트 대상).
+
 Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 Redis를 **별도 인스턴스 + 별도 네트워크**로 격리한다.
 
 | 구분 | 바인딩 (TCP) | 네트워크 | 용도 |
@@ -355,10 +367,11 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 ### 5.1 일반 에디션 가입 (`AUTH_EDITION=general`)
 
 ```
-사용자: POST /idp/auth/register → auth-server → 이메일 OTP 발송
+사용자: POST /idp/auth/register { username, email, ... } → auth-server → 이메일 OTP 발송
 사용자: POST /idp/auth/verify-email { code } → PENDING → ACTIVE
+사용자: POST /idp/auth/login { username, password }   (§2.10 — email 로그인 폐지)
                                         │
-                                        ▼ JWT(access_token + refresh_token) 발급
+                                        ▼ access_token(바디) + refresh_token(httpOnly 쿠키) 발급
                                   Tyk Gateway (8080): JWT RS256 검증 + X-User-* 주입
                                         │
                                         ▼
@@ -371,6 +384,6 @@ Tyk/인증망이 침해당해도 스마트홈 제어망을 보호하기 위해 R
 
 ### 5.3 MFA / 패스키
 
-`MFA_TOTP_ENABLED=true` 환경에서 로그인 시 202 응답과 `mfa_token`(3분 유효)이 반환되며, `/idp/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다. 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
+v0.17.0 부터 로그인 MFA 게이트는 기본 제거(TOTP=step-up 전용) — **`MFA_TOTP_REQUIRED=true`(opt-in) 배포에서만** 로그인 시 202 응답과 `mfa_token`(3분 유효)이 반환되고 `/idp/auth/login/verify-mfa`로 TOTP 코드를 추가 검증해야 최종 JWT가 발급된다(OmniHub 는 `false` — 평시 미발생, 웹 /login 의 MFA 분기는 opt-in 대비 유지). 패스키(WebAuthn)는 `MFA_PASSKEY_ENABLED=true` 환경에서 HTTPS 필수로 동작한다.
 
 OmniHub는 자체 가입 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존한다.

@@ -33,8 +33,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refresh().finally(() => setLoading(false));
-  }, [refresh]);
+    // 부팅 1회는 restoreSession() — refresh token 이 httpOnly 쿠키라 스토리지로 로그인 여부를 판정할 수
+    // 없고, 캐시된 access token 이 신선해도 쿠키(세션)가 죽었을 수 있어 반드시 서버 왕복으로 복원한다.
+    (async () => {
+      const u = await authClient.restoreSession().catch(() => null);
+      setUser(u);
+      setToken(u ? await authClient.getAccessToken().catch(() => null) : null);
+    })().finally(() => setLoading(false));
+  }, []);
 
   const logout = useCallback(async () => {
     try {

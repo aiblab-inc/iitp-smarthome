@@ -19,6 +19,7 @@
         "name": "Default",
         "global_headers": {
           "X-User-Id": "$tyk_context.jwt_claims_sub",
+          "X-User-Username": "$tyk_context.jwt_claims_username",
           "X-User-Email": "$tyk_context.jwt_claims_email",
           "X-User-Role": "$tyk_context.jwt_claims_role",
           "X-User-Groups": "$tyk_context.jwt_claims_groups",
@@ -28,6 +29,7 @@
         },
         "global_headers_remove": [
           "X-User-Id",
+          "X-User-Username",
           "X-User-Email",
           "X-User-Role",
           "X-User-Groups",

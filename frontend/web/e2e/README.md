@@ -27,7 +27,7 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:setup    # frontend/web 에서
 ## web-admin project — ⚠️ 시드(configured) 스택 전제
 admin:* 세션으로 `/admin/*` 화면을 **home-seed 데이터**에 대해 검증한다. Playwright auth 패턴:
 `auth-admin`(setup 의존)이 실 `/login` 으로 admin 로그인 → `e2e/.auth/admin.json` storageState 저장 →
-각 admin 테스트가 재로그인 없이 재사용. admin 계정 = `admin@omnihub.test`(home-seed 대표거주자 아빠).
+각 admin 테스트가 재로그인 없이 재사용. admin 계정 = username `admin`(home-seed 대표거주자 아빠, 이메일 admin@omnihub.test 는 연락·복구용).
 
 ```bash
 # 1) 시드 스택 — 코어 기동 후 home-seed 1회
@@ -41,7 +41,7 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:admin
 resident:* 세션으로 **사용자 화면**(홈 2-pane·프로필)을 검증한다. 핵심 = **admin/user 신원 분기**:
 거주자는 홈/자동화/프로필만 보고 **'관리' 내비는 노출되지 않아야** 한다(클라 scope 게이팅 불변식).
 `auth-user`(의존)가 실 `/login` 으로 resident 로그인 → `e2e/.auth/resident.json` 저장.
-resident 계정 = `mom@omnihub.test`(home-seed 엄마, admin:* 없음).
+resident 계정 = username `mom`(home-seed 엄마, admin:* 없음).
 
 ```bash
 # 시드 스택(web-admin 과 동일 전제) — docker compose up -d + home-seed 후

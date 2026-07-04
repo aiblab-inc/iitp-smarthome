@@ -7,6 +7,8 @@
 //   신원 편집(이름·이메일): admin.updateUserName·updateUserEmail (SDK 직접, aib-auth v0.16.0 /admin/users/{id}/{name,email})
 //                          — name·email 은 top-level User 필드라 미러(profileData-only) 무영향. 로스터·이름 피커는
 //                            라이브(getUsers/ListMembers) 라 별도 미러 동기 불요. email 은 서버가 형식·중복 검증.
+//                          로그인 아이디(username, v0.17.0 식별자)는 가입 시 확정·불변 — 편집 API 없음(표시만).
+//                          email 은 로그인 ID 가 아니라 연락·복구 앵커.
 //   PIN 초기화           : admin.resetUserPin (SDK 직접, DELETE /admin/users/{id}/pin) — PIN·잠금(fail_count) 제거뿐,
 //                          관리자는 값을 설정 못 함(본인만 /profile setPin). 분실·연속실패 잠김 복구용.
 //                          상태(set/locked)는 admin.getUserPinStatus 로 조회(값 비노출).
@@ -49,6 +51,10 @@ const RESIDENT_ROLE = 'resident';
 const RESIDENT_GROUP = 'omnihub-residents';
 const ROSTER_STATUSES = new Set(['ACTIVE', 'INACTIVE', 'SUSPENDED']);
 
+// v0.17.0: 로그인 아이디 = username(가입 시 확정·불변 — 관리자 편집 API 없음), email = 연락·복구용.
+// 서버 로스터/생성 응답엔 username 이 실리지만 SDK AdminUser 타입에 아직 미노출(타입 갭) → 로컬 보강.
+type MemberUser = AdminUser & { username?: string };
+
 // 프로필 폼 스키마(LAYERS)·직렬화(hydrate/buildProfile)·필드 렌더(ProfileFields)·요약 라벨(labelOf)·
 // Space 타입은 공유 모듈 `components/profileForm` 로 추출(2026-06-30) — M6·/profile(U6/U7) 공용, 중복 0.
 
@@ -57,13 +63,13 @@ export function MembersAdmin() {
   const selfId = user?.id ?? '';
   const { push } = useToasts();
 
-  const [members, setMembers] = useState<AdminUser[]>([]);
+  const [members, setMembers] = useState<MemberUser[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState<AdminUser | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<MemberUser | null>(null);
 
   const isAdminUser = (u: AdminUser) => u.roles?.includes(ADMIN_ROLE);
   const adminCount = useMemo(() => members.filter(isAdminUser).length, [members]);
@@ -104,7 +110,7 @@ export function MembersAdmin() {
             {members.map((m) => (
               <li key={m.id}>
                 <button className={`roster-row${m.id === selectedId ? ' sel' : ''}`} onClick={() => setSelectedId(m.id)}>
-                  <span className="roster-name">{m.name || m.email}{m.id === selfId && <em className="roster-self"> (나)</em>}</span>
+                  <span className="roster-name">{m.name || m.username || m.email}{m.id === selfId && <em className="roster-self"> (나)</em>}</span>
                   <span className="roster-meta">
                     <span className={`roster-badge role-${isAdminUser(m) ? 'admin' : 'resident'}`}>{isAdminUser(m) ? '관리자' : '거주자'}</span>
                     <span className={`roster-badge status-${m.status.toLowerCase()}`}>{m.status}</span>
@@ -152,7 +158,7 @@ type Push = (kind: 'info' | 'err', msg: string) => void;
 
 // ── 프로필 편집 + 생명주기 상세 ─────────────────────────────────────────────
 function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, onDeleteIntent }: {
-  member: AdminUser; spaces: Space[]; isSelf: boolean; isLastAdmin: boolean; push: Push; onChanged: () => void; onDeleteIntent: () => void;
+  member: MemberUser; spaces: Space[]; isSelf: boolean; isLastAdmin: boolean; push: Push; onChanged: () => void; onDeleteIntent: () => void;
 }) {
   const pd = member.profileData ?? {};
   // draft = 폼이 관리하는 전 키의 문자열 표현(스키마 정본 키와 1:1). 모든 필드 flat.
@@ -242,7 +248,7 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
     setBusy(true);
     try {
       await authClient.admin.updateUserEmail(member.id, v);
-      push('info', '이메일 변경됨 — 대상자는 새 이메일로 로그인');
+      push('info', '이메일 변경됨(연락·복구용 — 로그인 아이디는 불변)');
       onChanged();
     } catch (e: any) {
       push('err', `이메일 변경 실패: ${e?.message ?? '형식·중복 확인'}`);
@@ -288,11 +294,11 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
   return (
     <div className="member-detail">
       <header className="member-detail-head">
-        <h3>{member.name || member.email}</h3>
-        <span className="member-email">{member.email}</span>
+        <h3>{member.name || member.username || member.email}</h3>
+        <span className="member-email">{member.username ? `아이디 ${member.username} · ` : ''}{member.email}</span>
         <button className="btn-cta" onClick={() => void save()} disabled={saving}>{saving ? '저장 중…' : '프로필 저장'}</button>
       </header>
-      <p className="field-hint member-name-note">이름·이메일은 신원 정보로 아래 <b>계정 관리</b>에서 변경합니다(이메일은 로그인 ID — 서버가 형식·중복 검증). 비밀번호·위임 PIN 도 같은 곳에서 재설정합니다.</p>
+      <p className="field-hint member-name-note">로그인 아이디(username)는 가입 시 확정된 불변 값입니다. 이름·이메일(연락·복구용)은 아래 <b>계정 관리</b>에서 변경합니다(이메일은 서버가 형식·중복 검증). 비밀번호·위임 PIN 도 같은 곳에서 재설정합니다.</p>
 
       {/* M6 caregiver = 민감 레이어 reveal 게이트(autoReveal 미지정). 공유 폼(components/profileForm). */}
       <ProfileFields draft={draft} set={set} spaces={spaces} />
@@ -308,10 +314,10 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
         </div>
 
         <div className="acct-row">
-          <span className="acct-label">이메일(로그인 ID)</span>
+          <span className="acct-label">이메일(연락·복구용)</span>
           <input type="email" value={email} placeholder="member@family.local" onChange={(e) => setEmail(e.target.value)} disabled={busy} />
           <button className="btn-sec" onClick={() => void saveEmail()} disabled={busy || !email.trim() || email.trim() === member.email}>변경</button>
-          <span className="field-hint">변경 시 대상자는 새 이메일로 로그인</span>
+          <span className="field-hint">로그인 아이디와 무관(비밀번호 복구 채널)</span>
         </div>
 
         <div className="acct-row">
@@ -359,6 +365,7 @@ function MemberDetail({ member, spaces, isSelf, isLastAdmin, push, onChanged, on
 
 // ── 세대원 추가(M7 온보딩) ───────────────────────────────────────────────
 function AddMemberModal({ spaces, push, onClose, onDone }: { spaces: Space[]; push: Push; onClose: () => void; onDone: () => void }) {
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -366,17 +373,19 @@ function AddMemberModal({ spaces, push, onClose, onDone }: { spaces: Space[]; pu
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    if (!email.trim() || !name.trim() || password.length < 8) { push('err', '이메일·이름·임시 비밀번호(8자+) 필요'); return; }
+    const uname = username.trim().toLowerCase();
+    if (!uname || !name.trim() || password.length < 8) { push('err', '로그인 아이디·이름·임시 비밀번호(8자+) 필요'); return; }
     setBusy(true);
     try {
       // (1) SDK 직접 생성 — status 기본 ACTIVE → resident role/group 자동배정(omnihub:resident 자동전파).
+      //     username = 로그인 아이디(불변, 서버가 형식·중복 검증). 이메일은 연락·복구용 — 미입력 시 가상 생성.
       const profileData: Record<string, any> = primarySpace ? { primary_space: primarySpace } : {};
-      const created = await authClient.admin.createUser({ email: email.trim(), name: name.trim(), password, profileData });
+      const created = await authClient.admin.createUser({ username: uname, email: email.trim() || `${uname}@family.local`, name: name.trim(), password, profileData });
       // (2) Gateway 미러 시드 — getUsers 는 라이브라 로스터엔 즉시 보이지만 Agent 미러(state:home:profiles)는
       //     PUT write-through 전까지 비어있다. 최초 1회 PUT 으로 미러 엔트리를 만든다(best-effort).
       try { await apiPut(`/api/member-profiles/${created.id}`, { profile_data: profileData }); }
       catch { push('err', '계정은 생성됐으나 프로필 미러 시드 실패(추후 프로필 저장 시 정합)'); }
-      push('info', `${name.trim()} 등록됨 — 임시 비밀번호를 가족에 전달`);
+      push('info', `${name.trim()} 등록됨 — 로그인 아이디·임시 비밀번호를 가족에 전달`);
       onDone();
     } catch (e: any) {
       push('err', `세대원 추가 실패: ${e?.message ?? ''}`);
@@ -389,9 +398,10 @@ function AddMemberModal({ spaces, push, onClose, onDone }: { spaces: Space[]; pu
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <h3 className="modal-title">세대원 추가</h3>
-        <p className="modal-note">관리자가 계정을 직접 생성합니다(메일 미발송·즉시 ACTIVE·거주자 자동). 임시 비밀번호는 가족에 직접 전달하고, 본인이 /프로필에서 변경합니다.</p>
-        <label className="pf">이메일<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="member@family.local" /></label>
+        <p className="modal-note">관리자가 계정을 직접 생성합니다(메일 미발송·즉시 ACTIVE·거주자 자동). 로그인 아이디·임시 비밀번호는 가족에 직접 전달하고, 본인이 /프로필에서 비밀번호를 변경합니다. 아이디는 이후 변경할 수 없습니다.</p>
+        <label className="pf">로그인 아이디<input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="gildong (3–30자, 소문자·숫자·._-)" autoComplete="off" /></label>
         <label className="pf">이름<input value={name} onChange={(e) => setName(e.target.value)} placeholder="홍길동" /></label>
+        <label className="pf">이메일 (연락·복구용, 미입력 시 가상 생성)<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="member@family.local" /></label>
         <label className="pf">임시 비밀번호<input type="text" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="8자 이상" /></label>
         <label className="pf">주 거주 공간(선택)
           <select value={primarySpace} onChange={(e) => setPrimarySpace(e.target.value)}>

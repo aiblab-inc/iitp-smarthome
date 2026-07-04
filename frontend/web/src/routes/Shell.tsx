@@ -46,7 +46,7 @@ export function Shell() {
           <ElevationBadge />
           <NotificationBell />
           <div className="shell-account">
-            <span className="shell-user">{user?.name || user?.email || '사용자'}</span>
+            <span className="shell-user">{user?.name || user?.username || '사용자'}</span>
             <button className="shell-logout" onClick={onLogout}>로그아웃</button>
           </div>
         </div>

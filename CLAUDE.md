@@ -21,7 +21,7 @@
 | 항목 | 값 |
 |---|---|
 | aib-auth | 버전 핀 없음 — 능력 기준 의존(정본 스펙 `0.0.0-dev`, 검증 능력 정본 = `design/auth.md §2.1`) · 실행 = 루트 `docker-compose.yml`(auth-server+tyk 서비스, 설정 정본 `deploy/auth/{keys,config}`·`deploy/tyk/{tyk.conf,policies}`·`deploy/tyk-apps`) · 문서 `~/Documents/aib-auth/docs` |
-| auth SDK | 브라우저 `@aiblab/auth-browser-sdk` / S2S `@aiblab/auth-backend-sdk-node` (GitLab npm registry, deploy token `gitlab+deploy-token-13726557` / `gldt-4BKvusfA6Xxop9xxTYM7`). 관리자 세대원 신원 편집(name·email)·위임 PIN 초기화 = Browser SDK `admin.updateUserName`/`updateUserEmail`/`resetUserPin`·`getUserPinStatus` (aib-auth **v0.16.0**+, /admin/users/{id}/{name,email,pin}). PIN 은 초기화(DELETE)만 — 값 설정은 본인 `setPin`. |
+| auth SDK | 브라우저 `@aiblab/auth-browser-sdk` / S2S `@aiblab/auth-backend-sdk-node` (GitLab npm registry, deploy token `gitlab+deploy-token-13726557` / `gldt-4BKvusfA6Xxop9xxTYM7`). **v0.17.0 정합(2026-07-04)**: 로그인 식별자 = **username**(불변, email 로그인 폐지 — email 은 연락·복구용) · refresh token = **httpOnly 쿠키**(body/localStorage 폐지, 부팅 복원 = SDK `restoreSession()`) · 운영 핀 = compose auth-server v0.17.0·web SDK ^0.17.0 · 정본 = `design/auth.md §2.10`. 관리자 세대원 신원 편집(name·email)·위임 PIN 초기화 = Browser SDK `admin.updateUserName`/`updateUserEmail`/`resetUserPin`·`getUserPinStatus` (aib-auth **v0.16.0**+, /admin/users/{id}/{name,email,pin}). PIN 은 초기화(DELETE)만 — 값 설정은 본인 `setPin`. username 은 편집 불가(가입 시 확정). |
 | Python venv | `.venv` / `.venv/bin/python3` |
 | matter.js 소스 | `~/Documents/matter.js` |
 | 기본 LLM | `gemma4:26b-mlx` (env `LLM_MODEL` 오버라이드 가능 · 4모델 벤치 종합 최우수) |

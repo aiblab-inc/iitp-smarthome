@@ -64,10 +64,10 @@
     "locale": "ko"
   },
   "spaces": [ { "name": "거실", "sim_space": "living" }, { "name": "안방", "sim_space": "bedroom" }, { "name": "주방", "sim_space": "kitchen" } ],
-  "admin": { "email": "admin@omnihub.test", "password": "Passw0rd!", "name": "관리자(대표거주자)" },
+  "admin": { "username": "admin", "email": "admin@omnihub.test", "password": "Passw0rd!", "name": "관리자(대표거주자)" },
   "residents": [
     {
-      "email": "mom@omnihub.test", "password": "Passw0rd!", "name": "엄마",
+      "username": "mom", "email": "mom@omnihub.test", "password": "Passw0rd!", "name": "엄마",
       "pin": "1234",
       "profile_data": {
         "role_in_family": "parent", "age_group": "adult",
@@ -93,14 +93,14 @@
 ```
 P0 health-wait        : auth-server + Gateway readiness 폴링(타임아웃)
 P1 bootstrap  (D19 ①) : GET /idp/setup/status → {bootstrapped}? skip
-                        : else POST /idp/setup/bootstrap {admin:{email,password,name}} (keyless, pw≥8·no +addr, 1회성)
-P2 admin login(D19 ②) : POST /idp/auth/login {admin} → admin_token  ※ JWT에 omnihub:resident 포함(D19②/G1) → ③④ 게이트 통과
+                        : else POST /idp/setup/bootstrap {admin:{username,email,password,name}} (keyless, pw≥8·no +addr, 1회성 — username 필수 v0.17.0)
+P2 admin login(D19 ②) : POST /idp/auth/login {username,password} → admin_token (v0.17.0 — email 로그인 폐지)  ※ JWT에 omnihub:resident 포함(D19②/G1) → ③④ 게이트 통과
 P3 household  (D19 ③) : PUT /api/household {...} (admin Bearer, Tyk→Gateway, upsert=멱등)
 P4 spaces     (D19 ④) : GET /api/spaces → 이름 누락분만 POST /api/spaces {name} (Tyk→Gateway, 갭B)
 P4b floorplan [선택]   : seed.floorplan 있으면 rooms.space(이름)→space_id 해석 후 PUT /api/floorplan
                        {width,height,points,walls:[],doors:[],rooms:[{id,space_id,corners}]} (admin Bearer).
                        space_id→centroid(corner 평균) 맵 산출 → P8 배치에 사용. 없으면 그리드 폴백(평면도 E2E 생략).
-P5 residents  (D19 ⑤) : email 존재? skip : else POST /idp/admin/users {email,password,name,status:"ACTIVE"} (admin Bearer, minimal — profile_data 는 P6)
+P5 residents  (D19 ⑤) : username/email 존재? skip : else POST /idp/admin/users {username,email,password,name,status:"ACTIVE"} (admin Bearer, minimal — profile_data 는 P6)
 P6 profile+PIN[fixture]: **admin(대표거주자) 포함 전원** 처리(admin 토큰=P2 재사용, residents 만 login) →
                        (a) PUT /api/member-profiles/me {profile_data} (user Bearer, self·멱등 — gateway 미러+messenger_routing 투영. 메신저 라우팅 동작 전제)
                            ※ profile_data 는 canon 키 시드(민감 레이어⑤·quiet·preferred_* 포함). `primary_space`(agent 미소비)·`account_discord`(텔레그램만 E2E)는 제외(2026-06-30).
@@ -138,7 +138,7 @@ P9 (범위 밖)          : 확장(ext-seed) → §6
 | bootstrap | `/idp/setup/status.bootstrapped` 선검사 → skip |
 | household | `PUT` upsert(자연 멱등) |
 | spaces | 이름 기준 diff 후 누락분만 생성(append-only라 클라 reconcile 책임) |
-| createUser | email 존재 검사 → skip(또는 409 graceful) |
+| createUser | username/email 존재 검사 → skip(또는 409 graceful) |
 | setPin | 덮어쓰기(자연 멱등) |
 | presence register | **`X-Presence-Token` 동봉 재등록 → home_bssids in-place 갱신**(갭C 정본, 토큰 재발급 없음). 토큰 미캐시(최초) → 신규 행. `SEED_PRESENCE_RESET` **불요·삭제** |
 | matter commission+assign | **라벨 기준 skip** — sim 라벨 15종 전부 고유(거실등·도어락…)라 멱등 키로 사용. assigned 집합에 그 라벨 있으면 commission·assign 모두 skip. assign 은 `(node_id, ep)` 자연 멱등. ⚠️ 크래시로 commissioned-but-unassigned orphan 발생 시(좁은 창) 재실행이 재커미셔닝 시도→matter "이미 등록" 에러: 로그 후 운영자가 `docker volume rm matter-data sim-data`로 리셋(테스트 툴 허용 한계, §12) |
@@ -213,9 +213,9 @@ home-seed:
 ## 10. 구현 선결·검증 항목
 
 1. ✅ **해소(2026-06-22 Tyk 토폴로지)**: aib-auth 전부 `/idp/*`(keyless) 노출 → `home-seed`는 순수 외부 클라이언트(`TYK_URL` 단독). 구 "init 컨테이너 강제·`AUTH_DIRECT_URL`·Tyk 앱 추가 보강" **전부 소멸**.
-2. ✅ **확정(소스 대조 2026-06-21)**: `POST /idp/auth/login` 응답 = `{access_token, refresh_token, user{...}}`(바디·snake_case, `access_token` 직독 — auth.go:279). `createUser` 요청 = `{email, password, name, status?, profile_data}`(admin.go:712; `status:"ACTIVE"`로 즉시 활성).
+2. ✅ **확정(소스 대조 2026-06-21 · v0.17.0 개정 2026-07-04)**: `POST /idp/auth/login` 요청 = `{username, password}`(email 로그인 폐지), 응답 = `{access_token, user{...}}`(바디·snake_case, `access_token` 직독 — **`refresh_token`은 바디에서 제거, httpOnly 쿠키 발급**·비브라우저 시드 툴은 미사용). `createUser` 요청 = `{username, email, password, name, status?, profile_data}`(`status:"ACTIVE"`로 즉시 활성).
 3. ✅ **해소(구현 확인 2026-06-22)**: Gateway `/api/setup/status` 집계(`{configured, missing[]}`)는 **구현 완료**(`main.go:466·885`). 구 "🔴 미구현" 폐기. P1은 aib-auth `/idp/setup/status`(`{bootstrapped}`) 또는 gateway 집계 중 택일(§4 노트).
-4. ✅ **확정**: `PUT /idp/auth/me/pin` 바디 = **`{current_password, new_pin}`**(4~6자리, auth.go:773). `bootstrap` 바디 = `{admin:{email, password, name}}`(pw≥8·sub-addressed(+) 금지, setup.go:66).
+4. ✅ **확정**: `PUT /idp/auth/me/pin` 바디 = **`{current_password, new_pin}`**(4~6자리, auth.go:773). `bootstrap` 바디 = `{admin:{username, email, password, name}}`(pw≥8·sub-addressed(+) 금지·username 필수 v0.17.0).
 5. ✅ **해소(D19 ②/G1)**: bootstrap admin은 P2 로그인 JWT에 `omnihub:resident`를 포함한다 → P3·P4 Gateway 게이트 통과. **P1.5 불요.**
 6. ✅ **갭C 완료(2026-06-22)**: presence register 정본화(§11) — P7의 `home_bssids` 충족·멱등 upsert 전제 해소.
 7. ✅ **갭D 완료(2026-06-22)**: commission 게이트 `critical→resident`(§12) — P8 매터 시드가 승급 없이 동작. 테스트 3 통과. 잔여 동반: agent `MOCK_MATTER` 제거.
@@ -274,7 +274,7 @@ P8 상관은 `GET /api/devices` 폴링으로 신규 미할당 노드를 감지�
 - **`tools/home-seed/main.go`**: P0~P8 오케스트레이터(순수 REST·멱등). `tools/home-seed/Dockerfile`(ext-seed 동형).
 - **`deploy/seeds/home.json`**: fixture — 세대원 2(admin 대표거주자=아빠 + 엄마) **전원 = PIN·presence·canon 프로필 15키**(민감 레이어⑤·telegram 포함, `primary_space`·`account_discord` 제외) · 5 공간(sim 5종 매핑) · **평면도(5방 격자 geometry, 12×8m)**.
 - **`docker-compose.yml`**: `home-seed`(`profiles:[seed]`·`networks:[auth-net,core-net]`) + `matter-sim` `MATTER_SIM_SPACES` 5종 정렬.
-- **P5 멱등**: aib-auth 중복 email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
+- **P5 멱등**: aib-auth 중복 username/email 응답이 **409면 skip**, 그 외 4xx는 warn-log(전체 시드는 비차단). 재실행 시 기존 거주자는 P6/P7 로그인으로 정상 진행.
 - 검증: `go build`·`vet`·`gofmt`·전체 gateway 테스트 통과 · seed JSON 유효 · `docker compose config` 유효. **라이브 E2E(스택 가동)는 이연** — 첫 E2E가 §12-6 캐시-폴링 상호작용을 실증.
 
 ---

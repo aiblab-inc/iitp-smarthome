@@ -5,7 +5,9 @@ import { AuthClient, AuthSetupClient, BrowserLocalStorage } from '@aiblab/auth-b
 import { stepUp } from './stepUp';
 
 // pathPrefix='/idp' — Tyk/Vite 가 /idp/* → aib-auth 로 프록시하고 SDK 는 `${pathPrefix}/auth/...` 호출.
-// 상대경로라 dev(Vite 프록시)·prod(Tyk 동일 오리진) 공통. 토큰 저장은 SDK 가 localStorage 로 자체 관리.
+// 상대경로라 dev(Vite 프록시)·prod(Tyk 동일 오리진) 공통 — refresh token 은 httpOnly 쿠키(v0.17.0,
+// same-origin 이라 SameSite=Lax 로 동작)이고 access token·프로필 캐시만 SDK 가 localStorage 로 관리.
+// 부팅 세션 복원은 restoreSession()(AuthContext) — 스토리지로는 쿠키 생사를 알 수 없다.
 // onStepUp(§11-1 critical 승격): fetchWithStepUp 이 403 insufficient_scope 가로채면 모달로 자격 수집→SDK elevate.
 export const authClient = new AuthClient({
   pathPrefix: '/idp',

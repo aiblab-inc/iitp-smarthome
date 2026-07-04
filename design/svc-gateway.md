@@ -73,7 +73,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 ## REST API 엔드포인트
 
-모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(JSON 배열)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다. 모든 경로는 Tyk `/api/*` 앱(JWT)을 거쳐 gateway에 도달한다(예외: keyless carve-out `/api/setup/status`·`/api/presence/heartbeat` — 위 Tyk 토폴로지 표).
+모든 엔드포인트는 Tyk가 검증한 신뢰 헤더를 사용하며, 인가는 `X-User-Scopes`(공백 구분 문자열·verbatim — v0.15.0 RFC 정렬, auth.md §2.5)를 단일 근거로 `authorize(w, r, requiredScope)` 헬퍼가 게이팅한다(상세: [auth.md §2.5](auth.md)). 아래 표의 "요구 scope"는 의도된 설계값이다. 모든 경로는 Tyk `/api/*` 앱(JWT)을 거쳐 gateway에 도달한다(예외: keyless carve-out `/api/setup/status`·`/api/presence/heartbeat` — 위 Tyk 토폴로지 표).
 
 > **가드레일 — gateway 관리자 엔드포인트는 path가 아니라 `admin:*` scope로 구분한다.** 관리자 전용 라우트(예: `GET /api/member-profiles`)도 경로상으론 평범한 `/api/*`이고 `admin:*`는 gateway 내부 `authorize()`가 강제한다. **`/api/admin/*` path-prefix를 gateway에 신설 금지** — aib-auth는 별도 `/idp/admin/*` 네임스페이스라 Tyk 충돌은 없으나, 관리자=scope 원칙을 흐리고 path에 인가 의미를 부여하지 않기 위함이다(member-profiles 패턴 유지).
 

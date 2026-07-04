@@ -76,7 +76,8 @@ type seedSpace struct {
 }
 
 type account struct {
-	Email    string `json:"email"`
+	Username string `json:"username"` // 로그인 아이디(v0.17.0 식별자, 불변)
+	Email    string `json:"email"`    // 연락·복구용
 	Password string `json:"password"`
 	Name     string `json:"name"`
 }
@@ -224,16 +225,16 @@ func main() {
 	} else {
 		status := call(http.MethodPost, idp+"/setup/bootstrap", "",
 			map[string]any{"admin": map[string]any{
-				"email": s.Admin.Email, "password": s.Admin.Password, "name": s.Admin.Name,
+				"username": s.Admin.Username, "email": s.Admin.Email, "password": s.Admin.Password, "name": s.Admin.Name,
 			}}, nil)
 		if status < 200 || status >= 300 {
 			fatal("P1 bootstrap failed", "status", status)
 		}
-		log.Info("P1 bootstrap — created admin", "email", s.Admin.Email)
+		log.Info("P1 bootstrap — created admin", "username", s.Admin.Username)
 	}
 
 	// P2 — admin login (D19 ②). JWT에 omnihub:resident 포함(G1) → ③④ 게이트 통과.
-	adminToken := login(idp, s.Admin.Email, s.Admin.Password)
+	adminToken := login(idp, s.Admin.Username, s.Admin.Password)
 	if adminToken == "" {
 		fatal("P2 admin login failed")
 	}
@@ -258,7 +259,7 @@ func main() {
 		centroid = p4bFloorplan(api, adminToken, s.Floorplan, nameToID)
 	}
 
-	// P5 — residents (D19 ⑤). email 존재(409)=skip.
+	// P5 — residents (D19 ⑤). username/email 존재(409)=skip.
 	for _, r := range s.Residents {
 		p5Resident(idp, adminToken, r)
 	}
@@ -266,16 +267,16 @@ func main() {
 	// P6 — 프로필 미러 + PIN [fixture]. admin(대표거주자) 포함 **전원** 처리(admin 토큰=P2 재사용·재로그인 불요).
 	// 전원 PIN 강제(월패드 PIN-chat 전제). 토큰 캐시(P7 재사용).
 	allUsers := append([]resident{s.Admin}, s.Residents...)
-	tokens := map[string]string{s.Admin.Email: adminToken}
+	tokens := map[string]string{s.Admin.Username: adminToken}
 	for _, r := range allUsers {
-		t := tokens[r.Email]
+		t := tokens[r.Username]
 		if t == "" {
-			t = login(idp, r.Email, r.Password)
+			t = login(idp, r.Username, r.Password)
 			if t == "" {
-				log.Warn("P6 login failed", "email", r.Email)
+				log.Warn("P6 login failed", "username", r.Username)
 				continue
 			}
-			tokens[r.Email] = t
+			tokens[r.Username] = t
 		}
 		// 프로필 미러 시드 — self PUT(B3 write-through → aib-auth + state:home:profiles + messenger_routing
 		// 투영). /me=토큰 신원이라 id 불요·멱등(merge). 시드 직후 메신저(텔레그램) 라우팅 동작 보장
@@ -284,18 +285,18 @@ func main() {
 			status := call(http.MethodPut, api+"/member-profiles/me", t,
 				map[string]any{"profile_data": r.ProfileData}, nil)
 			if status < 200 || status >= 300 {
-				log.Warn("P6 profile mirror seed failed", "email", r.Email, "status", status)
+				log.Warn("P6 profile mirror seed failed", "username", r.Username, "status", status)
 			} else {
-				log.Info("P6 profile mirror seeded", "email", r.Email)
+				log.Info("P6 profile mirror seeded", "username", r.Username)
 			}
 		}
 		if r.Pin != "" {
 			status := call(http.MethodPut, idp+"/auth/me/pin", t,
 				map[string]any{"current_password": r.Password, "new_pin": r.Pin}, nil)
 			if status < 200 || status >= 300 {
-				log.Warn("P6 setPin failed", "email", r.Email, "status", status)
+				log.Warn("P6 setPin failed", "username", r.Username, "status", status)
 			} else {
-				log.Info("P6 PIN set", "email", r.Email)
+				log.Info("P6 PIN set", "username", r.Username)
 			}
 		}
 	}
@@ -305,20 +306,20 @@ func main() {
 		if r.PresenceDevice == nil {
 			continue
 		}
-		t := tokens[r.Email]
+		t := tokens[r.Username]
 		if t == "" {
-			t = login(idp, r.Email, r.Password)
+			t = login(idp, r.Username, r.Password)
 		}
 		if t == "" {
-			log.Warn("P7 presence — no token", "email", r.Email)
+			log.Warn("P7 presence — no token", "username", r.Username)
 			continue
 		}
 		status := call(http.MethodPost, api+"/presence/device/register", t,
 			map[string]any{"device_id": r.PresenceDevice.DeviceID, "home_bssids": r.PresenceDevice.HomeBssids}, nil)
 		if status < 200 || status >= 300 {
-			log.Warn("P7 presence register failed", "email", r.Email, "status", status)
+			log.Warn("P7 presence register failed", "username", r.Username, "status", status)
 		} else {
-			log.Info("P7 presence registered", "email", r.Email, "device", r.PresenceDevice.DeviceID)
+			log.Info("P7 presence registered", "username", r.Username, "device", r.PresenceDevice.DeviceID)
 		}
 	}
 
@@ -354,10 +355,10 @@ func p0HealthWait(api, idp string, timeout time.Duration) {
 	}
 }
 
-func login(idp, email, password string) string {
+func login(idp, username, password string) string {
 	var lr loginResp
 	status := call(http.MethodPost, idp+"/auth/login", "",
-		map[string]any{"email": email, "password": password}, &lr)
+		map[string]any{"username": username, "password": password}, &lr)
 	if status < 200 || status >= 300 {
 		return ""
 	}
@@ -393,6 +394,7 @@ func p5Resident(idp, token string, r resident) {
 	// write(B3 write-through → aib-auth + gateway 미러 + messenger_routing 투영). 여기서 직접 넣으면
 	// aib-auth 에만 쓰여 gateway 미러가 비어(messenger 라우팅 단절) remirror 전까지 E2E 가 깨진다.
 	body := map[string]any{
+		"username": r.Username,
 		"email":    r.Email,
 		"password": r.Password,
 		"name":     r.Name,
@@ -401,11 +403,11 @@ func p5Resident(idp, token string, r resident) {
 	status := call(http.MethodPost, idp+"/admin/users", token, body, nil)
 	switch {
 	case status >= 200 && status < 300:
-		log.Info("P5 resident created", "email", r.Email)
+		log.Info("P5 resident created", "username", r.Username)
 	case status == http.StatusConflict:
-		log.Info("P5 resident exists (skip)", "email", r.Email)
+		log.Info("P5 resident exists (skip)", "username", r.Username)
 	default:
-		log.Warn("P5 resident create failed", "email", r.Email, "status", status)
+		log.Warn("P5 resident create failed", "username", r.Username, "status", status)
 	}
 }
 

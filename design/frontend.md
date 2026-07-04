@@ -18,7 +18,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 | 클라이언트 | 단말 | 인증 | 역할 |
 |---|---|---|---|
 | **월패드 앱** | 세대 거치 공용 월패드/패드 | 기기 Client Credentials 로그인(Gateway 신원-매핑 `omnihub:resident` baseline — 기기 신원) + **chat 시 사용자 PIN 위임**(Gateway 중개, `auth.md §2.9`) | 기기 상태 보기 · 명령 제어 · 발화자 식별 chat |
-| **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
+| **관리자/사용자 웹** | 데스크톱/브라우저 | aib-auth Browser SDK OAuth(ID/PW — ID=username, v0.17.0) | 일반 사용자 대시보드 + Agent Chat(개인 세션 신원, PIN 위임 불요 §11-6) + 관리(`admin:*` scope) |
 | **모바일 앱** | 개인 스마트폰(Capacitor) | Browser SDK **비밀번호 로그인**(2026-06-30 단순화 — Passkey/생체·MFA 미지원) + presence(✅ G2 옵션 1 — 홈 WiFi BSSID+TTL 자가보고, 지오펜스 iOS wake 보조) | 개인 제어 · **Agent Chat(개인 세션 신원 — 주머니 속 개인비서, PIN 위임 불요)** · 재실 presence · Matter 커미셔닝 네트워크 설정 (프로필·계정·민감정보 surface 없음 → 웹 전용 §12-1) |
 
 ```
@@ -144,7 +144,7 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 
 ## 4. 인증 & 인가 흐름
 
-*   **일반 브라우저/모바일 환경**: `aib-auth` Browser SDK를 통해 대화형 OAuth 2.0 로그인(ID/PW)을 수행하여 사용자 JWT 토큰을 취득합니다.
+*   **일반 브라우저/모바일 환경**: `aib-auth` Browser SDK를 통해 대화형 OAuth 2.0 로그인(ID/PW — 로그인 ID=**username**, v0.17.0 email 로그인 폐지)을 수행하여 사용자 JWT 토큰을 취득합니다.
 *   **공용 월패드(Wallpad) 환경 (자동 로그인)**:
     *   Vite 빌드(`/wallpad/`)인 경우, 사용자 직접 로그인을 우회하고 **자신을 식별하는 client 토큰 1개**(`sub=wallpad-s2s`, scope·audience 분리 없음)를 얻는다. ⚠️ **부트스트랩 = Gateway 네트워크-게이트 브로커(2026-06-30 확정, `auth.md §2.1`)**: 공용 브라우저 빌드라 `client_secret`을 번들에 담지 않고, **`GET /api/wallpad/bootstrap-token`**(키리스·신뢰 네트워크 게이트)에서 client 토큰을 받는다 — secret은 Gateway 서버측 env(`WALLPAD_S2S_CLIENT_SECRET`, 시드와 동일 값)에만 두고 Gateway가 `POST {AUTH_SERVER_URL}/auth/token`(client_credentials, 내부 직접)을 대행한다. (구 "브라우저가 직접 `/idp/auth/token` 호출" 서술은 폐기.) 반환 토큰은 진짜 `wallpad-s2s` client JWT라 이후 검증 경로 무변경. 이 토큰으로 **Tyk/Gateway 공개 경로만** 사용하고 aib-auth `/internal`엔 닿지 않는다(`auth.md §2.1`).
     *   **baseline 보기/제어(무PIN)**: client 토큰을 Bearer로 `/api` REST 호출 → **Gateway가 월패드 신원(`X-User-Role=SERVICE` + wallpad client_id)→`omnihub:resident` 세션 매핑**(scope는 aib-auth가 아니라 Gateway가 부여). 실시간 `device_state`는 keyless WS + **in-band client 토큰** → Gateway 로컬 검증·동일 매핑 → 기기 세션(user 없음, `auth.md §2.1` ④[B]·W1). **OTT·auto_grant 미사용**(과거 `{auto_grant:true}` OTT 주입 서술은 aib-auth 미실재 동작 → 폐기).
@@ -378,7 +378,7 @@ stateDiagram-v2
 데스크톱/브라우저용 **role/scope-gated 단일 웹**. 일반 거주자와 관리자를 한 코드베이스에서 권한별로 렌더링한다(별도 코드베이스, §1).
 
 ### 1) 인증·승격
-*   aib-auth Browser SDK OAuth(ID/PW) 로그인 + MFA/패스키. **강인증 개인 단말이므로 critical 승격 가능** — `/auth/token/elevate`(PASSWORD/MFA/PASSKEY) → 5분 `omnihub:critical`(토픽 4). 공용 월패드와 달리 **전용 라우팅/페이지** 사용(월패드의 단일 캔버스·모달 제약 없음).
+*   aib-auth Browser SDK OAuth(ID/PW — ID=username, v0.17.0) 로그인 + MFA/패스키. **강인증 개인 단말이므로 critical 승격 가능** — `/auth/token/elevate`(PASSWORD/MFA/PASSKEY) → 5분 `omnihub:critical`(토픽 4). 공용 월패드와 달리 **전용 라우팅/페이지** 사용(월패드의 단일 캔버스·모달 제약 없음).
 *   scope 기반 조건부 렌더: `omnihub:resident`=사용자 대시보드 · `admin:*`=관리 패널 추가 노출 · critical 컴포넌트는 승격 전 비활성.
 *   **전역 critical 승격 인터셉터 (2026-06-20 확정)**: critical 작업(공간/기기 삭제 M3·M4, 확장 remove M9, 게스트 PIN M11)이 여러 라우트에 흩어져 있으므로, 승격 플로우를 **API 클라이언트 계층 단일 인터셉터로 중앙화**한다. 어떤 액션이든 백엔드가 `403 critical-required`(또는 승격 토큰 만료)를 반환하면 → 인터셉터가 **승격 모달**(PASSWORD/MFA/PASSKEY)을 자동으로 띄우고, 성공 시 **원래 요청을 자동 재개**한다. 각 페이지는 승격을 따로 구현하지 않고 호출만 한다. 셸 헤더에 승격 활성 시 **5분 카운트다운 배지**(잔여 시간 가시화·만료 임박 경고)를 표시한다. (PIN 승격 불가 — v0.11.0.) **✅ 구현 2026-06-29**: aib-auth SDK 빌트인 step-up — `AuthClient({onStepUp})` + `fetchWithStepUp`(api.ts 전 REST 호출)이 403 `insufficient_scope` 를 가로채 **모달(`StepUpModal`·PASSWORD/MFA)→`elevate`→원요청 1회 재시도**를 자동 처리. 게이트웨이 `authorize()`가 critical 403 에 `WWW-Authenticate: Bearer error="insufficient_scope", scope="omnihub:critical"` 챌린지 발행(critical 만, resident 등 baseline 결여는 미발행). ⚠️ **cross-origin 필수 전제(핫픽스 2026-06-29)**: gateway `withCORS` 가 `Access-Control-Expose-Headers: WWW-Authenticate` 를 설정해야 브라우저가 이 챌린지 헤더를 JS(SDK)에 노출한다 — **누락 시 `fetchWithStepUp` 이 챌린지를 못 읽어 승격 모달이 안 뜨고 403 이 그대로 노출**(critical 전건 잠복 브레이크였음, 첫 critical 라이브=확장 추가에서 발견). **✅ 카운트다운 배지 구현 2026-06-29**: 셸 헤더 `ElevationBadge`(`elevation.ts useElevationSeconds`) — 승격은 SDK 내부 `elevate`가 스토리지 토큰을 단기 승격 토큰으로 교체(`ElevateTokenResponse.expiresIn`)하므로, 배지는 스토리지 토큰을 **1초 폴링·디코드**(AuthContext.token 은 로그인 시점 고정이라 승격 미반영). 승격 마커=토큰 `scopes`에 `omnihub:critical` 포함(평시 토큰 부재), 잔여=JWT `exp`(만료=승격 창 종료, 지나면 배지 자동 숨김). "5분"은 하드코딩 아님 — `exp` 실측(aib-auth TTL 변경에 자동 정합). ≤60s = amber 경고 펄스. **잔여=패스키 승격(WebAuthn)·인-모달 오류 재시도**.
 
@@ -474,11 +474,11 @@ ChatPane
 *   **범위 = 본인 자격만**(self). 비밀번호·PIN 등 자격은 admin도 타인 것을 설정하지 않는다(M6/7 caregiver는 profileData 한정 — 자격≠프로필). 의존 구성원(아동) 자격 대리설정이 필요하면 별도 항목(현재 미설계).
 
 **✅ `/profile` 화면 구현 설계 확정 + 구현 완료(2026-06-30, `routes/Profile.tsx`) — U6(본인 profileData)+U7(메신저)+U12(계정·보안) 묶음 4섹션:** (프로필 폼은 M6 와 `components/profileForm` 공유 추출 — `MembersAdmin` 도 동 모듈 소비로 리팩터·중복 0. tsc·vite build 통과, 라이브 E2E 는 dev 시드 자격 부재로 이연.)
-*   **① 신원**: 이름 편집 = `updateMe({name})`(top-level User, 미러 무관·self). 이메일 = **read-only 표시**(self 변경 경로 부재 — SDK `updateMe`·aib-auth `PATCH /auth/me` 모두 email 미포함; 변경은 admin 이 M6 `updateUserEmail`, v0.16.0).
+*   **① 신원**: 이름 편집 = `updateMe({name})`(top-level User, 미러 무관·self). 로그인 아이디(username) = **read-only 표시**(v0.17.0 식별자, 가입 시 확정·불변). 이메일(연락·복구용) = **read-only 표시**(self 변경 경로 부재 — SDK `updateMe`·aib-auth `PATCH /auth/me` 모두 email 미포함; 변경은 admin 이 M6 `updateUserEmail`, v0.16.0).
 *   **② 프로필(U6)+③ 메신저(U7)**: M6 의 **5레이어 폼을 공유 컴포넌트로 추출**(현 `MembersAdmin.tsx` LAYERS·hydrate·buildProfile → web `components/` 공유, 중복 0)해 재사용. 메신저(account_telegram/discord)는 M6 와 동일하게 profileData ⑥ 레이어로 포함. **쓰기 = Gateway `PUT /api/member-profiles/me`**(self scope-gate + **미러 write-through**) — SDK `updateMe(profileData)` 는 미러(`state:home:profiles`) 미갱신이라 Agent 미독 → 불채택. 읽기 = `GET /api/member-profiles/me`. **민감정보(🔴 레이어5) = 본인이라 auto-revealed**(§9-B, 개인 단말) — 공유 폼의 `revealSensitive` prop 으로 M6(게이트)↔/profile(자동) 분기.
 *   **④ 계정·보안(U12)**: 위 표 SDK 직접. **`deletePasskey` 는 OTT 선발급 필요** — `issueOneTimeToken({scope:'tmp:auth:account:execute'})` → `deletePasskey(passkeyId, ott)`. 패스키 목록 = `getMFAStatus().passkeys`.
 *   **self-delete 제외(2026-06-30 결정)**: 본인 계정 삭제(`deleteMe`)는 미포함 — 세대원 계정 생명주기는 admin M6 담당(자가삭제=운영 혼란·마지막 admin 잠금 위험). §11-6-b 범위는 비번·MFA·Passkey·PIN 자격 관리로 한정.
-*   **데이터 일관**: name·email 표시는 `AuthContext`(SDK `getCachedUser`/`fetchMe`) 소스. 저장 후 profileData 는 refetch(M6 ② 패턴).
+*   **데이터 일관**: name·username·email 표시는 `AuthContext`(SDK `getCachedUser`/`fetchMe`) 소스. 저장 후 profileData 는 refetch(M6 ② 패턴). **부팅 세션 복원 = SDK `restoreSession()`**(v0.17.0 — refresh token 이 httpOnly 쿠키라 스토리지로 세션 판정 불가, 서버 왕복 silent-refresh; `/setup` 게이트 동형. 상세 = `auth.md §2.10`).
 
 #### `/automation` 자동화 화면 (§11-2, U4 보기 + U5 편집)
 
@@ -719,21 +719,21 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 **선형 마법사 스텝:**
 | # | 스텝 | 메커니즘 | 필수 |
 |---|---|---|---|
-| 1 | **최초 관리자 생성** | `AuthSetupClient.bootstrap({admin:{email,password,name}})`(keyless). 거주자 role/group·S2S 클라이언트 등 seed=**SEED_FILE**(D19, 위저드 미입력) | ✅ |
+| 1 | **최초 관리자 생성** | `AuthSetupClient.bootstrap({admin:{username,email,password,name}})`(keyless — username=로그인 아이디(불변)·name=표시이름 분리 입력, v0.17.0). 거주자 role/group·S2S 클라이언트 등 seed=**SEED_FILE**(D19, 위저드 미입력) | ✅ |
 | 2 | **세대 설정** | `PUT /api/household`(household_name·address·timezone·locale, address→lat/lon 서버 파생) | ✅ |
 | 3 | **공간 등록** | `POST /api/spaces` (바디 `{name}`)→서버 id 반복 | 권장(≥1, skip 가능) |
-| 4 | **세대원 등록** | `authClient.admin.createUser({email,name,password(임시),profileData})`(admin:* 세션, 메일 미발송·즉시 ACTIVE) + 거주자 role/group 멤버십 할당. 관리자 본인=이미 거주자 | skip 가능(M7서 추가) |
+| 4 | **세대원 등록** | `authClient.admin.createUser({username,email,name,password(임시),profileData})`(admin:* 세션, 메일 미발송·즉시 ACTIVE — username 필수 v0.17.0, email 미입력 시 `<username>@family.local` 가상 생성) + 거주자 role/group 멤버십 할당. 관리자 본인=이미 거주자 | skip 가능(M7서 추가) |
 | 5 | **본인 보안(권장)** | `setPin({currentPassword,newPin})`(월패드 chat·§9-A 해제 전제) + `passkeyRegisterInitiate/Verify`(강인증) | skip 가능(/profile U12) |
 | 6 | **완료** | → `/`(홈) 전환 | — |
 
 *   **스텝4 방식(확정)**: 관리자가 세대원 계정을 **직접 생성**(admin.createUser, 임시 비번)하고, 세대원은 이후 `/profile`(U12)에서 본인 비밀번호·PIN·Passkey를 설정. 단일세대=가족 물리 동석이라 임시 비번 핸드오프 현실적, 메일 인프라 불요. **M7 런타임 온보딩도 동일 메커니즘**(admin.createUser + 멤버십).
 *   **필수/skip**: 1·2 필수, 3 권장(≥1 공간), 4·5 skip 가능(나중에 `/admin/members`·`/profile`). 5(본인 PIN·Passkey)는 월패드 chat·강인증 전제라 **권장 프롬프트**.
-*   **재진입 멱등 계약 (2026-06-22 확정 — 뒤로·재개 중복/덮어쓰기 차단)**: 각 스텝은 진입 시(신규/재개/뒤로 무관) **서버 상태를 먼저 GET**하고, 쓰기는 **현재 서버 목록 대비 낱개 diff**로 한다 — **"다음" 시 전체 재제출(맹목 재-POST) 금지**. 근거: `POST /api/spaces`·`admin.createUser`는 **append-only**(spaces=`db.go:253` INSERT, ON CONFLICT 없음 → 서버-id 전환 시 재호출=중복 공간; createUser=중복 email 에러).
+*   **재진입 멱등 계약 (2026-06-22 확정 — 뒤로·재개 중복/덮어쓰기 차단)**: 각 스텝은 진입 시(신규/재개/뒤로 무관) **서버 상태를 먼저 GET**하고, 쓰기는 **현재 서버 목록 대비 낱개 diff**로 한다 — **"다음" 시 전체 재제출(맹목 재-POST) 금지**. 근거: `POST /api/spaces`·`admin.createUser`는 **append-only**(spaces=`db.go:253` INSERT, ON CONFLICT 없음 → 서버-id 전환 시 재호출=중복 공간; createUser=중복 username/email 에러).
     | 스텝 | 진입 시 GET | 쓰기 단위 | 재진입 시 |
     |---|---|---|---|
     | 3 세대(household) | `GET /api/household`(GAP A) → 폼 prefill | `PUT`(upsert·전체 치환) | prefill로 기존값 표시, 빈 폼 덮어쓰기 방지 |
     | 4 공간(spaces) | `GET /api/spaces` → 칩/리스트 렌더 | 추가=`POST {name}`·삭제=`DELETE /{id}`(낱개) | 이미 만든 공간 표시, 추가분만 POST |
-    | 5 세대원(members) | `GET /api/member-profiles`(admin:*) → 리스트 | 추가=`admin.createUser`(신규 이메일만) | 이미 등록자 표시, 신규만 createUser |
+    | 5 세대원(members) | `GET /api/member-profiles`(admin:*) → 리스트 | 추가=`admin.createUser`(신규 아이디만) | 이미 등록자 표시, 신규만 createUser |
     이는 §11-12 진입 가드 "GET-우선" 전제의 구체 계약이며, GAP A(`GET /api/household`)·GAP B(`POST /api/spaces` 서버-id)가 이 계약의 **선결 조건**이다. (평시 M2·M3·M6 admin 화면은 본래 GET→리스트→낱개 쓰기 구조라 동일 계약을 이미 충족 — 마법사가 같은 패턴을 재사용하면 된다.)
 *   **마법사 ↔ 운영 화면 = 공유-분기 경계 (2026-06-22 확정 — 별개 UI, 특례 없음)**: 부트스트랩 화면(`/setup` 스텝)과 운영 화면(`/admin/spaces`·`/admin/members`)은 **별개 UI**다 — 같은 기능을 쓰더라도 과업 프레이밍이 다르다(마법사=선형·가이드·추가 위주 / 운영=임의접근·full CRUD·파괴적 포함). **공유되는 것은 UI가 아니라 그 아래 계층**: API·데이터 계약·검증·reconcile 계약·폼 프리미티브(`@omnihub/ui` R1 *로직 공유/인스턴스 앱 소유*, §11-11). 셸·노출 조작 집합·톤·크롬은 분기한다.
     *   **파괴적 조작 = 운영 인터셉터 재사용, 백엔드 특례 0**: 공간 삭제(critical)는 마법사에서도 **기존 전역 critical 승격 인터셉터(§11-6 항목 "전역 critical 승격 인터셉터")를 그대로 재사용**한다. **웹 critical 승격 = PASSWORD/MFA**(§2 2단계, frontend.md 위 단말별 표)이고 사용자는 **스텝1에서 비밀번호를 이미 생성**했으므로, 스텝4 오타 공간 삭제 → `403 critical-required` → 비밀번호 모달 → 자동 재개가 막힘없이 동작한다. ⚠️ **부트스트랩 critical 면제 같은 백엔드 특례를 두지 않는다**(critical 우회 경로 신설 = 보안 악취 + `configured` 신호는 스텝4 첫 공간 추가 시 true로 뒤집혀 "부트스트랩 중" 판정식으로 신뢰 불가).

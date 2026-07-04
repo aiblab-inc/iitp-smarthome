@@ -1,12 +1,12 @@
 # 시드 테스트 매트릭스 — `home-seed`가 풀어주는 테스트 항목 (2026-06-23)
 
-`tools/home-seed`(정본 `test-bootstrap-tool.md §12`)가 깔아둔 픽스처로 **무엇을 테스트할 수 있는가**를 도메인별로 그룹화한 테스트 계획 정본. 라이브 E2E(aib-auth v0.15.0 풀스택, 커밋 `f831adf`)에서 픽스처 생성이 실증됨.
+`tools/home-seed`(정본 `test-bootstrap-tool.md §12`)가 깔아둔 픽스처로 **무엇을 테스트할 수 있는가**를 도메인별로 그룹화한 테스트 계획 정본. 라이브 E2E(aib-auth v0.15.0 풀스택, 커밋 `f831adf`)에서 픽스처 생성이 실증됨. (2026-07-04: aib-auth v0.17.0 정합으로 시드 계정에 `username` 추가(admin·mom)·login/bootstrap/createUser 바디 username 전환 — 라이브 재실증은 스택 기동 시.)
 
 ## 시드 픽스처 요약 (`deploy/seeds/home.json`)
 
 | 픽스처 | 내용 |
 |---|---|
-| 신원 3 | `admin@omnihub.test`(홈오너 = `admin:*`+`omnihub:resident`) · `mom@omnihub.test`(PIN 1234) · `dad@omnihub.test`(PIN 5678) — 전원 pw `Passw0rd!` |
+| 신원 | username `admin`(아빠·홈오너 = `admin:*`+`omnihub:resident`, PIN 5678, email admin@omnihub.test) · `mom`(거주자, PIN 1234, email mom@omnihub.test) — 전원 pw `Passw0rd!`, 로그인=username(v0.17.0) |
 | 공간 5 | 거실·안방·주방·현관·욕실 (sim_space `living`/`bedroom`/`kitchen`/`entrance`/`bathroom`) |
 | 매터 기기 15 | 커미셔닝 + 공간 할당 완료 (거실4·안방4·주방2·현관3·욕실2) |
 | 재실 기기 2 | mom-phone(BSSID 2) · dad-phone(BSSID 1) |

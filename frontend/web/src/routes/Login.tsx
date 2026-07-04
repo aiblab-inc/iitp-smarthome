@@ -8,7 +8,7 @@ import { useAuth } from '../AuthContext';
 export function Login() {
   const { isAuthed, loading, refresh } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [mode, setMode] = useState<'password' | 'mfa'>('password');
   const [mfaToken, setMfaToken] = useState('');
@@ -28,7 +28,7 @@ export function Login() {
     setError(null);
     setBusy(true);
     try {
-      const result = await authClient.login({ email, passwordHash: password });
+      const result = await authClient.login({ username, passwordHash: password });
       if ('mfaRequired' in result && result.mfaRequired) {
         if (result.mfaSetupRequired) {
           setError('MFA 등록이 필요한 계정입니다. 모바일/설정에서 MFA를 먼저 등록해 주세요.');
@@ -40,7 +40,7 @@ export function Login() {
         await succeed();
       }
     } catch (err: any) {
-      setError(err?.message || '로그인에 실패했습니다. 이메일과 비밀번호를 확인해 주세요.');
+      setError(err?.message || '로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요.');
     } finally {
       setBusy(false);
     }
@@ -62,18 +62,18 @@ export function Login() {
 
   const onPasskey = async () => {
     setError(null);
-    if (!email) {
-      setError('패스키 로그인을 위해 이메일을 먼저 입력해 주세요.');
+    if (!username) {
+      setError('패스키 로그인을 위해 아이디를 먼저 입력해 주세요.');
       return;
     }
     setBusy(true);
     try {
-      const { hasPasskey } = await authClient.getPasskeyUserStatus(email);
+      const { hasPasskey } = await authClient.getPasskeyUserStatus(username);
       if (!hasPasskey) {
-        setError('이 이메일에 등록된 패스키가 없습니다. 비밀번호로 로그인해 주세요.');
+        setError('이 아이디에 등록된 패스키가 없습니다. 비밀번호로 로그인해 주세요.');
         return;
       }
-      const { options, challengeToken } = await authClient.passkeyLoginInitiate(email);
+      const { options, challengeToken } = await authClient.passkeyLoginInitiate(username);
       const authenticationResponse = await startAuthentication({ optionsJSON: options });
       await authClient.passkeyLoginVerify({ authenticationResponse, challengeToken });
       await succeed();
@@ -94,9 +94,9 @@ export function Login() {
 
         {mode === 'password' ? (
           <form onSubmit={onPassword} className="auth-form">
-            <label>이메일
-              <input type="email" autoComplete="username" value={email}
-                onChange={(e) => setEmail(e.target.value)} required autoFocus />
+            <label>아이디
+              <input type="text" autoComplete="username" value={username}
+                onChange={(e) => setUsername(e.target.value)} required autoFocus />
             </label>
             <label>비밀번호
               <input type="password" autoComplete="current-password" value={password}

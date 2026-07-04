@@ -33,7 +33,7 @@ services:
 
   auth-server:
     restart: unless-stopped
-    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.16.0
+    image: registry.gitlab.com/aiblab/service/aib-auth/auth-server:v0.17.0
     environment:
       DATABASE_URL: "file:/app/data/dev.db"
       PORT: "3000"
@@ -52,6 +52,14 @@ services:
       MFA_TOTP_ENABLED: "true"
       MFA_TOTP_REQUIRED: "false"
       MFA_PASSKEY_ENABLED: "true"
+      # ── v0.17.0 refresh token httpOnly 쿠키 계약 ──
+      SESSION_ABSOLUTE_EXPIRY: "30d"                    # 세션 절대 수명 상한(sliding 7d와 별개)
+      REFRESH_COOKIE_PERSISTENT: "false"                # 세션 쿠키 — 브라우저 종료 시 로그아웃(확정)
+      REFRESH_COOKIE_PATH: "/idp"                       # 브라우저 가시 경로 기준(Tyk /idp 프리픽스)
+      REFRESH_COOKIE_SAMESITE: "lax"                    # 웹은 same-origin(/idp 프록시)이라 Lax로 충분
+      REFRESH_COOKIE_SECURE: "${REFRESH_COOKIE_SECURE:-false}"   # dev=http(false), prod HTTPS 에서 true
+      # 자격증명 CORS — 쿠키 흐름은 와일드카드 불가, origin 콤마 목록(기본 dev: Tyk 진입점+Vite)
+      CORS_ALLOWED_ORIGIN: "${CORS_ALLOWED_ORIGIN:-http://localhost:8080,http://localhost:5173}"
       # ── 변경가능(.env 주입, 미설정 시 dev 기본) — 도메인·인프라·브랜딩 의존 ──
       TOTP_ISSUER: "${TOTP_ISSUER:-AIBLab}"                       # authenticator 표시 브랜딩
       PASSKEY_RP_ID: "${PASSKEY_RP_ID:-localhost}"               # WebAuthn RP ID = 서비스 도메인(prod 필수 교체)

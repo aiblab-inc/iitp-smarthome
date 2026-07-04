@@ -345,7 +345,7 @@ Gateway가 기기 할당 등 프로필 변경 시 Redis Hash에 `spaces` 및 `de
 OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 플랫폼의 가입 파이프라인에 의존하며 로컬 `users` 테이블을 소유하지 않습니다. **단 "이 세대의 거주자로 만들기"(=`omnihub:resident` scope 부여 + `omnihub-residents` 그룹 추가, enterprise면 승인)는 OmniHub 관리자 웹이 담당**한다(2026-06-18, 3종 프런트 #2 — scope=aib-auth admin API·그룹=Gateway S2S(RP 전제 2), 가입·비밀번호·MFA 등 계정 라이프사이클은 aib-auth. 정본 `frontend.md §11`).
 
 ```
-사용자: 가입 요청 ──► auth-core (Port 3000) ──► 이메일 OTP 검증 완료 (ACTIVE 상태)
+사용자: 가입 요청(username=로그인 아이디, v0.17.0) ──► auth-core (Port 3000) ──► 이메일 OTP 검증 완료 (ACTIVE 상태)
                                                        │
                                                        ▼ [JWT 발급 및 클라이언트 전달]
                                                   Tyk Gateway 최전방 통제 진입
@@ -355,7 +355,7 @@ OmniHub는 자체적인 가입 승인 화면을 소유하지 않고, `aib-auth` 
                                      OmniHub는 로컬 DB 조회 없이 헤더로 즉각 권한 인가
 ```
 
-1.  **가입 및 인증**: 사용자가 클라이언트 앱을 통해 `auth-core`에 가입하고 이메일 인증을 통과하면 계정이 `ACTIVE` 상태가 됩니다.
+1.  **가입 및 인증**: 사용자가 클라이언트 앱을 통해 `auth-core`에 가입하고(로그인 식별자=**username**, v0.17.0 — email 은 연락·복구용) 이메일 인증을 통과하면 계정이 `ACTIVE` 상태가 됩니다. 로그인 후 refresh token 은 **httpOnly 쿠키**로만 운반된다(`auth.md §2.10`).
 2.  **동기화 소멸**: OmniHub가 로컬 DB에 사용자를 직접 저장하지 않으므로, 백채널을 통한 번거로운 사용자 데이터 동기화(Sync) 코드 및 API 파이프라인이 존재하지 않으며 원천적으로 데이터 정합성 충돌이 예방됩니다.
 3.  **헤더 신뢰 인가**: Gateway와 Agent는 오직 Tyk Gateway가 주입하는 신뢰 헤더(`X-User-Id`, `X-User-Role`)만을 읽어 도메인 인가를 동기적으로 실시간 처리합니다.
 
@@ -560,7 +560,7 @@ Agent (SUBSCRIBE) ────────► manifest 수신 시 즉시 gRPC Cl
     *   **재실 하트비트 (`/api/presence/heartbeat`)**: `"use_keyless": true` (D23-2 G2). 백그라운드 보고가 단기 JWT에 의존하지 않도록, Gateway가 `X-Presence-Token`(기기 presence 토큰, SQLite `presence_devices` 해시 조회)을 직접 검증한다. `/ws` OTT와 동형 패턴. (발급 라우트 `/api/presence/device/register`는 일반 JWT 경로.)
     *   **메인 Gateway API (`/api/*`)**: `"use_keyless": false` 설정으로 완벽 통제하고, RS256 JWT 서명 검증을 의무화합니다. (gateway listen이 구 catch-all `/`에서 `/api/`로 이동 — `/`는 프론트 정적 진입으로 분리. 전체 ingress 토폴로지·`/idp` 분리 정본 = `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지".)
 *   **RS256 JWT 서명 검증 및 식별 필드 매핑**: Tyk Gateway가 `auth-core`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks.json`)에서 RS256 공개키를 실시간 폴링하여 JWT 서명을 완벽하게 검증합니다 (`enable_jwt: true`, `jwt_jwks_url` 바인딩). 특히, Tyk의 세션 및 클라이언트 정책 식별자가 JWT Header의 `kid`값으로 오인되어 캐시 룩업 에러(`key not found`)를 내는 것을 방지하기 위해, `"jwt_identity_base_field"`와 `"jwt_client_base_field"`를 모두 사용자 고유 UUID인 **`"sub"`**로 정확히 매핑하여 인가를 완성합니다.
-*   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고 (`global_headers_remove`), JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Role`, `X-User-Email`)를 `$tyk_context` 변수를 통해 안전하게 주입하여 내부망으로 릴레이합니다.
+*   **위조 헤더 제거 및 신뢰 헤더 주입**: 외부에서 인입된 `X-User-*` 헤더를 즉시 제거하고 (`global_headers_remove`), JWT 검증 성공 시 Tyk가 신뢰할 수 있는 사용자 정보 헤더(`X-User-Id`, `X-User-Username`(v0.17.0), `X-User-Role`, `X-User-Email`)를 `$tyk_context` 변수를 통해 안전하게 주입하여 내부망으로 릴레이합니다.
 *   **분산 트레이싱 헤더 (`X-Request-Id` & `X-Correlation-Id`) 안전 격리 및 전파**:
     *   **`X-Request-Id`**: 클라이언트로부터 유입되는 외부 트레이스 ID를 강제로 제거(`global_headers_remove`)하여 인젝션 및 변조 위협을 차단한 뒤, Tyk가 매 요청마다 고유하게 발급한 보안 고유 요청 UUID(`$tyk_context.request_id`)를 `X-Request-Id` 헤더로 주입해 다운스트림 gRPC 트레이싱 사슬에 전달합니다.
     *   **`X-Correlation-Id`**: **비즈니스 트랜잭션 단위** 인과 ID다(aib-auth v0.11.0). 브라우저 SDK는 기본적으로 발급하지 않으며 `withTransaction()`/`beginTransaction()`으로 묶은 요청들에만 동일 값을 실어 보낸다 — 즉 "세션 전체 하나의 ID"가 아니라 명시적 트랜잭션 경계 단위다. 인입 시 임의 제거 대상에서 제외해 백엔드로 pass-through 전파하되, **부재 시(평시 단일 요청·raw WebSocket·S2S 직접호출) 백엔드가 `X-Request-Id` 값으로 폴백**해 흐름 연속성을 보장한다(정본 계약 `ipc-contracts.md §8.5`).
@@ -988,8 +988,8 @@ Gateway는 **사실(주소·타임존)만** 소유하고, 벤더 특수 가공�
 First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md §11-12, 또는 웰패드)
   ├─[감지] GET /api/setup/status → configured? ── 예 ──► 일반 홈 화면
   │            │ 아니오 (missing[] 단계부터 재개)
-  ├─① 관리자 생성   POST /setup/bootstrap (AuthSetupClient, keyless) → admin + RBAC seed(SEED_FILE)
-  ├─② 로그인        POST /auth/login → JWT(omnihub:resident)        (이후 인증 호출)
+  ├─① 관리자 생성   POST /setup/bootstrap (AuthSetupClient, keyless — admin{username,email,password,name}) → admin + RBAC seed(SEED_FILE)
+  ├─② 로그인        POST /auth/login {username,password} → JWT(omnihub:resident)  (이후 인증 호출; refresh=httpOnly 쿠키 §auth 2.10)
   ├─③ 세대 설정      PUT /api/household   (거주자; 세대명·주소·타임존·locale — 좌표 lat/lon 서버 파생)
   ├─④ 공간          POST /api/spaces (바디 {name})→서버 id  ← 기본 아파트 템플릿 제안 후 편집 (D3)
   ├─⑤ 세대원 등록    admin.createUser(SDK, admin:*) + 거주자 role/group 멤버십  (건너뛰기 가능 — 평시 M7서 추가)
@@ -1000,7 +1000,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 - **first-run 감지 (D5)**: Gateway `GET /api/setup/status`(keyless)가 aib-auth `/setup/status`(admin 존재) + 자체 household(주소·공간)를 **복합 집계**하여 `{configured, missing:[admin|address|spaces]}` 반환. 웰패드는 한 번 호출로 마법사 재개 지점을 안다(resumable). 프론트는 얇게 유지(로직은 Gateway).
 - **완료 조건**: `bootstrapped(aib-auth)` ∧ `address` ∧ `spaces>0`. owner 프로필은 선택.
 - **인증 전환**: ①은 토큰 전이라 keyless. ①은 토큰을 반환하지 않으므로 ②에서 별도 로그인해 `omnihub:resident` scope JWT 획득 후 ③부터 인증 호출.
-- **재개 판정 = 3입력 합성 (2026-06-22 명문화)**: `missing[]`은 `bootstrapped+address+spaceCount`만 담고 **로그인 여부는 미인코딩**(keyless). ①직후 종료 시 admin존재·토큰부재라, 재시작 status `{configured:false, missing:[address,spaces]}`를 보고 ③(authed PUT)로 점프하면 **401**. 따라서 재개는 ① `missing[]` ② **로컬 세션 유효성** ③ `getStatus().bootstrapped` 3입력으로 판정하고, **불변식 `bootstrapped && 세션없음 → ② 강제 로그인`**(authed 스텝 진입 전제). 각 컬렉션/폼 스텝은 진입 시 서버 GET-우선 prefill/reconcile(맹목 재-POST 금지 — ④ spaces append-only `db.go:253`·⑤ createUser 중복 email은 GAP A/B reconcile로 차단). 상세 규격 `frontend.md §11-12` 진입 가드. **완료 경계**: `configured`는 `spaces>0`(④)에서 true → ⑤⑥은 동일 세션 tail, 중단 시 `/admin/members`·`/profile`로 이연(의도).
+- **재개 판정 = 3입력 합성 (2026-06-22 명문화)**: `missing[]`은 `bootstrapped+address+spaceCount`만 담고 **로그인 여부는 미인코딩**(keyless). ①직후 종료 시 admin존재·토큰부재라, 재시작 status `{configured:false, missing:[address,spaces]}`를 보고 ③(authed PUT)로 점프하면 **401**. 따라서 재개는 ① `missing[]` ② **세션 유효성(SDK `restoreSession()` — refresh 쿠키 서버 왕복, v0.17.0)** ③ `getStatus().bootstrapped` 3입력으로 판정하고, **불변식 `bootstrapped && 세션없음 → ② 강제 로그인`**(authed 스텝 진입 전제). 각 컬렉션/폼 스텝은 진입 시 서버 GET-우선 prefill/reconcile(맹목 재-POST 금지 — ④ spaces append-only `db.go:253`·⑤ createUser 중복 username/email은 GAP A/B reconcile로 차단). 상세 규격 `frontend.md §11-12` 진입 가드. **완료 경계**: `configured`는 `spaces>0`(④)에서 true → ⑤⑥은 동일 세션 tail, 중단 시 `/admin/members`·`/profile`로 이연(의도).
 
 ### 5. API 표면
 
@@ -1284,7 +1284,7 @@ First-Run 마법사  (세대주 진행 — 웹 admin /setup 실현 frontend.md �
 | 의존 | 대조 소스 | 핵심 단언 | 판정 | 증거 |
 |---|---|---|---|---|
 | **matter.js** | `~/Documents/matter.js`(로컬 dev 체크아웃 `0.0.0-git` — 검증 심볼은 안정 API 영역; 핀 `^0.17.1`은 실릴리스라 유지) | M1 클러스터 ID 11종 · M2 Event 패스스루(`subscribeAllAttributesAndEvents`) · M4 availability(`PairedNode.NodeStates`·cl57 reachable·`isIntermittentlyConnected`) · M6 능동 Read · M7 DoorLock 임시증(`SetYearDaySchedule`+UserType `YearDay/Disposable/Expiring`) · M8 BLE-옵셔널 IP 커미셔닝 | ✅ | M1 11종 ID 정확 · M2 `PairedNode.ts:801/672/689` · M4 `PairedNode.ts:83/267`·`NodePhysicalProperties.ts:33`(=설계 매핑과 동일) · M6 `ClusterClient.ts:88` · M7 `door-lock.d.ts:1148/3888/3903` · M8 `CommissioningController.ts:399` |
-| **aib-auth** | `~/Documents/aib-auth/docs`(정본 스펙 `swagger.json`=`0.0.0-dev`) | verify→`{active,user{id,email,name},roles,groups,user_scopes[],scope}`(G5/N8 단일콜) · getUserScopes `{active,elevatable}` · `search?profileKey`(N1 역조회 폴백) · elevate(step-up) · `/setup/bootstrap` keyless · Tyk `X-Request-Id`/`X-Correlation-Id` · **S2S 강제 세션 revoke 부재**(킬스위치 제거 근거) | ✅ | verify `swagger.json:1517-1600` 필드 단위 일치 · getUserScopes `:1944` · search `:1760`(flat key) · elevate `api_reference.md:1591` · bootstrap `:133` · trace guide `:19` · revoke=`/auth/logout`(self)·MFA-disable 부수효과뿐, S2S `/internal` revoke 라우트 부재 확인 |
+| **aib-auth** | `~/Documents/aib-auth/docs`(정본 스펙 `swagger.json`=`0.0.0-dev`) | verify→`{active,user{id,username,email,name},roles,groups,user_scopes[],scope}`(username 가산 v0.17.0)(G5/N8 단일콜) · getUserScopes `{active,elevatable}` · `search?profileKey`(N1 역조회 폴백) · elevate(step-up) · `/setup/bootstrap` keyless · Tyk `X-Request-Id`/`X-Correlation-Id` · **S2S 강제 세션 revoke 부재**(킬스위치 제거 근거) | ✅ | verify `swagger.json:1517-1600` 필드 단위 일치 · getUserScopes `:1944` · search `:1760`(flat key) · elevate `api_reference.md:1591` · bootstrap `:133` · trace guide `:19` · revoke=`/auth/logout`(self)·MFA-disable 부수효과뿐, S2S `/internal` revoke 라우트 부재 확인 |
 | **rrule-go** | `~/go/pkg/mod/.../rrule-go@v1.8.2` | S1 발화 경로 `.After(now-1min, true)` | ✅ | `RRule.After(dt time.Time, inc bool)` `rrule.go:933` · `Set.After` `rruleset.go:205` — 시그니처 정확 일치 |
 
 ### 24.2 검증 중 발생한 정정·주의
@@ -1481,7 +1481,7 @@ matter는 device_type을 경계(proto·GetNodes·카탈로그)에서 **숫자로
 |---|---|---|---|
 | **클린**(미부트스트랩) | `setup` | 무인증 | `/setup` first-run 마법사 6스텝(부트스트랩→keystone 로그인→세대→평면도→세대원→완료+PIN 안내) |
 | **시드**(configured) | `auth-admin`→`web-admin` | admin(아빠, `admin@omnihub.test`) | 세대 설정(M2)·구성원(M6) 시드 prefill, **'관리' 내비 노출** |
-| **시드** | `auth-user`→`web-user` | resident(엄마, `mom@omnihub.test`) | 홈 2-pane·프로필(이메일 read-only 시드값), **'관리' 내비 부재**(scope 게이팅) |
+| **시드** | `auth-user`→`web-user` | resident(엄마, username `mom`) | 홈 2-pane·프로필(이메일 read-only 시드값), **'관리' 내비 부재**(scope 게이팅) |
 | **시드** | `wallpad` | client 토큰(자동 부트스트랩) | 셸·제어 캔버스([평면도\|그리드])·chat PIN 드로어(이름선택 아빠·엄마→PIN) |
 
 **mutation 커버리지(2026-06-30 추가, 쓰기·승격·CRUD — 읽기 spec과 분리):** 읽기 spec(렌더/prefill)은 멱등·무한재실행이고, 상태변경은 별 spec(`admin/mutations.spec.ts`·`user/mutations.spec.ts`)으로 분리(읽기보다 알파벳 뒤 → 읽기 먼저). 전략=단방향(재시드 전제)이나, 각 테스트가 **원복(이름변경) 또는 자기정리(create→delete)**라 실제로는 재시드 없이 재실행 가능. ① **critical 승격(step-up)** = 빈 공간 생성→삭제 시 `fetchWithStepUp` 403→`StepUpModal` 비밀번호 재입력→elevate→DELETE 재시도 성공(행 소멸로 검증). repo 밖 aib-auth 승격 정책(비밀번호→`omnihub:critical` 발급·PASSWORD 메서드 제공)을 실증하는 유일 경로라 **단독 최우선 실행**으로 검증. ② **쓰기+토스트** = 세대 설정 저장(admin)·프로필 이름 변경(resident) → 토스트 + 재진입 영속 확인 후 baseline 원복. ③ **자동화 CRUD(3 action_type 전수)** = control(자연어)·notify(severity/audience/template)·direct_control(node-1 invoke on, 기본 ep1/cl6) 각 규칙 생성(기본 recurring 08:00=유효 cron)→목록 반영→삭제(행 소멸). ④ **기기 제어 토글 WS 왕복** = 거실등 토글 → 낙관적 갱신(`store.optimistic` 2000ms 롤백창) → `ws.sendControl` → matter-sim `device_state` 확정. **롤백창 경과 후 토글 상태 유지**가 WS 왕복 도착 증거(낙관적 단독과 구분) + 에러배너(`응답 없음`) 부재 단언 → 원복. **web(home DevicePane)·월패드(grid, device 세션=client 토큰·sync+control 허용·PIN 불요) 양쪽** 검증(공유 `DeviceCardView` → 동일 선택자; 월패드는 `wallpad/control.spec.ts`). 토스트는 auto-dismiss(3s) 라 단언은 **durable outcome(행 소멸·영속값·토글 상태)** 중심. ⑤ **2-탭 교차화면 동기(WS 왕복 결정적 증명)** = 같은 context 두 페이지(독립 WS) → 탭 A 토글 시 무조작 탭 B 가 **오직 Gateway `device_state` 브로드캐스트로만** 반영(B 는 낙관적 갱신 없음 → 교차클라 실시간 동기 입증) → 원복. ⑥ **월패드 chat PIN 위임 인증(전체 흐름)** = 대화→이름 선택(엄마)→PIN(`1234`)→`POST /api/wallpad/chat-auth`(Gateway gateway-s2s→aib-auth `IssuePinToken`→OTT)→chat WS OTT 핸드셰이크→phase `active`(composer 노출)로 검증. repo 밖 aib-auth PIN 검증 의존이라 **단독 우선 검증**. 발화(send)는 인증 성공까지만(발화 자체 제외). **chat 발화 LLM 경로는 의도적 제외(검증 불가 아님)**: "거실등 켜줘"→agent→LLM→`control_device`→matter-sim→`device_state`의 **도구 부작용(기기 상태)은 결정적으로 단언 가능**(LLM 문구는 비결정이라 미단언)이나, ⓐ Ollama+모델 환경 의존 ⓑ 추론 지연(수 초~)·flaky 이유로 빠른 결정적 suite에서 분리 보류(필요 시 별도 opt-in project). **commissioning_result 토스트는 범위 제외**(web 유일 WS→토스트지만 실 커미셔닝 유발 필요·flaky) — web 제어 성공 경로엔 토스트 없음(실패만 인라인 에러).

@@ -93,16 +93,17 @@ export function SetupWizard() {
   const [loading, setLoading] = useState(true); // Start as loading to check status first
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Step 1: Admin account
+  // Step 1: Admin account — username(로그인 아이디, 불변)과 name(표시이름)은 별개 필드(v0.17.0).
   const [adminEmail, setAdminEmail] = useState('');
   const [adminUsername, setAdminUsername] = useState('');
+  const [adminName, setAdminName] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPasswordConfirm, setAdminPasswordConfirm] = useState('');
 
-  // Step 2: Login / Session / Resume — 세션은 SDK(authClient)가 단일 소유(BrowserLocalStorage).
-  // `authed` = SDK 세션 보유 여부(구 omnihub_token 신호 대체) — 마운트 시 getCachedUser 로 초기화.
+  // Step 2: Login / Session / Resume — refresh token 은 httpOnly 쿠키(v0.17.0)라 스토리지로 세션을
+  // 판정할 수 없다. `authed` = 마운트 시 restoreSession(서버 왕복 silent-refresh)으로 초기화.
   const [authed, setAuthed] = useState(false);
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
   // Step 3: Household
@@ -129,26 +130,29 @@ export function SetupWizard() {
   const pxToMX = (px: number) => (px - offsetX) / scale;
   const pxToMY = (py: number) => (py - offsetY) / scale;
 
-  // 세대원 = 이름·이메일만(setup 은 minimal 생성 — admin.createUser, §11-13 "신규 이메일만").
+  // 세대원 = 이름·아이디(·이메일)만(setup 은 minimal 생성 — admin.createUser, §11-13 "신규 아이디만").
   // 전원 resident 자동배정(seed assign_on_activation) — caregiver/admin 지정은 운영 화면 M6/M7
   // (/admin/members) 책임(setup 은 역할 선택을 두지 않는다 — createUser 가 role 미전달이라 무동작이었음).
   // 상세 5레이어 프로필도 M6 에서 편집한다(setup 에서 수집 안 함).
   interface MemberProfile {
-    name: string;
+    name: string;               // 표시이름
     role: string;               // 'admin'(본인 skip 마커) | 'resident' — setup 내부용(사용자 선택 아님)
-    email?: string;             // Member's login email (required by aib-auth)
+    username?: string;          // 로그인 아이디(불변, v0.17.0 식별자) — admin 항목은 표시용
+    email?: string;             // 연락·복구용 이메일 (createUser 필수 — 미입력 시 가상 생성)
   }
 
   // Step 5: Family Members (Default to including the registered Admin)
   const [members, setMembers] = useState<MemberProfile[]>(() => {
-    const savedAdmin = localStorage.getItem('admin_username') || '관리자';
+    const savedName = localStorage.getItem('admin_name') || '관리자';
+    const savedUsername = localStorage.getItem('admin_username') || 'admin';
     const savedEmail = localStorage.getItem('admin_email') || 'admin@example.com';
-    return [{ name: `${savedAdmin} (나)`, email: savedEmail, role: 'admin' }];
+    return [{ name: `${savedName} (나)`, username: savedUsername, email: savedEmail, role: 'admin' }];
   });
   const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberUsername, setNewMemberUsername] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   // step5 에서 SDK 로 생성한 세대원의 임시 자격 — step6(완료)에서 관리자에게 핸드오프용으로 표시.
-  const [createdCreds, setCreatedCreds] = useState<{ name: string; email: string; password: string }[]>([]);
+  const [createdCreds, setCreatedCreds] = useState<{ name: string; username: string; email: string; password: string }[]>([]);
 
   // Derive selected room metadata
   const selectedRoom = useMemo(() => {
@@ -230,12 +234,13 @@ export function SetupWizard() {
   };
 
 
-  // Detect setup status on mount. 세션 유무는 SDK getCachedUser(BrowserLocalStorage)로 판정 —
+  // Detect setup status on mount. 세션 유무는 restoreSession(서버 왕복)으로 판정 — refresh token 이
+  // httpOnly 쿠키(v0.17.0)라 캐시(getCachedUser)만으로는 쿠키 생사를 알 수 없다.
   // configured/missing 집계는 keyless `GET /api/setup/status`(apiGet=fetchWithStepUp, 무세션 허용).
   useEffect(() => {
     const checkSetupStatus = async () => {
       try {
-        const hasSession = !!(await authClient.getCachedUser());
+        const hasSession = !!(await authClient.restoreSession().catch(() => null));
         setAuthed(hasSession);
 
         const res = await apiGet<{ configured?: boolean; missing?: string[] }>('/api/setup/status').catch(() => null);
@@ -277,7 +282,7 @@ export function SetupWizard() {
 
     try {
       if (step === 1) {
-        if (!adminEmail || !adminUsername || !adminPassword) {
+        if (!adminEmail || !adminUsername || !adminName || !adminPassword) {
           throw new Error('모든 필드를 입력해 주세요.');
         }
         if (adminPassword !== adminPasswordConfirm) {
@@ -286,20 +291,22 @@ export function SetupWizard() {
 
         // 최초 관리자 생성 = aib-auth setup 부트스트랩(설계 frontend.md:387 — AuthSetupClient).
         // `/idp/setup/bootstrap` 무세션 호출(scope·role·client 는 서버 SEED_FILE 이 적용).
-        await setupClient.bootstrap({ admin: { email: adminEmail, password: adminPassword, name: adminUsername } });
+        const username = adminUsername.trim().toLowerCase();
+        await setupClient.bootstrap({ admin: { username, email: adminEmail, password: adminPassword, name: adminName } });
         // keystone(best-effort) — 부트스트랩은 토큰을 반환하지 않으므로 즉시 SDK 세션을 확립해 step2 를
         // 자동 통과시킨다. 실패해도(예: 가입 모드별 추가 게이트) step2 의 [다음] 은 !authed 면 비활성이라
         // 사용자가 로그인 폼으로 복구한다 — 여기서 throw 하면 catch→재시도가 bootstrap 을 재호출해
         // 409(already-bootstrapped) 영구 stuck 이 되므로 keystone 은 절대 흐름을 막지 않는다.
         try {
-          await authClient.login({ email: adminEmail, passwordHash: adminPassword });
+          await authClient.login({ username, passwordHash: adminPassword });
           setAuthed(true);
         } catch { /* 세션 미확립 → step2 로그인 폼으로 폴백(다음-게이트가 세션 보장) */ }
-        localStorage.setItem('admin_username', adminUsername);
+        localStorage.setItem('admin_username', username);
+        localStorage.setItem('admin_name', adminName);
         localStorage.setItem('admin_email', adminEmail);
-        setMembers([{ name: `${adminUsername} (나)`, email: adminEmail, role: 'admin' }]);
+        setMembers([{ name: `${adminName} (나)`, username, email: adminEmail, role: 'admin' }]);
         setStep(2);
-      } 
+      }
       else if (step === 2) {
         setStep(3);
       } 
@@ -356,22 +363,22 @@ export function SetupWizard() {
       else if (step === 5) {
         // 세대원 생성 = SDK 직접(authClient.admin.createUser) — status 기본 ACTIVE 면 resident role/group
         // 자동배정(seed assign_on_activation:true)→omnihub:resident 자동전파. 대표 관리자(role==='admin')는
-        // 이미 부트스트랩 생성됐으므로 건너뛴다. 설계 §11-13 "추가=신규 이메일만"대로 minimal 생성하고,
+        // 이미 부트스트랩 생성됐으므로 건너뛴다. 설계 §11-13 "추가=신규 아이디만"대로 minimal 생성하고,
         // 상세 5레이어 프로필은 운영 화면 M6(/admin/members)에서 편집한다.
         // 재시도 시 이미 성공한 세대원의 임시 자격을 승계하고(부분 성공분 유실 방지), 그들은 건너뛴다.
-        const creds: { name: string; email: string; password: string }[] = [...createdCreds];
-        const doneEmails = new Set(creds.map((c) => c.email));
+        const creds: { name: string; username: string; email: string; password: string }[] = [...createdCreds];
+        const doneUsernames = new Set(creds.map((c) => c.username));
         try {
           for (const member of members) {
-            if (member.role === 'admin' || !member.email) continue;
-            if (doneEmails.has(member.email)) continue; // 이미 생성됨 — 재시도 시 중복 생성 방지
+            if (member.role === 'admin' || !member.username || !member.email) continue;
+            if (doneUsernames.has(member.username)) continue; // 이미 생성됨 — 재시도 시 중복 생성 방지
             const password = genTempPassword();
-            const created = await authClient.admin.createUser({ email: member.email, name: member.name, password, profileData: {} });
+            const created = await authClient.admin.createUser({ username: member.username, email: member.email, name: member.name, password, profileData: {} });
             // Gateway 미러 시드(state:home:profiles) — SearchUsers 는 라이브라 로스터엔 즉시 보이지만 Agent
             // 미러는 PUT write-through 전까지 비어있다. best-effort(실패해도 M6 저장 시 정합).
             await apiPut(`/api/member-profiles/${created.id}`, { profile_data: {} }).catch(() => {});
-            creds.push({ name: member.name, email: member.email, password });
-            doneEmails.add(member.email);
+            creds.push({ name: member.name, username: member.username, email: member.email, password });
+            doneUsernames.add(member.username);
           }
           // "완료" 표시용 백엔드 엔드포인트는 없다 — `configured`(GET /api/setup/status)는 admin·address·
           // spaces 데이터 존재로 파생되므로, step1~4 완료로 자동 충족된다(구 /api/setup/complete=phantom 제거).
@@ -397,40 +404,46 @@ export function SetupWizard() {
   };
 
   const addMember = () => {
-    if (newMemberName.trim()) {
-      const email = newMemberEmail.trim() || `${newMemberName.trim().replace(/\s+/g, '').toLowerCase()}-${Date.now()}@family.local`;
-      setMembers([...members, { name: newMemberName.trim(), email, role: 'resident' }]);
-      setNewMemberName('');
-      setNewMemberEmail('');
-    }
+    const username = newMemberUsername.trim().toLowerCase();
+    if (!newMemberName.trim() || !username) return;
+    if (members.some((m) => m.username === username)) return; // 아이디 중복 방지(서버도 409 거부)
+    // 이메일은 연락·복구용(v0.17.0) — 미입력 시 가상 생성(username 유일성이 곧 이메일 유일성 보장)
+    const email = newMemberEmail.trim() || `${username}@family.local`;
+    setMembers([...members, { name: newMemberName.trim(), username, email, role: 'resident' }]);
+    setNewMemberName('');
+    setNewMemberUsername('');
+    setNewMemberEmail('');
   };
 
   const handleLogin = async () => {
-    if (!loginEmail || !loginPassword) {
-      setErrorMsg('이메일과 비밀번호를 모두 입력해 주세요.');
+    if (!loginUsername || !loginPassword) {
+      setErrorMsg('아이디와 비밀번호를 모두 입력해 주세요.');
       return;
     }
     setLoading(true);
     setErrorMsg(null);
     try {
-      // 로그인 = SDK 단일 경로(authClient.login → /idp/auth/login). 세션 토큰은 SDK 가
-      // BrowserLocalStorage 에 보관하고, 이후 gateway 호출(api.ts=fetchWithStepUp)·admin 작업이 공유한다.
-      const res = await authClient.login({ email: loginEmail, passwordHash: loginPassword });
+      // 로그인 = SDK 단일 경로(authClient.login → /idp/auth/login). access token 은 SDK 가 보관하고
+      // refresh token 은 httpOnly 쿠키(v0.17.0) — 이후 gateway 호출(api.ts=fetchWithStepUp)·admin 작업이 공유.
+      const res = await authClient.login({ username: loginUsername, passwordHash: loginPassword });
       // MFA 챌린지(mfaRequired/mfaSetupRequired)면 세션 미확립 — setup 마법사는 MFA 검증 UI 미구현이라
       // 본 로그인(/login)으로 안내한다(부트스트랩 직후 관리자는 MFA 미설정이라 평시 미발생).
       if (!('accessToken' in res)) {
         throw new Error('이 계정은 추가 인증(MFA)이 필요합니다. 로그인 화면에서 진행해 주세요.');
       }
       setAuthed(true);
-      localStorage.setItem('admin_email', loginEmail);
 
-      const recoveredName = res.user?.name || loginEmail.split('@')[0] || '관리자';
-      localStorage.setItem('admin_username', recoveredName);
-      setMembers([{ name: `${recoveredName} (나)`, email: loginEmail, role: 'admin' }]);
+      const recoveredUsername = res.user?.username || loginUsername.trim().toLowerCase();
+      const recoveredName = res.user?.name || recoveredUsername || '관리자';
+      const recoveredEmail = res.user?.email || '';
+      localStorage.setItem('admin_username', recoveredUsername);
+      localStorage.setItem('admin_name', recoveredName);
+      if (recoveredEmail) localStorage.setItem('admin_email', recoveredEmail);
+      setMembers([{ name: `${recoveredName} (나)`, username: recoveredUsername, email: recoveredEmail, role: 'admin' }]);
 
       setStep(3);
     } catch (err: any) {
-      setErrorMsg(err.message || '로그인에 실패했습니다. 이메일과 비밀번호를 확인해 주세요.');
+      setErrorMsg(err.message || '로그인에 실패했습니다. 아이디와 비밀번호를 확인해 주세요.');
     } finally {
       setLoading(false);
     }
@@ -472,12 +485,16 @@ export function SetupWizard() {
         {step === 1 && (
           <div>
             <div className="form-group">
-              <label>이메일 주소</label>
-              <input type="email" className="form-input" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
+              <label>로그인 아이디</label>
+              <input type="text" className="form-input" autoComplete="username" value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} placeholder="admin (3–30자, 소문자·숫자·._-)" />
             </div>
             <div className="form-group">
-              <label>사용자 이름 (닉네임)</label>
-              <input type="text" className="form-input" value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} placeholder="관리자" />
+              <label>표시 이름 (닉네임)</label>
+              <input type="text" className="form-input" value={adminName} onChange={(e) => setAdminName(e.target.value)} placeholder="관리자" />
+            </div>
+            <div className="form-group">
+              <label>이메일 주소 (연락·복구용)</label>
+              <input type="email" className="form-input" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
             </div>
             <div className="form-group">
               <label>비밀번호</label>
@@ -507,8 +524,8 @@ export function SetupWizard() {
                   이전에 가입했던 관리자 계정 정보로 로그인하여 셋업 권한을 인증해 주세요.
                 </p>
                 <div className="form-group">
-                  <label>관리자 이메일</label>
-                  <input type="email" className="form-input" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} placeholder="admin@example.com" />
+                  <label>관리자 아이디</label>
+                  <input type="text" className="form-input" autoComplete="username" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder="admin" />
                 </div>
                 <div className="form-group" style={{ marginBottom: '16px' }}>
                   <label>비밀번호</label>
@@ -709,6 +726,7 @@ export function SetupWizard() {
             </p>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
               <input type="text" className="form-input" style={{ flex: 1 }} value={newMemberName} onChange={(e) => setNewMemberName(e.target.value)} placeholder="이름" onKeyDown={(e) => e.key === 'Enter' && addMember()} />
+              <input type="text" className="form-input" style={{ flex: 1 }} value={newMemberUsername} onChange={(e) => setNewMemberUsername(e.target.value)} placeholder="로그인 아이디" onKeyDown={(e) => e.key === 'Enter' && addMember()} />
               <input type="email" className="form-input" style={{ flex: 1.5 }} value={newMemberEmail} onChange={(e) => setNewMemberEmail(e.target.value)} placeholder="이메일 (미입력 시 가상 생성)" onKeyDown={(e) => e.key === 'Enter' && addMember()} />
               <button className="btn btn-secondary" onClick={addMember} style={{ whiteSpace: 'nowrap' }}>등록</button>
             </div>
@@ -730,7 +748,7 @@ export function SetupWizard() {
                   >
                     <span>
                       {member.name} {isAdmin ? '(대표 관리자)' : '(거주자)'}
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginLeft: '6px' }}>({member.email})</span>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginLeft: '6px' }}>({member.username}{member.email ? ` · ${member.email}` : ''})</span>
                     </span>
                     {!isAdmin && <button onClick={(e) => { e.stopPropagation(); removeMember(idx); }} style={{ marginLeft: '4px' }}>×</button>}
                   </div>
@@ -757,10 +775,10 @@ export function SetupWizard() {
             </div>
             {createdCreds.length > 0 && (
               <div className="setup-creds">
-                <p className="setup-creds-note">아래 세대원 임시 비밀번호를 가족에게 직접 전달하세요. 본인이 로그인 후 <b>프로필 &gt; 계정·보안</b>에서 비밀번호 변경·PIN 등록을 합니다. (이 화면을 벗어나면 다시 볼 수 없습니다.)</p>
+                <p className="setup-creds-note">아래 세대원 로그인 아이디·임시 비밀번호를 가족에게 직접 전달하세요. 본인이 로그인 후 <b>프로필 &gt; 계정·보안</b>에서 비밀번호 변경·PIN 등록을 합니다. (이 화면을 벗어나면 다시 볼 수 없습니다.)</p>
                 <ul>
                   {createdCreds.map((c) => (
-                    <li key={c.email}><b>{c.name}</b> · {c.email} · <code>{c.password}</code></li>
+                    <li key={c.username}><b>{c.name}</b> · 아이디 <code>{c.username}</code> · 임시 비밀번호 <code>{c.password}</code></li>
                   ))}
                 </ul>
               </div>

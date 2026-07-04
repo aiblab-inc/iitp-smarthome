@@ -127,7 +127,7 @@
 - **critical 승급**: 개인 모바일은 **비밀번호 재입력**(PASSWORD elevate·step-up 인터셉터)으로 critical 수행(`frontend.md §96·§12-1`, 2026-06-30 — 생체/Passkey 미사용). 공용 월패드와 달리 critical 지원.
 - **WS·trace**: 전역 WS 레인·구조화 로그는 웹과 동일 계약 재사용(클라이언트 전용 중복 구현 금지, §248). correlation/request-id 전파는 로깅 규격 동일.
 - **평면도 미오서링**: 모바일은 평면도 오서링 미수행 → 평면도 템플릿 **미번들**(`frontend.md §173`).
-- **빌드 핀**: `@omnihub/ui` 워크스페이스(`*`), auth Browser SDK는 운영 핀(현 `^0.16.0`). Capacitor 플러그인은 네이티브 빌드 파이프라인(Xcode/Gradle)에 종속 — 웹 dist 빌드와 별개 단계.
+- **빌드 핀**: `@omnihub/ui` 워크스페이스(`*`), auth Browser SDK는 운영 핀(현 `^0.17.0` — username 로그인·refresh httpOnly 쿠키, `auth.md §2.10`). Capacitor 플러그인은 네이티브 빌드 파이프라인(Xcode/Gradle)에 종속 — 웹 dist 빌드와 별개 단계.
 
 ### 3.5 ⚠️ 미착수 트랙
 

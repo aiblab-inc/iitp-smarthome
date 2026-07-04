@@ -1,6 +1,7 @@
 // /profile (U6 본인 profileData + U7 메신저 + U12 계정·보안) — 본인 self-service. 설계 frontend.md §11-6-b.
 // 프로필 데이터·계정 자격은 aib-auth 에 위임(자체 폼 발명 안 함). 4섹션:
-//   ① 신원      : 이름=authClient.updateMe({name})(top-level, 미러 무관) · 이메일=read-only(self 변경 경로 부재)
+//   ① 신원      : 이름=authClient.updateMe({name})(top-level, 미러 무관) · 로그인 아이디(username)=read-only
+//                 (v0.17.0 식별자, 불변) · 이메일(연락·복구용)=read-only(self 변경 경로 부재)
 //   ② 프로필·③ 메신저 : 공유 5레이어 폼(ProfileFields, 본인이라 민감 auto-reveal §9-B) →
 //                       PUT /api/member-profiles/me (미러 write-through; SDK updateMe(profileData) 는 미러 미갱신이라 불채택)
 //   ④ 계정·보안 : 비밀번호·PIN·MFA·Passkey = Browser SDK 직접(§11-6-b). deletePasskey 는 OTT 선발급.
@@ -72,7 +73,12 @@ export function Profile() {
           <button className="btn-sec" onClick={() => void saveName()} disabled={savingName || !name.trim() || name.trim() === user?.name}>변경</button>
         </div>
         <div className="acct-row">
-          <span className="acct-label">이메일(로그인 ID)</span>
+          <span className="acct-label">로그인 아이디</span>
+          <input type="text" value={user?.username ?? ''} readOnly disabled />
+          <span className="field-hint">가입 시 확정된 불변 값입니다(변경 불가)</span>
+        </div>
+        <div className="acct-row">
+          <span className="acct-label">이메일(연락·복구용)</span>
           <input type="email" value={user?.email ?? ''} readOnly disabled />
           <span className="field-hint">이메일 변경은 관리자에게 요청하세요(구성원 관리)</span>
         </div>
@@ -170,7 +176,6 @@ function MFASection({ push }: { push: Push }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [setup, setSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [code, setCode] = useState('');
-  const [backup, setBackup] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadStatus = () => authClient.getMFAStatus().then((s) => setEnabled(s.mfaEnabled)).catch(() => setEnabled(null));
@@ -178,7 +183,7 @@ function MFASection({ push }: { push: Push }) {
 
   const begin = async () => {
     setBusy(true);
-    try { setSetup(await authClient.setupMFAInitiate()); setBackup(null); }
+    try { setSetup(await authClient.setupMFAInitiate()); }
     catch (e: any) { push('err', `MFA 설정 시작 실패: ${e?.message ?? ''}`); }
     finally { setBusy(false); }
   };
@@ -186,8 +191,9 @@ function MFASection({ push }: { push: Push }) {
     if (!/^\d{6}$/.test(code)) { push('err', '6자리 코드를 입력하세요'); return; }
     setBusy(true);
     try {
-      const r = await authClient.setupMFAVerify({ code });
-      setBackup(r.backupCodes ?? []); setSetup(null); setCode(''); setEnabled(true);
+      // aib-auth 는 self-service 백업 코드를 발급하지 않는다(복구=관리자 경로) — 응답은 {message}뿐(v0.17.0 타입 정정).
+      await authClient.setupMFAVerify({ code });
+      setSetup(null); setCode(''); setEnabled(true);
       push('info', 'MFA(TOTP) 활성화됨');
     } catch (e: any) { push('err', `MFA 인증 실패: ${e?.message ?? '코드 확인'}`); }
     finally { setBusy(false); }
@@ -202,12 +208,6 @@ function MFASection({ push }: { push: Push }) {
   return (
     <div className="sec-block">
       <h4>2단계 인증(TOTP) {enabled != null && <span className={`sec-badge ${enabled ? 'on' : ''}`}>{enabled ? '활성' : '비활성'}</span>}</h4>
-      {backup && (
-        <div className="sec-backup">
-          <p className="field-hint">백업 코드 — 안전한 곳에 보관하세요(1회용):</p>
-          <code className="sec-backup-codes">{backup.join('  ')}</code>
-        </div>
-      )}
       {enabled ? (
         <div className="acct-row">
           <input type="text" inputMode="numeric" value={code} placeholder="현재 TOTP 코드" onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} disabled={busy} />
