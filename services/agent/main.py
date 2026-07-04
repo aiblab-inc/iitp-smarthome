@@ -316,7 +316,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             # 일관성) 라운드마다 재직렬화·SQLite 재조회를 하지 않는다(automation §220 과 동일 패턴).
             home_snapshot = self.core.home.get_prompt_context()
             suggestions_snapshot = await asyncio.to_thread(self.core.build_suggestions_note)
-            async for event in self.core.chat_graph.astream_events(
+            # §P13 취소 전파 — grpc.aio 는 클라이언트 disconnect/deadline 시 이 핸들러 태스크를
+            # 취소하지만, astream_events v1 은 내부 백그라운드 태스크를 정리하지 않아 LLM 생성이
+            # 계속 러너를 점유했다(라이브 실측 2026-07-05: 취소 후에도 생성 시작). v2 + finally
+            # aclose 로 그래프 태스크 트리를 확실히 닫아 httpx 연결 종료 → 서버측 생성 중단.
+            event_stream = self.core.chat_graph.astream_events(
                 {
                     "messages": [HumanMessage(content=message)],
                     "tool_call_count": 0,
@@ -327,33 +331,39 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     "suggestions": suggestions_snapshot,
                 },
                 config,
-                version="v1"
-            ):
-                kind = event["event"]
-                # LLM 토큰 수신 시 실시간 yield
-                if kind == "on_chat_model_stream":
-                    content = event["data"]["chunk"].content
-                    if content:
-                        has_sent_tokens = True
-                        yield agent_pb2.ChatStreamResponse(
-                            req_id=request_id,
-                            token=content
-                        )
-                elif kind == "on_tool_start" and event.get("name") == "control_device":
-                    tool_input = (event.get("data") or {}).get("input") or {}
-                    for tgt in (tool_input.get("targets") or []):
-                        if not isinstance(tgt, dict):
-                            continue
-                        nid, ep_v = tgt.get("node_id"), tgt.get("ep")
-                        if nid is None or ep_v is None:
-                            continue
-                        try:
-                            key = (str(nid), int(ep_v))
-                        except (TypeError, ValueError):
-                            continue
-                        if key not in touched_seen:
-                            touched_seen.add(key)
-                            touched_devices.append(key)
+                version="v2",
+            )
+            try:
+                async for event in event_stream:
+                    kind = event["event"]
+                    # LLM 토큰 수신 시 실시간 yield
+                    if kind == "on_chat_model_stream":
+                        content = event["data"]["chunk"].content
+                        if content:
+                            has_sent_tokens = True
+                            yield agent_pb2.ChatStreamResponse(
+                                req_id=request_id,
+                                token=content
+                            )
+                    elif kind == "on_tool_start" and event.get("name") == "control_device":
+                        tool_input = (event.get("data") or {}).get("input") or {}
+                        for tgt in (tool_input.get("targets") or []):
+                            if not isinstance(tgt, dict):
+                                continue
+                            nid, ep_v = tgt.get("node_id"), tgt.get("ep")
+                            if nid is None or ep_v is None:
+                                continue
+                            try:
+                                key = (str(nid), int(ep_v))
+                            except (TypeError, ValueError):
+                                continue
+                            if key not in touched_seen:
+                                touched_seen.add(key)
+                                touched_devices.append(key)
+            finally:
+                # 정상 종료·예외·취소 모든 경로에서 내부 태스크 정리(원 예외를 가리지 않게 흡수)
+                with contextlib.suppress(Exception):
+                    await event_stream.aclose()
 
             # 만어 하나 아무 토큰도 나가지 않았을 경우 대체 조치
             if not has_sent_tokens:

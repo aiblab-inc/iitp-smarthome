@@ -415,7 +415,13 @@ Use this only when directly relevant to the request. Never mention health or med
 >
 > **검증**: 전환 스모크 13종(영문화 완전성·예시 보존·참조) + 단위 16종 + 라이브(e2e-control 6/6 · 센서 조회 · cron 예약 · rrule 예약 · Kakao ext) 전건 통과.
 >
-> **검증 중 발견한 운영 리스크(프롬프트 무관, 후속 후보)**: LLM 최종 응답 생성이 폭주/스톨하면 ① gRPC 클라이언트 deadline 이 끊겨도 **agent 측 LangGraph 태스크는 계속 스트림을 소비**해 로컬 LLM 서버(단일 러너)를 무한 점유하고 후속 요청이 전부 큐잉된다(실측: agent 재시작으로만 해소) ② `ChatOpenAI` 에 max_tokens 캡이 없어 폭주 생성에 백스톱이 없다. 완화 후보 = 클라이언트 disconnect 시 그래프 태스크 취소 전파 + max_tokens 상한.
+> **검증 중 발견한 운영 리스크(프롬프트 무관)**: LLM 최종 응답 생성이 폭주/스톨하면 ① gRPC 클라이언트 deadline 이 끊겨도 **agent 측 LangGraph 태스크는 계속 스트림을 소비**해 로컬 LLM 서버(단일 러너)를 무한 점유하고 후속 요청이 전부 큐잉된다(실측: agent 재시작으로만 해소) ② `ChatOpenAI` 에 max_tokens 캡이 없어 폭주 생성에 백스톱이 없다.
+>
+> **✅ 완화 적용 완료(2026-07-05) — 3중 차단**:
+> 1. **취소 전파**: `_llm_node`/`_automation_llm_node` async 화(`ainvoke` — 동기 invoke 는 스레드 실행이라 취소 불가) + Chat 핸들러 `astream_events` **v1→v2 마이그레이션 + finally aclose**(v1 은 핸들러 취소 후에도 내부 태스크가 누수돼 생성 지속 — 1차 실증에서 취소 후 생성 시작 확인, v2+aclose 로 해소). 실증 = 3s deadline 취소 → 4초 후 서버 프로브 0.27s 즉시 응답(수정 전 20s+ 점유).
+> 2. **max_tokens 캡**: env `LLM_MAX_TOKENS`(기본 2048) — 흐르는 폭주(끝없는 생성) 차단.
+> 3. **request timeout**: env `LLM_REQUEST_TIMEOUT`(기본 180s, httpx read=청크 간) — 스톨 스트림 차단.
+> chat·automation·analysis 3개 LLM 클라이언트 공통. compose 패스스루 추가. 검증 = 단위 16종 + e2e-control 6/6(v2 스트리밍 실응답 확인) + 합성 트리거 automation(25°C 실반영) + 취소 실증.
 
 ## 적용 순서 제안
 

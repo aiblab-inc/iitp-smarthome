@@ -23,7 +23,10 @@ class AnalysisGraph:
             base_url=base_url,
             api_key="none",
             model=model,
-            temperature=0.0
+            temperature=0.0,
+            # 폭주 생성·스톨 백스톱 — agent_core 와 동일 정책(§P13 운영 리스크)
+            max_tokens=int(os.getenv("LLM_MAX_TOKENS", "2048")),
+            timeout=float(os.getenv("LLM_REQUEST_TIMEOUT", "180")),
         )
 
     async def analyze(

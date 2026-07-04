@@ -512,18 +512,29 @@ class AgentCore:
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
         model = os.getenv("LLM_MODEL", "gemma4:26b-mlx")
-        log.info("Initializing LangChain ChatOpenAI client", base_url=base_url, model=model)
+        # 폭주 생성 백스톱(plan-agent-prompt-tuning §P13 운영 리스크, 라이브 실측 2026-07-05):
+        # max_tokens = 흐르는 폭주(끝없는 생성) 캡 · timeout = 스톨 스트림(httpx read=청크 간) 캡.
+        # 정상 턴은 수백 토큰·수십 초라 여유폭 큼 — 병리적 생성만 자른다. 둘은 상보적이며,
+        # 취소 전파(_llm_node async 화)와 함께 단일 러너 LLM 서버의 무한 점유를 3중 차단.
+        max_tokens = int(os.getenv("LLM_MAX_TOKENS", "2048"))
+        request_timeout = float(os.getenv("LLM_REQUEST_TIMEOUT", "180"))
+        log.info("Initializing LangChain ChatOpenAI client", base_url=base_url, model=model,
+                 max_tokens=max_tokens, request_timeout=request_timeout)
         self.llm = ChatOpenAI(
             base_url=base_url,
             api_key="none",
             model=model,
-            temperature=0.1
+            temperature=0.1,
+            max_tokens=max_tokens,
+            timeout=request_timeout,
         )
         self.llm_auto = ChatOpenAI(
             base_url=base_url,
             api_key="none",
             model=model,
-            temperature=0.0
+            temperature=0.0,
+            max_tokens=max_tokens,
+            timeout=request_timeout,
         )
 
         # 기동 시 self_heal로 이미 로드된 extension 도구 사전 등록
@@ -666,7 +677,7 @@ class AgentCore:
         builder.add_edge("handle_limit_exceeded", END)
         return builder.compile()  # Stateless
 
-    def _automation_llm_node(self, state: AutomationState):
+    async def _automation_llm_node(self, state: AutomationState):
         messages = state["messages"]
         tool_call_count = state.get("tool_call_count", 0)
         # 트리거 시점에 고정된 HomeContext 스냅샷을 사용한다(그래프 실행 중 재조회 금지, §220).
@@ -688,11 +699,13 @@ class AgentCore:
         system_instruction += self._build_health_notes()
         full_messages = [SystemMessage(content=system_instruction)] + messages
         tools_list = self._get_tools()
+        # async ainvoke — 취소 전파(§P13): 그래프 태스크가 취소되면 httpx 연결이 닫혀
+        # LLM 서버측 생성이 중단된다(동기 invoke 는 스레드 실행이라 취소가 닿지 않았다).
         with metrics.stage_timer("llm_node"):
-            response = self.llm_auto.bind_tools(tools_list).invoke(full_messages)
+            response = await self.llm_auto.bind_tools(tools_list).ainvoke(full_messages)
         return {"messages": [response], "tool_call_count": tool_call_count}
 
-    def _llm_node(self, state: ChatState):
+    async def _llm_node(self, state: ChatState):
         messages = state["messages"]
         tool_call_count = state.get("tool_call_count", 0)
 
@@ -731,10 +744,12 @@ class AgentCore:
         
         # Bind tools to LLM
         llm_with_tools = self.llm.bind_tools(self._get_tools())
-        
-        # Run LLM (스테이지 타이밍 — 순수 감싸기, 로직/반환 불변)
+
+        # async ainvoke — 취소 전파(§P13): gRPC 클라이언트 disconnect/deadline 로 핸들러 태스크가
+        # 취소되면 httpx 연결이 닫혀 LLM 서버측 생성이 중단된다. 동기 invoke 는 LangGraph 가
+        # 워커 스레드에서 실행해 취소가 닿지 않아, 폭주 생성이 단일 러너를 무한 점유했다(실측).
         with metrics.stage_timer("llm_node"):
-            response = llm_with_tools.invoke(full_messages)
+            response = await llm_with_tools.ainvoke(full_messages)
 
         # API Message를 state에 바인딩
         return {
