@@ -639,15 +639,24 @@ class AgentCore:
         # 트리거 시점에 고정된 HomeContext 스냅샷을 사용한다(그래프 실행 중 재조회 금지, §220).
         # 스냅샷 미주입(레거시 호출) 시에만 현재 컨텍스트로 폴백.
         home_ctx = state.get("home") or self.home.get_prompt_context()
-        system_instruction = f"""당신은 스마트홈 자동화 실행 에이전트입니다.
-주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
-불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
+        # P3(plan-agent-prompt-tuning) — control 룰의 본질은 조건 판단·환경 대응(create_control_rule).
+        # 무조건 즉시-control_device 지시는 조건 검증을 건너뛰게 하고, 다중기기 1콜 규칙 부재는
+        # 라운드 폭주(5회 캡)를 유발했다. 배치는 P1 과 동일: 정적 지시 앞, 동적 컨텍스트 뒤.
+        system_instruction = """당신은 스마트홈 자동화 실행 에이전트입니다. 사람의 개입 없이 자동 실행 중이므로 되묻지 말고 즉시 판단·실행하세요.
 
-현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
+실행 절차:
+1. 액션 명령에 조건이 포함되어 있으면(예: "추우면", "아무도 없으면") 아래 HomeContext 로 먼저 조건을 판정하세요. 현재 상태로 판정 불가한 이력·통계 조건만 `query_sensor_history` 를 사용하세요.
+2. 조건 충족 시: 기기 제어는 `control_device` 1회 호출로 실행하세요. 같은 동작의 여러 기기는 반드시 하나의 targets 배열에 모아 단 1회 호출합니다(기기별로 쪼개지 마세요).
+3. 조건 미충족 시: 아무 기기도 제어하지 말고 "조건 미충족으로 실행하지 않음: <이유>" 형식으로만 답하세요.
+4. 실행 후 결과(성공/실패 기기)를 한 문장으로 요약하세요.
+
+[제약] 최대 도구 호출 횟수는 5회입니다. 동일 인자 재호출은 금지됩니다."""
+        # ── 동적 컨텍스트 (P1 과 동일 배치 — 시각은 분 단위 절단으로 라운드 간 바이트 불변) ──
+        system_instruction += f"""
+
+현재 시각: {datetime.now(LOCAL_TZ).strftime("%Y-%m-%dT%H:%M%z")}
 현재 집안 기기 상태(HomeContext):
-{home_ctx}
-
-[제약 사항] 최대 도구 호출 횟수는 5회입니다."""
+{home_ctx}"""
         # 의존 서비스 다운 시 안내 주입 — 자동화는 무인 실행이므로 도구 제외만 하면
         # confabulation(미실행을 성공으로 오인) 위험. note 로 비가용을 명시(chat 과 동일).
         system_instruction += self._build_health_notes()

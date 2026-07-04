@@ -11,8 +11,8 @@
 |---|------|------|-----------|------|
 | P1 | ✅ 적용(2026-07-05) | chat 시스템 프롬프트 정적/동적 분리(캐시 정렬) | **지연↓↓** (prefix KV-cache 재사용) | `services/agent/core/agent_core.py:643-670` |
 | P2 | ✅ 적용(2026-07-05) | 멀티라운드 내 HomeContext·제안 스냅샷 고정 | 지연↓ + 라운드 간 일관성↑ | `agent_core.py:660,676-693` |
-| P3 | 높음 | automation 프롬프트 — 조건판단 허용·다중기기 1콜 규칙 추가 | **정확도↑** (조건룰 오실행·라운드 폭주 방지) | `agent_core.py:611-619` |
-| P4 | 중간 | automation 트리거 컨텍스트 미주입 | 정확도↑ (이벤트형 룰) | `services/agent/main.py:729` |
+| P3 | ✅ 적용(2026-07-05) | automation 프롬프트 — 조건판단 허용·다중기기 1콜 규칙 추가 | **정확도↑** (조건룰 오실행·라운드 폭주 방지) | `agent_core.py:611-619` |
+| P4 | ✅ 적용(2026-07-05) | automation 트리거 컨텍스트 미주입 | 정확도↑ (이벤트형 룰) | `services/agent/main.py:729` |
 | P5 | 중간 | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
 | P6 | 중간 | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
 | P7 | 중간 | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
@@ -82,6 +82,8 @@ You are OmniHub, the smart-home LLM control agent for a single apartment househo
 
 ## P3. automation 시스템 프롬프트 — 조건 판단 허용 + 다중기기 1콜 규칙
 
+> **✅ 적용 완료(2026-07-05, KR 버전)** — 정적/동적 배치·시각 분 단위 절단도 P1 과 동일하게 정렬. 검증 = 조립 스모크 + 단위 14종 + **라이브 자동화 E2E**(합성 TriggerFiredEvent 2건: 실행형 룰 setpoint 2700→2600 sim 반영, 조건형 룰 "조건 미충족으로 실행하지 않음: 21.79°C < 35°C" 형식 준수·무제어).
+
 **위치:** `agent_core.py:611-619` (`_automation_llm_node`)
 
 **문제:** 현행 프롬프트는 "불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요"라고 지시한다. 그러나 control 룰의 존재 이유가 **조건 판단·환경 대응**('추우면 보일러 켜기' — `create_control_rule` 설명 `agent_core.py:898-899` 참조)이다. 즉시-control_device 지시는 ① 조건 검증(HomeContext 확인·`query_sensor_history`)을 건너뛰고 무조건 실행하게 유도하고 ② chat 프롬프트에만 있는 "다중 기기 = 단일 콜" 규칙이 없어 '모든 조명 끄기'류 액션이 기기별 호출로 쪼개져 5라운드 캡에 걸릴 수 있다.
@@ -129,6 +131,8 @@ Execution procedure:
 ---
 
 ## P4. automation 트리거 컨텍스트 미주입
+
+> **✅ 적용 완료(2026-07-05)** — 룰 이름 + trigger payload(JSON) 를 HumanMessage 에 동봉(직렬화 불가 payload 는 방어적 생략). 라이브 자동화 E2E 로 경로 검증(P3 항목 참조).
 
 **위치:** `services/agent/main.py:729` (`run_automation_rule` 의 HumanMessage)
 

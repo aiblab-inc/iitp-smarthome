@@ -731,9 +731,21 @@ async def run_automation_rule(rule: dict, trigger: dict):
         from langchain_core.messages import HumanMessage
         # automation_graph: Stateless (MemorySaver 없음), temperature=0.0.
         # AutomationState(§220): 룰 컨텍스트 + 트리거 시점 HomeContext 스냅샷을 상태로 운반.
+        # P4(plan-agent-prompt-tuning) — trigger payload 를 LLM 메시지에 동봉: 이벤트형 룰에서
+        # 무엇이 발화했는지("어떤 문이 열렸나") 없이는 대상 선택·조건 판정이 부정확하다.
+        trigger_line = ""
+        try:
+            trigger_line = f"트리거 정보: {json.dumps(trigger, ensure_ascii=False)}\n"
+        except (TypeError, ValueError):
+            pass  # 직렬화 불가 payload 는 생략(액션만으로 실행)
+        content = (
+            f"자동화 규칙 '{rule.get('name', rule['id'])}' 이(가) 트리거되었습니다.\n"
+            f"{trigger_line}"
+            f"실행할 액션: {rule['action']}"
+        )
         response = await core.automation_graph.ainvoke(
             {
-                "messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")],
+                "messages": [HumanMessage(content=content)],
                 "tool_call_count": 0,
                 "rule_id": rule["id"],
                 "trigger": trigger,
