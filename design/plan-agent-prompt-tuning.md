@@ -398,6 +398,23 @@ Use this only when directly relevant to the request. Never mention health or med
 > **✅ 인프라 + 1차 A/B 완료(2026-07-05)** — `core/prompts.py` 신설(3개 시스템 프롬프트 정적부 KR/EN 상수, `__TZ__` 토큰 치환, env `LLM_PROMPT_LANG` ko|en·미지값 ko 폴백) + compose 패스스루(`LLM_PROMPT_LANG`/`LOG_LEVEL`/`AGENT_METRICS`) + `test_prompts_lang.py` 6종. **불변 계약**: 스위치 대상은 정적 지시부만(동적 컨텍스트 KR 고정), automation 조건미충족 문구 "조건 미충족으로 실행하지 않음"은 이력 판별 센티널이라 **양 언어 공통 한국어 강제**.
 >
 > **1차 A/B(gemma4:26b-mlx, bench 발화 3종 + e2e-control)**: 행동 = 양쪽 3/3 정확(cron `0 7 * * *` 룰·setpoint 2600·HomeContext 직접 사용) + e2e 6/6 동률. 지연 = llm_node 합 ko 81.7s vs en 75.5s — 콜드 프리필 분산이 지배해 유의차 없음. 미세 신호 = en 이 규칙등록 최종 응답을 정상 생성(ko 런은 무토큰 폴백 문구 1건). **결론: 기본 ko 유지**, 판단 뒤집기엔 표본 부족 — 4모델×2언어 전수 벤치는 본 하네스 재사용: `LLM_PROMPT_LANG=en AGENT_METRICS=1 LOG_LEVEL=debug docker compose up -d agent` → 드라이브 → `docker logs --since <T0> | python3 tools/agent-bench/bench.py`.
+>
+> **✅ 전수 벤치 완료(2026-07-05, 4모델×2언어 8런 — P13 영문 도구 description 반영 후)**. 표준 발화 3종(센서 조회/setpoint 실반영/cron 예약), 런별 자동 판정(setpoint·cron 정확·즉시제어 오분류·무토큰 폴백):
+>
+> | 모델 | 언어 | 3발화 합(s) | 행동 3판정 | 무토큰 폴백(P1/P2/P3) |
+> |---|---|---|---|---|
+> | gemma4:26b-mlx | ko | 96.6 | 전건 OK | -/-/폴백 |
+> | gemma4:26b-mlx | en | 87.7 | 전건 OK | 폴백/-/폴백 |
+> | qwen3.6:27b-mlx | ko | 344.8 | 전건 OK | 없음 |
+> | qwen3.6:27b-mlx | en | 252.0 | 전건 OK | 없음 |
+> | qwen3.5:9b-mlx | ko | 93.5 | 전건 OK | 없음 |
+> | qwen3.5:9b-mlx | en | 61.5 | 전건 OK | 없음 |
+> | gemma4:e2b-mlx | ko | 19.1 | 전건 OK | -/폴백/폴백 |
+> | gemma4:e2b-mlx | en | 19.9 | 전건 OK | -/폴백/폴백 |
+>
+> **판독**: ① 행동 정확도는 8/8 만점(즉시제어 오분류 0·cron `0 7 * * *` 전건 정확·setpoint 전건 실반영) — P1~P13 프롬프트 체계가 초경량(e2b)까지 견고. ② **언어**: en 이 전 모델에서 같거나 빠름(qwen3.5 -34%·qwen3.6 -27%·gemma26b -9%·e2b 동률). 단 gemma4:26b 는 en 에서 무토큰 폴백이 2/3(ko 1/3)로 늘어 UX 역신호 → **현 기본(gemma4:26b)에서는 ko 유지**, qwen 계열 채택 시 en 권장. ③ **모델**: qwen3.5:9b-mlx 가 주목 — 전건 정확 + 폴백 0 + 26b 대비 빠름(en 61.5s). 단 본 벤치는 3발화라, 기본 모델 교체 판단은 과거 종합 벤치(4모델·약국 E2E)와 합산 필요. qwen3.6:27b 는 절대 지연상 실사용 부적합. ④ 무토큰 폴백(gemma 계열) = reasoning-only 응답으로 content 토큰 미방출 — 별도 개선 후보(예: reasoning 파라미터 제어 또는 폴백 문구 개선).
+>
+> 원자료 = `tools/agent-bench/ab_results/`(런별 RESULT JSON + metric.stage 리포트, 미커밋), 하네스 = `tools/agent-bench/ab_orchestrate.sh`·`ab_run.py`(영속화 — `zsh tools/agent-bench/ab_orchestrate.sh` 로 재실행).
 
 **위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`
 
