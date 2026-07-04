@@ -13,8 +13,8 @@
 | P2 | ✅ 적용(2026-07-05) | 멀티라운드 내 HomeContext·제안 스냅샷 고정 | 지연↓ + 라운드 간 일관성↑ | `agent_core.py:660,676-693` |
 | P3 | ✅ 적용(2026-07-05) | automation 프롬프트 — 조건판단 허용·다중기기 1콜 규칙 추가 | **정확도↑** (조건룰 오실행·라운드 폭주 방지) | `agent_core.py:611-619` |
 | P4 | ✅ 적용(2026-07-05) | automation 트리거 컨텍스트 미주입 | 정확도↑ (이벤트형 룰) | `services/agent/main.py:729` |
-| P5 | 중간 | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
-| P6 | 중간 | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
+| P5 | ✅ 적용(2026-07-05) | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
+| P6 | ✅ 적용(2026-07-05) | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
 | P7 | 중간 | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
 | P8 | 중간 | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
 | P9 | 낮음 | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
@@ -168,6 +168,8 @@ content = (
 
 ## P5. "위 HomeContext" 참조 방향 오류
 
+> **✅ 적용 완료(2026-07-05)** — 단어 정정은 P1 커밋에서, 문장 개선("도구 호출 없이 그대로 사용")은 P6 규칙 4에 흡수.
+
 **위치:** `agent_core.py:651`
 
 **문제:** "실외 날씨 등 연동 서비스 정보는 **위** HomeContext 에 이미 포함되어 있으니"라고 지시하지만, HomeContext 는 프롬프트에서 이 문장보다 **아래**(`agent_core.py:659-660`)에 나온다. 소형 모델은 이런 지시-참조 불일치에 취약하다(존재하지 않는 '위' 섹션을 찾다 도구를 불필요 호출하거나 날씨 확답 회피).
@@ -181,6 +183,10 @@ content = (
 ---
 
 ## P6. chat 시스템 프롬프트 구조화 + rrule 세부의 도구 설명 이관
+
+> **✅ 적용 완료(2026-07-05, KR 버전) — 이관 방식 1건 계획 수정**: rrule/DSL 상세를 3개 도구 docstring 으로 옮기면 도구 스키마에 3중복(토큰 역효과) + docstring 리터럴 제약으로 공유 조립 불가 → **정적 시스템 프롬프트 규칙 3에 압축 상주**로 변경(캐시 재사용 구간이라 라운드당 비용 무시 가능). docstring 의 죽은 참조("위 공통 설명" — LLM 비가시 코드 주석)를 [규칙 3] 참조로 정정.
+>
+> **라이브 검증이 잡은 부속 회귀와 근본 수정**: 프롬프트 예시를 리터럴 `\n` 표기로 바꾸자 모델이 JSON 인자에서 이중 이스케이프(`\\n`)를 방출 → 등록은 통과하나 scheduler `StrToRRule` 이 "wrong format" 으로 조용히 스킵(영구 미발화, 라이브 실측). 수정 = **등록 경계 정규화**(`_validate_trigger_events` 가 리터럴 `\n`→실개행 교정 후 저장) + `_validate_rrule_str` 을 행두 실개행 `RRULE:` 요구로 강화 + 회귀 케이스 추가(`test_rrule_validation.py`). 검증 = e2e-control 6/6 + 예약 발화 2종(cron `0 7 * * *` 등록·즉시제어 없음 / rrule 정규화 저장 → scheduler "Registered rrule trigger" 확인).
 
 **위치:** `agent_core.py:646-656`
 

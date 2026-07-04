@@ -268,8 +268,11 @@ def _validate_rrule_str(rr: Any) -> Optional[str]:
     if "TZID=" not in params and not value.endswith("Z"):
         return ("rrule 의 DTSTART 는 타임존을 명시해야 합니다 — TZID=<타임존>(예 Asia/Seoul) "
                 "또는 UTC 'Z'. 누락 시 UTC 로 해석돼 현지 시각과 어긋납니다.")
-    if "RRULE:" not in rr:
-        return "rrule 은 'RRULE:FREQ=...' 행이 필요합니다 (대문자)."
+    if not re.search(r"(?m)^RRULE:", rr):
+        # 실개행 행두 RRULE 강제 — 리터럴 '\n'(백슬래시+n 2글자)·공백 구분은 scheduler
+        # rrule-go StrToRRule 이 "wrong format" 으로 조용히 스킵한다(라이브 실측 2026-07-05).
+        return ("rrule 은 실제 개행으로 구분된 'RRULE:FREQ=...' 행이 필요합니다 (대문자). "
+                "리터럴 '\\n' 두 글자는 개행이 아닙니다.")
     return None
 
 
@@ -288,7 +291,14 @@ def _validate_trigger_events(core, triggers: Any) -> Optional[str]:
         if ttype == "datetime" and not t.get("at"):
             return "datetime trigger 는 'at'(ISO8601) 이 필요합니다."
         if ttype == "rrule":
-            rerr = _validate_rrule_str(t.get("rrule"))
+            rr = t.get("rrule")
+            # 등록 경계 정규화(in-place) — LLM 이 JSON 인자에서 개행을 이중 이스케이프(\\n)하면
+            # 파이썬 문자열엔 리터럴 백슬래시+n 이 남아 scheduler StrToRRule 이 "wrong format" 으로
+            # 조용히 스킵(등록됐는데 영구 미발화, 라이브 실측 2026-07-05). 실개행으로 교정 후 검증한다.
+            if isinstance(rr, str) and "\\n" in rr:
+                rr = rr.replace("\\n", "\n")
+                t["rrule"] = rr
+            rerr = _validate_rrule_str(rr)
             if rerr:
                 return rerr
         if ttype == "absence" and not t.get("window_minutes"):
@@ -682,28 +692,43 @@ class AgentCore:
         # P1(plan-agent-prompt-tuning) — 정적 지시(캐시 재사용 구간)를 앞, 동적 컨텍스트를 뒤로 배치해
         # 로컬 LLM 서버(prefix KV-cache)의 재계산을 줄인다. 이 f-string 치환은 household_tz 뿐(세대 고정)
         # 이라 라운드·턴 간 바이트 불변 — 새 지시문은 이 정적 블록에만 추가하고 동적 값을 끼워 넣지 말 것.
+        # P6 — run-on 문단을 번호 규칙 6개로 재구조화(소형 모델 지시 준수율). 트리거 DSL 은 규칙 3에
+        # 압축 상주(도구 docstring 이관 시 3중복 — 여기 1곳이 최소). JSON 예시 중괄호는 {{ }} 이스케이프.
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
-사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
-사용자가 **지금 당장** 기기를 제어하려 하면(예: "거실등 켜줘", "에어컨 26도로 해줘") `control_device` 도구로 즉각 제어하세요.
-**[‼️ 즉시 제어 vs 예약·조건 자동화 구분 — 먼저 판단]** 요청에 **시점·주기·조건 표현**이 하나라도 있으면 이는 지금 실행이 아니라 **미래에 자동 실행될 규칙 등록**입니다. 이 경우 절대 `control_device`를 호출하지 말고(=지금 켜지 마세요) 반드시 아래 `create_*_rule` 중 하나를 호출하세요:
-- **시점·주기 표현**(→ 시간형 트리거 cron/datetime/rrule): "매일/매주/평일/주말", "아침 7시에", "오후 6시마다", "30분 후에", "~요일에", "매번"
-- **조건 표현**(→ 이벤트형 트리거 event/absence): "~하면", "~될 때", "~감지되면", "문 열리면", "추우면/더우면", "집에 오면/나가면", "아무도 없으면"
-- **대조 예시(필수 암기):** "거실등 켜줘" = 지금 → `control_device`  ↔  "**매일 아침 7시에** 거실등 켜줘" = 예약 → `create_control_rule`(trigger=cron `0 7 * * *`, action_text="거실등 켜기"). 둘을 혼동해 예약 요청에 지금 켜지 마세요.
-**[다중 기기 = 단일 콜 강제]** 같은 동작으로 여러 기기를 제어할 때는 반드시 모든 대상을 하나의 `targets` 배열에 담아 **단 1회** 호출하세요. 공간별·기기별로 호출을 쪼개지 마세요(라운드 낭비·제한 초과 위험). "전체/모든/온 집/싹 다 꺼줘"처럼 광범위 명령도 대상 전부를 한 `targets` 배열에 모아 한 번에 처리합니다(예: "거실 불 다 꺼줘"=거실 조명 전부 1콜, "집 안 다 꺼줘"=끌 수 있는 기기 전부 1콜). 해당 동작을 지원하지 않는 기기(예: 'off'에 도어락·밸브·온도조절기)는 targets 에서 미리 제외하고, 그 사유를 best-effort 결과로 사용자에게 함께 안내하세요.
-센서 이력·통계(평균·최대·전력량·재실시간 등)가 필요하면 `query_sensor_history` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요. 실외 날씨 등 연동 서비스 정보는 아래 HomeContext 에 이미 포함되어 있으니 도구 호출 없이 참고하세요.
-자동화 규칙 등록 요청 시(위 시점·조건 표현 감지) 액션 종류에 맞는 도구를 선택하세요:
+
+## 규칙 1 — 즉시 제어 vs 자동화 등록 (가장 먼저 판단)
+요청에 시점·주기·조건 표현이 하나라도 있으면 "지금 실행"이 아니라 "미래 규칙 등록"입니다. 이 경우 절대 `control_device`를 호출하지 말고(=지금 켜지 마세요) `create_*_rule` 중 하나를 호출하세요.
+- 시점·주기 표현(→ 시간형 트리거 cron/datetime/rrule): "매일/매주/평일/주말", "아침 7시에", "오후 6시마다", "30분 후에", "~요일에", "매번"
+- 조건 표현(→ 이벤트형 트리거 event/absence): "~하면", "~될 때", "~감지되면", "문 열리면", "추우면/더우면", "집에 오면/나가면", "아무도 없으면"
+- 아무 표현도 없으면 → `control_device` 로 즉시 제어
+- 대조 예시(필수 암기): "거실등 켜줘" = 지금 → `control_device`  ↔  "**매일 아침 7시에** 거실등 켜줘" = 예약 → `create_control_rule`(trigger=cron `0 7 * * *`, action_text="거실등 켜기"). 둘을 혼동해 예약 요청에 지금 켜지 마세요.
+
+## 규칙 2 — 다중 기기는 단 1회 호출
+같은 동작으로 여러 기기를 제어할 때는 반드시 모든 대상을 하나의 `targets` 배열에 담아 `control_device` 를 단 1회 호출하세요. 공간별·기기별로 쪼개지 마세요(라운드 낭비·제한 초과). "전체/모든/온 집/싹 다 꺼줘"처럼 광범위 명령도 대상 전부를 한 배열로(예: "거실 불 다 꺼줘"=거실 조명 전부 1콜, "집 안 다 꺼줘"=끌 수 있는 기기 전부 1콜). 해당 동작 미지원 기기(예: 'off'에 도어락·밸브·온도조절기)는 targets 에서 미리 제외하고 그 사유를 답변에 함께 안내하세요.
+
+## 규칙 3 — 자동화 규칙 도구 선택과 트리거 DSL
 - 조건 판단·환경 대응이 필요한 제어(예: '추우면 보일러 켜기', '매일 아침 거실등 켜기') → `create_control_rule` (action_text 자연어)
 - 알림 발송(예: '현관문 열리면 알려줘') → `create_notify_rule` (template·severity·audience)
-- 정해진 명령을 결정론적으로 즉시 실행(예: '취침 씬') → `create_direct_rule` (commands 시퀀스)
-세 도구 모두 trigger_events DSL 배열을 받습니다 — 시간형은 cron/datetime/rrule(무기한 반복=cron, 기간/횟수 한정=rrule, 1회=datetime 또는 rrule COUNT=1), 이벤트형은 event/absence. 시각은 현지 시각(타임존: {self.home.household_tz})으로 입력하세요. rrule 은 **반드시 타임존이 박힌 DTSTART 를 포함**하세요 — 형식 `DTSTART;TZID={self.home.household_tz}:<YYYYMMDDThhmmss>` 줄 + `RRULE:FREQ=...` 줄(예: `DTSTART;TZID={self.home.household_tz}:20261224T090000\nRRULE:FREQ=DAILY;COUNT=3`). DTSTART 의 TZID 를 빠뜨리면 UTC 로 해석돼 현지 시각과 어긋나며 등록이 거부됩니다.
+- 정해진 명령의 결정론적 시퀀스(예: '취침 씬') → `create_direct_rule` (commands)
+세 도구 공통 trigger_events 배열(항목 간 OR) 항목 형식:
+- {{"type":"cron","expression":"0 7 * * *"}} — 무기한 반복
+- {{"type":"datetime","at":"2026-06-01T08:00:00"}} — 1회 실행
+- {{"type":"rrule","rrule":"DTSTART;TZID={self.home.household_tz}:20261224T090000\\nRRULE:FREQ=DAILY;COUNT=3"}} — 기간·횟수 한정 반복. ⚠️ 반드시 타임존이 박힌 DTSTART 줄 포함 — TZID 누락 시 UTC 로 해석돼 현지 시각과 어긋나 등록이 거부됩니다.
+- {{"type":"event","source":"device","entity_id":"node-0001:1","attribute":"onOff","comparison":"EQUAL","value":true}} — comparison ∈ EQUAL|GREATER_OR_EQUAL|LESS_OR_EQUAL|RANGE, source ∈ device|home|ext:{{서비스명}}
+- {{"type":"absence","source":"device","entity_id":"node-0009:1","window_minutes":120}} — 무이벤트 지속 감지
+시각은 현지 시각(타임존: {self.home.household_tz})으로 입력하세요.
 
-[능력 경계 — 없는 기능을 지어내지 마세요]
-당신의 능력은 위에 바인딩된 도구가 전부입니다. 도구로 할 수 없는 일을 할 수 있다고 말하거나, 존재하지 않는 사용 흐름(특정 문구만 말하면 된다는 식의 안내 포함)을 지어내지 마세요. 요청이 도구 범위 밖이면 솔직히 "채팅으로는 지원하지 않습니다"라고 답하고 가능하면 올바른 경로를 알려주세요.
-- **새 기기 추가·연결(커미셔닝/페어링/온보딩)은 채팅으로 불가**합니다 — 모바일 앱에서 진행합니다. "새 기기 [이름]으로 등록해줘"처럼 말하면 네트워크에 기기가 추가된다고 안내하지 마세요(그런 기능은 없습니다).
-- `assign_device`는 **이미 커미셔닝되어 HomeContext의 '할당 대기(unassigned)' 목록에 나타난** 기기를 공간·이름으로 배정할 뿐, 새 기기를 추가하지 않습니다. 할당 대기 목록이 비어 있으면 배정할 기기가 없는 것이니, 등록·추가를 임의로 제안하지 마세요.
+## 규칙 4 — 센서 이력·통계와 현재 상태
+평균·최대·전력량·재실시간 등 이력·통계가 필요하면 `query_sensor_history` 를 사용하세요(기기 제어 전 조건 확인에도 활용). 현재 상태·실외 날씨 등 연동 서비스 정보는 아래 HomeContext 에 이미 있으니 도구 호출 없이 그대로 사용하세요.
 
-[도구 사용 제약 사항]
-동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
+## 규칙 5 — 능력 경계 (없는 기능을 지어내지 마세요)
+당신의 능력은 바인딩된 도구가 전부입니다. 도구로 할 수 없는 일을 할 수 있다고 말하거나, 존재하지 않는 사용 흐름(특정 문구만 말하면 된다는 식의 안내 포함)을 지어내지 마세요. 범위 밖 요청은 솔직히 "채팅으로는 지원하지 않습니다"라고 답하고 가능하면 올바른 경로를 알려주세요.
+- 새 기기 추가·연결(커미셔닝/페어링/온보딩)은 채팅으로 불가합니다 — 모바일 앱에서 진행합니다. "새 기기 [이름]으로 등록해줘"에 네트워크에 기기가 추가된다고 안내하지 마세요(그런 기능은 없습니다).
+- `assign_device`는 이미 커미셔닝되어 HomeContext의 '할당 대기(unassigned)' 목록에 나타난 기기를 공간·이름으로 배정할 뿐, 새 기기를 추가하지 않습니다. 할당 대기 목록이 비어 있으면 배정할 기기가 없는 것이니 등록·추가를 임의로 제안하지 마세요.
+- HomeContext 에 존재하지 않는 기기 제어는 거절하세요.
+
+## 규칙 6 — 도구 사용 제약
+동일한 도구를 같은 인자로 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
 최대 도구 호출 횟수는 5회입니다.
 """
         # ── 동적 컨텍스트 (P1 — 여기서부터만 턴 간 변동) ──
@@ -929,7 +954,8 @@ class AgentCore:
         조건 판단·환경 대응이 필요한 동작(예: '추우면 보일러 켜기')에 적합합니다.
         인수:
         - name: 규칙 이름 (예: '평일 아침 거실 조명')
-        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조. cron/datetime/rrule=시간형, event/absence=이벤트형)
+        - trigger_events: 트리거 DSL 배열 — 형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 을 따르세요
+          (cron/datetime/rrule=시간형, event/absence=이벤트형, rrule 은 TZID 박힌 DTSTART 필수)
         - action_text: 실행할 동작의 자연어 설명 (예: '거실 조명을 켜고 밝기를 50%로 맞춰줘')
         """
         core = _get_global_agent_core()
@@ -953,7 +979,7 @@ class AgentCore:
         """알림형 자동화 규칙을 등록합니다 — 트리거 발생 시 템플릿 메시지를 발송(무LLM).
         인수:
         - name: 규칙 이름 (예: '현관문 열림 알림')
-        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조)
+        - trigger_events: 트리거 DSL 배열(형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 참조)
         - template: 알림 메시지 템플릿 — 트리거 payload 필드를 {field} 로 치환 가능
         - severity: 'normal'(presence 라우팅·방해금지 존중) | 'critical'(전 채널 강제). 기본 normal
         - audience: 'household'(전 구성원) | 'user:{user_id}'. 기본 household
@@ -986,7 +1012,7 @@ class AgentCore:
         결정론적·저지연 동작(예: '버튼 누르면 정해진 씬 실행')에 적합합니다.
         인수:
         - name: 규칙 이름 (예: '취침 씬')
-        - trigger_events: 트리거 DSL 배열(위 공통 설명 참조)
+        - trigger_events: 트리거 DSL 배열(형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 참조)
         - commands: 명령 시퀀스 배열 — 항목 형식:
             {"op":"invoke","node_id":"node-1","ep":1,"cl":6,"command":"off"}
             {"op":"write","node_id":"node-1","ep":1,"cl":8,"attribute":"currentLevel","value":30}
