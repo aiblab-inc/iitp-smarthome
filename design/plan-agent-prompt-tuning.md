@@ -15,7 +15,7 @@
 | P4 | ✅ 적용(2026-07-05) | automation 트리거 컨텍스트 미주입 | 정확도↑ (이벤트형 룰) | `services/agent/main.py:729` |
 | P5 | ✅ 적용(2026-07-05) | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
 | P6 | ✅ 적용(2026-07-05) | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
-| P7 | 중간 | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
+| P7 | ✅ 적용(2026-07-05) | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
 | P8 | 중간 | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
 | P9 | 낮음 | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
 | P10 | 낮음 | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
@@ -267,6 +267,8 @@ Never retry the same tool with identical arguments. Explain errors to the user. 
 ---
 
 ## P7. AnalysisGraph 프롬프트 — 제안 상한·실행가능 trigger·이력 감량
+
+> **✅ 적용 완료(2026-07-05, KR 버전)** — system_prompt 교체 + `_format_history` 에이전트 응답 120자 절단 + `_parse_json` 코드 레벨 방어(3건 캡·suggestion_text 필수). 라이브 검증 = 합성 반복 이력(취침 조명 2회+·아침 블라인드 2회+·에어컨 1회+기존 룰 유사) → 제안 2건, trigger "매일 23:00"/"매일 07:30" 구체 형식, 유사 룰 배제, 순수 JSON.
 
 **위치:** `services/agent/core/analysis.py:58-84` (system_prompt·user_content), `analysis.py:96-105` (`_format_history`)
 
