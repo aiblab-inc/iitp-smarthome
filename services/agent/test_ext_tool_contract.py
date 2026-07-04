@@ -87,6 +87,26 @@ def test_struct_result_nested_list_serializable():
     assert d["count"] in (2, 2.0), d
 
 
+def test_make_ext_tool_extended_input_schema():
+    """P10 — input_schema 확장형 정본(extension-contract §3.1):
+    description 이 LLM 도구 스키마로 투사되고, required=false 는 Optional 필드로 선언된다.
+    (구 평면형은 설명=인자명 + 전 인자 필수 오선언 — 방어 수용만 확인)"""
+    spec = {
+        "name": "demo_tool",
+        "description": "데모 도구",
+        "input_schema": {
+            "query": {"type": "string", "description": "검색어 설명", "required": True},
+            "radius_m": {"type": "integer", "description": "반경(m). 기본 2000", "required": False},
+            "legacy": "string",  # 평면형 방어 수용(정본 아님)
+        },
+    }
+    t = core.make_ext_tool("svc", spec, "/tmp/x.sock")
+    f = t.args_schema.model_fields
+    assert f["query"].description == "검색어 설명" and f["query"].is_required(), f["query"]
+    assert f["radius_m"].description == "반경(m). 기본 2000" and not f["radius_m"].is_required(), f["radius_m"]
+    assert f["legacy"].description == "legacy" and f["legacy"].is_required(), f["legacy"]
+
+
 if __name__ == "__main__":
     test_retriable_table()
     print("OK: _ext_retriable 표 통과")
@@ -96,4 +116,6 @@ if __name__ == "__main__":
     print("OK: 실패 계약 조립 통과")
     test_struct_result_nested_list_serializable()
     print("OK: Struct 중첩 ListValue 직렬화")
+    test_make_ext_tool_extended_input_schema()
+    print("OK: 확장형 input_schema — description 투사·Optional 선언")
     print("=== ext-tool 에러 계약 단위검증 전체 통과 ===")

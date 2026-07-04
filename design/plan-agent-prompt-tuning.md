@@ -18,7 +18,7 @@
 | P7 | ✅ 적용(2026-07-05) | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
 | P8 | ✅ 적용(2026-07-05) | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
 | P9 | ✅ 적용(2026-07-05) | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
-| P10 | 낮음(확정 대기) | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
+| P10 | ✅ 적용(2026-07-05) | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
 | P11 | ✅ 적용(2026-07-05) | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
 | P12 | 선택 | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `agent_core.py` 전반 |
 
@@ -366,6 +366,8 @@ Use this only when directly relevant to the request. Never mention health or med
 ---
 
 ## P10. ext 도구 인자 스키마 — description 패스스루
+
+> **✅ 적용 완료(2026-07-05) — greenfield 원칙으로 계획 수정**: 이중 형식 하위 호환 대신 **확장형 단일 정본**으로 이관(`{이름: {"type","description","required"}}`, required 생략=true — 정본 = extension-contract §tools). 발견된 부수 결함 2건 동시 해소: ① kakao 평면형이 타입 문자열에 밀수한 "(선택: …)" 설명이 Agent 에서 전량 유실 ② 선택 인자(category·radius_m)가 LLM 에 필수로 오선언. 미지정 선택 인자(None)는 와이어에서 생략. 평면형은 방어 수용만(설명·선택 손실). 검증 = 단위(`test_make_ext_tool_extended_input_schema`) + 라이브 전파(어댑터→redis manifest→LLM 스키마 desc/Optional 확인) + Kakao 약국 검색 챗 E2E.
 
 **위치:** `agent_core.py:149-155` (`make_ext_tool`)
 

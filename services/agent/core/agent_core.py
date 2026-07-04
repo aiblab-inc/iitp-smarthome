@@ -154,8 +154,23 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
     description = tool_spec.get("description", f"{service_name}에서 제공하는 {name} 도구")
     input_schema = tool_spec.get("input_schema", {})
 
+    # P10(plan-agent-prompt-tuning) — input_schema 정본 = 확장형(extension-contract §3.1):
+    #   {이름: {"type": "string", "description": "...", "required": false}}
+    # description 은 LLM 도구 스키마로 그대로 투사(구 평면형은 인자명=설명이라 정보 0),
+    # required=false 는 Optional 필드로 선언(선택 인자를 필수로 오선언하던 결함 해소).
+    # 평면형 문자열({이름: "string"})은 방어 수용만 한다(설명·선택 손실 — 정본 아님).
     type_map = {"string": str, "integer": int, "number": float, "boolean": bool, "object": dict}
-    field_defs = {k: (type_map.get(v, str), Field(..., description=k)) for k, v in input_schema.items()}
+    field_defs = {}
+    for k, v in input_schema.items():
+        if isinstance(v, dict):
+            typ = type_map.get(v.get("type", "string"), str)
+            desc = v.get("description") or k
+            if v.get("required", True):
+                field_defs[k] = (typ, Field(..., description=desc))
+            else:
+                field_defs[k] = (Optional[typ], Field(default=None, description=desc))
+        else:
+            field_defs[k] = (type_map.get(v, str), Field(..., description=k))
     if not field_defs:
         field_defs = {"_unused": (str, Field(default="", description="no params"))}
     ArgsModel = create_model(f"_Ext_{service_name}_{name}", **field_defs)
@@ -167,7 +182,8 @@ def make_ext_tool(service_name: str, tool_spec: dict, socket_path: str):
         try:
             stub = ext_tools_pb2_grpc.ExtToolsServiceStub(channel)
             args_struct = Struct()
-            args_struct.update({k: v for k, v in kwargs.items() if k != "_unused"})
+            # 미지정 선택 인자(None)는 와이어에서 생략 — null 전송은 어댑터 파서에 따라 깨질 수 있음.
+            args_struct.update({k: v for k, v in kwargs.items() if k != "_unused" and v is not None})
             req = ext_tools_pb2.CallToolRequest(method=name, args=args_struct)
             resp = stub.CallTool(req, timeout=10.0)
             return _build_ext_tool_message(resp.ok, _struct_to_pydict(resp.result), resp.error)

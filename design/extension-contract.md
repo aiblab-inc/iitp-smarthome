@@ -59,9 +59,12 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
     {
       "name": "tool_name",
       "description": "도구 설명 (LLM이 사용 여부를 판단하는 텍스트)",
+      // input_schema 확장형 정본(P10, 2026-07-05): type ∈ string|integer|number|boolean|object,
+      // description = LLM 도구 스키마로 그대로 투사(인자 사용법 안내), required 생략 시 true.
+      // (구 평면형 {이름: "타입문자열"} 은 Agent 가 방어 수용만 — 설명·선택 표현 손실, 정본 아님)
       "input_schema": {
-        "param1": "string",
-        "param2": "object"
+        "param1": { "type": "string", "description": "인자 설명 (LLM이 값 구성에 사용)", "required": true },
+        "param2": { "type": "object", "description": "선택 인자 예", "required": false }
       }
     }
   ],
@@ -238,7 +241,7 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
     {
       "name": "activate_air_purifier",
       "description": "실내 공기청정기를 특정 운전 모드로 가동합니다.",
-      "input_schema": { "mode": "string" }
+      "input_schema": { "mode": { "type": "string", "description": "운전 모드 — auto|turbo|sleep" } }
     }
   ],
   "events": [{ "type": "quality_changed" }],   // 채널 omnihub:event:ext:indoor_air:quality_changed 도출
@@ -268,12 +271,16 @@ Supervisor가 배포 시 sys:services에 기록하는 capability manifest. **`sl
     {
       "name": "search_local_places",   // 현재 유일 등록 도구(kakao)
       "description": "세대 주변 장소를 검색한다(고정 호스트, svc-ext-tools §9).",
-      "input_schema": { "query": "string", "category": "string", "radius_m": "integer" }
+      "input_schema": {
+        "query": { "type": "string", "description": "검색어 — 장소명 또는 업종 키워드" },
+        "category": { "type": "string", "description": "카테고리 필터(약국|병원|마트|…)", "required": false },
+        "radius_m": { "type": "integer", "description": "검색 반경(미터). 기본 2000, 최대 20000", "required": false }
+      }
     },
     {
       "name": "mcp_brave_search",       // ⚠️ 미구현 예시 — McpAdapter 미구현
       "description": "Brave Search MCP 서버를 통해 웹 검색을 수행합니다.",
-      "input_schema": { "query": "string" }
+      "input_schema": { "query": { "type": "string", "description": "웹 검색어" } }
     }
   ],
   "events": [],

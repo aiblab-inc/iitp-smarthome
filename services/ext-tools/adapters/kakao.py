@@ -23,10 +23,15 @@ MANIFEST_TOOL = {
     "name": "search_local_places",
     "description": ("세대 주소 주변의 장소(약국·병원·마트·식당·카페 등)를 검색한다. "
                     "장소명·주소·전화·거리·지도링크를 반환. ※영업시간은 제공하지 않음 — 지도링크 참고."),
+    # 확장형 정본(extension-contract §3.1, P10 2026-07-05) — description 은 Agent 가 LLM 도구
+    # 스키마로 그대로 투사, required=false 는 Optional 선언(구 평면형은 타입 문자열에 밀수한
+    # "(선택: …)" 설명이 Agent 에서 전량 유실 + 선택 인자가 필수로 오선언되던 결함).
     "input_schema": {
-        "query": "string",
-        "category": "string (선택: 약국|병원|마트|편의점|카페|음식점|주유소|은행)",
-        "radius_m": "integer (선택, 기본 2000, 최대 20000)",
+        "query": {"type": "string", "description": "검색어 — 장소명 또는 업종 키워드", "required": True},
+        "category": {"type": "string", "required": False,
+                     "description": "카테고리 필터. 약국|병원|마트|편의점|카페|음식점|주유소|은행 중 하나"},
+        "radius_m": {"type": "integer", "required": False,
+                     "description": "검색 반경(미터). 기본 2000, 최대 20000"},
     },
 }
 
