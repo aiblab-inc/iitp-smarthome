@@ -176,6 +176,12 @@ services:
       LLM_WARMUP: "${LLM_WARMUP:-1}"                    # 0/false=비활성
       LLM_WARMUP_ATTEMPTS: "${LLM_WARMUP_ATTEMPTS:-10}" # 백엔드 미기동 대비 재시도 횟수
       LLM_WARMUP_RETRY_SEC: "${LLM_WARMUP_RETRY_SEC:-6}"
+      # P12(plan-agent-prompt-tuning) — 시스템 프롬프트 정적부 언어 스위치(ko|en, core/prompts.py).
+      # A/B 벤치: LLM_PROMPT_LANG=en AGENT_METRICS=1 LOG_LEVEL=debug docker compose up -d agent
+      # 후 tools/agent-bench(stdin 집계)로 metric.stage 비교. 평시 기본 = ko.
+      LLM_PROMPT_LANG: "${LLM_PROMPT_LANG:-ko}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"                   # 공유 logger floor (logging.md)
+      AGENT_METRICS: "${AGENT_METRICS:-}"               # metric.stage 계측 게이트(debug 레벨 방출)
       TZ: "Asia/Seoul"
     volumes: ["agent-data:/tmp/omnihub"]
     extra_hosts: ["host.docker.internal:host-gateway"]

@@ -20,7 +20,7 @@
 | P9 | ✅ 적용(2026-07-05) | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
 | P10 | ✅ 적용(2026-07-05) | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
 | P11 | ✅ 적용(2026-07-05) | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
-| P12 | 선택 | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `agent_core.py` 전반 |
+| P12 | ✅ 인프라+1차 A/B(2026-07-05) | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `core/prompts.py` |
 
 ---
 
@@ -393,6 +393,10 @@ Use this only when directly relevant to the request. Never mention health or med
 ---
 
 ## P12. (선택) KR/EN 시스템 프롬프트 A/B 벤치
+
+> **✅ 인프라 + 1차 A/B 완료(2026-07-05)** — `core/prompts.py` 신설(3개 시스템 프롬프트 정적부 KR/EN 상수, `__TZ__` 토큰 치환, env `LLM_PROMPT_LANG` ko|en·미지값 ko 폴백) + compose 패스스루(`LLM_PROMPT_LANG`/`LOG_LEVEL`/`AGENT_METRICS`) + `test_prompts_lang.py` 6종. **불변 계약**: 스위치 대상은 정적 지시부만(동적 컨텍스트 KR 고정), automation 조건미충족 문구 "조건 미충족으로 실행하지 않음"은 이력 판별 센티널이라 **양 언어 공통 한국어 강제**.
+>
+> **1차 A/B(gemma4:26b-mlx, bench 발화 3종 + e2e-control)**: 행동 = 양쪽 3/3 정확(cron `0 7 * * *` 룰·setpoint 2600·HomeContext 직접 사용) + e2e 6/6 동률. 지연 = llm_node 합 ko 81.7s vs en 75.5s — 콜드 프리필 분산이 지배해 유의차 없음. 미세 신호 = en 이 규칙등록 최종 응답을 정상 생성(ko 런은 무토큰 폴백 문구 1건). **결론: 기본 ko 유지**, 판단 뒤집기엔 표본 부족 — 4모델×2언어 전수 벤치는 본 하네스 재사용: `LLM_PROMPT_LANG=en AGENT_METRICS=1 LOG_LEVEL=debug docker compose up -d agent` → 드라이브 → `docker logs --since <T0> | python3 tools/agent-bench/bench.py`.
 
 **위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`
 
