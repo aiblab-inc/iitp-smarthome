@@ -94,7 +94,13 @@ def _build_ext_tool_message(ok: bool, result: dict, error_code: str) -> str:
     if ok:
         payload = json.dumps(result, ensure_ascii=False)
         if len(payload) > _EXT_MAX_RESULT_CHARS:
-            payload = payload[:_EXT_MAX_RESULT_CHARS] + " … [결과 절단]"
+            # P11(plan-agent-prompt-tuning) — 단순 절단은 깨진 JSON 을 LLM 에 전달해 파편 오해·
+            # 재호출을 유발한다. 유효 JSON 래퍼로 감싼다(§5.2 — 총 길이는 캡 언저리 유지).
+            payload = json.dumps(
+                {"truncated": True,
+                 "notice": f"결과가 {_EXT_MAX_RESULT_CHARS}자를 초과해 앞부분만 표시합니다",
+                 "partial": payload[:_EXT_MAX_RESULT_CHARS - 200]},
+                ensure_ascii=False)
         return payload
     code = error_code or "upstream_error"
     detail = result.get("detail") if isinstance(result, dict) else None

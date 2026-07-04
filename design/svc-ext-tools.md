@@ -154,7 +154,7 @@ class AdapterRegistry:
 
 ### 5.2 결과 크기 가드 (D23-5 E2)
 
-`ok=true`의 `result`를 ToolMessage로 직렬화할 때 **하드 캡 4000자**(초과 시 truncate + `… [결과 절단]` 마커). 어댑터 자체 제한(예 kakao `size=5`)이 1차, 4000자 백스톱은 MCP·미지 어댑터의 컨텍스트 범람 차단(context_contributions 1000자 캡과 비대칭 — 도구 결과는 실행 데이터라 상향).
+`ok=true`의 `result`를 ToolMessage로 직렬화할 때 **하드 캡 4000자** — 초과 시 유효 JSON 래퍼 `{"truncated":true,"notice":"...","partial":"<앞부분>"}` 로 감싼다(단순 절단 마커는 깨진 JSON 파편을 LLM 에 전달해 오해·재호출 유발 — 2026-07-05 P11 정정). 어댑터 자체 제한(예 kakao `size=5`)이 1차, 4000자 백스톱은 MCP·미지 어댑터의 컨텍스트 범람 차단(context_contributions 1000자 캡과 비대칭 — 도구 결과는 실행 데이터라 상향).
 
 ---
 

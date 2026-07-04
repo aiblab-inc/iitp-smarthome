@@ -538,7 +538,10 @@ class HomeContext:
 
         if hasattr(self, "user_profiles") and self.user_profiles:
             lines.append("")
-            lines.append("=== 가족 구성원 상세 프로필 (신체 제약, 극비 민감 정보 및 선호도) ===")
+            # P9(plan-agent-prompt-tuning) — "극비" 류 헤더는 언급 회피/과잉 부연 노이즈.
+            # 용도(개인화)와 발설 경계를 지시로 명시한다.
+            lines.append("=== 가족 구성원 프로필 (개인화 참고용) ===")
+            lines.append("아래 정보는 요청과 직접 관련될 때만 활용하고, 사용자가 먼저 묻지 않는 한 건강·복약 정보를 언급하지 마세요.")
             for user_id, p in self.user_profiles.items():
                 p_lines = []
                 if "role_in_family" in p: p_lines.append(f"가족역할: {p['role_in_family']}")

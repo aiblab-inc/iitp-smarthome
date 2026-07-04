@@ -17,9 +17,9 @@
 | P6 | ✅ 적용(2026-07-05) | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
 | P7 | ✅ 적용(2026-07-05) | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
 | P8 | ✅ 적용(2026-07-05) | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
-| P9 | 낮음 | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
-| P10 | 낮음 | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
-| P11 | 낮음 | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
+| P9 | ✅ 적용(2026-07-05) | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
+| P10 | 낮음(확정 대기) | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
+| P11 | ✅ 적용(2026-07-05) | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
 | P12 | 선택 | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `agent_core.py` 전반 |
 
 ---
@@ -343,6 +343,8 @@ Output format:
 
 ## P9. 가족 프로필 섹션 — 발설 금지 지시·헤더 조정
 
+> **✅ 적용 완료(2026-07-05, KR 버전)** — 헤더 "(개인화 참고용)" + 발설 경계 지시 1줄.
+
 **위치:** `home_context.py:502-521`
 
 **문제:** 만성질환·복약 스케줄 등 민감 정보가 **매 턴 전량** 주입되는데, 활용 지침이 없다. 헤더의 "극비 민감 정보" 표기는 모델이 오히려 언급을 회피하거나 반대로 부연하게 만드는 노이즈다.
@@ -374,6 +376,8 @@ Use this only when directly relevant to the request. Never mention health or med
 ---
 
 ## P11. ext 도구 결과 절단 — JSON 구조 보존
+
+> **✅ 적용 완료(2026-07-05, KR 버전)** — `{"truncated":true,"notice":…,"partial":<앞 3800자>}` 래퍼. 정본 svc-ext-tools.md §5.2 동기 갱신 + `test_ext_tool_contract.py` 유효-JSON 단언으로 교체.
 
 **위치:** `agent_core.py:92-98` (`_build_ext_tool_message`)
 

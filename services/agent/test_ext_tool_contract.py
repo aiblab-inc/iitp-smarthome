@@ -36,9 +36,11 @@ def test_success_result_cap():
     small = core._build_ext_tool_message(True, {"a": 1}, "")
     assert small == '{"a": 1}', small
 
+    # P11 — 절단 시에도 유효 JSON 유지(깨진 파편 전달 금지): truncated 래퍼로 감싼다.
     big = core._build_ext_tool_message(True, {"x": "A" * 5000}, "")
-    assert big.endswith("… [결과 절단]"), "절단 마커 누락"
-    assert len(big) <= 4000 + len(" … [결과 절단]"), f"캡 초과: len={len(big)}"
+    parsed = json.loads(big)  # 유효 JSON 이어야 함(구 포맷 " … [결과 절단]" 은 파싱 불가)
+    assert parsed["truncated"] is True and parsed["partial"], parsed
+    assert len(big) <= 4000 + 100, f"캡 초과: len={len(big)}"
 
 
 def test_failure_contract_assembly():
