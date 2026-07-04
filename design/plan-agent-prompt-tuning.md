@@ -1,0 +1,392 @@
+# plan — Agent 프롬프트 성능 튜닝 제안 (초안, 미확정)
+
+> 상태: **제안 문서** — DESIGN.md 미반영. 항목별 확정 후 코드 반영.
+> 대상 모델: `gemma4:26b-mlx` (로컬 Ollama/MLX, `LLM_MODEL` 오버라이드 가능)
+> 측정 훅: `metrics.stage_timer("llm_node")` 이미 존재 (`services/agent/metrics.py`, `design/metrics-benchmarking.md`) — 각 항목 적용 전/후 p50·p95 비교 가능.
+> 각 항목의 개선 프롬프트는 **한국어(KR)·영어(EN) 병기** — 로컬 sLLM 은 영문 지시 + "한국어로 답하라" 조합이 더 안정적인 경우가 많아, 두 버전을 그대로 A/B 벤치 소재로 사용한다(→ P12).
+
+## 요약표
+
+| # | 우선 | 항목 | 기대 효과 | 위치 |
+|---|------|------|-----------|------|
+| P1 | ✅ 적용(2026-07-05) | chat 시스템 프롬프트 정적/동적 분리(캐시 정렬) | **지연↓↓** (prefix KV-cache 재사용) | `services/agent/core/agent_core.py:643-670` |
+| P2 | ✅ 적용(2026-07-05) | 멀티라운드 내 HomeContext·제안 스냅샷 고정 | 지연↓ + 라운드 간 일관성↑ | `agent_core.py:660,676-693` |
+| P3 | 높음 | automation 프롬프트 — 조건판단 허용·다중기기 1콜 규칙 추가 | **정확도↑** (조건룰 오실행·라운드 폭주 방지) | `agent_core.py:611-619` |
+| P4 | 중간 | automation 트리거 컨텍스트 미주입 | 정확도↑ (이벤트형 룰) | `services/agent/main.py:729` |
+| P5 | 중간 | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
+| P6 | 중간 | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
+| P7 | 중간 | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
+| P8 | 중간 | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
+| P9 | 낮음 | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
+| P10 | 낮음 | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
+| P11 | 낮음 | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
+| P12 | 선택 | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `agent_core.py` 전반 |
+
+---
+
+## P1. chat 시스템 프롬프트 — 정적 앞·동적 뒤로 재배열 (KV-cache 정렬)
+
+> **✅ 적용 완료(2026-07-05)** — `_llm_node` 재배열 + 시각 분 단위 절단. 재배열로 "위 HomeContext" 참조가 확정 오류가 되므로 해당 1단어만 "아래"로 정정(P5 본체는 미적용). 검증 = 단위테스트 14종 전부 통과 + 프롬프트 조립 스모크(스냅샷 사용·정적/동적 순서·라운드 간 바이트 불변·레거시 폴백).
+
+**위치:** `services/agent/core/agent_core.py:643-670` (`AgentCore._llm_node`)
+
+**문제:** 현재 프롬프트는 `역할 → 제어규칙 → {user_line} → {현재 시각(마이크로초 ISO)} → {HomeContext} → 능력경계 → 도구제약` 순서다. 마이크로초 단위 타임스탬프와 사용자 라인이 **정적 지시문 중간**에 끼어 있어, 매 라운드·매 턴 프롬프트 앞부분이 달라진다. llama.cpp/Ollama·MLX 계열 서버의 prefix KV-cache 는 앞에서부터 일치하는 구간만 재사용하므로, 26B 모델에서 매 도구 라운드마다 수천 토큰 prefill 을 전부 재계산한다. **프롬프트 내용 변경 없이 배치만 바꿔도 tool-loop 라운드(최대 5회)의 지연이 크게 준다.**
+
+**개선:** ① 변하지 않는 지시문 전체를 앞으로, 변하는 것(사용자·시각·HomeContext·가용성 경고·제안)을 맨 뒤로. ② `datetime.now(LOCAL_TZ).isoformat()` → 분 단위 절단(`.strftime("%Y-%m-%dT%H:%M%z")`) — 같은 턴의 라운드 간 캐시 유지.
+
+**개선 프롬프트 골격 (KR):**
+
+```text
+[정적 — 라운드/턴 간 불변, 캐시 재사용 구간]
+당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다. … (규칙 1~6, §P6 구조 참조)
+
+[동적 — 이 아래만 매 턴 갱신]
+## 현재 상황
+- 현재 대화 사용자: {name} (ID: {id}, 권한: {scope})
+- 현재 시각: {YYYY-MM-DDTHH:MM+09:00}
+## 집안 실시간 현황 (HomeContext)
+{home_ctx}
+{health_notes}
+{suggestions}
+```
+
+**개선 프롬프트 골격 (EN):**
+
+```text
+[Static — identical across rounds/turns, KV-cache reusable]
+You are OmniHub, the smart-home LLM control agent for a single apartment household. … (rules 1–6, see §P6)
+
+[Dynamic — only the section below changes per turn]
+## Current situation
+- Current user: {name} (ID: {id}, privilege: {scope})
+- Current time: {YYYY-MM-DDTHH:MM+09:00}
+## Live home state (HomeContext)
+{home_ctx}
+{health_notes}
+{suggestions}
+```
+
+---
+
+## P2. 멀티라운드 내 HomeContext·제안 스냅샷 고정
+
+> **✅ 적용 완료(2026-07-05)** — `ChatState.home`·`ChatState.suggestions` 필드 추가, 제안 조회는 `AgentCore.build_suggestions_note()`로 추출해 Chat RPC 진입 시 1회(`asyncio.to_thread`) 스냅샷 주입(`main.py` astream_events 입력). `_llm_node` 는 스냅샷 사용, 미주입(레거시·구 체크포인트) 시 라이브 폴백. `design/svc-agent.md` ChatState 스케치 동기화.
+
+**위치:** `agent_core.py:660` (`self.home.get_prompt_context()` 라운드마다 호출), `agent_core.py:676-693` (pending_suggestions SQLite 라운드마다 조회)
+
+**문제:** chat 그래프는 한 사용자 턴 안에서 llm→action→llm 루프를 최대 5회 돈다. 매 `_llm_node` 진입 시 HomeContext 재직렬화 + SQLite 재조회를 수행해 ① 라운드 간 프롬프트가 미세하게 흔들려 P1 캐시 정렬을 무효화하고 ② 도구 실행 도중 상태가 바뀌면 모델이 보는 세계와 도구 결과가 어긋난다. automation 그래프는 이미 트리거 시점 스냅샷 고정(§220, `AutomationState.home`)을 쓴다 — chat 만 불일치.
+
+**개선:** `ChatState` 에 `home: str` 필드를 추가하고 `Chat()` RPC 진입 시 1회 스냅샷 → 라운드 간 재사용(automation 과 동일 패턴). 제안 조회도 턴당 1회. 프롬프트 문안 변경 없음(구조 변경).
+
+---
+
+## P3. automation 시스템 프롬프트 — 조건 판단 허용 + 다중기기 1콜 규칙
+
+**위치:** `agent_core.py:611-619` (`_automation_llm_node`)
+
+**문제:** 현행 프롬프트는 "불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요"라고 지시한다. 그러나 control 룰의 존재 이유가 **조건 판단·환경 대응**('추우면 보일러 켜기' — `create_control_rule` 설명 `agent_core.py:898-899` 참조)이다. 즉시-control_device 지시는 ① 조건 검증(HomeContext 확인·`query_sensor_history`)을 건너뛰고 무조건 실행하게 유도하고 ② chat 프롬프트에만 있는 "다중 기기 = 단일 콜" 규칙이 없어 '모든 조명 끄기'류 액션이 기기별 호출로 쪼개져 5라운드 캡에 걸릴 수 있다.
+
+**현행 (`agent_core.py:611-619`):**
+
+```text
+당신은 스마트홈 자동화 실행 에이전트입니다.
+주어진 자동화 액션 명령을 즉각적이고 정확하게 실행하세요.
+불필요한 대화 없이 `control_device` 도구를 즉시 사용하세요.
+…
+[제약 사항] 최대 도구 호출 횟수는 5회입니다.
+```
+
+**개선 (KR):**
+
+```text
+당신은 스마트홈 자동화 실행 에이전트입니다. 사람의 개입 없이 자동 실행 중이므로 되묻지 말고 즉시 판단·실행하세요.
+
+실행 절차:
+1. 액션 명령에 조건이 포함되어 있으면(예: "추우면", "아무도 없으면") 아래 HomeContext 로 먼저 조건을 판정하세요. 현재 상태로 판정 불가한 이력·통계 조건만 `query_sensor_history` 를 사용하세요.
+2. 조건 충족 시: 기기 제어는 `control_device` 1회 호출로 실행하세요. 같은 동작의 여러 기기는 반드시 하나의 targets 배열에 모아 단 1회 호출합니다(기기별로 쪼개지 마세요).
+3. 조건 미충족 시: 아무 기기도 제어하지 말고 "조건 미충족으로 실행하지 않음: <이유>" 형식으로만 답하세요.
+4. 실행 후 결과(성공/실패 기기)를 한 문장으로 요약하세요.
+
+[제약] 최대 도구 호출 횟수는 5회입니다. 동일 인자 재호출은 금지됩니다.
+```
+
+**개선 (EN):**
+
+```text
+You are a smart-home automation execution agent. You run unattended — never ask questions; decide and act immediately.
+
+Execution procedure:
+1. If the action command contains a condition (e.g. "if it's cold", "if nobody is home"), first evaluate it against the HomeContext below. Use `query_sensor_history` only for history/statistics conditions that the current state cannot answer.
+2. If the condition holds: execute device control with a single `control_device` call. When multiple devices share the same action, you MUST put all of them into one `targets` array and call exactly once (never split per device).
+3. If the condition does not hold: control nothing and reply only in the form "Skipped, condition not met: <reason>".
+4. After execution, summarize the outcome (succeeded/failed devices) in one sentence.
+
+[Constraints] At most 5 tool-call rounds. Never repeat a call with identical arguments.
+```
+
+> 참고: 3번의 고정 응답 형식은 `run_automation_rule`(`main.py:738-740`)이 반환하는 `detail` 을 실행 이력에서 "스킵"으로 판별 가능하게 해 준다(현행은 success/failed 이분법).
+
+---
+
+## P4. automation 트리거 컨텍스트 미주입
+
+**위치:** `services/agent/main.py:729` (`run_automation_rule` 의 HumanMessage)
+
+**문제:** `AutomationState.trigger` 로 트리거 dict 를 운반하지만(`main.py:732`) **LLM 메시지에는 넣지 않는다**. 이벤트형 룰에서 모델은 무엇이 왜 발화했는지 모른 채 action_text 만 본다 — "문 열리면 현관등 켜기"에서 어떤 문이 열렸는지 payload 가 있어야 정확한 대상 선택·조건 판정이 된다.
+
+**현행 (`main.py:729`):**
+
+```python
+"messages": [HumanMessage(content=f"다음 자동화 명령을 즉각 실행하세요: {rule['action']}")],
+```
+
+**개선 (KR):**
+
+```python
+content = (
+    f"자동화 규칙 '{rule['name']}' 이(가) 트리거되었습니다.\n"
+    f"트리거 정보: {json.dumps(trigger, ensure_ascii=False)}\n"
+    f"실행할 액션: {rule['action']}"
+)
+```
+
+**개선 (EN):**
+
+```python
+content = (
+    f"Automation rule '{rule['name']}' has fired.\n"
+    f"Trigger payload: {json.dumps(trigger, ensure_ascii=False)}\n"
+    f"Action to execute: {rule['action']}"
+)
+```
+
+---
+
+## P5. "위 HomeContext" 참조 방향 오류
+
+**위치:** `agent_core.py:651`
+
+**문제:** "실외 날씨 등 연동 서비스 정보는 **위** HomeContext 에 이미 포함되어 있으니"라고 지시하지만, HomeContext 는 프롬프트에서 이 문장보다 **아래**(`agent_core.py:659-660`)에 나온다. 소형 모델은 이런 지시-참조 불일치에 취약하다(존재하지 않는 '위' 섹션을 찾다 도구를 불필요 호출하거나 날씨 확답 회피).
+
+**개선 (KR):** `…실외 날씨 등 연동 서비스 정보는 아래 [집안 실시간 현황] 섹션에 이미 포함되어 있으니 도구 호출 없이 그대로 인용하세요.`
+
+**개선 (EN):** `…External information from integrated services (e.g. outdoor weather) is already included in the [Live home state] section below — quote it directly without any tool call.`
+
+> P1 재배열 적용 시 HomeContext 가 항상 맨 뒤로 가므로 "아래"가 일관되게 참이 된다.
+
+---
+
+## P6. chat 시스템 프롬프트 구조화 + rrule 세부의 도구 설명 이관
+
+**위치:** `agent_core.py:646-656`
+
+**문제:** 즉시제어/예약 구분(646-649), 다중기기 1콜(650), 도구 선택(652-655), rrule 포맷(656)이 굵은 표기가 섞인 장문 run-on 문단이다. 26B 급 모델은 짧은 번호 규칙 + 섹션 헤더에서 지시 준수율이 더 높다. 특히 656행의 rrule DTSTART/TZID 세부 문법은 **`create_*_rule` 을 호출할 때만** 필요한 정보인데 시스템 프롬프트에 상주해 토큰을 상시 점유한다(트리거 DSL 예시는 이미 도구 docstring 공통 주석 `agent_core.py:886-894` 에 존재 — 중복).
+
+**개선:** rrule 문법 상세는 `create_control_rule`/`create_notify_rule`/`create_direct_rule` docstring 의 trigger_events 인수 설명으로 이관하고, 시스템 프롬프트에는 판단 규칙만 남긴다.
+
+**개선 프롬프트 (KR) — 정적 지시부 전문:**
+
+```text
+당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
+
+## 규칙 1 — 즉시 제어 vs 자동화 등록 (가장 먼저 판단)
+요청에 시점·주기·조건 표현이 하나라도 있으면 "지금 실행"이 아니라 "미래 규칙 등록"입니다.
+- 시점·주기: "매일/매주/평일", "아침 7시에", "30분 후에" → create_*_rule (시간형 트리거)
+- 조건: "~하면/될 때/감지되면", "집에 오면", "아무도 없으면" → create_*_rule (이벤트형 트리거)
+- 아무 표현도 없으면 → control_device 로 즉시 제어
+- 대조: "거실등 켜줘"=지금(control_device) ↔ "매일 아침 7시에 거실등 켜줘"=예약(create_control_rule). 예약 요청에 지금 켜지 마세요.
+
+## 규칙 2 — 다중 기기는 단 1회 호출
+같은 동작의 여러 기기는 전부 하나의 targets 배열에 모아 control_device 를 1회만 호출합니다.
+"전체/모든/싹 다"도 대상 전부를 한 배열로. 미지원 기기(예: 'off'에 도어락)는 targets 에서 빼고 사유를 답변에 포함.
+
+## 규칙 3 — 자동화 규칙 도구 선택
+- 조건 판단·환경 대응 제어 → create_control_rule (action_text 자연어)
+- 알림 발송 → create_notify_rule (template·severity·audience)
+- 결정론적 명령 시퀀스 → create_direct_rule (commands)
+시각은 현지 시각(타임존: {tz})으로. 트리거 DSL·rrule 형식은 각 도구 설명을 따르세요.
+
+## 규칙 4 — 센서 이력·통계
+평균·최대·전력량 등 이력이 필요하면 query_sensor_history. 현재 상태·날씨는 아래 HomeContext 를 그대로 사용(도구 호출 금지).
+
+## 규칙 5 — 능력 경계
+바인딩된 도구가 능력의 전부입니다. 없는 기능·사용 흐름을 지어내지 마세요.
+- 새 기기 추가(커미셔닝)는 채팅 불가 — 모바일 앱 안내.
+- assign_device 는 '할당 대기' 목록의 기기에 이름·공간을 배정할 뿐, 새 기기를 추가하지 않습니다.
+- HomeContext 에 없는 기기 제어는 거절하세요.
+
+## 규칙 6 — 도구 사용 제약
+동일 도구·동일 인자 재시도 금지. 에러 시 사유를 사용자에게 설명. 최대 도구 호출 5회.
+```
+
+**개선 프롬프트 (EN) — 정적 지시부 전문:**
+
+```text
+You are OmniHub, the smart-home LLM control agent for a single apartment household. Always answer in Korean.
+
+## Rule 1 — Immediate control vs. automation registration (decide this first)
+If the request contains ANY time, recurrence, or condition expression, it is a future rule registration, not immediate execution.
+- Time/recurrence: "every day/week", "at 7 a.m.", "in 30 minutes" → create_*_rule (time trigger)
+- Condition: "when/if …", "when I get home", "when nobody is home" → create_*_rule (event trigger)
+- None of the above → control immediately with control_device
+- Contrast: "turn on the living-room light" = now (control_device) ↔ "turn on the living-room light every morning at 7" = scheduled (create_control_rule). Never switch a device on now for a scheduling request.
+
+## Rule 2 — Multiple devices, exactly one call
+For the same action on several devices, put ALL targets into one targets array and call control_device once.
+"All/everything" requests too. Exclude unsupported devices (e.g. door locks for 'off') from targets and mention why in your reply.
+
+## Rule 3 — Choosing the automation tool
+- Control needing condition judgment → create_control_rule (natural-language action_text)
+- Notification → create_notify_rule (template·severity·audience)
+- Deterministic command sequence → create_direct_rule (commands)
+Use local time (timezone: {tz}). Follow each tool's description for the trigger DSL and rrule format.
+
+## Rule 4 — Sensor history & statistics
+Use query_sensor_history for averages/max/energy history. For current state and weather, use the HomeContext below directly (no tool call).
+
+## Rule 5 — Capability boundary
+Your bound tools are your entire capability. Never invent features or usage flows.
+- Adding/commissioning a new device is impossible via chat — direct users to the mobile app.
+- assign_device only names/places devices already in the 'unassigned' list; it never adds devices.
+- Refuse to control devices absent from HomeContext.
+
+## Rule 6 — Tool-use constraints
+Never retry the same tool with identical arguments. Explain errors to the user. At most 5 tool-call rounds.
+```
+
+---
+
+## P7. AnalysisGraph 프롬프트 — 제안 상한·실행가능 trigger·이력 감량
+
+**위치:** `services/agent/core/analysis.py:58-84` (system_prompt·user_content), `analysis.py:96-105` (`_format_history`)
+
+**문제:**
+1. 제안 개수 상한이 없어 장황한 배열이 나올 수 있다(이후 승인 UX·저장 모두 비용).
+2. `trigger` 필드가 자유 산문("매일 밤 11시")이라, 사용자가 수락해도 chat LLM 이 다시 DSL 로 번역해야 한다 — 등록 실패 여지.
+3. 이력 최근 100개를 원문 그대로 주입(`analysis.py:98`) — 에이전트 장문 응답까지 포함돼 토큰 낭비. 패턴 신호는 사용자 발화에 있다.
+
+**개선 (KR) — system_prompt 교체:**
+
+```text
+당신은 스마트홈 자동화 분석 에이전트입니다.
+사용자 대화 이력, 자동화 실행 빈도, 확장 서비스 이벤트 빈도를 종합하여 반복 패턴을 찾아 자동화 룰을 제안하세요.
+
+규칙:
+1. 대화 이력에서 2회 이상 반복된 패턴만 제안하세요.
+2. 기존 룰·미승인 제안과 의미가 같으면 제외하세요.
+3. 실행 빈도가 높은 기존 룰과 유사한 제안은 하지 마세요.
+4. 확장 서비스 이벤트(날씨·주차 등) 패턴과 대화 이력을 연결해 제안할 수 있습니다.
+5. 최대 3건만, 확신이 높은 순서로 제안하세요.
+6. trigger 는 등록 가능한 형태로 구체적으로 쓰세요 — 시간형은 시각·주기를 명시(예: "매일 23:00"), 이벤트형은 기기·조건을 명시(예: "거실 재실센서 감지 시").
+7. 결과는 JSON 배열만 반환하세요. 코드펜스·설명 텍스트를 붙이지 마세요. 패턴이 없으면 [] 만 반환하세요.
+
+출력 형식:
+[
+  {"trigger": "매일 23:00", "action": "거실 조명 OFF", "suggestion_text": "매일 밤 11시에 거실 조명을 자동으로 꺼 드릴까요?"}
+]
+```
+
+**개선 (EN) — system_prompt 교체:**
+
+```text
+You are a smart-home automation analysis agent.
+Combine the user's chat history, automation execution frequency, and extension-service event frequency to find repeated patterns and propose automation rules.
+
+Rules:
+1. Only propose patterns repeated at least twice in the chat history.
+2. Skip anything semantically equal to an existing rule or a pending suggestion.
+3. Do not propose rules similar to existing high-frequency ones.
+4. You may link extension-service event patterns (weather, parking, …) with the chat history.
+5. Propose at most 3 items, ordered by confidence.
+6. Make `trigger` concrete and registrable — time triggers must state the time/recurrence (e.g. "daily 23:00"); event triggers must state the device and condition (e.g. "living-room occupancy detected").
+7. Return ONLY a JSON array — no code fences, no prose. Return [] when there is no pattern. Write all values in Korean.
+
+Output format:
+[
+  {"trigger": "daily 23:00", "action": "living-room lights OFF", "suggestion_text": "매일 밤 11시에 거실 조명을 자동으로 꺼 드릴까요?"}
+]
+```
+
+**보조(코드):** `_format_history` 는 사용자 발화 전문 + 에이전트 응답은 앞 120자 요약만 주입하도록 축소 검토.
+
+---
+
+## P8. HomeContext 기기 직렬화 — 속성 화이트리스트
+
+**위치:** `services/agent/core/home_context.py:541-565` (`_render_device_lines`), 소비처 `get_prompt_context()` `home_context.py:452-523`
+
+**문제:** 기기당 `CLUSTER_NAMES` 에 등재된 모든 클러스터의 **모든 속성**을 `k: v` 로 전부 덤프한다. 기기가 수십 대면 시스템 프롬프트가 수천 토큰으로 불어나 ① prefill 지연 ② 관련 없는 속성(설정치·내부 카운터류)로 주의가 희석돼 제어 정확도가 떨어진다.
+
+**개선:** 클러스터별 "판단에 유의미한 속성"만 노출하는 화이트리스트를 도입한다(예: OnOff→`onOff`, Level→`currentLevel`, Thermostat→`localTemperature`·`occupiedCoolingSetpoint`·`occupiedHeatingSetpoint`·`systemMode`, 도어락→`lockState`, 센서류→측정값). 화이트리스트 정본은 `svc-agent.md` 에 표로 확정 후 반영(설계 우선 원칙).
+
+프롬프트 라인 포맷도 압축:
+
+- **현행:** `• 거실등 [유형: On/Off Light] (상태: 온라인, ID: node=node-0001 ep=1)` + 클러스터별 줄
+- **개선 (KR):** `• 거실등 [On/Off Light] node-0001:1 온라인 — onOff:true, currentLevel:180`
+- **개선 (EN):** `• Living-room light [On/Off Light] node-0001:1 online — onOff:true, currentLevel:180`
+
+---
+
+## P9. 가족 프로필 섹션 — 발설 금지 지시·헤더 조정
+
+**위치:** `home_context.py:502-521`
+
+**문제:** 만성질환·복약 스케줄 등 민감 정보가 **매 턴 전량** 주입되는데, 활용 지침이 없다. 헤더의 "극비 민감 정보" 표기는 모델이 오히려 언급을 회피하거나 반대로 부연하게 만드는 노이즈다.
+
+**개선 헤더+지시 (KR):**
+
+```text
+=== 가족 구성원 프로필 (개인화 참고용) ===
+아래 정보는 요청과 직접 관련될 때만 활용하고, 사용자가 먼저 묻지 않는 한 건강·복약 정보를 언급하지 마세요.
+```
+
+**개선 헤더+지시 (EN):**
+
+```text
+=== Household member profiles (for personalization only) ===
+Use this only when directly relevant to the request. Never mention health or medication details unless the user asks first.
+```
+
+---
+
+## P10. ext 도구 인자 스키마 — description 패스스루
+
+**위치:** `agent_core.py:149-155` (`make_ext_tool`)
+
+**문제:** `Field(..., description=k)` — 인자 설명이 인자 이름과 동일해 모델에 정보가 없다. manifest `input_schema` 가 `{이름: 타입문자열}` 평면 맵이라 설명을 실을 자리도 없다.
+
+**개선:** extension-contract 의 `input_schema` 를 `{이름: {"type": …, "description": …}}` 확장형도 수용하게 하고(기존 평면형 하위 호환), description 을 `Field(description=…)` 로 패스스루. 정본 갱신 = `design/extension-contract.md`. 프롬프트 문안 변경이 아니라 스키마 계약 변경이므로 별도 확정 필요.
+
+---
+
+## P11. ext 도구 결과 절단 — JSON 구조 보존
+
+**위치:** `agent_core.py:92-98` (`_build_ext_tool_message`)
+
+**문제:** 4000자 초과 시 직렬화 문자열을 단순 절단하고 `" … [결과 절단]"` 을 덧붙여 **깨진 JSON** 이 ToolMessage 로 전달된다. 모델이 잔여 파편을 오해하거나 재호출을 유발할 수 있다.
+
+**개선:** 절단 시 유효 JSON 래퍼로 감싼다.
+
+- **KR:** `{"truncated": true, "notice": "결과가 4000자를 초과해 앞부분만 표시합니다", "partial": "<앞 3800자>"}`
+- **EN:** `{"truncated": true, "notice": "Result exceeded 4000 chars; showing the head only", "partial": "<first 3800 chars>"}`
+
+---
+
+## P12. (선택) KR/EN 시스템 프롬프트 A/B 벤치
+
+**위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`
+
+**배경:** gemma 계열을 포함한 로컬 sLLM 은 영문 지시 + "Always answer in Korean" 조합에서 도구 선택·JSON 준수율이 오르는 사례가 흔하다. 본 문서의 각 항목이 KR/EN 쌍으로 작성돼 있으므로, 프롬프트를 `core/prompts.py` 로 상수 추출하고 env 로 스위치해 `design/metrics-benchmarking.md` 하네스(llm_node p50·tool-loop 라운드 수·규칙 위반율)로 4모델×2언어 비교를 돌리면 확정 근거가 나온다.
+
+**판정 지표 제안:** ① 즉시제어/예약 오분류율(P3·P6 대조 예시 세트) ② 다중기기 1콜 준수율 ③ AnalysisGraph JSON 파싱 성공률 ④ llm_node p50/p95.
+
+---
+
+## 적용 순서 제안
+
+1. **P1+P2** (캐시 정렬 + 스냅샷) — 문안 무변경·구조만, 지연 개선 즉효. 회귀 위험 최소.
+2. **P3+P4** (automation 정확도) — 자동화 오실행은 실기기 영향이라 우선.
+3. **P5+P6** (chat 재구조화) — P1 재배열과 같은 커밋으로 묶으면 diff 1회.
+4. **P7, P8** — 벤치 지표 준비 후.
+5. **P9~P11** — 소규모 독립 패치.
+6. **P12** — 위 적용 후 A/B 벤치로 언어 확정.

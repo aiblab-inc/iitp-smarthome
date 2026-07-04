@@ -311,6 +311,11 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
             # 이벤트 스트림에서 포착(LLM 이 인자로 직접 전달하므로 결정적). 순서·중복 제거.
             touched_devices: list = []
             touched_seen: set = set()
+            # P2(plan-agent-prompt-tuning) — HomeContext·대기 제안을 턴 시작 시 1회 스냅샷해 state 로
+            # 운반한다. llm→action 멀티라운드 동안 시스템 프롬프트가 흔들리지 않아(캐시 보존·컨텍스트
+            # 일관성) 라운드마다 재직렬화·SQLite 재조회를 하지 않는다(automation §220 과 동일 패턴).
+            home_snapshot = self.core.home.get_prompt_context()
+            suggestions_snapshot = await asyncio.to_thread(self.core.build_suggestions_note)
             async for event in self.core.chat_graph.astream_events(
                 {
                     "messages": [HumanMessage(content=message)],
@@ -318,6 +323,8 @@ class AgentServiceServicer(agent_pb2_grpc.AgentServiceServicer):
                     "current_user_id": user.id,
                     "current_user_name": user.name,
                     "current_user_scopes": list(user.scopes),
+                    "home": home_snapshot,
+                    "suggestions": suggestions_snapshot,
                 },
                 config,
                 version="v1"

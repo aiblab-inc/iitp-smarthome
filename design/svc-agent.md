@@ -229,6 +229,8 @@ profile_updated 수신 시:
 class ChatState(TypedDict):
     messages: Annotated[list, add_messages]
     tool_call_count: int   # 5 이상이면 강제 종료
+    home: str              # HomeContext 프롬프트 스냅샷(턴 시작 고정 — 라운드 간 재사용, P2 plan-agent-prompt-tuning)
+    suggestions: str       # 대기 자동화 제안 블록 스냅샷(턴 시작 1회 조회 — 라운드 내 SQLite 재조회 금지)
 
 class AutomationState(TypedDict):
     messages: Annotated[List[Any], add_messages]  # ChatState 와 동일 — 누적 필수(멀티라운드 맥락 소실 방지, 픽스 ae073c9)

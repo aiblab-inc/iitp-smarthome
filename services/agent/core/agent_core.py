@@ -185,6 +185,11 @@ class ChatState(TypedDict):
     current_user_id: str
     current_user_name: str
     current_user_scopes: List[str]  # N8 — auth scope[](role 폐기). 도구 인가 판단(모델 A).
+    # P2(plan-agent-prompt-tuning) — 턴 시작 시 스냅샷을 state 로 운반해 llm→action 라운드 간 재사용.
+    # automation §220 과 동일 패턴: 라운드마다 재조회하면 프롬프트가 흔들려 KV-cache 무효 + 도구
+    # 결과와 컨텍스트 불일치. 미주입(레거시 호출·구 체크포인트) 시 _llm_node 가 현재값으로 폴백.
+    home: str         # HomeContext 프롬프트 스냅샷
+    suggestions: str  # 대기 자동화 제안 블록 스냅샷(없으면 빈 문자열)
 
 
 # automation_graph 전용 상태 (svc-agent.md §220) — 무인 자동화 실행은 chat 과 별도 그래프다.
@@ -513,6 +518,32 @@ class AgentCore:
                          "규칙 등록 자체는 가능하니, 등록 후 이 사실을 함께 안내하세요.")
         return ("\n\n[서비스 가용성 경고]\n" + "\n".join(notes)) if notes else ""
 
+    def build_suggestions_note(self) -> str:
+        """대기 중 자동화 제안 → 시스템 프롬프트 주입 블록(없으면 빈 문자열).
+
+        P2(plan-agent-prompt-tuning) — Chat 턴 시작 시 1회 호출해 스냅샷을 ChatState.suggestions 로
+        운반한다(라운드마다 SQLite 재조회 금지). 동기 SQLite 접근이므로 async 경로에선 to_thread 로 호출."""
+        try:
+            conn = db.connect_sqlite()
+            rows = conn.execute(
+                "SELECT id, suggestion_text FROM pending_suggestions "
+                "WHERE status = 'pending' AND expires_at > ? LIMIT 5;",
+                (datetime.now(timezone.utc).isoformat(),)
+            ).fetchall()
+            conn.close()
+        except Exception:
+            return ""
+        if not rows:
+            return ""
+        sug_lines = "\n".join(f"- [{r[0]}] {r[1]}" for r in rows)
+        return (
+            "\n\n[사용자에게 제안 가능한 항목]\n"
+            "아래 제안은 주 요청 처리가 완료된 후, 현재 대화 내용과 관련이 있을 때만 자연스럽게 언급하세요. "
+            "관련 없으면 절대 언급하지 마세요. "
+            "사용자가 수락하면 자동화 규칙을 즉시 생성하고, 거부하면 `dismiss_suggestion` 도구를 호출하세요.\n"
+            + sug_lines
+        )
+
     def _get_tools(self) -> list:
         # matter 다운 시 즉시-의존 도구(control_device·grant_guest_access) 제외. create_*_rule 은
         # deferred 라 유지(프롬프트로 경고). send_notification·assign_device 는 코어 의존(redis·gateway).
@@ -639,7 +670,9 @@ class AgentCore:
             scope_label = "critical" if _SCOPE_CRITICAL in current_user_scopes else "resident"
             user_line = f"\n현재 대화 중인 사용자: {current_user_name} (ID: {current_user_id}, 권한: {scope_label})\n"
 
-        # 시스템 프롬프트 구성에 실시간 HomeContext를 정밀 투사
+        # P1(plan-agent-prompt-tuning) — 정적 지시(캐시 재사용 구간)를 앞, 동적 컨텍스트를 뒤로 배치해
+        # 로컬 LLM 서버(prefix KV-cache)의 재계산을 줄인다. 이 f-string 치환은 household_tz 뿐(세대 고정)
+        # 이라 라운드·턴 간 바이트 불변 — 새 지시문은 이 정적 블록에만 추가하고 동적 값을 끼워 넣지 말 것.
         system_instruction = f"""당신은 아파트 세대 내부의 스마트홈 LLM 제어 에이전트 OmniHub입니다.
 사용자의 요구 사항을 충족하기 위해 최선을 다하세요.
 사용자가 **지금 당장** 기기를 제어하려 하면(예: "거실등 켜줘", "에어컨 26도로 해줘") `control_device` 도구로 즉각 제어하세요.
@@ -648,16 +681,12 @@ class AgentCore:
 - **조건 표현**(→ 이벤트형 트리거 event/absence): "~하면", "~될 때", "~감지되면", "문 열리면", "추우면/더우면", "집에 오면/나가면", "아무도 없으면"
 - **대조 예시(필수 암기):** "거실등 켜줘" = 지금 → `control_device`  ↔  "**매일 아침 7시에** 거실등 켜줘" = 예약 → `create_control_rule`(trigger=cron `0 7 * * *`, action_text="거실등 켜기"). 둘을 혼동해 예약 요청에 지금 켜지 마세요.
 **[다중 기기 = 단일 콜 강제]** 같은 동작으로 여러 기기를 제어할 때는 반드시 모든 대상을 하나의 `targets` 배열에 담아 **단 1회** 호출하세요. 공간별·기기별로 호출을 쪼개지 마세요(라운드 낭비·제한 초과 위험). "전체/모든/온 집/싹 다 꺼줘"처럼 광범위 명령도 대상 전부를 한 `targets` 배열에 모아 한 번에 처리합니다(예: "거실 불 다 꺼줘"=거실 조명 전부 1콜, "집 안 다 꺼줘"=끌 수 있는 기기 전부 1콜). 해당 동작을 지원하지 않는 기기(예: 'off'에 도어락·밸브·온도조절기)는 targets 에서 미리 제외하고, 그 사유를 best-effort 결과로 사용자에게 함께 안내하세요.
-센서 이력·통계(평균·최대·전력량·재실시간 등)가 필요하면 `query_sensor_history` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요. 실외 날씨 등 연동 서비스 정보는 위 HomeContext 에 이미 포함되어 있으니 도구 호출 없이 참고하세요.
+센서 이력·통계(평균·최대·전력량·재실시간 등)가 필요하면 `query_sensor_history` 도구를 사용하세요. 기기 제어 전 현재 환경이 조건에 맞는지 확인할 때도 활용하세요. 실외 날씨 등 연동 서비스 정보는 아래 HomeContext 에 이미 포함되어 있으니 도구 호출 없이 참고하세요.
 자동화 규칙 등록 요청 시(위 시점·조건 표현 감지) 액션 종류에 맞는 도구를 선택하세요:
 - 조건 판단·환경 대응이 필요한 제어(예: '추우면 보일러 켜기', '매일 아침 거실등 켜기') → `create_control_rule` (action_text 자연어)
 - 알림 발송(예: '현관문 열리면 알려줘') → `create_notify_rule` (template·severity·audience)
 - 정해진 명령을 결정론적으로 즉시 실행(예: '취침 씬') → `create_direct_rule` (commands 시퀀스)
 세 도구 모두 trigger_events DSL 배열을 받습니다 — 시간형은 cron/datetime/rrule(무기한 반복=cron, 기간/횟수 한정=rrule, 1회=datetime 또는 rrule COUNT=1), 이벤트형은 event/absence. 시각은 현지 시각(타임존: {self.home.household_tz})으로 입력하세요. rrule 은 **반드시 타임존이 박힌 DTSTART 를 포함**하세요 — 형식 `DTSTART;TZID={self.home.household_tz}:<YYYYMMDDThhmmss>` 줄 + `RRULE:FREQ=...` 줄(예: `DTSTART;TZID={self.home.household_tz}:20261224T090000\nRRULE:FREQ=DAILY;COUNT=3`). DTSTART 의 TZID 를 빠뜨리면 UTC 로 해석돼 현지 시각과 어긋나며 등록이 거부됩니다.
-{user_line}
-현재 시각: {datetime.now(LOCAL_TZ).isoformat()}
-현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
-{self.home.get_prompt_context()}
 
 [능력 경계 — 없는 기능을 지어내지 마세요]
 당신의 능력은 위에 바인딩된 도구가 전부입니다. 도구로 할 수 없는 일을 할 수 있다고 말하거나, 존재하지 않는 사용 흐름(특정 문구만 말하면 된다는 식의 안내 포함)을 지어내지 마세요. 요청이 도구 범위 밖이면 솔직히 "채팅으로는 지원하지 않습니다"라고 답하고 가능하면 올바른 경로를 알려주세요.
@@ -668,29 +697,21 @@ class AgentCore:
 동일한 도구를 의미 없이 재시도하지 마세요. 에러가 나면 사용자에게 그 이유를 상세히 안내하세요.
 최대 도구 호출 횟수는 5회입니다.
 """
+        # ── 동적 컨텍스트 (P1 — 여기서부터만 턴 간 변동) ──
+        # P2 — HomeContext 는 턴 시작 스냅샷(state.home)을 라운드 간 재사용(automation §220 동일 패턴).
+        #      시각은 분 단위 절단 — 같은 턴의 llm 라운드 간 시스템 프롬프트를 바이트 불변으로 유지.
+        home_ctx = state.get("home") or self.home.get_prompt_context()
+        system_instruction += f"""{user_line}
+현재 시각: {datetime.now(LOCAL_TZ).strftime("%Y-%m-%dT%H:%M%z")}
+현재 집안 공간 및 기기들의 실시간 상태(HomeContext)는 아래와 같습니다. 반드시 참고하여 존재하지 않는 기기 제어는 거절하세요:
+{home_ctx}
+"""
         # 의존 서비스 다운 시 정직한 capability 안내 주입(B 목적)
         system_instruction += self._build_health_notes()
 
-        # 대기 중 제안 조회 — 주 요청 완료 후 관련 있을 때만 자연스럽게 언급
-        try:
-            _sconn = db.connect_sqlite()
-            _srows = _sconn.execute(
-                "SELECT id, suggestion_text FROM pending_suggestions "
-                "WHERE status = 'pending' AND expires_at > ? LIMIT 5;",
-                (datetime.now(timezone.utc).isoformat(),)
-            ).fetchall()
-            _sconn.close()
-            if _srows:
-                sug_lines = "\n".join(f"- [{r[0]}] {r[1]}" for r in _srows)
-                system_instruction += (
-                    "\n\n[사용자에게 제안 가능한 항목]\n"
-                    "아래 제안은 주 요청 처리가 완료된 후, 현재 대화 내용과 관련이 있을 때만 자연스럽게 언급하세요. "
-                    "관련 없으면 절대 언급하지 마세요. "
-                    "사용자가 수락하면 자동화 규칙을 즉시 생성하고, 거부하면 `dismiss_suggestion` 도구를 호출하세요.\n"
-                    + sug_lines
-                )
-        except Exception:
-            pass
+        # P2 — 대기 제안은 턴 시작 스냅샷(state.suggestions, build_suggestions_note 산출물).
+        # 라운드마다 SQLite 를 재조회하지 않는다. 미주입(레거시 호출) 시 빈 문자열.
+        system_instruction += state.get("suggestions") or ""
 
         # Inject system instructions as the very first message
         full_messages = [SystemMessage(content=system_instruction)] + messages
