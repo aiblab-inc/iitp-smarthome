@@ -141,3 +141,4 @@ tools/matter-sim/*.tar
 # npm registry auth (aib-auth GitLab deploy token — secret)
 .npmrc
 tools/agent-bench/ab_results/
+tools/agent-bench/ph_results/

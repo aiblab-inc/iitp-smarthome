@@ -415,6 +415,17 @@ Use this only when directly relevant to the request. Never mention health or med
 > **판독**: ① 행동 정확도는 8/8 만점(즉시제어 오분류 0·cron `0 7 * * *` 전건 정확·setpoint 전건 실반영) — P1~P13 프롬프트 체계가 초경량(e2b)까지 견고. ② **언어**: en 이 전 모델에서 같거나 빠름(qwen3.5 -34%·qwen3.6 -27%·gemma26b -9%·e2b 동률). 단 gemma4:26b 는 en 에서 무토큰 폴백이 2/3(ko 1/3)로 늘어 UX 역신호 → **현 기본(gemma4:26b)에서는 ko 유지**, qwen 계열 채택 시 en 권장. ③ **모델**: qwen3.5:9b-mlx 가 주목 — 전건 정확 + 폴백 0 + 26b 대비 빠름(en 61.5s). 단 본 벤치는 3발화라, 기본 모델 교체 판단은 과거 종합 벤치(4모델·약국 E2E)와 합산 필요. qwen3.6:27b 는 절대 지연상 실사용 부적합. ④ 무토큰 폴백(gemma 계열) = reasoning-only 응답으로 content 토큰 미방출 — 별도 개선 후보(예: reasoning 파라미터 제어 또는 폴백 문구 개선).
 >
 > 원자료 = `tools/agent-bench/ab_results/`(런별 RESULT JSON + metric.stage 리포트, 미커밋), 하네스 = `tools/agent-bench/ab_orchestrate.sh`·`ab_run.py`(영속화 — `zsh tools/agent-bench/ab_orchestrate.sh` 로 재실행).
+>
+> **✅ 약국 ext E2E 추가 검증(2026-07-05, 동일 매트릭스 8런 — `DRIVER=ph_run.py`)**: "집 근처 약국 5곳 알려줘" → LLM ext 도구 선택 → ext-tools → Kakao 실API → 목록 제시. 판정 = ext-tools 직접 CallTool 정답(인자 2변형 합집합) 대비 응답 매칭 + tool_call 횟수.
+>
+> | 모델 | ko | en | 매칭/호출 |
+> |---|---|---|---|
+> | gemma4:26b-mlx | 28.9s | 19.0s | 전 런 **5/5·단일 호출·폴백 0** |
+> | qwen3.6:27b-mlx | 141.3s | 131.8s | 〃 |
+> | qwen3.5:9b-mlx | 32.4s | 37.0s | 〃 |
+> | gemma4:e2b-mlx | 7.5s | 6.4s | 〃 |
+>
+> **종합 판독(표준 3발화 + 약국 합산)**: ① ext 경로도 8/8 만점 — 확장형 input_schema(P10)·영문 description(P13) 체계에서 초경량까지 도구 선택·인자 구성·목록 제시 견고. ② 시나리오별 속도 역전 존재 — 약국(단일 도구 왕복)은 gemma4:26b 가 qwen3.5 보다 빠르고(19 vs 37s), 다라운드 제어·예약은 qwen3.5 가 빠름. 두 시나리오 합산(en) qwen3.5 98.5s vs gemma26b 106.7s vs gemma26b-ko(현행) 125.5s. ③ **qwen3.5:9b-mlx 는 기본 후보로 유효**(전건 정확·무토큰 폴백 0·합산 최속권·메모리 풋프린트 1/3) — 단 교체는 운영 결정 사항(장기 세션·automation 조건판단 등 미계측 축 존재). 현행 gemma4:26b-ko 유지도 결함 없음(간헐 무토큰 폴백만).
 
 **위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`
 

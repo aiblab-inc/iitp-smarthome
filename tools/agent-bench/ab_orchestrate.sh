@@ -8,7 +8,8 @@
 set -u
 cd "$(dirname "$0")/../.."
 HERE="tools/agent-bench"
-OUT="$HERE/ab_results"
+DRIVER="${DRIVER:-ab_run.py}"        # ab_run.py=표준 3발화 | ph_run.py=약국 ext E2E
+OUT="${OUT:-$HERE/ab_results}"       # 드라이버별로 분리 권장 (예: OUT=$HERE/ph_results)
 mkdir -p "$OUT"
 
 MODELS=("gemma4:26b-mlx" "qwen3.6:27b-mlx" "qwen3.5:9b-mlx" "gemma4:e2b-mlx")
@@ -40,7 +41,7 @@ for m in "${MODELS[@]}"; do
 
     T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     docker exec -i -e BENCH_TEMP="$TEMP" -w /app/services/agent nextomnihome-agent-1 \
-      python - < "$HERE/ab_run.py" > "$OUT/$tag.result" 2>&1
+      python - < "$HERE/$DRIVER" > "$OUT/$tag.result" 2>&1
     docker logs nextomnihome-agent-1 --since "$T0" 2>&1 | \
       .venv/bin/python3 "$HERE/bench.py" > "$OUT/$tag.stage" 2>&1
     echo "--- $tag done: $(grep -c RESULT "$OUT/$tag.result" || true) result line(s)"
