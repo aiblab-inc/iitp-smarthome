@@ -19,9 +19,16 @@ EXPECTED = [
     (1037, "CarbonDioxide"),     # 0x40d
     (1066, "Pm25"),         # 0x42a
     (1069, "Pm10"),         # 0x42d
+    # 2026-07-05 정본 드리프트 정정(svc-matter.md M1 표 = ID 정본) — 91 AirQuality 오라벨
+    # (구 PowerSource)·47/69/92/59 누락이 남아 있었다(2026-06-26 은 센서 5종만 정정).
+    (91, "AirQuality"),     # 0x5b
+    (47, "PowerSource"),    # 0x2f
+    (69, "BooleanState"),   # 0x45
+    (92, "SmokeCoAlarm"),   # 0x5c
+    (59, "Switch"),         # 0x3b
 ]
-# 과거 오ID — 잔존하면 회귀
-STALE_WRONG_IDS = (1067, 681, 682)
+# 과거 오ID — 잔존하면 회귀 (1280 IasZone=Zigbee 잔재, 64636=무근거 AirQuality ID)
+STALE_WRONG_IDS = (1067, 681, 682, 1280, 64636)
 
 
 def test_sensor_cluster_ids_match_matter_spec():

@@ -24,7 +24,11 @@ from core.matter_io import SafeFormatter, _safe_formatter
 log = get_logger("agent")  # 규약: service="agent" 단일 (CLAUDE.md 로깅 규격)
 
 
-# Matter 클러스터 ID → 표시명 (DM3 기준 21개)
+# Matter 클러스터 ID → 표시명 (정본 = svc-matter.md DM3 클러스터 표, 23종)
+# 2026-07-05 정본 드리프트 정정: 91=AirQuality(구 라벨 PowerSource 오기 — 캐시에 airQuality 속성이
+# "배터리"로 오라벨 노출), 47=PowerSource 추가, IasZone(1280)·무근거 64636 제거 → BooleanState(69)·
+# SmokeCoAlarm(92) 추가(M1 정정 미반영분 — 누수·접점 센서 상태가 프롬프트 비노출이던 실결함),
+# Switch(59) 추가(이벤트 전용 — 속성 상태줄은 통상 없음).
 CLUSTER_NAMES: Dict[int, str] = {
     6:     "OnOff (전원 제어)",
     8:     "LevelControl (밝기 제어)",
@@ -32,16 +36,18 @@ CLUSTER_NAMES: Dict[int, str] = {
     513:   "Thermostat (냉난방 온도조절)",
     514:   "FanControl (팬 제어)",
     516:   "ThermostatUserInterfaceConfiguration (온도조절기 UI 잠금)",
+    59:    "Switch (무선 버튼)",
     1024:  "IlluminanceMeasurement (조도 측정)",
     1026:  "TemperatureMeasurement (온도 측정)",
     1029:  "RelativeHumidityMeasurement (습도 측정)",
     1030:  "OccupancySensing (재실 감지)",
-    1280:  "IasZone (보안/누수 감지)",
+    69:    "BooleanState (접점/누수 감지)",
+    92:    "SmokeCoAlarm (연기/CO 경보)",
     257:   "DoorLock (도어락 제어)",
     258:   "WindowCovering (블라인드/커튼 제어)",
-    64636: "AirQuality (공기질 등급)",
+    91:    "AirQuality (공기질 등급)",
     1037:  "CarbonDioxideConcentrationMeasurement (CO2 농도)",
-    91:    "PowerSource (배터리/전원 상태)",
+    47:    "PowerSource (배터리/전원 상태)",
     144:   "ElectricalPowerMeasurement (전력 계측)",
     96:    "OperationalState (세탁기/건조기 동작 상태)",
     129:   "ValveConfigurationAndControl (급수 밸브)",
