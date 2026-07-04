@@ -1,7 +1,7 @@
 """core/prompts LLM_PROMPT_LANG 스위치 회귀 가드 (P12).
 
-검증: ko 기본·en 선택·미지값 ko 폴백·__TZ__ 치환·JSON 예시 단일 중괄호·
-automation 조건미충족 **한국어 센티널이 양 언어 공통**(실행 이력 판별 계약 — 번역 금지).
+검증: en 기본(2026-07-05 qwen3.5 채택과 세트)·ko 선택·미지값 en 폴백·__TZ__ 치환·
+JSON 예시 단일 중괄호·automation 조건미충족 **한국어 센티널이 양 언어 공통**(이력 판별 계약 — 번역 금지).
 
 실행(컨테이너 또는 venv): ../../.venv/bin/python3 test_prompts_lang.py
 """
@@ -22,19 +22,19 @@ def _reload(lang):
 
 
 def main():
-    # 1) 기본 = ko
+    # 1) 기본 = en (2026-07-05 qwen3.5:9b-mlx 채택과 세트 — plan §P12·사다리 L5)
     p = _reload(None)
-    ko = p.chat_static("Asia/Seoul")
-    assert "## 규칙 1" in ko and "Rule 1" not in ko
-
-    # 2) en 선택 — 영문 지시 + 한국어 응답 강제
-    p = _reload("en")
     en = p.chat_static("Asia/Seoul")
     assert "## Rule 1" in en and "Always answer in Korean" in en
 
-    # 3) 미지값 → ko 폴백
+    # 2) ko 선택 가능
+    p = _reload("ko")
+    ko = p.chat_static("Asia/Seoul")
+    assert "## 규칙 1" in ko and "Rule 1" not in ko
+
+    # 3) 미지값 → en 폴백(기본과 동일)
     p = _reload("jp")
-    assert "## 규칙 1" in p.chat_static("Asia/Seoul")
+    assert "## Rule 1" in p.chat_static("Asia/Seoul")
 
     # 4) __TZ__ 치환 + JSON 예시 단일 중괄호 (양 언어)
     for lang, text in (("ko", ko), ("en", en)):

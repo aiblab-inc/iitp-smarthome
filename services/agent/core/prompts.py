@@ -13,7 +13,7 @@ plan-agent-prompt-tuning §P12: 로컬 sLLM 은 영문 지시 + "Always answer i
 """
 import os
 
-PROMPT_LANG = os.getenv("LLM_PROMPT_LANG", "ko")  # ko|en (미지값은 ko 폴백)
+PROMPT_LANG = os.getenv("LLM_PROMPT_LANG", "en")  # ko|en — 기본 en(2026-07-05 qwen3.5 채택과 세트, 미지값도 en 폴백)
 
 
 _CHAT_STATIC = {
@@ -153,7 +153,7 @@ Output format:
 
 
 def _pick(table: dict) -> str:
-    return table.get(PROMPT_LANG) or table["ko"]
+    return table.get(PROMPT_LANG) or table["en"]
 
 
 def chat_static(tz) -> str:

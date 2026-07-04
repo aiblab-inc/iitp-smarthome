@@ -24,7 +24,7 @@
 | auth SDK | 브라우저 `@aiblab/auth-browser-sdk` / S2S `@aiblab/auth-backend-sdk-node` (GitLab npm registry, deploy token `gitlab+deploy-token-13726557` / `gldt-4BKvusfA6Xxop9xxTYM7`). **v0.17.0 정합(2026-07-04)**: 로그인 식별자 = **username**(불변, email 로그인 폐지 — email 은 연락·복구용) · refresh token = **httpOnly 쿠키**(body/localStorage 폐지, 부팅 복원 = SDK `restoreSession()`) · 운영 핀 = compose auth-server v0.17.0·web SDK ^0.17.0 · 정본 = `design/auth.md §2.10`. 관리자 세대원 신원 편집(name·email)·위임 PIN 초기화 = Browser SDK `admin.updateUserName`/`updateUserEmail`/`resetUserPin`·`getUserPinStatus` (aib-auth **v0.16.0**+, /admin/users/{id}/{name,email,pin}). PIN 은 초기화(DELETE)만 — 값 설정은 본인 `setPin`. username 은 편집 불가(가입 시 확정). |
 | Python venv | `.venv` / `.venv/bin/python3` |
 | matter.js 소스 | `~/Documents/matter.js` |
-| 기본 LLM | `gemma4:26b-mlx` (env `LLM_MODEL` 오버라이드 가능 · 4모델 벤치 종합 최우수) |
+| 기본 LLM | `qwen3.5:9b-mlx` + 프롬프트 정적부 `LLM_PROMPT_LANG=en` (env 오버라이드 가능 · 2026-07-05 표준+약국+난이도사다리 벤치로 교체 — 전건 정확·무토큰폴백 0·합산 최속권, 근거 `design/plan-agent-prompt-tuning.md` §P12. ⚠️ qwen 은 ko 프롬프트에서 사다리 L5 능력경계 우회 실측 — en 세트 유지) |
 | 패키지 버전 | `0.0.0-dev` 고정 (릴리스 시 교체, `package-lock.json` 제외) |
 | 프론트엔드 | 정본 = `frontend/web`(React Router SPA) + `frontend/wallpad`·`frontend/mobile` + 공유 `packages/ui`(워크스페이스). 점검·디버깅 기준 = 운영 SPA + 공유 logger 구조화 로그(구 Gateway `/debug`·`debug.html` WS 콘솔은 2026-06-29 제거 — innerHTML XSS 표면). 구 `services/frontend`는 제거됨 |
 | ext-tools Kakao | 라이브 운영 전제(운영자 제공): `KAKAO_REST_API_KEY`(카카오 developers REST 키, `.env`·미커밋) + 세대 주소(`PUT /api/household` → `state:home:household.address`). 부재 시 코드·단위검증만, 라이브 E2E 이연 |

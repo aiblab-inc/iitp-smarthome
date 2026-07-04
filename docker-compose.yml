@@ -170,7 +170,7 @@ services:
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_MATTER_GRPC: "matter:50053"
       LLM_BASE_URL: "http://host.docker.internal:11434/v1"
-      LLM_MODEL: "${LLM_MODEL:-gemma4:26b-mlx}"        # 모델 선택(env 오버라이드, 기본=gemma4:26b-mlx — 4모델 벤치 종합 최우수: 최속+정확4/4+약국5/5)
+      LLM_MODEL: "${LLM_MODEL:-qwen3.5:9b-mlx}"        # 기본 모델(2026-07-05 프롬프트 트랙 벤치로 교체: 표준+약국+사다리 정확·무토큰폴백 0·합산 최속권 — plan-agent-prompt-tuning §P12)
       # LLM 기동 워밍업(백엔드-무관 프리로드) — 첫 발화 콜드 로드 방지. 상주(keep_alive)는 백엔드 소관.
       # 클라우드·항상-웜 백엔드에선 LLM_WARMUP=0 으로 끈다(재시작마다 유료 호출 낭비 방지).
       LLM_WARMUP: "${LLM_WARMUP:-1}"                    # 0/false=비활성
@@ -180,9 +180,9 @@ services:
       LLM_MAX_TOKENS: "${LLM_MAX_TOKENS:-2048}"
       LLM_REQUEST_TIMEOUT: "${LLM_REQUEST_TIMEOUT:-180}"
       # P12(plan-agent-prompt-tuning) — 시스템 프롬프트 정적부 언어 스위치(ko|en, core/prompts.py).
-      # A/B 벤치: LLM_PROMPT_LANG=en AGENT_METRICS=1 LOG_LEVEL=debug docker compose up -d agent
-      # 후 tools/agent-bench(stdin 집계)로 metric.stage 비교. 평시 기본 = ko.
-      LLM_PROMPT_LANG: "${LLM_PROMPT_LANG:-ko}"
+      # 기본 = en(2026-07-05, qwen3.5 채택과 세트: qwen 은 en 에서 지연↓ + L5 능력경계 거절 통과 —
+      # ko 는 사다리 L5 우회 실측). 사용자 응답은 양 변형 모두 한국어 강제.
+      LLM_PROMPT_LANG: "${LLM_PROMPT_LANG:-en}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"                   # 공유 logger floor (logging.md)
       AGENT_METRICS: "${AGENT_METRICS:-}"               # metric.stage 계측 게이트(debug 레벨 방출)
       TZ: "Asia/Seoul"

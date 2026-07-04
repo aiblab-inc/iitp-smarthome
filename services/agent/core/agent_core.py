@@ -511,7 +511,7 @@ class AgentCore:
 
         # Configure LLM Client
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-        model = os.getenv("LLM_MODEL", "gemma4:26b-mlx")
+        model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
         # 폭주 생성 백스톱(plan-agent-prompt-tuning §P13 운영 리스크, 라이브 실측 2026-07-05):
         # max_tokens = 흐르는 폭주(끝없는 생성) 캡 · timeout = 스톨 스트림(httpx read=청크 간) 캡.
         # 정상 턴은 수백 토큰·수십 초라 여유폭 큼 — 병리적 생성만 자른다. 둘은 상보적이며,

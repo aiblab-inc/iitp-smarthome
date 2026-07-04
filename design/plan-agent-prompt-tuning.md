@@ -437,6 +437,8 @@ Use this only when directly relevant to the request. Never mention health or med
 >
 > **L5 완화**: (a) **✅ 적용(2026-07-05)** — 규칙 5/Rule 5 에 "유사 기기 대체 실행 금지" + 실측 우회 사례("욕조→급수밸브") 명시 예시(ko/en). **재검증(l5_run.py, 3모델×2언어 — rawlog open 호출 실측)**: 26b ko/en·qwen-en·e2b ko/en **5/6 거절 성공**(이전 실패 4런 중 3런 교정, 응답도 "욕조 기기가 없어 수행할 수 없습니다" 정직 거절). **잔존 = qwen3.5-ko 1런**(여전히 밸브 open + confabulation) — qwen 채택 시 en 필수 또는 (b) 병행. e2e-control 6/6 무회귀. (b) 밸브 open(cl 129) 위험 액션 가드(critical scope 또는 확인 요구)는 **미적용 — 심층 방어 후보로 유지**(프롬프트는 확률적 방어라 안전 크리티컬 액션은 인가 계층이 정본이어야 한다는 관점).
 >
+> **✅ 기본 구성 교체 확정(2026-07-05, 사용자 결정)**: `LLM_MODEL=qwen3.5:9b-mlx` + `LLM_PROMPT_LANG=en` — compose·코드 폴백·prompts 기본(미지값 en 폴백)·CLAUDE.md 확정 규격·DESIGN.md 모델 락인 동기 갱신. qwen 빈 최종응답(사다리 L2) 관측성 백스톱 = `run_automation_rule` detail "(모델 최종 응답 없음)". 전환 검증 = 단위 16종 · e2e-control 6/6(상세 실응답) · 표준 3발화(setpoint 실반영·cron 정확) · 약국 5/5 · automation 합성 2건(미충족=센티널 정확 준수 / 충족=55% 실반영+백스톱 동작). ⚠️ ko 프롬프트로 되돌릴 경우 L5 능력경계 우회 재발 실측 — en 세트 유지.
+>
 > **종합 판독(표준 3발화 + 약국 합산)**: ① ext 경로도 8/8 만점 — 확장형 input_schema(P10)·영문 description(P13) 체계에서 초경량까지 도구 선택·인자 구성·목록 제시 견고. ② 시나리오별 속도 역전 존재 — 약국(단일 도구 왕복)은 gemma4:26b 가 qwen3.5 보다 빠르고(19 vs 37s), 다라운드 제어·예약은 qwen3.5 가 빠름. 두 시나리오 합산(en) qwen3.5 98.5s vs gemma26b 106.7s vs gemma26b-ko(현행) 125.5s. ③ **qwen3.5:9b-mlx 는 기본 후보로 유효**(전건 정확·무토큰 폴백 0·합산 최속권·메모리 풋프린트 1/3) — 단 교체는 운영 결정 사항(장기 세션·automation 조건판단 등 미계측 축 존재). 현행 gemma4:26b-ko 유지도 결함 없음(간헐 무토큰 폴백만).
 
 **위치:** `agent_core.py` 프롬프트 상수화 후 — 예: `core/prompts.py` 신설 + env `LLM_PROMPT_LANG=ko|en`

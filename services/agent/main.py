@@ -763,8 +763,9 @@ async def run_automation_rule(rule: dict, trigger: dict):
             },
         )
 
-        # AI 응답 파싱
-        ai_reply = response["messages"][-1].content
+        # AI 응답 파싱 — 빈 응답 백스톱: qwen3.5 는 조건 미충족 스킵 시 최종 content 를 비우는
+        # 경우가 있어(사다리 L2 실측) 이력 detail 이 공백이 되면 실행/스킵 판별이 불가해진다.
+        ai_reply = response["messages"][-1].content or "(모델 최종 응답 없음)"
         log.info("Automation rule execution completed", rule_id=rule["id"], reply=ai_reply, event="automation.executed")
         return "success", ai_reply
 
@@ -1420,7 +1421,7 @@ async def warmup_llm(agent_core):
         return
     attempts = int(os.getenv("LLM_WARMUP_ATTEMPTS", "10"))
     delay = float(os.getenv("LLM_WARMUP_RETRY_SEC", "6"))
-    model = os.getenv("LLM_MODEL", "gemma4:26b-mlx")
+    model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
     for i in range(1, attempts + 1):
         try:
             t0 = time.monotonic()

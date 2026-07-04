@@ -18,7 +18,7 @@ class AnalysisGraph:
 
     def __init__(self):
         base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-        model = os.getenv("LLM_MODEL", "gemma4:26b-mlx")
+        model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
         self._llm = ChatOpenAI(
             base_url=base_url,
             api_key="none",
