@@ -28,8 +28,8 @@
     ]
   },
   "admin": {
-    "username": "admin",
-    "email": "admin@omnihub.test",
+    "username": "dad",
+    "email": "dad@omnihub.test",
     "password": "Passw0rd!",
     "name": "아빠",
     "pin": "5678",

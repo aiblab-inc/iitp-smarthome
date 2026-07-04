@@ -64,7 +64,7 @@
     "locale": "ko"
   },
   "spaces": [ { "name": "거실", "sim_space": "living" }, { "name": "안방", "sim_space": "bedroom" }, { "name": "주방", "sim_space": "kitchen" } ],
-  "admin": { "username": "admin", "email": "admin@omnihub.test", "password": "Passw0rd!", "name": "관리자(대표거주자)" },
+  "admin": { "username": "dad", "email": "dad@omnihub.test", "password": "Passw0rd!", "name": "관리자(대표거주자)" },  // "admin"=aib-auth 예약어(차단)
   "residents": [
     {
       "username": "mom", "email": "mom@omnihub.test", "password": "Passw0rd!", "name": "엄마",

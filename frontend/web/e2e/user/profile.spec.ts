@@ -1,6 +1,6 @@
 // web-user project — resident 본인 /profile 자기관리 화면 검증(U6/U12). 시드 데이터(엄마) 대조.
 // ⚠️ 시드 스택 전제(home-seed 후).
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../authedTest'; // 테스트별 API 로그인 세션(RTR 1회용 refresh 쿠키 대응) — authedTest.ts
 
 test.describe('resident 프로필 (시드 스택 전제)', () => {
   test('프로필 화면 — 본인 신원·계정 보안 섹션', async ({ page }) => {

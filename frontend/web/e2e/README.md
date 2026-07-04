@@ -27,7 +27,7 @@ E2E_BASE_URL=http://localhost:8080 npm run e2e:setup    # frontend/web 에서
 ## web-admin project — ⚠️ 시드(configured) 스택 전제
 admin:* 세션으로 `/admin/*` 화면을 **home-seed 데이터**에 대해 검증한다. Playwright auth 패턴:
 `auth-admin`(setup 의존)이 실 `/login` 으로 admin 로그인 → `e2e/.auth/admin.json` storageState 저장 →
-각 admin 테스트가 재로그인 없이 재사용. admin 계정 = username `admin`(home-seed 대표거주자 아빠, 이메일 admin@omnihub.test 는 연락·복구용).
+각 admin 테스트가 재로그인 없이 재사용. admin 계정 = username `dad`(home-seed 대표거주자 아빠, 이메일 dad@omnihub.test 는 연락·복구용 — `admin` 은 aib-auth 예약어라 사용 불가).
 
 ```bash
 # 1) 시드 스택 — 코어 기동 후 home-seed 1회
@@ -64,6 +64,16 @@ E2E_WALLPAD_URL=http://localhost:8080/wallpad/ npm run e2e:wallpad   # 미지정
 월패드 spec: `shell`(헤더·캔버스)·`chat`(PIN 드로어 UI)·`control`(기기 토글 WS 왕복 — 그리드 전환 후 거실등 토글,
 device 세션=client 토큰으로 sync+control 허용·PIN 불요. web 과 동일 `DeviceCardView` 선택자·롤백창 경과 후 유지로 WS 왕복 검증)·
 `chat-auth`(PIN 위임 전체 흐름 — 이름 선택→PIN `1234`→`/api/wallpad/chat-auth`→OTT→chat WS→active composer. 발화=LLM 의존이라 제외).
+
+## ⚠️ storageState × refresh 쿠키 회전(RTR) — authedTest.ts 경유 필수 (v0.17.0)
+refresh token 은 **1회용 httpOnly 쿠키**(재사용 = 403 + 세션 가족 전체 폐기)이고 앱 부팅(restoreSession)이
+매번 쿠키를 회전시킨다 → 정적 storageState 파일을 그대로 재사용하면 **둘째 테스트부터 전부 로그아웃 부팅**
+(2026-07-04 실증). "테스트 종료 시 회전분 파일 되쓰기" 승계도 회전 직전 쿠키를 캡처하는 경합에서 가족
+폐기가 재발해 기각. 채택 = **테스트별 API 로그인**: web-admin·web-user spec 은 `@playwright/test` 대신
+**`../authedTest`** 에서 test/expect 를 import 한다 — storageState fixture 가 매 테스트 `/idp/auth/login`
+API 로그인으로 **독립 세션(별도 refresh 가족)의 쿠키만** 주입하므로 재사용·순서·병렬 제약이 없다.
+신규 authed spec 추가 시 반드시 `../authedTest` 를 쓸 것(wallpad·setup 은 storageState 미사용이라 무관).
+auth-admin/auth-user setup project 는 상태 생성용이 아니라 **실 /login UI 커버리지**로 유지.
 
 ## ⚠️ setup vs (web-admin·web-user·wallpad) = 스택 상태가 반대 (절대 동시 실행 금지)
 - **setup** project → **클린(미부트스트랩)** 스택. **web-admin·web-user·wallpad** → **시드(configured)** 스택.

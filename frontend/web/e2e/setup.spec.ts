@@ -14,7 +14,7 @@ test.describe('초기 설정 마법사 (first-run · 클린 스택 전제)', () 
 
     // ── 스텝1: 관리자 계정 생성 (부트스트랩) — 로그인 아이디(username)·표시이름(name) 분리(v0.17.0)
     await expect(page.getByText('관리자 계정 생성')).toBeVisible();
-    await page.getByPlaceholder('admin (3–30자, 소문자·숫자·._-)').fill(ADMIN.username);
+    await page.getByPlaceholder('gildong (3–30자, 소문자·숫자·._-)').fill(ADMIN.username);
     await page.getByPlaceholder('관리자').fill(ADMIN.name);
     await page.locator('input[type="email"]').fill(ADMIN.email);
     const pw = page.locator('input[type="password"]');
@@ -26,7 +26,7 @@ test.describe('초기 설정 마법사 (first-run · 클린 스택 전제)', () 
     await expect(page.getByText('인증 완료 및 로그인')).toBeVisible();
     const loginBtn = page.getByRole('button', { name: '로그인 및 세션 인증' });
     if (await loginBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-      await page.getByPlaceholder('admin', { exact: true }).fill(ADMIN.username);
+      await page.getByPlaceholder('gildong', { exact: true }).fill(ADMIN.username);
       await page.locator('input[type="password"]').fill(ADMIN.password);
       await loginBtn.click();
     }

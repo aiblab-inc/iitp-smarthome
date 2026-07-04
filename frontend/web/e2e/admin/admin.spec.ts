@@ -1,6 +1,6 @@
 // web-admin project — admin:* 세션(auth.setup storageState)으로 /admin/* 화면을 시드 데이터에 대해 검증.
 // ⚠️ 시드 스택 전제(home-seed 후) — household/세대원이 채워져 있어야 함.
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../authedTest'; // 테스트별 API 로그인 세션(RTR 1회용 refresh 쿠키 대응) — authedTest.ts
 
 test.describe('admin 화면 (시드 스택 전제)', () => {
   test('관리 인덱스 진입', async ({ page }) => {

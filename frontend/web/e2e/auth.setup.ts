@@ -1,10 +1,11 @@
 // auth setup — web-admin/web-user project의 의존(Playwright auth 패턴): 실 /login UI 로 로그인하고
 // SDK 세션(localStorage access token + refresh httpOnly 쿠키, v0.17.0)을 storageState 로 저장
 // → 각 admin 테스트가 재로그인 없이 재사용(storageState 는 쿠키·localStorage 둘 다 포착).
-// ⚠️ 시드 스택 전제(home-seed 후) — admin 계정(username=admin = 대표거주자 아빠, admin:*)이 존재해야 함.
+// ⚠️ 시드 스택 전제(home-seed 후) — admin 계정(username=dad = 대표거주자 아빠, admin:*)이 존재해야 함.
+// ('admin' 은 aib-auth 예약어 denylist 라 사용 불가 — helpers.go reservedUsernames)
 import { test as setup, expect } from '@playwright/test';
 
-const ADMIN = { username: 'admin', password: 'Passw0rd!' }; // home-seed deploy/seeds/home.json
+const ADMIN = { username: 'dad', password: 'Passw0rd!' }; // home-seed deploy/seeds/home.json
 const adminFile = 'e2e/.auth/admin.json';
 
 setup('admin 로그인 → storageState 저장', async ({ page }) => {

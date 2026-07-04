@@ -1,6 +1,6 @@
 // web-user mutation E2E — 거주자 쓰기(프로필 이름) + 자동화 규칙 CRUD. ⚠️ 시드 스택·단방향(재시드 권장).
 // 읽기 spec(home/profile)보다 알파벳 뒤 → 읽기 먼저. 이름변경은 원복, 규칙은 create→delete 자기정리 → 재실행 가능.
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../authedTest'; // 테스트별 API 로그인 세션(RTR 1회용 refresh 쿠키 대응) — authedTest.ts
 
 test.describe('거주자 mutation — 시드 스택·단방향', () => {
   test('프로필 이름 변경 → 토스트 + 영속(재조회) — 원복', async ({ page }) => {

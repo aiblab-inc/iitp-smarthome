@@ -1,7 +1,7 @@
 // web-admin mutation E2E — 쓰기·critical 승격(step-up). ⚠️ 시드 스택·단방향(재실행 전 재시드 권장).
 // 읽기 spec(admin.spec.ts)보다 알파벳 뒤라 읽기 먼저 실행됨. create→delete 는 append-only/자기정리라
 // 재시드 없이도 재실행 가능(공간 중복이름 허용). 이름변경류만 원복으로 멱등 유지.
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../authedTest'; // 테스트별 API 로그인 세션(RTR 1회용 refresh 쿠키 대응) — authedTest.ts
 
 // ⚠️ 이 경로는 repo 밖(aib-auth 승격 정책)에 성패가 달림 — 비밀번호 승격이 omnihub:critical 토큰을
 // 발급하지 못하면 모달이 비밀번호를 받고도 DELETE 가 재차 403(루프). 그 경우 = 실 auth-config 갭(테스트 버그 아님).
@@ -9,7 +9,7 @@ test.describe('critical 승격 (step-up) — 시드 스택·단방향', () => {
   test('빈 공간 삭제 → StepUpModal 비밀번호 승격 → 삭제 완료', async ({ page }) => {
     page.on('dialog', (d) => void d.accept()); // deleteSpace 의 window.confirm 자동 수락(클릭 전 등록)
     await page.goto('/admin/spaces/list');
-    await expect(page.getByRole('heading', { name: '공간·기기' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '공간', exact: true })).toBeVisible(); // M3 화면 헤딩(구 '공간·기기')
 
     // 빈 공간 생성(삭제 대상) — 시드 공간은 기기 배정돼 클라가 삭제 선차단. 빈 공간만 DELETE 도달.
     const NAME = 'E2E임시공간';

@@ -486,7 +486,7 @@ export function SetupWizard() {
           <div>
             <div className="form-group">
               <label>로그인 아이디</label>
-              <input type="text" className="form-input" autoComplete="username" value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} placeholder="admin (3–30자, 소문자·숫자·._-)" />
+              <input type="text" className="form-input" autoComplete="username" value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} placeholder="gildong (3–30자, 소문자·숫자·._-)" />
             </div>
             <div className="form-group">
               <label>표시 이름 (닉네임)</label>
@@ -525,7 +525,7 @@ export function SetupWizard() {
                 </p>
                 <div className="form-group">
                   <label>관리자 아이디</label>
-                  <input type="text" className="form-input" autoComplete="username" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder="admin" />
+                  <input type="text" className="form-input" autoComplete="username" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder="gildong" />
                 </div>
                 <div className="form-group" style={{ marginBottom: '16px' }}>
                   <label>비밀번호</label>

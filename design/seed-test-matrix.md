@@ -6,7 +6,7 @@
 
 | 픽스처 | 내용 |
 |---|---|
-| 신원 | username `admin`(아빠·홈오너 = `admin:*`+`omnihub:resident`, PIN 5678, email admin@omnihub.test) · `mom`(거주자, PIN 1234, email mom@omnihub.test) — 전원 pw `Passw0rd!`, 로그인=username(v0.17.0) |
+| 신원 | username `dad`(아빠·홈오너 = `admin:*`+`omnihub:resident`, PIN 5678, email dad@omnihub.test) · `mom`(거주자, PIN 1234, email mom@omnihub.test) — 전원 pw `Passw0rd!`, 로그인=username(v0.17.0; `admin` 등은 aib-auth 예약어 차단) |
 | 공간 5 | 거실·안방·주방·현관·욕실 (sim_space `living`/`bedroom`/`kitchen`/`entrance`/`bathroom`) |
 | 매터 기기 15 | 커미셔닝 + 공간 할당 완료 (거실4·안방4·주방2·현관3·욕실2) |
 | 재실 기기 2 | mom-phone(BSSID 2) · dad-phone(BSSID 1) |
