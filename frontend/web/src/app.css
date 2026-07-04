@@ -105,6 +105,21 @@ body {
 .shell-links a:hover { color: var(--text); background: var(--surface-2); }
 .shell-links a.active { color: var(--text); background: var(--surface-2); }
 
+/* 관리▾ 드롭다운(§11-7) — admin 하위 화면 어디서든 동급 메뉴로 즉시 이동. hover/focus-within 개폐
+   (데스크톱 고정 전제). 메뉴는 top:100% 밀착(간극 없음 — hover 이탈로 닫히는 dropout 방지). */
+.nav-dd { position: relative; }
+.nav-dd .nav-dd-caret { font-size: 0.72em; opacity: 0.75; }
+.nav-dd-menu {
+  position: absolute; top: 100%; left: 0; z-index: 60;
+  display: none; flex-direction: column; gap: 2px;
+  min-width: 148px; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.nav-dd:hover .nav-dd-menu,
+.nav-dd:focus-within .nav-dd-menu { display: flex; }
+.nav-dd-menu a { white-space: nowrap; }
+
 .shell-nav-right { display: flex; align-items: center; gap: 16px; }
 /* 승격 배지(§11-1) — critical 승격 활성 시 잔여 카운트다운. ≤60s = 경고(amber + 펄스). */
 .shell-elev {

@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useWS } from '../WSContext';
+import { ADMIN_MENU } from '../adminMenu';
 import { ElevationBadge } from '../components/ElevationBadge';
 import { ToastViewport, NotificationBell, useToasts } from '../components/toast';
 
@@ -39,7 +40,19 @@ export function Shell() {
             <NavLink to="/automation">자동화</NavLink>
             <NavLink to="/devices">기기</NavLink>
             <NavLink to="/profile">프로필</NavLink>
-            {isAdmin && <NavLink to="/admin">관리</NavLink>}
+            {isAdmin && (
+              // 관리▾ 드롭다운(frontend.md §11-7) — 어느 admin 하위 화면에서든 동급 메뉴로 즉시 이동.
+              // hover/focus-within 개폐(데스크톱 고정 §11-7 전제), '관리' 링크 자체는 /admin 인덱스.
+              <div className="nav-dd">
+                {/* 캐럿은 aria-hidden — 접근성 이름을 '관리'로 보존(E2E getByRole name 계약 포함) */}
+                <NavLink to="/admin" className="nav-dd-root">관리<span className="nav-dd-caret" aria-hidden="true"> ▾</span></NavLink>
+                <div className="nav-dd-menu">
+                  {ADMIN_MENU.map((m) => (
+                    <NavLink key={m.to} to={m.to}>{m.label}</NavLink>
+                  ))}
+                </div>
+              </div>
+            )}
           </nav>
         </div>
         <div className="shell-nav-right">
