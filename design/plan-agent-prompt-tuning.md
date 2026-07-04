@@ -21,6 +21,7 @@
 | P10 | ✅ 적용(2026-07-05) | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
 | P11 | ✅ 적용(2026-07-05) | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
 | P12 | ✅ 인프라+1차 A/B(2026-07-05) | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `core/prompts.py` |
+| P13 | ✅ 적용(2026-07-05) | 코어 도구 description 영문 단일화(한국어 예시 병기) | 도구콜 정확도↑ | `agent_core.py` @tool 13종 |
 
 ---
 
@@ -405,6 +406,16 @@ Use this only when directly relevant to the request. Never mention health or med
 **판정 지표 제안:** ① 즉시제어/예약 오분류율(P3·P6 대조 예시 세트) ② 다중기기 1콜 준수율 ③ AnalysisGraph JSON 파싱 성공률 ④ llm_node p50/p95.
 
 ---
+
+## P13. 코어 도구 description 영문 단일화 (P10·P12 후속, 2026-07-05)
+
+> **✅ 적용 완료** — 코어 @tool 13종 docstring 을 영문 단일 구성으로 전환. 근거: 도구 description 은 **LLM 전용 텍스트**(사용자 비노출)라 한국어 정본일 이유가 없고, function-calling 학습 데이터가 영어 지배적이라 영문 스키마가 유리한 경향 + 단일 구성이라 KR/EN 스위치·이중 유지보수 불요(P10 논의에서 사용자 제안으로 채택).
+>
+> **유지 원칙**: ① 한국어 발화 예시(exemplar — "아빠한테 저녁 먹으래 전해줘" 등)는 발화→인자 매핑 정보라 한국어 보존 ② 도구 반환문·에러문은 사용자 노출 겸용이라 한국어 유지 ③ 교차 참조는 언어 중립("Rule 3 / 규칙 3") ④ ext 도구 description 은 manifest 소유(확장 작성자 재량) — 코어만 대상.
+>
+> **검증**: 전환 스모크 13종(영문화 완전성·예시 보존·참조) + 단위 16종 + 라이브(e2e-control 6/6 · 센서 조회 · cron 예약 · rrule 예약 · Kakao ext) 전건 통과.
+>
+> **검증 중 발견한 운영 리스크(프롬프트 무관, 후속 후보)**: LLM 최종 응답 생성이 폭주/스톨하면 ① gRPC 클라이언트 deadline 이 끊겨도 **agent 측 LangGraph 태스크는 계속 스트림을 소비**해 로컬 LLM 서버(단일 러너)를 무한 점유하고 후속 요청이 전부 큐잉된다(실측: agent 재시작으로만 해소) ② `ChatOpenAI` 에 max_tokens 캡이 없어 폭주 생성에 백스톱이 없다. 완화 후보 = 클라이언트 disconnect 시 그래프 태스크 취소 전파 + max_tokens 상한.
 
 ## 적용 순서 제안
 

@@ -827,26 +827,27 @@ class AgentCore:
 
     @tool
     def control_device(targets: list, action: str, value: Optional[Any] = None) -> str:
-        """스마트홈 기기를 제어하는 유일한 제어 도구입니다. 여러 기기를 1콜로 일괄 제어합니다(D5).
-        인수:
-        - targets: 제어 대상 배열 — `[{"node_id": "node-0001", "ep": 1}, ...]` (단일 기기는 길이 1).
-                   같은 action 을 모든 대상에 적용. 서로 다른 동작은 별도 호출.
-        - action: 실행할 명령 —
-                  'on' | 'off' | 'toggle' | 'moveToLevel' (밝기)
-                  | 'moveToHue' | 'moveToSaturation' | 'moveToColorTemperature' (조명 색)
+        """The single tool for controlling smart-home devices. Controls multiple devices in ONE call (D5).
+        Args:
+        - targets: array of control targets — `[{"node_id": "node-0001", "ep": 1}, ...]` (length 1 for
+                   a single device). The same action applies to every target; different actions
+                   require separate calls.
+        - action: command to execute —
+                  'on' | 'off' | 'toggle' | 'moveToLevel' (brightness)
+                  | 'moveToHue' | 'moveToSaturation' | 'moveToColorTemperature' (light color)
                   | 'lock' | 'unlock' | 'open' | 'close'
-                  | 'upOrOpen' | 'downOrClose' | 'stopMotion' | 'goToLiftPercentage' (블라인드)
-                  | 'start' | 'pause' | 'resume' | 'stop' (세탁기·건조기 등 가전 운전)
-                  | 'setCoolingSetpoint' | 'setHeatingSetpoint' | 'setThermostatMode' (냉난방 절대)
-                  | 'setpointRaiseLower' (온도 상대 증감) | 'setFanMode' | 'setFanPercent' (팬).
-                  (cl 은 지정하지 않습니다 — 라우터가 action 으로 클러스터를 해소합니다.)
-        - value: (선택) moveToLevel 0~254 · moveToHue/moveToSaturation 0~254 ·
-                 moveToColorTemperature 미레드 · goToLiftPercentage 0~100(%, 100=완전 닫힘) ·
-                 setCoolingSetpoint/setHeatingSetpoint °C(예 26) ·
-                 setThermostatMode 'off'|'auto'|'cool'|'heat' · setpointRaiseLower ±°C(예 1=1도↑, -2=2도↓) ·
+                  | 'upOrOpen' | 'downOrClose' | 'stopMotion' | 'goToLiftPercentage' (blinds)
+                  | 'start' | 'pause' | 'resume' | 'stop' (appliance run: washer/dryer …)
+                  | 'setCoolingSetpoint' | 'setHeatingSetpoint' | 'setThermostatMode' (HVAC absolute)
+                  | 'setpointRaiseLower' (relative temperature step) | 'setFanMode' | 'setFanPercent' (fan).
+                  (Never pass a cluster — the router resolves the cluster from the action.)
+        - value: (optional) moveToLevel 0~254 · moveToHue/moveToSaturation 0~254 ·
+                 moveToColorTemperature mireds · goToLiftPercentage 0~100 (%, 100 = fully closed) ·
+                 setCoolingSetpoint/setHeatingSetpoint °C (e.g. 26) ·
+                 setThermostatMode 'off'|'auto'|'cool'|'heat' · setpointRaiseLower ±°C (e.g. 1 = +1°C, -2 = -2°C) ·
                  setFanMode 'off'|'low'|'medium'|'high'|'on'|'auto' · setFanPercent 0~100.
-                 setCoolingSetpoint=냉방(에어컨) 목표, setHeatingSetpoint=난방 목표.
-        대상별 성공/실패를 각각 보고합니다(best-effort — 한 대상 실패가 나머지를 막지 않음).
+                 setCoolingSetpoint = cooling (aircon) target, setHeatingSetpoint = heating target.
+        Reports success/failure per target (best-effort — one target's failure does not block the rest).
         """
         core = _get_global_agent_core()
         if not core:
@@ -929,13 +930,15 @@ class AgentCore:
 
     @tool
     def create_control_rule(name: str, trigger_events: list, action_text: str) -> str:
-        """제어형 자동화 규칙을 등록합니다 — 트리거 발생 시 LLM 이 자연어 지시를 해석해 기기를 제어.
-        조건 판단·환경 대응이 필요한 동작(예: '추우면 보일러 켜기')에 적합합니다.
-        인수:
-        - name: 규칙 이름 (예: '평일 아침 거실 조명')
-        - trigger_events: 트리거 DSL 배열 — 형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 을 따르세요
-          (cron/datetime/rrule=시간형, event/absence=이벤트형, rrule 은 TZID 박힌 DTSTART 필수)
-        - action_text: 실행할 동작의 자연어 설명 (예: '거실 조명을 켜고 밝기를 50%로 맞춰줘')
+        """Registers a control-type automation rule — on trigger, an LLM interprets the natural-language
+        instruction and controls devices. Suited to actions needing condition judgment or environment
+        response (e.g. '추우면 보일러 켜기').
+        Args:
+        - name: rule name (e.g. '평일 아침 거실 조명')
+        - trigger_events: trigger DSL array — follow the trigger DSL in system prompt Rule 3 (규칙 3)
+          (cron/datetime/rrule = time triggers, event/absence = event triggers;
+           rrule REQUIRES a DTSTART line with an embedded TZID)
+        - action_text: natural-language description of the action (e.g. '거실 조명을 켜고 밝기를 50%로 맞춰줘')
         """
         core = _get_global_agent_core()
         if not core:
@@ -955,15 +958,16 @@ class AgentCore:
     def create_notify_rule(name: str, trigger_events: list, template: str,
                            severity: str = "normal", audience: str = "household",
                            dedup_field: Optional[str] = None, dedup_window: Optional[int] = None) -> str:
-        """알림형 자동화 규칙을 등록합니다 — 트리거 발생 시 템플릿 메시지를 발송(무LLM).
-        인수:
-        - name: 규칙 이름 (예: '현관문 열림 알림')
-        - trigger_events: 트리거 DSL 배열(형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 참조)
-        - template: 알림 메시지 템플릿 — 트리거 payload 필드를 {field} 로 치환 가능
-        - severity: 'normal'(presence 라우팅·방해금지 존중) | 'critical'(전 채널 강제). 기본 normal
-        - audience: 'household'(전 구성원) | 'user:{user_id}'. 기본 household
-        - dedup_field: (선택) 중복 억제 기준 payload 필드명. 생략 시 룰 단위
-        - dedup_window: (선택) 중복 억제 시간(초). 생략 시 기본 60
+        """Registers a notify-type automation rule — on trigger, sends a template message (no LLM).
+        Args:
+        - name: rule name (e.g. '현관문 열림 알림')
+        - trigger_events: trigger DSL array (follow the trigger DSL in system prompt Rule 3 / 규칙 3)
+        - template: notification message template — trigger payload fields substitute as {field}
+        - severity: 'normal' (presence routing, respects do-not-disturb) | 'critical' (forced to all
+          channels). Default normal
+        - audience: 'household' (all members) | 'user:{user_id}'. Default household
+        - dedup_field: (optional) payload field name used for dedup. Omit = per-rule dedup
+        - dedup_window: (optional) dedup window in seconds. Omit = default 60
         """
         core = _get_global_agent_core()
         if not core:
@@ -987,15 +991,16 @@ class AgentCore:
 
     @tool
     def create_direct_rule(name: str, trigger_events: list, commands: list) -> str:
-        """직접 제어형 자동화 규칙을 등록합니다 — 트리거 발생 시 명령 시퀀스를 무LLM 즉시 실행.
-        결정론적·저지연 동작(예: '버튼 누르면 정해진 씬 실행')에 적합합니다.
-        인수:
-        - name: 규칙 이름 (예: '취침 씬')
-        - trigger_events: 트리거 DSL 배열(형식은 시스템 프롬프트 [규칙 3]의 트리거 DSL 참조)
-        - commands: 명령 시퀀스 배열 — 항목 형식:
+        """Registers a direct-control automation rule — on trigger, executes a command sequence
+        immediately without an LLM. Suited to deterministic low-latency actions
+        (e.g. '버튼 누르면 정해진 씬 실행').
+        Args:
+        - name: rule name (e.g. '취침 씬')
+        - trigger_events: trigger DSL array (follow the trigger DSL in system prompt Rule 3 / 규칙 3)
+        - commands: command sequence array — item forms:
             {"op":"invoke","node_id":"node-1","ep":1,"cl":6,"command":"off"}
             {"op":"write","node_id":"node-1","ep":1,"cl":8,"attribute":"currentLevel","value":30}
-          (등록 시점에 기기 실재·클러스터 지원을 전수 검증합니다.)
+          (Device existence and cluster support are fully validated at registration time.)
         """
         core = _get_global_agent_core()
         if not core:
@@ -1018,8 +1023,9 @@ class AgentCore:
     # ── 규칙 관리 도구 — list/update/toggle/delete (svc-agent.md §309) ─────────
     @tool
     def list_automation_rules() -> str:
-        """등록된 모든 자동화 규칙 목록(활성·비활성 포함)을 반환합니다. 규칙을 수정·삭제·토글하려면
-        먼저 이 도구로 rule_id 를 확인하세요. (사용자는 rule_id 를 모르므로 이름·내용으로 매칭)"""
+        """Returns every registered automation rule (enabled and disabled). To modify/delete/toggle
+        a rule, call this first to find its rule_id. (Users never know rule_ids — match by the
+        rule's name/content against what the user said.)"""
         try:
             conn = db.connect_sqlite()
             rows = conn.execute(
@@ -1046,11 +1052,12 @@ class AgentCore:
                                template: Optional[str] = None, severity: Optional[str] = None,
                                audience: Optional[str] = None, dedup_field: Optional[str] = None,
                                dedup_window: Optional[int] = None) -> str:
-        """기존 자동화 규칙을 부분 수정합니다(제공한 필드만 변경). rule_id 는 list_automation_rules
-        로 먼저 확인하세요. seed_key·source·action_type 은 변경할 수 없습니다(액션 종류를 바꾸려면
-        삭제 후 재생성). 시드 룰 커스터마이즈는 반드시 이 도구로(삭제 금지 — 재등록 시 중복 시드 방지).
-        인수: rule_id(필수) · name · trigger_events(DSL 배열) · action_text(control) ·
-              template/severity/audience/dedup_field/dedup_window(notify)
+        """Partially updates an existing automation rule (only the provided fields change). Find the
+        rule_id with list_automation_rules first. seed_key·source·action_type cannot be changed
+        (to change the action class, delete and recreate). Always customize seed rules with this
+        tool — never delete them (prevents duplicate re-seeding).
+        Args: rule_id (required) · name · trigger_events (DSL array) · action_text (control) ·
+              template/severity/audience/dedup_field/dedup_window (notify)
         """
         core = _get_global_agent_core()
         if not core:
@@ -1100,8 +1107,8 @@ class AgentCore:
 
     @tool
     def toggle_automation_rule(rule_id: str, enabled: bool) -> str:
-        """자동화 규칙을 활성화/비활성화합니다. rule_id 는 list_automation_rules 로 먼저 확인하세요.
-        인수: rule_id · enabled(true=활성, false=비활성)
+        """Enables/disables an automation rule. Find the rule_id with list_automation_rules first.
+        Args: rule_id · enabled (true = enable, false = disable)
         """
         try:
             conn = db.connect_sqlite()
@@ -1122,10 +1129,11 @@ class AgentCore:
 
     @tool
     def delete_automation_rule(rule_id: str) -> str:
-        """자동화 규칙을 삭제합니다. rule_id 는 list_automation_rules 로 먼저 확인하세요.
-        삭제는 사용자가 명시적으로 요청한 경우에만, 대상이 모호하면 먼저 되묻고 비활성화(toggle)를
-        대안으로 제안하세요. (시드 룰은 재enable 시 자동 복구되지만, 커스터마이즈 보존은 update 권장)
-        인수: rule_id
+        """Deletes an automation rule. Find the rule_id with list_automation_rules first.
+        Delete only when the user explicitly asks; if the target is ambiguous, ask back first and
+        offer disabling (toggle) as the alternative. (Seed rules auto-restore on re-enable, but
+        prefer update to preserve customizations.)
+        Args: rule_id
         """
         try:
             conn = db.connect_sqlite()
@@ -1145,11 +1153,14 @@ class AgentCore:
     # ── 즉석 알림 도구 — send_notification (svc-agent.md §324) ─────────────────
     @tool
     def send_notification(target: str, message: str) -> str:
-        """즉석 거주자 전언·알림을 룰 없이 1콜로 발송합니다("아빠한테 저녁 먹으래 전해줘").
-        인수:
-        - target: 'household'(전 구성원) | 'user:{user_id}'. 이름은 가족 프로필에서 user_id 로 해석.
-        - message: 전달할 메시지(그대로 발송 — 템플릿 치환 없음)
-        severity 는 normal 고정(critical 강제 발송은 비상 시스템 전용). 발화당 1건.
+        """Sends an immediate resident message/notification in one call, without any rule
+        (e.g. "아빠한테 저녁 먹으래 전해줘").
+        Args:
+        - target: 'household' (all members) | 'user:{user_id}'. Resolve names to user_id via the
+          family profiles in HomeContext.
+        - message: the message to deliver (sent verbatim — no template substitution)
+        severity is fixed to normal (critical forced delivery is reserved for emergency systems).
+        One send per utterance.
         """
         core = _get_global_agent_core()
         if not core:
@@ -1180,18 +1191,18 @@ class AgentCore:
     # ── 기기 할당 도구 — assign_device (svc-agent.md §333) ─────────────────────
     @tool
     def assign_device(node_id: str, ep: int, label: str = "", space_id: str = "") -> str:
-        """이미 커미셔닝된 기기의 이름(label)과 공간(space_id)을 등록/변경합니다. 둘은 독립이라 부분
-        갱신이 됩니다 — 생략한 인수는 현재 값을 유지합니다:
-        - 이름만 등록/변경: label 만 — '할당 대기' 기기에 이름 부여(공간 미지정이라도 제어 가능) 또는
-          이미 등록된 기기 이름 변경(공간 유지). 예 "거실등으로 등록해줘" · "이름 안방등으로 바꿔줘"
-        - 공간만 이동/배치: space_id 만 — 공간 변경(이름 유지). 예 "거실등을 침실로 옮겨줘"
-        - 둘 다: 이름+공간 동시 배정
-        ⚠️ 새 기기를 네트워크에 추가(커미셔닝)하지 않습니다 — 추가는 모바일 앱 전용.
-        인수:
-        - node_id: 대상 기기 노드 ID (HomeContext '기기 현황' 또는 '할당 대기' 목록에 실재해야 함)
-        - ep: 엔드포인트 번호
-        - label: 부여/변경할 이름 (생략 시 현재 이름 유지)
-        - space_id: 배치할 공간 ID (생략 시 현재 공간 유지; HomeContext 공간 목록에서 확인)
+        """Registers/changes the name (label) and space (space_id) of an already-commissioned device.
+        The two are independent — partial updates work; omitted args keep their current values:
+        - Name only: label — name an 'unassigned' device (controllable even without a space) or
+          rename a registered device (space kept). e.g. "거실등으로 등록해줘" · "이름 안방등으로 바꿔줘"
+        - Space only: space_id — move to another space (name kept). e.g. "거실등을 침실로 옮겨줘"
+        - Both: assign name + space at once
+        ⚠️ Does NOT add (commission) a new device to the network — adding is mobile-app only.
+        Args:
+        - node_id: target device node ID (must exist in HomeContext's device list or the unassigned list)
+        - ep: endpoint number
+        - label: name to set (omit = keep current name)
+        - space_id: space ID to place into (omit = keep current space; see the space list in HomeContext)
         """
         core = _get_global_agent_core()
         if not core:
@@ -1227,12 +1238,13 @@ class AgentCore:
     # ── 게스트 출입 도구 — grant_guest_access (svc-agent.md §341, D23-1 M7) ─────
     @tool
     def grant_guest_access(node_id: str, ep: int, guest_name: str, start_ts: int, end_ts: int) -> str:
-        """도어락에 방문 기간 한정 임시 PIN 을 발급합니다("손님 방문해 — 오늘 저녁부터 내일까지").
-        인수:
-        - node_id, ep: 대상 도어락 기기
-        - guest_name: 방문자 이름
-        - start_ts, end_ts: 유효 기간(Epoch seconds). 자연어 일시를 epoch 로 변환해 전달.
-        ※ 물리 출입 부여는 고위험 — 'omnihub:critical' 권한이 필요합니다.
+        """Issues a visit-period-limited temporary PIN on a door lock
+        (e.g. "손님 방문해 — 오늘 저녁부터 내일까지").
+        Args:
+        - node_id, ep: target door lock device
+        - guest_name: visitor name
+        - start_ts, end_ts: validity window (epoch seconds). Convert natural-language times to epoch.
+        ※ Granting physical entry is high-risk — requires the 'omnihub:critical' scope.
         """
         core = _get_global_agent_core()
         if not core:
@@ -1270,18 +1282,20 @@ class AgentCore:
         bucket: str = "none",
         limit: int = 50,
     ) -> str:
-        """센서 이력·통계를 조회·집계하는 단일 도구입니다(DuckDB 사전 집계 후 요약만 반환).
-        인수:
+        """The single tool for querying/aggregating sensor history (pre-aggregated in DuckDB;
+        returns summaries only).
+        Args:
         - metric: 'temperature'|'humidity'|'occupancy'|'power_w'|'co2'|'pm25'|'pm10'
-                  |'illuminance'|'on_off'|'lock'|'contact' (폐쇄형)
-        - space_id: 공간 단위 대상(예: 'space-living'). node_id/ep 와 병용 가능.
-        - node_id, ep: 기기 단위 대상(미지정=조건에 맞는 전체)
-        - hours: 조회 시간범위(기본 24)
-        - agg: 'raw'|'avg'|'min'|'max'|'sum'|'last'|'kwh'|'duration_on' (기본 avg)
-               kwh=power_w 시간가중 적분(kWh) · duration_on=0/1 메트릭 ON 지속(시간)
-        - bucket: 'none'|'hour'|'day' — 시간 버킷 분할(기본 none)
-        - limit: raw 전용 가드(기본 50, 초과 시 최신 50행+잘림 안내)
-        단위는 실사용 단위로 정규화(°C·%RH·W·ppm·µg/m³·0/1)됩니다. illuminance 만 Matter 로그스케일 원시값.
+                  |'illuminance'|'on_off'|'lock'|'contact' (closed set)
+        - space_id: per-space target (e.g. 'space-living'). Combinable with node_id/ep.
+        - node_id, ep: per-device target (omit = everything matching)
+        - hours: time range to query (default 24)
+        - agg: 'raw'|'avg'|'min'|'max'|'sum'|'last'|'kwh'|'duration_on' (default avg)
+               kwh = time-weighted integral of power_w (kWh) · duration_on = ON duration of a 0/1 metric (hours)
+        - bucket: 'none'|'hour'|'day' — time bucketing (default none)
+        - limit: raw-only guard (default 50; excess returns the newest 50 rows + a truncation notice)
+        Values are normalized to real-world units (°C·%RH·W·ppm·µg/m³·0/1); only illuminance stays
+        Matter log-scale raw.
         """
         # 1. 폐쇄형 검증 + 메트릭-집계 호환 검증
         if metric not in _SENSOR_METRICS:
@@ -1372,9 +1386,9 @@ class AgentCore:
 
     @tool
     def dismiss_suggestion(suggestion_id: str) -> str:
-        """사용자가 자동화 제안을 거부했을 때 호출합니다.
-        인수:
-        - suggestion_id: 거부할 제안 ID (예: 'sug-a1b2c3d4')
+        """Call when the user declines an automation suggestion.
+        Args:
+        - suggestion_id: ID of the suggestion to dismiss (e.g. 'sug-a1b2c3d4')
         """
         try:
             conn = db.connect_sqlite()
