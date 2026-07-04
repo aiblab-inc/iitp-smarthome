@@ -99,6 +99,38 @@ class HomeContext:
 
 ---
 
+### HomeContext 프롬프트 투사 — 속성 화이트리스트 (P8, 2026-07-05)
+
+`get_prompt_context()` 는 기기당 클러스터 속성을 **화이트리스트로만** 투사한다(`_PROMPT_ATTRS`,
+`core/home_context.py`). 캐시에는 clusterRevision·숫자 원시 ID·min/max 한계치 등 판단에 무의미한
+필드가 다수 실려(라이브 실측: Thermostat 20필드 중 유효 4) 기기 수에 비례해 프롬프트를 부풀리고
+주의를 희석한다. 클러스터 ID·표시명 정본 = svc-matter.md DM3 표(23종). **본 표가 투사 속성 정본**:
+
+| cl | 클러스터 | 투사 속성 |
+|---|---|---|
+| 6 | OnOff | onOff |
+| 8 | LevelControl | currentLevel |
+| 768 | ColorControl | currentHue, currentSaturation, colorTemperatureMireds |
+| 513 | Thermostat | localTemperature, occupiedCoolingSetpoint, occupiedHeatingSetpoint, systemMode |
+| 514 | FanControl | fanMode, percentSetting |
+| 516 | ThermostatUIConfig | keypadLockout |
+| 59 | Switch | (이벤트 전용 — 없음) |
+| 1024/1026/1029/1037/1066/1069 | 측정 센서 6종 | measuredValue |
+| 1030 | OccupancySensing | occupancy |
+| 69 | BooleanState | stateValue |
+| 92 | SmokeCoAlarm | expressedState, smokeState, coState |
+| 257 | DoorLock | lockState |
+| 258 | WindowCovering | currentPositionLiftPercent100ths, targetPositionLiftPercent100ths, operationalStatus |
+| 91 | AirQuality | airQuality |
+| 47 | PowerSource | batPercentRemaining, wiredCurrentType |
+| 144 | ElectricalPowerMeasurement | activePower, voltage, activeCurrent |
+| 96 | OperationalState | operationalState, countdownTime |
+| 129 | ValveConfigurationAndControl | currentState, autoCloseTime |
+
+화이트리스트에 걸리는 속성이 없어도 **클러스터 이름 줄은 유지**한다(기기 능력 신호 —
+`control_device` 대상 선택 근거). `_PROMPT_ATTRS` 미등재 클러스터는 전 속성 노출로 fail-open
+(표 갱신 누락 시 정보 은닉보다 노출이 안전).
+
 ## HomeContext 갱신 흐름
 
 ### 1. Home Profile 동기화 (기동 시)

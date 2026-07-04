@@ -55,6 +55,37 @@ CLUSTER_NAMES: Dict[int, str] = {
     1069:  "Pm10ConcentrationMeasurement (PM10 미세먼지)",
 }
 
+# P8(plan-agent-prompt-tuning) — 프롬프트 노출 속성 화이트리스트(정본 표 = svc-agent.md
+# §HomeContext 프롬프트 투사). 클러스터별 "상태·판단에 유의미한" 속성만 LLM 에 투사한다 —
+# 미등재 속성(clusterRevision·숫자 원시 ID·min/max 한계치·내부 설정치)은 기기 수에 비례해
+# 프롬프트를 부풀리고 주의를 희석한다(라이브 캐시 실측: Thermostat 1기기당 20필드 중 유효 4).
+# 미등재 클러스터(방어)는 속성 없이 클러스터 이름만 노출(능력 신호는 보존).
+_PROMPT_ATTRS: Dict[int, tuple] = {
+    6:    ("onOff",),
+    8:    ("currentLevel",),
+    768:  ("currentHue", "currentSaturation", "colorTemperatureMireds"),
+    513:  ("localTemperature", "occupiedCoolingSetpoint", "occupiedHeatingSetpoint", "systemMode"),
+    514:  ("fanMode", "percentSetting"),
+    516:  ("keypadLockout",),
+    59:   (),  # Switch — 이벤트 전용(속성 상태줄 없음)
+    1024: ("measuredValue",),
+    1026: ("measuredValue",),
+    1029: ("measuredValue",),
+    1030: ("occupancy",),
+    69:   ("stateValue",),
+    92:   ("expressedState", "smokeState", "coState"),
+    257:  ("lockState",),
+    258:  ("currentPositionLiftPercent100ths", "targetPositionLiftPercent100ths", "operationalStatus"),
+    91:   ("airQuality",),
+    1037: ("measuredValue",),
+    47:   ("batPercentRemaining", "wiredCurrentType"),
+    144:  ("activePower", "voltage", "activeCurrent"),
+    96:   ("operationalState", "countdownTime"),
+    129:  ("currentState", "autoCloseTime"),
+    1066: ("measuredValue",),
+    1069: ("measuredValue",),
+}
+
 # ── device_type canon (D25 §25.4) — device_type_id → {en, ko} 공유 정적 JSON ────────
 # en=LLM 추론(matter.js 표준명 미러) · ko=UI/응답(수기). 키=숫자 device_type_id(cluster_id 아님).
 _CANON_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../packages/device-canon/device-types.json"))
@@ -563,11 +594,16 @@ def _render_device_lines(lines: list, node_id: str, ep: int, dev: Dict[str, Any]
     else:
         if sleeping:
             lines.append("  - (슬리핑 중 — 명령 가능하나 수십 초 지연 있음. 아래는 마지막 알려진 상태)")
-        clusters_desc = [
-            f"  - {CLUSTER_NAMES[cl_id]} [cl={cl_id}]: {', '.join(f'{k}: {v}' for k, v in attrs.items())}"
-            for cl_id, attrs in dev.get("clusters", {}).items()
-            if cl_id in CLUSTER_NAMES
-        ]
+        # P8 — 화이트리스트 속성만 투사. 화이트리스트에 걸리는 속성이 없어도 클러스터 이름은
+        # 남긴다(기기 능력 신호 — control_device 대상 선택 근거).
+        clusters_desc = []
+        for cl_id, attrs in dev.get("clusters", {}).items():
+            if cl_id not in CLUSTER_NAMES:
+                continue
+            allow = _PROMPT_ATTRS.get(cl_id)
+            shown = attrs if allow is None else {k: v for k, v in attrs.items() if k in allow}
+            body = ", ".join(f"{k}: {v}" for k, v in shown.items())
+            clusters_desc.append(f"  - {CLUSTER_NAMES[cl_id]} [cl={cl_id}]" + (f": {body}" if body else ""))
         lines.extend(clusters_desc) if clusters_desc else lines.append("  - (속성 데이터 없음)")
 
 

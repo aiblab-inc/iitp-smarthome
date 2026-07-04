@@ -16,7 +16,7 @@
 | P5 | ✅ 적용(2026-07-05) | "위 HomeContext" 참조 방향 오류 | 정확도↑ (소형 모델 참조 혼란 제거) | `agent_core.py:651` |
 | P6 | ✅ 적용(2026-07-05) | 시스템 프롬프트 구조화 + rrule 세부 이관 | 정확도↑·토큰↓ | `agent_core.py:646-656` |
 | P7 | ✅ 적용(2026-07-05) | AnalysisGraph — 제안 상한·DSL-표현가능 trigger·이력 감량 | 정확도↑·토큰↓ | `services/agent/core/analysis.py:58-84` |
-| P8 | 중간 | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
+| P8 | ✅ 적용(2026-07-05) | HomeContext 기기 속성 화이트리스트 | 토큰↓·주의 희석 방지 | `services/agent/core/home_context.py:541-565` |
 | P9 | 낮음 | 가족 프로필 — 발설 금지 지시 + "극비" 헤더 조정 | 안전성↑·토큰↓ | `home_context.py:502-521` |
 | P10 | 낮음 | ext 도구 인자 description 무의미 | 도구콜 정확도↑ | `agent_core.py:149-155` |
 | P11 | 낮음 | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
@@ -324,6 +324,8 @@ Output format:
 ---
 
 ## P8. HomeContext 기기 직렬화 — 속성 화이트리스트
+
+> **✅ 적용 완료(2026-07-05)** — `_PROMPT_ATTRS` 23종(정본 표 = svc-agent.md §HomeContext 프롬프트 투사) + 렌더 필터(속성 0건이어도 클러스터 이름 유지=능력 신호, 미등재 클러스터 fail-open). 라인 포맷 압축은 미적용(보류 — 기존 포맷 유지). 실측 = sim 15대 속성부 39% 절감, e2e-control 6/6. **부수 발견·정정(`9c76417`)**: 화이트리스트 설계용 라이브 캐시 전수 대조가 CLUSTER_NAMES 정본 드리프트 4건(91 AirQuality 오라벨·69/92/47/59 누락·1280/64636 잔존)을 적발 — 누수·접점 센서(BooleanState) 상태가 프롬프트 비노출이던 실결함 해소.
 
 **위치:** `services/agent/core/home_context.py:541-565` (`_render_device_lines`), 소비처 `get_prompt_context()` `home_context.py:452-523`
 
