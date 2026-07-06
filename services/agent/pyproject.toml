@@ -12,6 +12,7 @@ dependencies = [
     "protobuf>=4.25.0",
     "redis>=5.0.0",
     "duckdb>=0.9.0",
+    "pytz>=2024.1",  # duckdb 가 TIMESTAMPTZ(device_state_log.ts) → tz-aware datetime 변환 시 요구(자동 미설치)
     "langgraph>=1.0.0",
     "langgraph-checkpoint-sqlite>=2.0.0",
     "langchain-core>=0.1.0",
