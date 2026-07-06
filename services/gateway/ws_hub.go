@@ -90,6 +90,25 @@ func (sw *SafeWebSocket) WriteMessage(messageType int, data []byte) error {
 	}
 }
 
+// WriteMessageBlocking enqueues a frame, waiting for buffer space instead of killing the
+// connection. 일회성 대량 송신(sync 스냅샷) 전용 — D30 M1 백필로 기기당 attr 이 44~122개
+// (전체 ~1000+ 프레임)가 되면서, 논블로킹 enqueue 는 CPU 루프가 writePump 배수 속도를 앞질러
+// 버퍼(64)를 즉시 만석시키고 backpressure 가드가 연결을 죽였다(웹 "연결 중" 무한 루프 실측).
+// 브로드캐스트 경로는 느린-클라 격리를 위해 논블로킹 WriteMessage 를 유지한다.
+func (sw *SafeWebSocket) WriteMessageBlocking(messageType int, data []byte) error {
+	t := time.NewTimer(10 * time.Second)
+	defer t.Stop()
+	select {
+	case sw.send <- wsFrame{mtype: messageType, data: data}:
+		return nil
+	case <-sw.done:
+		return errWSClosed
+	case <-t.C:
+		sw.shutdown() // 10s 동안 버퍼 자리가 안 나는 클라 = 실질 사망 → 기존 backpressure 와 동일 격리
+		return errWSClosed
+	}
+}
+
 // writePump is the ONLY goroutine that calls conn.WriteMessage (연결당 1개).
 func (sw *SafeWebSocket) writePump() {
 	defer sw.ws.Close()
@@ -214,7 +233,9 @@ func broadcastDeviceState(msg DeviceStateMsg) {
 }
 
 func sendDeviceState(ws *SafeWebSocket, msg DeviceStateMsg) {
-	_ = ws.WriteMessage(websocket.TextMessage, marshalDeviceState(msg))
+	// sync 스냅샷 전용 — 블로킹 enqueue(위 WriteMessageBlocking 주석). 호출자는 sync 고루틴뿐이라
+	// 대기해도 read/브로드캐스트 경로는 막히지 않고, writePump 가 계속 소켓으로 배수한다.
+	_ = ws.WriteMessageBlocking(websocket.TextMessage, marshalDeviceState(msg))
 }
 
 // parseRedisValue converts a Redis hash field string value to a typed Go value.

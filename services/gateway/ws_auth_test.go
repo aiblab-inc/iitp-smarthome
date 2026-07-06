@@ -218,3 +218,45 @@ func TestWSAuth_SlowClientBackpressure(t *testing.T) {
 		}
 	}
 }
+
+// D30 M1 회귀: sync 스냅샷 대량 송신(기기당 attr 44~122, 전체 ~1000 프레임)이 논블로킹
+// enqueue 로 버퍼(64)를 만석시켜 정상 클라이언트까지 격리 종료되던 결함.
+// 읽는 클라이언트라면 버퍼보다 훨씬 큰 버스트도 블로킹 enqueue(WriteMessageBlocking)로
+// 전량 도달하고 연결이 살아 있어야 한다.
+func TestWS_SyncBurstBlockingEnqueue(t *testing.T) {
+	origBuf := wsSendBufferN.Load()
+	wsSendBufferN.Store(2) // 작은 버퍼 — 논블로킹이었다면 즉시 만석·종료됐을 조건
+	defer wsSendBufferN.Store(origBuf)
+
+	wsURL, cleanup := newWSAuthHarness(t)
+	defer cleanup()
+	c := dialWS(t, wsURL)
+	defer c.Close()
+	sendJSON(t, c, map[string]string{"type": "auth", "token": "good-ott"})
+	time.Sleep(100 * time.Millisecond) // 인증·등록 완료 대기
+
+	// 서버측 SafeWebSocket 획득(등록된 유일 연결)
+	wsClientsMu.Lock()
+	var sw *SafeWebSocket
+	for k := range wsClients {
+		sw = k
+	}
+	wsClientsMu.Unlock()
+	if sw == nil {
+		t.Fatal("등록된 WS 연결 없음")
+	}
+
+	const burst = 500
+	go func() {
+		for i := 0; i < burst; i++ {
+			sendDeviceState(sw, DeviceStateMsg{Type: "device_state", NodeID: "node-1", EP: 1, CL: 6, Attribute: "onOff", Value: int32(1)})
+		}
+	}()
+
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for received := 0; received < burst; received++ {
+		if _, _, err := c.ReadMessage(); err != nil {
+			t.Fatalf("sync 버스트 중 연결 종료/오류 (수신 %d/%d): %v", received, burst, err)
+		}
+	}
+}
