@@ -13,6 +13,7 @@ from google.protobuf.struct_pb2 import Struct
 from google.protobuf.json_format import MessageToDict
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, AIMessage, ToolMessage
+from pydantic import ValidationError
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
@@ -123,6 +124,21 @@ def _tool_sig(name: str, args: dict) -> str:
     except Exception:
         argstr = str(args)
     return f"{name}::{argstr}"
+
+
+def _current_turn_messages(messages: list) -> list:
+    """마지막 HumanMessage 이후 슬라이스 — tool-loop 가드 근거를 현재 턴으로 한정(D30 M4).
+
+    스레드 전체 이력(add_messages 리듀서+체크포인터, 턴·재시작 초월 누적)을 근거로 삼으면
+    이전 턴의 stale 결과가 재생된다(실측: 복구 후에도 "'on' 미지원" 재생). 같은 턴 내
+    다중 라운드 폭주 차단은 보존하고, 턴이 바뀌면 동일 인자도 정상 재실행한다(물리 제어의
+    반복 요청은 사용자 의도). HumanMessage 부재(automation_graph)면 전체 반환(현행 유지).
+    """
+    from langchain_core.messages import HumanMessage
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], HumanMessage):
+            return messages[i + 1:]
+    return messages
 
 
 def _prior_tool_sigs(messages: list) -> dict:
@@ -768,8 +784,9 @@ class AgentCore:
         current_user_id = state.get("current_user_id", "")
         user_scopes = state.get("current_user_scopes", []) or []
         # tool-loop 가드: 이미 실행된 (도구,인자) 시그니처를 모아 동일 재호출을 차단한다.
-        # prior_sigs = 직전 라운드들의 결과, seen_this_round = 같은 라운드 내 중복(병렬 tool_calls).
-        prior_sigs = _prior_tool_sigs(messages)
+        # prior_sigs = 현재 턴 내 직전 라운드들의 결과(D30 M4 — 턴 스코프, 이전 턴 stale 재생 금지),
+        # seen_this_round = 같은 라운드 내 중복(병렬 tool_calls).
+        prior_sigs = _prior_tool_sigs(_current_turn_messages(messages))
         seen_this_round = {}
 
         tool_messages = []
@@ -804,8 +821,27 @@ class AgentCore:
                 else:
                     t = _tool_lookup.get(tool_name)
                     if t:
-                        with metrics.stage_timer("tool_call", tool=tool_name):
-                            res = t.invoke(tool_args)
+                        # D30 M2 — 전 예외 → ToolMessage(E6 동형: 개별 호출 실패는 그 호출만, 스트림 불사).
+                        # LLM 이 잘못된 스키마로 호출하면 pydantic ValidationError 가 그래프 밖까지
+                        # 전파돼 채팅 전체가 죽던 결함의 최종 안전망. 오류는 ToolMessage 로 되돌려
+                        # 자가교정 유도(5회 캡·중복 가드가 폭주 차단).
+                        try:
+                            with metrics.stage_timer("tool_call", tool=tool_name):
+                                res = t.invoke(tool_args)
+                        except ValidationError as ve:
+                            # PII: 인자 값(input_value) 미로깅 — loc·msg 요약만.
+                            issues = "; ".join(
+                                f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg', '')}"
+                                for e in ve.errors()
+                            )
+                            log.warning("Tool args validation failed", tool=tool_name,
+                                        issues=issues, event="tool.args_invalid")
+                            res = (f"[인자 오류] '{tool_name}' 호출 인자가 도구 스키마와 다릅니다 — {issues}. "
+                                   "도구 설명의 인자 스키마에 맞춰 인자를 수정해 다시 호출하세요.")
+                        except Exception as e:
+                            log.error("Tool invocation failed", tool=tool_name, err=str(e),
+                                      event="tool.invoke_failed")
+                            res = f"[도구 오류] '{tool_name}' 실행 중 내부 오류가 발생했습니다. 사용자에게 실패를 안내하세요."
                     else:
                         res = f"에러: 알 수 없는 도구 '{tool_name}' 입니다."
 
