@@ -75,3 +75,28 @@ test('typed oneof 보존 — bool/int/string 값 그대로 publishAttributeChang
   assert.strictEqual(byAttr.onOff, false, 'bool 값 손실');
   assert.strictEqual(byAttr.currentLevel, 128, 'int 값 손실');
 });
+
+test('루트 엔드포인트(ep0) skip — node-X:0 인덱스 오염 차단(D30 M1)', async () => {
+  const { deps, published } = depsWith({ hkeysResult: [] });
+  const node = makeNode([
+    makeDevice(0, [makeCluster(29, { deviceTypeList: makeAttr('root') })]), // root ep — skip 대상
+    makeDevice(1, [makeCluster(6, { onOff: makeAttr(true) })]),
+  ]);
+
+  const r = await backfillColdStartState(deps, node, 'node-1');
+
+  assert.equal(r.backfilled, 1, 'ep1 백필 누락');
+  assert.ok(published.every((p) => p.ep !== 0), 'ep0 이 백필·publish 됨 — node-X:0 오염');
+});
+
+test('알려진 struct(occupancy) → 의미 스칼라(bool)로 백필(D30 M3)', async () => {
+  const { deps, published } = depsWith({ hkeysResult: [] });
+  const node = makeNode([
+    makeDevice(1, [makeCluster(0x406, { occupancy: makeAttr({ occupied: true }) })]),
+  ]);
+
+  const r = await backfillColdStartState(deps, node, 'node-3');
+
+  assert.equal(r.backfilled, 1, 'occupancy struct 가 스칼라 판정에서 탈락');
+  assert.strictEqual(published[0].val, true, 'occupancy 가 bool 로 정규화되지 않음');
+});

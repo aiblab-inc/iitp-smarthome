@@ -25,6 +25,8 @@
  * @param {string} nodeId - omnihub node id (예: "node-1")
  * @returns {Promise<{backfilled:number, skipped:number, sleeping?:boolean}>}
  */
+import { normalizeAttrValue } from './normalize.js';
+
 export async function backfillColdStartState(deps, node, nodeId) {
   const { redis, publishAttributeChange, availabilityOf, log } = deps;
 
@@ -38,6 +40,9 @@ export async function backfillColdStartState(deps, node, nodeId) {
 
   for (const device of node.getDevices()) {
     const ep = device.number;
+    // 루트 엔드포인트(ep0) skip — 앱 기기가 아니며(reg·agent 는 ep≥1 만 소비), 접속 직후
+    // getDevices() 가 root 를 포함해 node-X:0 인덱스 오염이 실측됨(2026-07-06).
+    if (ep === 0) continue;
     const stateKey = `omnihub:state:device:attr:${nodeId}:${ep}`;
 
     // ⓑ 콜드스타트 감지: cl:* 필드 부재일 때만. availability 만 있는 상태 = 값 유실(콜드스타트).
@@ -54,8 +59,9 @@ export async function backfillColdStartState(deps, node, nodeId) {
         const ac = attrs[attrName];
         if (typeof ac?.get !== 'function') continue;
         try {
-          const v = await ac.get(true); // requestFromRemote=true → 강제 원격 read
-          // 스칼라만(비스칼라 list/struct skip — activeReadNode 와 동일 정책).
+          // M3(D30): 정규화 후 스칼라면 발행 — 알려진 struct(occupancy 등)도 의미 스칼라로 포섭.
+          // publishAttributeChange 도 진입점에서 재정규화하지만(정규화는 멱등) 스칼라 판정은 여기서.
+          const v = normalizeAttrValue(cl, attrName, await ac.get(true)); // requestFromRemote=true → 강제 원격 read
           if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') {
             await publishAttributeChange(nodeId, ep, cl, attrName, v, 'backfill');
             backfilled += 1;

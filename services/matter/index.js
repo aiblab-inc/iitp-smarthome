@@ -13,6 +13,7 @@ import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matt
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
 import { backfillColdStartState } from './backfill.js';
+import { normalizeAttrValue } from './normalize.js';
 import { makeKeyedSerializer } from './serialize.js';
 
 const __dirname = import.meta.dirname;
@@ -217,10 +218,9 @@ async function reMirrorOwnedState() {
       await setNodeAvailability(node, nodeId, node.connectionState).catch(e => log.warn('re-mirror availability failed', { nodeId, err: e.message }));
       // L1 — 콜드스타트(cl:* 부재)에만 attr 값 backfill+publish (멤버십·값·프론트 WS 일괄 복구).
       // availability(위)가 availabilityState 를 먼저 채우므로 sleeping 가드가 정확히 동작.
-      await backfillColdStartState(
-        { redis, publishAttributeChange, availabilityOf: (n, id) => nodeAvailability(id, n), log },
-        node, nodeId,
-      ).catch(e => log.warn('cold-start attr backfill failed (X2)', { nodeId, err: e.message }));
+      // D30 M1: 공용 in-flight 래퍼 경유 — on-online 백필과의 동시 실행(중복 publish) 차단.
+      await runColdStartBackfill(node, nodeId)
+        .catch(e => log.warn('cold-start attr backfill failed (X2)', { nodeId, err: e.message }));
     }
     log.info('Redis re-mirror complete (X2)', { nodes: nodeIds.length });
   } catch (e) {
@@ -314,6 +314,11 @@ const removedNodes = new Set();
 // DM4: HSET 먼저, PUBLISH 이후 (Agent가 이벤트 수신 후 HGETALL 시 최신 보장)
 async function publishAttributeChange(nodeId, ep, cl, attribute, value, triggeredBy = 'device', transactionId = '') {
   if (removedNodes.has(nodeId)) return;  // 삭제된 노드의 늦은 report 무시(writer-owns)
+  // D30 M1: 루트 엔드포인트(ep0) 차단 — 앱 기기가 아니며(reg·agent·UI 는 ep≥1 만 소비),
+  // 루트 진단 클러스터(cl51 rebootCount 등) 구독 이벤트가 node-X:0 인덱스 오염을 실측 유발.
+  if (ep === 0) return;
+  // M3(D30): struct/bitmap → 의미 스칼라·JSON 정규화 — "[object Object]" HSET·발행 차단.
+  value = normalizeAttrValue(cl, attribute, value);
   const stateKey = `omnihub:state:device:attr:${nodeId}:${ep}`;
   await redis.hset(stateKey, `cl:${cl}:${attribute}`, String(value));
   await redis.sadd('omnihub:state:device:attr:index', `${nodeId}:${ep}`);
@@ -456,13 +461,35 @@ async function setNodeAvailability(node, nodeId, nodeState) {
   }
 
   // online 전환 시 M3 pending 재전달 훅 (B2에서 구현).
-  if (becameOnline) await onNodeOnline(node, nodeId).catch(e => log.warn('onNodeOnline failed', { nodeId, err: e.message }));
+  if (becameOnline) {
+    await onNodeOnline(node, nodeId).catch(e => log.warn('onNodeOnline failed', { nodeId, err: e.message }));
+    // D30 M1 — 후발 접속 노드 콜드스타트 백필: 부팅·redis 유실 시점에 노드가 미접속이었으면
+    // reMirror 백필이 빈손으로 끝난다 → online 전이마다 재시도. ep별 cl:* 존재 skip 가드(ⓑ)로
+    // 평시 재접속 blip 엔 read 0·publish 0 (hkeys 조회만). 초기 상태 선기록(구 primeNodeState)도
+    // 본 경로가 대체한다 — 커미셔닝 직후 첫 online 전이에서 cl:* 부재 → 전 스칼라 attr 백필.
+    runColdStartBackfill(node, nodeId)
+      .catch(e => log.warn('on-online cold-start backfill failed', { nodeId, err: e.message }));
+  }
 }
 
 // per-node availability 직렬화 — setNodeAvailability 는 ep 마다 await 가 있어, 동시 stateChanged 두 개가
 // 멀티-ep(브리지) 노드에서 인터리브하면 늦게 끝난 옛 전이가 endpoint N≥2 에 stale 값을 쓴다. nodeId 별로
 // 순차 실행해 차단(다른 노드는 독립). 직렬화 프리미티브는 serialize.js(단위 검증 가능).
 const runNodeAvailability = makeKeyedSerializer();
+
+// D30 M1 — 콜드스타트 백필 공용 래퍼: 노드당 동시 1개(in-flight 가드).
+// 호출 지점이 2곳(reMirror·on-online 전이)이라, 미접속 노드에서 read 대기 중이던 reMirror 백필이
+// 접속 순간 성공하며 on-online 백필과 동시 실행 → 중복 publish 되는 경합이 실측됨(2026-07-06).
+// 두 지점 모두 본 래퍼를 경유해 노드당 단일 실행을 보장한다(후속 호출은 skip 가드 ⓑ가 no-op 처리).
+const backfillInflight = new Set();
+function runColdStartBackfill(node, nodeId) {
+  if (backfillInflight.has(nodeId)) return Promise.resolve({ backfilled: 0, skipped: 0, inflight: true });
+  backfillInflight.add(nodeId);
+  return backfillColdStartState(
+    { redis, publishAttributeChange, availabilityOf: (n, id) => nodeAvailability(id, n), log },
+    node, nodeId,
+  ).finally(() => backfillInflight.delete(nodeId));
+}
 function enqueueNodeAvailability(node, nodeId, nodeState) {
   return runNodeAvailability(nodeId, () => setNodeAvailability(node, nodeId, nodeState));
 }
@@ -637,6 +664,7 @@ function nodeAvailability(nodeId, node) {
 // 비스칼라(list/struct)·미가독 attribute는 skip. (대규모 노드 bulk-read 최적화는 후속.)
 async function activeReadNode(node, nodeId, epFilter) {
   for (const device of node.getDevices()) {
+    if (device.number === 0) continue;  // D30 M1: 루트 ep 제외(인덱스 오염 차단, publish 경로와 동일 정책)
     if (epFilter && device.number !== epFilter) continue;
     const stateKey = `omnihub:state:device:attr:${nodeId}:${device.number}`;
     for (const cc of device.getAllClusterClients()) {
@@ -646,7 +674,8 @@ async function activeReadNode(node, nodeId, epFilter) {
         const ac = attrs[attrName];
         if (typeof ac?.get !== 'function') continue;
         try {
-          const v = await ac.get(true);  // requestFromRemote=true → 강제 원격 read
+          // M3(D30): 정규화 후 스칼라면 기록 — occupancy 등 알려진 struct 도 의미 스칼라로 포섭.
+          const v = normalizeAttrValue(cl, attrName, await ac.get(true));  // requestFromRemote=true → 강제 원격 read
           if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') {
             await redis.hset(stateKey, `cl:${cl}:${attrName}`, String(v));
           }
@@ -685,49 +714,10 @@ async function buildCatalog(node, nodeId) {
   return { node_id: nodeId, info, availability: 'online', endpoints };
 }
 
-// ── 초기 상태 priming (DM5.1 보강) ───────────────────────────────────────────
-// attributeChanged 는 값이 *변경*될 때만 발화하므로, 커미셔닝 후 변동이 없는 정적 기기(조명 off·
-// 도어락·블라인드·접점 등)의 현재 상태가 캐시에 들어가지 않아 sync 스냅샷·UI 에서 "?" 로 보인다.
-// 구독 직후 클러스터별 핵심 상태 속성의 현재값을 1회 읽어 publishAttributeChange 로 선기록한다.
-// 대상은 UI·agent 가 소비하는 상태 속성으로 한정(전체 속성 prime = 과다·노이즈 회피).
-const PRIME_STATE_ATTRS = {
-  6: ['onOff'],                                                  // OnOff
-  8: ['currentLevel'],                                           // LevelControl
-  0x101: ['lockState'],                                          // DoorLock(257)
-  0x102: ['currentPositionLiftPercent100ths'],                  // WindowCovering(258)
-  0x201: ['localTemperature', 'systemMode', 'occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'], // Thermostat(513)
-  0x45: ['stateValue'],                                          // BooleanState(69) 접점
-  0x406: ['occupancy'],                                          // OccupancySensing(1030)
-  0x402: ['measuredValue'],                                      // TemperatureMeasurement(1026)
-  0x405: ['measuredValue'],                                      // RelativeHumidityMeasurement(1029)
-  0x5b: ['airQuality'],                                          // AirQuality(91)
-  0x90: ['activePower'],                                         // ElectricalPowerMeasurement(144)
-  0x81: ['currentState'],                                        // ValveConfigurationAndControl(129)
-  0x60: ['operationalState'],                                   // OperationalState(96) 세탁기 등
-};
-
-async function primeNodeState(node, matterNodeId) {
-  const nodeId = toOmniNodeId(matterNodeId);
-  for (const device of node.getDevices()) {
-    const ep = device.number;
-    for (const cc of device.getAllClusterClients()) {
-      const cl = cc.id ?? 0;
-      const attrs = PRIME_STATE_ATTRS[cl];
-      if (!attrs) continue;
-      for (const attr of attrs) {
-        try {
-          const getter = cc[`get${toPascalCase(attr)}Attribute`];
-          if (typeof getter !== 'function') continue;
-          const value = await getter.call(cc);
-          if (value === undefined || value === null) continue;
-          await publishAttributeChange(nodeId, ep, cl, attr, value, 'device', '');
-        } catch (e) {
-          log.debug?.('prime attr read skipped', { nodeId, ep, cl, attr, err: e.message });
-        }
-      }
-    }
-  }
-}
+// 초기 상태 선기록(구 primeNodeState)은 D30 M1 로 폐기 — setNodeAvailability 의 online 전이
+// backfillColdStartState 가 대체한다(skip 가드 멱등·triggered_by='backfill'·전 스칼라 attr 포섭).
+// 구 prime 은 ①skip 가드 없음(평시 재시작 재발행) ②triggered_by='device'(콜드스타트 자동화
+// 오발화 구멍) ③PRIME 서브셋 한계(ColorControl 누락)로 제거.
 
 // ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
 // 구독 등록된 nodeId 집합 — setupNodeSubscription 멱등 가드. 부팅 루프와 Commission(동시·재호출 포함)이
@@ -768,10 +758,6 @@ function setupNodeSubscription(node, matterNodeId) {
     }
   });
 
-  // 초기 상태 선기록 — 정적 기기의 현재 상태가 캐시에 없어 "?" 로 보이는 것 방지(위 primeNodeState).
-  // fire-and-forget: 구독 등록을 막지 않으며, 실패는 best-effort(다음 변경 시 자연 갱신).
-  primeNodeState(node, matterNodeId)
-    .catch(err => log.warn('primeNodeState failed', { nodeId, err: err.message }));
 }
 
 // ── CommissioningController 초기화 ────────────────────────────────────────────
