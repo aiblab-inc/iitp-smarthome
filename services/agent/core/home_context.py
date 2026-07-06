@@ -148,6 +148,40 @@ def _insert_state_log(node_id: str, ep: int, cl: int, attribute: str, value: str
     finally:
         conn.close()
 
+
+async def read_ext_state(redis, key):
+    """확장 slot 상태를 Redis 타입에 맞게 읽어 (네이티브 dict, JSON 문자열) 튜플로 반환(계약 §114).
+
+    확장 slot = Hash(JSON_PER_FIELD) → HGETALL + 필드별 json.loads. 코어 string(JSON) → GET 폴백.
+    과거 redis.get() 단독은 Hash 키에서 WRONGTYPE 으로 cached_states 적재가 실패했다(2026-06-23 버그5).
+    반환 두 번째 값은 analyze_log(extension_log.data)용 JSON 직렬화 문자열. 부재 시 (None, None).
+    self_heal(cached_states 백필)과 main(초기 로딩·state 갱신)의 단일 리더 — 로직 드리프트 방지.
+    """
+    ktype = await redis.type(key)
+    if isinstance(ktype, bytes):
+        ktype = ktype.decode("utf-8")
+    if ktype == "hash":
+        h = await redis.hgetall(key)
+        if not h:
+            return None, None
+        out = {}
+        for k, v in h.items():
+            ks = k.decode("utf-8") if isinstance(k, bytes) else k
+            vs = v.decode("utf-8") if isinstance(v, bytes) else v
+            try:
+                out[ks] = json.loads(vs)
+            except (ValueError, TypeError):
+                out[ks] = vs
+        return out, json.dumps(out, ensure_ascii=False)
+    if ktype == "string":
+        raw = await redis.get(key)
+        if not raw:
+            return None, None
+        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        return json.loads(raw_str), raw_str
+    return None, None
+
+
 class HomeContext:
     def __init__(self, redis_client):
         self.redis = redis_client
@@ -364,6 +398,21 @@ class HomeContext:
                         self.extensions[svc_name] = {"manifest": manifest, "cached_states": {}}
                     else:
                         self.extensions[svc_name]["manifest"] = manifest
+                    # cached_states 백필 — self_heal 은 매니페스트만 복원하고 cached_states 를 비워
+                    # 두었기에, 재시작·재-heal 직후 확장 컨텍스트(기상 등)가 다음 push 이벤트 전까지
+                    # {N/A} 로 렌더링되던 콜드스타트 갭이 있었다(D30 on-online 백필과 동형). redis 는
+                    # 확장 상태의 source-of-truth(TTL 무기한)이므로 여기서 즉시 재조회해 채운다.
+                    for contrib in manifest.get("context_contributions", []):
+                        cache_key = contrib.get("redis_cache_key")
+                        if not cache_key:
+                            continue
+                        try:
+                            state, _ = await read_ext_state(self.redis, cache_key)
+                            if state is not None:  # 부재/빈 읽기는 기존 캐시 보존(비덮어쓰기)
+                                self.extensions[svc_name]["cached_states"][cache_key] = state
+                        except Exception as ex:
+                            log.error("Failed to backfill cached_states during self-heal",
+                                      ext=svc_name, key=cache_key, err=str(ex))
                 except Exception as ex:
                     log.error("Failed to parse extension manifest during self-heal", ext=svc_name, err=str(ex))
             if services_raw:

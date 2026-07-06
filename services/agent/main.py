@@ -23,6 +23,7 @@ import db
 
 from core import (
     HomeContext,
+    read_ext_state,
     AutomationEngine,
     AgentCore,
     AnalysisGraph,
@@ -79,38 +80,6 @@ async def _aclose_quietly(*closeables) -> None:
             await c.aclose()
         except Exception:
             pass
-
-
-async def _read_ext_state(redis, key):
-    """확장 slot 상태를 Redis 타입에 맞게 읽어 (네이티브 dict, JSON 문자열) 튜플로 반환(계약 §114).
-
-    확장 slot = Hash(JSON_PER_FIELD) → HGETALL + 필드별 json.loads. 코어 string(JSON) → GET 폴백.
-    과거 redis.get() 단독은 Hash 키에서 WRONGTYPE 으로 cached_states 적재가 실패했다(2026-06-23 버그5).
-    반환 두 번째 값은 analyze_log(extension_log.data)용 JSON 직렬화 문자열.
-    """
-    ktype = await redis.type(key)
-    if isinstance(ktype, bytes):
-        ktype = ktype.decode("utf-8")
-    if ktype == "hash":
-        h = await redis.hgetall(key)
-        if not h:
-            return None, None
-        out = {}
-        for k, v in h.items():
-            ks = k.decode("utf-8") if isinstance(k, bytes) else k
-            vs = v.decode("utf-8") if isinstance(v, bytes) else v
-            try:
-                out[ks] = json.loads(vs)
-            except (ValueError, TypeError):
-                out[ks] = vs
-        return out, json.dumps(out, ensure_ascii=False)
-    if ktype == "string":
-        raw = await redis.get(key)
-        if not raw:
-            return None, None
-        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-        return json.loads(raw_str), raw_str
-    return None, None
 
 
 def _detect_device_patterns(home, now: datetime) -> list:
@@ -1085,7 +1054,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 if not cache_key:
                                     continue
                                 try:
-                                    state, _ = await _read_ext_state(redis, cache_key)
+                                    state, _ = await read_ext_state(redis, cache_key)
                                     if state is not None:
                                         home.extensions[service_name]["cached_states"][cache_key] = state
                                         log.info("Initial cached_states loaded for extension", ext=service_name, key=cache_key)
@@ -1177,7 +1146,7 @@ async def start_redis_subscription(home: HomeContext, engine: AutomationEngine, 
                                 if not matched_key:
                                     continue
                                 try:
-                                    state, data_str = await _read_ext_state(redis, matched_key)
+                                    state, data_str = await read_ext_state(redis, matched_key)
                                     if state is not None:
                                         home.extensions[svc_name]["cached_states"][matched_key] = state
                                         log.debug("Extension cached_states updated", ext=svc_name, key=matched_key)

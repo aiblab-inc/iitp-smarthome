@@ -6,7 +6,7 @@ from core.grpc_targets import (
 )
 from core.tasks import _spawn, _background_tasks
 from core.matter_io import _build_invoke_params, _build_write_value, _set_write_value
-from core.home_context import HomeContext, CLUSTER_NAMES
+from core.home_context import HomeContext, CLUSTER_NAMES, read_ext_state
 from core.automation_engine import AutomationEngine
 from core.agent_core import (
     AgentCore, ChatState, AutomationState,
