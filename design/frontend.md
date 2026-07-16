@@ -410,7 +410,9 @@ S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다
 *   **공용 월패드 비노출**은 유지 — 확장 키 입력은 강인증 admin 웹 전용.
 *   **실시간 상태 갱신 = WS `extensions_changed`**(§3). enable/disable/provision/remove 등 라이프사이클 변경 시 Supervisor 발행 → Gateway가 `sys:extensions[name]` 1-hop 스냅샷을 동봉해 전 대시보드로 푸시(`extension-lifecycle.md §8.4`, `services/gateway/extensions.go`). 확장 설정 화면은 이 이벤트를 구독해 목록·상태(actual running/stopped·`config_version`)를 라운드트립 없이 동기화한다(`removed:true` → 항목 제거).
 
-#### 5-ui) 확장 전용 UI — 사용자 표면 (D32, 2026-07-16 확정 · ✅ 구현 2026-07-17, 라이브 E2E 이연)
+#### 5-ui) 확장 전용 UI — 사용자 표면 (D32, 2026-07-16 확정 · ✅ 구현·라이브 E2E 2026-07-17)
+
+> **라이브 E2E ✅(2026-07-17, 실키 kma)**: Playwright `e2e/user/ext-ui.spec.ts`(web-user) — 내비 '날씨' 진입점·홈 glance 카드·`/ext/kma` 풀페이지(실황 실데이터) + redis 이벤트 주입→WS `ext_state_changed`→무리로드 refetch(페이지·홈 카드 동시 갱신, 센티널 -88.8°C). 값 단정은 데이터-불가지(실황이 수시로 덮어씀 — whole-snapshot REPLACE). 시드-스택 회귀 22/22 무손상. ⚠️ 재시드 캐비엇: `AddCatalogEntry`=insert-only라 기존 엔트리에 ui 를 더하려면 Remove(critical)→재적재.
 
 > **구현**: `@omnihub/ui` `extUI.tsx`(위젯 4종 렌더러·`formatExtTemplate`·`ExtPageView`) + `wsRouter onExtState` · web `ExtUIContext.tsx`(**발견** = `GET /api/extensions` running 필터 → 확장별 `GET /api/extensions/{name}/ui` 프로브(404=미선언 제외), **라이브** = `extensions_changed`→재발견·`ext_state_changed`→해당 확장 단건 refetch — 내비·홈 위젯·풀페이지가 공유하는 단일 소스) · `routes/ExtensionPage.tsx`(`/ext/:name`, 미가용 시 폴백 안내) · `components/ExtGlanceRow.tsx`(홈 기기 패널 상단 스트립, 카드 클릭=풀페이지) · Shell 내비 동적 진입점 · `app.css` `.extui-*`/`.ext-glance-*`. 백엔드 = gateway `extUI`+`startExtStateChangedConsumer`(extensions.go), supervisor `validateExtUI`(manifest_validate.go). 검증 = go test·vitest·3종 tsc+build 전건 통과.
 
