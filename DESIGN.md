@@ -1551,3 +1551,16 @@ D29 대화 이력은 **사용자↔agent chat 대화만** 포함한다 — 자�
 | M4 | tool-loop 가드 턴 경계 누수 — stale 실패 재생 | `_prior_tool_sigs(state["messages"])`(`agent_core.py:772`)가 **스레드 전체 이력**(add_messages 리듀서+체크포인터, 턴·재시작 초월 누적)을 근거로 삼음 — 주석 의도는 "직전 라운드들"(같은 턴 내). 실측(2026-07-06 04:10 agent 재시작 후): clusters 정상 복구됐는데도 이전 턴의 실패 ToolMessage("'on' 미지원")와 동일 인자 호출이 가드에 차단돼 **옛 실패 결과가 재생** → LLM이 "켤 수 없다"로 응답, `tool.control_executed` 0건. 정당한 반복 제어("다시 켜줘")도 차단되는 구조 | **✅ 설계 확정(2026-07-06, A안 — 턴 스코프):** `_prior_tool_sigs` 입력을 **마지막 HumanMessage 이후 메시지 슬라이스**로 한정. 같은 턴 내 다중 라운드 폭주 차단(원래 의도)은 온전히 보존, 턴이 바뀌면 동일 인자도 정상 재실행(물리 제어 반복 요청은 사용자 의도). M2 상호작용: 같은 턴 내 동일 오인자 재호출만 차단 — 교정된 인자는 통과 | ✅ |
 | M5 | M1 부작용 — WS sync 스냅샷이 backpressure 가드를 즉발(웹 "연결 중" 루프) | M1 백필로 기기당 attr 이 44~122필드(전체 ~1000+)가 되자, `handleSync`(`ws_hub.go`)가 필드당 1프레임을 CPU 루프로 논블로킹 enqueue → 송신 버퍼(64) 즉시 만석 → `WriteMessage` backpressure 가드가 "느린 클라"로 오판·연결 종료. 실측: 접속(인증 성공)→3ms 내 "use of closed network connection"→3s 재연결 무한 루프, 웹 채팅 "연결 중" 고착. 종전엔 기기당 필드 소수(prime 서브셋)라 미발현 | **✅ 수정 완료(2026-07-06):** `WriteMessageBlocking`(버퍼 자리 대기, 10s 상한 초과 시 기존과 동일 격리) 신설, **sync 경로(`sendDeviceState`)만 전환** — 브로드캐스트 경로는 느린-클라 격리(논블로킹) 유지. 검증 = `TestWS_SyncBurstBlockingEnqueue`(버퍼 2·500프레임 전량 도달·연결 생존) + `TestWSAuth_SlowClientBackpressure` 회귀 무손상 + 라이브(브라우저 재접속 후 연결 유지·disconnect 0) | ✅ |
 
+## D31 — 메신저 토큰 프로비저닝·Supervisor 관리형(managed) 클래스 🚧
+
+> **설계 확정(2026-07-14) · 구현 ⬜.** 목표 2개: ① 운영자가 봇 토큰을 admin 웹에서 등록하고 **토큰이 있을 때만 Supervisor 가 messenger 컨테이너를 기동**(provision-게이트) ② 세대원↔봇 바인딩 동적 처리 — **②는 기존 설계로 이미 완결**(웹 self-assert §2.3 + 기동 시 HGETALL 소급 인식, 무변경). 봇 **생성** 자체는 Telegram/Discord 가 프로그래매틱 API 를 제공하지 않아(BotFather 수동) 동적화 범위 밖(전제 사실).
+>
+> **결정 = Supervisor 에 제3 클래스 `managed`(관리형 1st-party 서비스) 신설.** messenger 는 확장이 될 수 없다 — relay 는 쓰기 전용 데이터 평면인데 messenger 는 Redis SUBSCRIBE/XREADGROUP/HGETALL + `AgentService.Chat` 직접 호출이 필요하고, 후자는 D20 §4 불변식("확장은 LLM 직접 접근 없음")과 충돌. 확장 라이프사이클 기계(Provision/Enable/Disable/Remove·상태머신·supervisor.db·reconcile·`sys:extensions`·admin UI)는 그대로 재사용하고 격리 프로파일만 분리: **빌트인 엔트리 한정(코드 상수 — AddCatalogEntry·외부 카탈로그와 절대 불결합, 임의 이미지 core-net 차단 불변식)·core-net 합류·ext 예약 env 미주입(run-spec 고정 env)·`sys:services` 미등록(순수 클라이언트)·health 자가 SET**. 인가 = provision/enable/disable resident·Remove critical(D20 §4 그대로). 기각 대안: compose 상주+토큰 핫로드(비밀 on-Redis — off-Redis 불변식 위반), messenger 확장 강등(relay 구독/chat 프록시 = 신뢰 모델 재설계). **정본 = `extension-lifecycle.md §11`(클래스 스펙) · `integration-messengers.md §7`(messenger 의미론 — 토큰 회전·후발 기동·critical Stream `$` 소급 없음 수용).**
+
+| # | 트랙 | 내용 | 상태 |
+|---|---|---|---|
+| 1 | Supervisor `managed` 클래스 | 빌트인 엔트리 2종(`messenger-telegram/discord`) 상수 + class 분기(네트워크=core-net·예약 env 미주입·sys:services 스킵) + 로컬 이미지 pull-대체 검증 | ⬜ |
+| 2 | compose 이관 | messenger 서비스·profiles·`*_BOT_TOKEN` env 제거, 이미지 build 는 빌드 스텝(kma `extbuild` 동형)으로 잔존, 전체 종료 teardown 래퍼에 managed 포함 | ⬜ |
+| 3 | admin 웹 "메신저 연동" | 기존 확장 관리 표면 재사용(env_schema 구동 토큰 입력·validated→enable·회전=disable→provision→enable) — `frontend.md §11-5` 델타 | ⬜ |
+| 4 | 바인딩(②) | **무변경** — §2.3 self-assert + 기동 시 역색인 소급 재구성으로 이미 성립 | ✅ |
+

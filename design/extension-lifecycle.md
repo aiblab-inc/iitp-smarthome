@@ -380,3 +380,60 @@ cataloged ─provision→ provisioned ─validate→ validated | validation_fail
 **미구현·누락 주의**:
 - **crash-loop 텔레메트리 read-only pull 구현 완료(2026-06-25)**: `ContainerInfo`에 `RestartCount`/`LastExitCode`/`LastFailedAt` 가산 + runtime `ListAll`(코어 compose 프로젝트 ∪ 관리 확장 열거, 자기 포함) + `Supervisor.GetContainerStatus` RPC + Gateway `GET /api/admin/system/containers`(admin:*). **`error`+`event:"container.crash_loop"` 로그 event 구현 완료(2026-06-25)** — reconcile tick(10s) 주기 관찰자(`crashLoopDetector`)가 전 스택 RestartCount 델타를 추적, 연속 K틱(env `SUPERVISOR_CRASHLOOP_TICKS` 기본 3) 증가 시 edge-trigger 1회 발화(`logging.md §6-6`).
 - **Enable/Disable·Disable→stop 전이 무로그**(`SetDesired`+`kickReconcile`만) → `container.stopped` event 신설 고려(현재 누락).
+
+---
+
+## 11. 관리형 1st-party 서비스 클래스 — `managed` (D31, 설계 확정 2026-07-14 · 구현 ⬜)
+
+> 최초 적용 대상 = **messenger 2종**(`messenger-telegram`·`messenger-discord`). 동기·messenger 측 규격 = `integration-messengers.md §7`, 추적 ledger = `DESIGN.md D31`.
+
+**정의**: 확장(extension)과 **동일한 라이프사이클 기계**(Provision/Enable/Disable/Remove gRPC·상태머신 §8.2·`supervisor.db` durable 저장·desired↔actual reconcile·`sys:extensions` 발행·admin UI 표면)를 쓰되, **격리 프로파일이 다른** Supervisor 관리 컨테이너 클래스. "자격증명이 있을 때만 실행되는 1st-party 코어 인접 서비스"를 위한 것으로, provision-게이트 기동(토큰 미입력 = 영구 미기동)이 확장 모델과 정확히 일치하기 때문에 별도 메커니즘을 만들지 않고 클래스로 수용한다.
+
+**코어/확장 판별 기준(§0)과의 관계**: messenger 는 "교체 가능한 도메인 공급자"(채널 어댑터)라는 점에서 확장의 성격을 갖지만, **relay 데이터 평면으로는 성립 불가**다 — relay 는 쓰기 전용(publish_state·emit_event·heartbeat)인데 messenger 는 Redis SUBSCRIBE/XREADGROUP/HGETALL(notify 소비·`messenger_routing` 투영·`messenger_active` 갱신)과 **`AgentService.Chat` gRPC 직접 호출**이 필요하고, 후자는 D4 불변식("확장은 집 상태·LLM에 직접 접근하지 않음")과 정면 충돌한다. → 확장 강등도, relay 구독/chat 프록시 신설(신뢰 모델 재설계)도 기각하고 **제3 클래스**로 분리한다.
+
+**확장 대비 델타 (이 5개로 닫힘 — 나머지는 §8 전부 상속)**:
+
+| 항목 | extension | managed |
+|---|---|---|
+| 엔트리 출처 | 외부 카탈로그 fetch / 수동 `AddCatalogEntry`(critical) | **Supervisor 코드 내장 상수(빌트인)** — `AddCatalogEntry`·외부 카탈로그 경로와 **절대 불결합**(임의 이미지가 core-net 에 오르는 경로 원천 차단, 아래 불변식) |
+| 네트워크 | ext-net | **core-net** (Redis·agent gRPC 직접 도달 — 코어 서비스와 동급 신뢰) |
+| 예약 env | `OMNIHUB_EXT_TOKEN`·`OMNIHUB_RELAY_GRPC`·`OMNIHUB_LISTEN_PORT` | **미주입** — 대신 run-spec 고정 env(`REDIS_ADDR=omnihub-redis:6379`·`OMNIHUB_AGENT_GRPC=agent:50052`) + 사용자 입력 env(`env_schema`) |
+| `sys:services` 등록 | Supervisor HSET(manifest+주소) | **불요** — messenger 는 gRPC 서버가 없는 순수 클라이언트/컨슈머(Agent 가 dial 하지 않음). 포트 할당·manifest PUBLISH 도 불요 |
+| health | relay `heartbeat` 대행 | **자가 SET** — 코어 서비스와 동형으로 `sys:health:{name}` 직접 갱신(현행 messenger 구현 유지) |
+
+**불변식 (보안 경계)**: `managed` 엔트리는 **Supervisor 바이너리에 컴파일된 빌트인만** 존재한다. 어떤 gRPC 표면(`AddCatalogEntry` 포함)으로도 managed 클래스 엔트리를 추가·수정할 수 없다 — core-net 합류가 곧 Redis·Agent 직접 접근이므로, 이 클래스에 임의 image_url 이 들어오는 순간 §5~§7 격리 전체가 무의미해진다. 검증(§1 수동 entry 2중 방어)과 별개의 **하드 차단**이다.
+
+**빌트인 엔트리 2종**:
+
+```jsonc
+// Supervisor 코드 상수 (개념 표기 — run-spec + env_schema, manifest 없음)
+{ "name": "messenger-telegram", "class": "managed",
+  "image_url": "omnihub/messenger:dev",              // 로컬 빌드 태그 (아래 이미지 공급)
+  "command": ["python", "telegram_bot/main.py"],
+  "env_fixed": { "REDIS_ADDR": "omnihub-redis:6379", "OMNIHUB_AGENT_GRPC": "agent:50052" },
+  "env_schema": [ { "key": "TELEGRAM_BOT_TOKEN", "required": true,
+                    "display": "Telegram 봇 토큰", "desc": "@BotFather /newbot 발급 토큰" } ] }
+{ "name": "messenger-discord", "class": "managed",
+  "image_url": "omnihub/messenger:dev",
+  "command": ["python", "discord_bot/main.py"],
+  "env_fixed": { "REDIS_ADDR": "omnihub-redis:6379", "OMNIHUB_AGENT_GRPC": "agent:50052" },
+  "env_schema": [ { "key": "DISCORD_BOT_TOKEN", "required": true,
+                    "display": "Discord 봇 토큰", "desc": "Developer Portal Bot 토큰 + Message Content Intent 활성화(N7)" } ] }
+```
+
+**흐름 (확장 §8.3 동형)**:
+```
+운영자: admin 웹 "메신저 연동" → 토큰 입력
+  → Gateway(인증 resident): Supervisor.Provision("messenger-telegram", env)  (in-band gRPC, Redis 미경유)
+  → Supervisor: 검증 → supervisor.db 저장(config_version++) → sys:extensions 발행 validated
+  → [enable] → Supervisor: core-net 에 컨테이너 생성(env_fixed + 토큰 주입, 하드닝 §57 동일)
+  → messenger 기동 → routing HGETALL 역색인 + consumer group 등록 + sys:health 자가 SET → 라이브
+토큰 회전 = Disable → Provision(새 토큰, 중지 상태 재-Provision 규약 §8.4 그대로) → Enable
+```
+
+- **인가 (§4 그대로)**: provision·enable·disable = `omnihub:resident` / **Remove = `omnihub:critical`**(토큰 영구 삭제). 단 **Remove 는 deprovision(env 삭제)+teardown 만** 하고 **빌트인 엔트리 자체는 `cataloged` 로 회귀**(코드 상수라 삭제 불가 — 재-provision 으로 언제든 부활).
+- **비밀 취급 (§7.1 그대로)**: 봇 토큰도 일반 env 가정(GetConfig 재조회·마스킹 없음). 유출 시 BotFather `/revoke`·Discord regenerate 로 외부 회전 후 재-Provision. `supervisor.db` 백업 암호화 권장 불변.
+- **하드닝 (§57 동일)**: cap-drop ALL·no-new-privileges·read-only rootfs·tmpfs·자원한도·`unless-stopped`. 델타는 **네트워크 멤버십뿐**.
+- **이미지 공급**: managed 이미지는 **로컬 빌드 태그**(`omnihub/messenger:dev`)를 참조한다 — compose 의 `messenger` 서비스 build 를 **빌드 스텝**(Makefile 타깃/`docker compose build` — 이미지 태그만 산출, up 대상 아님, kma `profiles:[extbuild]` 동형)으로 옮기고, Supervisor 는 managed 에 한해 **로컬 이미지 존재를 pull 대체 검증**으로 인정한다(단일 세대에 레지스트리 불요).
+- **compose 이관**: `messenger-telegram/discord` compose 서비스·profiles 는 **제거**(소유권 Supervisor 이관 — 이중 writer 방지, kma 와 동일 결정). **전체 종료 teardown 래퍼(§8.4 종료 정책 (b))의 Disable 집단 처리에 managed 포함**(sibling 컨테이너 orphan 방지 — 확장과 같은 귀결).
+- **토큰 부재 구조 부팅(현행 messenger) 유지**: 컨테이너가 provision-게이트라 평시엔 죽은 경로지만, env 주입 사고 시 fail-safe(경고 로그 + 구조 부팅)로 방어 계속.

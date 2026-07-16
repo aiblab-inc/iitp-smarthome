@@ -3,7 +3,8 @@
 > 관련 문서: [auth.md](auth.md), [ipc-contracts.md](ipc-contracts.md)
 
 > **구현 현황: 구현 완료**  
-> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작. (2026-06-24: 인가 scope=`omnihub:resident` 하드코딩으로 변경, S2S getUserScopes 제거 — §2.5.)
+> 메신저 서비스(`services/messenger/`)는 본문 규격대로 구현됨 — fan-out 채널 선택(N3)·quiet hours·critical durable Stream(N5)·WS-hold(N6)·무상태 신원/세션/trace. Telegram·Discord 양 봇 동작. (2026-06-24: 인가 scope=`omnihub:resident` 하드코딩으로 변경, S2S getUserScopes 제거 — §2.5.)  
+> **⬜ D31(2026-07-14 설계 확정): 배포·토큰 프로비저닝을 compose env 에서 Supervisor `managed` 클래스로 이관**(§7) — 구현 미착수.
 
 ---
 
@@ -335,4 +336,28 @@ async def handle_notification(event: NotificationEvent):
     *   *크래시 중 held 유실*은 best-effort(normal 손실 수용, N4·N5 일치).
 *   **WS-inactive 시 (대시보드 미응시)**: Messenger가 즉시 메신저 푸시(Direct Push)한다(`ws_active` 부재).
 *   **긴급 바이패스(critical)**: `NotificationEvent.severity = "critical"`은 WS-active와 무관하게 모든 채널 즉시 강제 방송 — Messenger는 보류 우회 즉시 발송(durable stream, N5), Gateway는 활성 WS에 웹 토스트(웹은 live-only·replay 없음). 재실 5분 보류·quiet hours 존중은 `severity = "normal"`에만 적용된다.
+
+---
+
+## 7. 배포·토큰 프로비저닝 — Supervisor `managed` 클래스 (D31, 설계 확정 2026-07-14 · 구현 ⬜)
+
+> 정본 스펙 = `extension-lifecycle.md §11`(클래스 정의·델타·불변식·빌트인 엔트리). 본 절은 messenger 측 의미론만 다룬다.
+
+**전제 사실**: Telegram·Discord 는 봇 **생성**의 프로그래매틱 API 를 제공하지 않는다(BotFather `/newbot`·Developer Portal 수동 절차). 따라서 동적화 범위 = **① 토큰 등록·게이트 기동(운영자 provision)** + **② 세대원↔봇 바인딩(§2.3 — 이미 동적)** 이고, 봇 생성 자체는 운영자 수동 전제가 불변이다.
+
+### 7.1 토큰-게이트 라이프사이클
+
+봇 토큰은 `.env`/compose env 가 아니라 **admin 웹 → Gateway → `Supervisor.Provision("messenger-{provider}", env)`**(in-band gRPC, Redis 미경유)로 등록하고, **Enable 시에만 core-net 컨테이너가 생성**된다(env 주입). 토큰 미등록 provider 는 컨테이너 자체가 없다 — "토큰이 있을 경우만 실행"이 provision-게이트로 성립.
+
+- provider 2개는 **독립 엔트리**(`messenger-telegram`·`messenger-discord`) — 한쪽만 provision/enable 가능(현 compose profiles 의 단독 기동 대체).
+- 토큰 회전 = `Disable → Provision(새 토큰) → Enable`(중지 상태 재-Provision 규약). 토큰 폐기 = `Remove`(critical — env 영구 삭제, 빌트인 엔트리는 `cataloged` 회귀).
+- 인가: 토큰 등록·enable/disable = `omnihub:resident` / Remove = `omnihub:critical`.
+- 토큰 정본 = `supervisor.db`(off-Redis 불변 — 비밀이 버스·투영에 실리지 않음, `messenger_routing` 민감정보-제외 원칙과 정합). Messenger 무상태 원칙 불변.
+- compose 의 `messenger-telegram/discord` 서비스·`TELEGRAM_BOT_TOKEN`/`DISCORD_BOT_TOKEN` env 경로는 **제거**(이미지 build 는 빌드 스텝으로 잔존 — `extension-lifecycle.md §11` 이미지 공급).
+
+### 7.2 후발 기동 의미론 (봇이 나중에 켜질 때)
+
+- **바인딩(§2.3) 무변경·자동 소급**: 바인딩 정본은 aib-auth profile → `messenger_routing` 투영이고 Messenger 는 기동 시 `HGETALL` 로 역색인을 재구성하므로, **토큰 provision 이전에 만들어 둔 바인딩도 첫 기동에 전부 인식**된다. 순서 자유(바인딩 먼저든 토큰 먼저든).
+- **critical Stream 은 소급 없음(수용)**: consumer group 은 첫 기동 시 `XGROUP CREATE <provider> … $ MKSTREAM`(§2.7)이라 **enable 이전에 발행된 critical 은 해당 provider 로 전달되지 않는다**. 채널이 존재하지 않던 시점의 알림이므로 의미상 자연스럽고, critical fan-out(N3)의 타 채널(웹 토스트 등)이 당시 도달을 담당한다. 이후 재시작부터는 group 잔존으로 PEL·백로그 보존(기존 §2.7 그대로).
+- **`sys:health:{name}` 자가 SET 유지**(코어 동형) — Supervisor 는 컨테이너 actual 만 reconcile, liveness 신호는 현행 그대로.
 
