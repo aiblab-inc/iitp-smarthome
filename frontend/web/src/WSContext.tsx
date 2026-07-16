@@ -1,6 +1,6 @@
 // 셸 단일 /ws 소유(§11-7). auth=browser SDK OTT(web 전용), 라우팅=@omnihub/ui createWSRouter(§2-C 공유).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSAutomationRulesChangedMsg, type WSDeviceRegistryChangedMsg, type WSNotifyMsg, type WSRouter } from '@omnihub/ui';
+import { createDeviceStore, createWSRouter, type DeviceStore, type WSChatMsg, type WSFloorplanChangedMsg, type WSExtensionsChangedMsg, type WSExtStateChangedMsg, type WSAutomationRulesChangedMsg, type WSDeviceRegistryChangedMsg, type WSNotifyMsg, type WSRouter } from '@omnihub/ui';
 import { authClient } from './auth';
 
 export interface WSApi {
@@ -13,6 +13,8 @@ export interface WSApi {
   onFloorplan: (h: (m: WSFloorplanChangedMsg) => void) => () => void;
   /** 확장 라이프사이클 변경 구독(§11-5). M9 확장 화면이 목록·상태 동기. */
   onExtensions: (h: (m: WSExtensionsChangedMsg) => void) => () => void;
+  /** 확장 상태 데이터 갱신 구독(§11-5-ui D32). ExtUIProvider 가 해당 확장 ui refetch. */
+  onExtState: (h: (m: WSExtStateChangedMsg) => void) => () => void;
   /** 자동화 규칙 변경 구독(§11-2). /automation 화면이 목록 refetch(여러 화면 실시간 동기화). */
   onRules: (h: (m: WSAutomationRulesChangedMsg) => void) => () => void;
   /** 기기 레지스트리 변경 구독. 수신 클라가 /api/devices refetch(grid 재그룹·핀 라벨·신규 핀). */
@@ -64,6 +66,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
     onChat: (h) => routerRef.current?.onChat(h) ?? (() => {}),
     onFloorplan: (h) => routerRef.current?.onFloorplan(h) ?? (() => {}),
     onExtensions: (h) => routerRef.current?.onExtensions(h) ?? (() => {}),
+    onExtState: (h) => routerRef.current?.onExtState(h) ?? (() => {}),
     onRules: (h) => routerRef.current?.onRules(h) ?? (() => {}),
     onDeviceRegistry: (h) => routerRef.current?.onDeviceRegistry(h) ?? (() => {}),
     onNotify: (h) => routerRef.current?.onNotify(h) ?? (() => {}),

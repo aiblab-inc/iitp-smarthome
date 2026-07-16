@@ -96,7 +96,26 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
       "format_template": "자연어 프롬프트 렌더링 템플릿 (예: 기온: {temp}°C, 미세먼지: {pm25}ug)",
       "events": ["{event_type}"]
     }
-  ]
+  ],
+
+  // ui: 확장 전용 웹 UI 선언(D32, 선택 — 생략 시 전용 화면 없음). 선언적 스키마만 —
+  //   렌더 코드는 전부 1st-party @omnihub/ui(확장 공급 마크업/JS 금지). read-only 표시 한정
+  //   (UI에서 확장 툴 실행 금지 — enable=무승격 전제 보존, extension-lifecycle.md §4).
+  "ui": {
+    "title": { "en": "Weather", "ko": "날씨" },
+    "icon": "weather",                    // 1st-party 아이콘 키(미존재 키 = 제네릭 폴백)
+    "home_widget": {                      // 선택 — 홈 2-pane glance 카드(위젯 1개 한정)
+      "widget": "stat", "slot": "current",
+      "fields": [ { "key": "temp", "label": { "ko": "기온" }, "unit": "°C" } ]
+    },
+    "page": [                             // /ext/{name} 풀페이지 — 위젯 세로 스택
+      { "widget": "stat",  "slot": "current",  "fields": [ { "key": "temp", "label": { "ko": "기온" }, "unit": "°C" } ] },
+      { "widget": "list",  "slot": "forecast", "item_field": "hours",
+        "columns": [ { "key": "at", "label": { "ko": "시각" } }, { "key": "temp", "label": { "ko": "기온" }, "unit": "°C" } ] },
+      { "widget": "chart", "slot": "forecast", "item_field": "hours", "x": "at", "y": "temp" },
+      { "widget": "text",  "slot": "current",  "template": "기온: {temp}°C (체감 {feelsLikeC}°C)" }
+    ]
+  }
 }
 ```
 
@@ -123,6 +142,11 @@ Agent는 `omnihub:event:sys:service_manifest`를 SUBSCRIBE하여 manifest를 수
 | `context_contributions[].analyze_log` | 선택 | **[분석 로그 기여 규격]** Agent가 이 기여 항목의 상태 데이터를 DuckDB `extension_log` 테이블에 기록할 때 사용하는 메타데이터. 생략 시 해당 항목은 로깅되지 않는다 |
 | `context_contributions[].analyze_log.event_type` | ✅ (analyze_log 내) | DuckDB `extension_log` 테이블에 기록되는 이벤트 타입 식별자 문자열 |
 | `context_contributions[].analyze_log.fields[]` | ✅ (analyze_log 내) | 기록할 필드 목록. 각 항목은 `name`(캐시 JSON 키), `label`(한국어 표시명), `unit`(단위 문자열, 선택), `metrics`(집계 방식 목록: `"avg"`, `"trend"`, `"latest"` 중 하나 이상) 로 구성 |
+| `ui` | 선택 (확장 전용) | **[확장 전용 웹 UI 선언 — D32, 2026-07-16]** 선언 시 웹 사용자 라우트 `/ext/{name}`(풀페이지) + 홈 glance 위젯이 생긴다. **선언적 스키마만** — 렌더 코드는 전부 1st-party `@omnihub/ui`(확장 공급 마크업/JS 절대 금지 — SPA origin 토큰 탈취 표면·Gateway 유일 웹 엣지 불변식). **read-only 표시 한정**: UI 에서 확장 툴 직접 실행 금지(enable=무승격의 전제 "확장은 결과적 행위를 직접 못 일으킴" 보존 — `extension-lifecycle.md §4`; 액션은 chat→Agent 경로). 데이터 소비 = Gateway `GET /api/extensions/{name}/ui`(resident, `{ui, slots}` 단일 fetch — GetConfig 미사용·env 비노출) + WS `ext_state_changed` signal-only refetch(`frontend.md` §11-5-ui). 생략 시 전용 화면·홈 위젯 없음(admin §11-5 표면은 무관하게 존속) |
+| `ui.title` | ✅ (ui 내) | 화면·내비 표시명 `{en, ko}` |
+| `ui.icon` | 선택 | 1st-party 아이콘 키(`@omnihub/ui` 세트 — device-canon icon 동형). 미존재 키 = 제네릭 폴백 |
+| `ui.home_widget` | 선택 | 홈 2-pane glance 카드 — **위젯 1개 한정**(아래 위젯 객체와 동일 규격). 생략 시 홈 미노출·라우트만 |
+| `ui.page[]` | ✅ (ui 내) | `/ext/{name}` 풀페이지 위젯 세로 스택. **위젯 4종(MVP)**: `text`(`template` — `format_template` 동형 `{field}` 치환·SafeFormatter) · `stat`(`fields[]` = `{key, label{en,ko}, unit?}` 수치 카드) · `list`(`item_field` = 슬롯 Hash 안의 배열 필드 + `columns[]`) · `chart`(`item_field` 배열 + `x`/`y` 키 — **슬롯 내 배열 데이터 한정**: 확장 슬롯은 whole-snapshot REPLACE Hash 라 서버 시계열 이력이 없다. 이력 차트 = 이력 저장 인프라와 함께 forward-spec). 바인딩은 `slot` 참조만(반드시 `context_contributions[].slot` 에 존재 — 자유 URL·임의 데이터소스 없음). **검증 2단**: Supervisor `catalogFromStruct` 가 구조·slot 존재를 검증(느슨)하고, 렌더러는 unknown 위젯 타입을 `text` 폴백으로 graceful degrade(렌더러가 카탈로그보다 뒤처져도 안 깨짐) |
 
 > **구독·파싱 정책:**
 > - **구독 원천 = top-level `events[]`만**. Agent는 manifest top-level `events[]`의 채널(`omnihub:event:ext:{name}:{type}`)만 SUBSCRIBE한다(`services/agent/main.py`). **`context_contributions[].events`는 별도 구독 원천이 아니라**, 이미 수신한 이벤트를 어느 `redis_cache_key`에 매핑할지 정하는 **라우팅 맵**이다.

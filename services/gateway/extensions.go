@@ -22,6 +22,13 @@ const sysExtensionsKey = "omnihub:sys:extensions"
 // extChangedChannel — Supervisor 가 확장 라이프사이클 상태 변경 시 확장명을 발행(redis-keys §8·ipc-contracts §8.1).
 const extChangedChannel = "omnihub:event:sys:extensions_changed"
 
+// sysServicesKey — running 확장의 전체 manifest(ui 블록 포함, Supervisor HSET — redispub.go RegisterService).
+// D32 확장 전용 UI 는 GetConfig 대신 여기서 manifest 를 1-hop 직독한다(env 자격증명 비노출 — 최소권한).
+const sysServicesKey = "omnihub:sys:services"
+
+// extEventPattern — relay 가 확장 이벤트를 발행하는 채널 패턴(event:ext:{name}:{type}, relay writer.go).
+const extEventPattern = "omnihub:event:ext:*"
+
 const extGRPCTimeout = 10 * time.Second
 
 // handleExtensions dispatches GET(목록, resident)·POST(카탈로그 엔트리 추가, critical).
@@ -104,6 +111,8 @@ func (s *GatewayServer) handleExtensionItem(w http.ResponseWriter, r *http.Reque
 	switch {
 	case len(segs) == 1 && r.Method == http.MethodGet:
 		s.extGetConfig(w, r, name)
+	case len(segs) == 2 && segs[1] == "ui" && r.Method == http.MethodGet:
+		s.extUI(w, r, name)
 	case len(segs) == 1 && r.Method == http.MethodDelete:
 		s.extRemove(w, r, name)
 	case len(segs) == 2 && segs[1] == "config" && r.Method == http.MethodPut:
@@ -141,6 +150,81 @@ func (s *GatewayServer) extGetConfig(w http.ResponseWriter, r *http.Request, nam
 		out["manifest"] = json.RawMessage(mj)
 	}
 	jsonResponse(w, http.StatusOK, out)
+}
+
+// extUI — GET /api/extensions/{name}/ui (resident): 확장 전용 UI 단일 fetch(D32, frontend.md §11-5-ui).
+// 응답 {name, ui, slots:{slot:{field:<JSON>}}} = sys:services manifest 의 ui 블록 + ui 가 참조하는
+// 슬롯별 state:ext:{name}:{slot} HGETALL — 전부 Redis 1-hop, Supervisor gRPC 미경유.
+// GetConfig 미사용(env 자격증명 비노출 — 최소권한). sys:services 는 running 확장만 등록되므로
+// (Supervisor RegisterService/DeregisterService) 미실행·미설치 확장은 균일하게 404 — 프론트 폴백 안내.
+func (s *GatewayServer) extUI(w http.ResponseWriter, r *http.Request, name string) {
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		return
+	}
+	mj, err := GlobalRedis.client.HGet(r.Context(), sysServicesKey, name).Result()
+	if err == redis.Nil {
+		http.Error(w, "404 Not Found: extension not running (or unknown)", http.StatusNotFound)
+		return
+	} else if err != nil {
+		http.Error(w, "Internal error reading service registry", http.StatusInternalServerError)
+		return
+	}
+	// ui 블록은 재인코딩 없이 passthrough — 슬롯 참조만 최소 파싱한다(extGetConfig manifest 와 동형).
+	var manifest struct {
+		UI json.RawMessage `json:"ui"`
+	}
+	if err := json.Unmarshal([]byte(mj), &manifest); err != nil || len(manifest.UI) == 0 || string(manifest.UI) == "null" {
+		http.Error(w, "404 Not Found: extension declares no ui", http.StatusNotFound)
+		return
+	}
+	var refs struct {
+		HomeWidget *struct {
+			Slot string `json:"slot"`
+		} `json:"home_widget"`
+		Page []struct {
+			Slot string `json:"slot"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal(manifest.UI, &refs); err != nil {
+		http.Error(w, "Internal error: malformed ui block", http.StatusInternalServerError)
+		return
+	}
+	slotSet := map[string]bool{}
+	if refs.HomeWidget != nil && refs.HomeWidget.Slot != "" {
+		slotSet[refs.HomeWidget.Slot] = true
+	}
+	for _, p := range refs.Page {
+		if p.Slot != "" {
+			slotSet[p.Slot] = true
+		}
+	}
+	// 슬롯 Hash 는 JSON_PER_FIELD(relay PublishState) — 필드 값을 JSON 그대로 전달.
+	// 미발행 슬롯(확장이 아직 publish_state 전) = 빈 객체 → 렌더러가 플레이스홀더 표시.
+	slots := make(map[string]map[string]json.RawMessage, len(slotSet))
+	for slot := range slotSet {
+		key := "omnihub:state:ext:" + name + ":" + slot
+		fields, err := GlobalRedis.client.HGetAll(r.Context(), key).Result()
+		if err != nil {
+			http.Error(w, "Internal error reading extension state", http.StatusInternalServerError)
+			return
+		}
+		m := make(map[string]json.RawMessage, len(fields))
+		for f, v := range fields {
+			if json.Valid([]byte(v)) {
+				m[f] = json.RawMessage(v)
+			} else {
+				// 방어: JSON 아닌 잔여 값은 문자열로 재인코딩(렌더러 파싱 실패 방지)
+				b, _ := json.Marshal(v)
+				m[f] = json.RawMessage(b)
+			}
+		}
+		slots[slot] = m
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"name":  name,
+		"ui":    manifest.UI,
+		"slots": slots,
+	})
 }
 
 func (s *GatewayServer) extProvision(w http.ResponseWriter, r *http.Request, name string) {
@@ -229,6 +313,38 @@ type ExtensionsChangedMsg struct {
 	Name      string          `json:"name"`                // 변경된 확장명
 	Removed   bool            `json:"removed,omitempty"`   // sys:extensions 에서 사라짐(Remove)
 	Extension json.RawMessage `json:"extension,omitempty"` // 현재 스냅샷(catalog/desired/actual/status/config_version)
+}
+
+// startExtStateChangedConsumer 는 relay 가 발행하는 확장 이벤트 채널(event:ext:{name}:{type})을
+// PSUBSCRIBE 로 통째 구독해, 확장명만 담은 signal-only WS `ext_state_changed` 를 전 대시보드에
+// 팬아웃한다(D32 — frontend.md §11-5-ui). 페이로드 무파싱(확장 events[] "구독만·무파싱" 정합) —
+// 수신 클라가 GET /api/extensions/{name}/ui 를 refetch 한다(rules_updated→automation_rules_changed 동형).
+// go-redis PubSub 은 reconnect 시 자동 재구독(X2 별도 처리 불요).
+func startExtStateChangedConsumer(ctx context.Context) {
+	go func() {
+		sub := GlobalRedis.client.PSubscribe(ctx, extEventPattern)
+		defer sub.Close()
+		ch := sub.Channel()
+		const prefix = "omnihub:event:ext:"
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				// 채널 = omnihub:event:ext:{name}:{type} → name 추출({name}·{type} 모두 [a-z0-9_], 콜론 불포함)
+				rest := strings.TrimPrefix(msg.Channel, prefix)
+				name, _, found := strings.Cut(rest, ":")
+				if !found || name == "" {
+					continue
+				}
+				b, _ := json.Marshal(map[string]string{"type": "ext_state_changed", "name": name})
+				broadcastToAll(b)
+			}
+		}
+	}()
 }
 
 // startExtensionsChangedConsumer 는 event:sys:extensions_changed(Supervisor 발행)를 구독해

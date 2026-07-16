@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -262,5 +264,61 @@ func TestExtRemoveRequiresCritical(t *testing.T) {
 	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodDelete, "/api/extensions/kma", nil)))
 	if rec.Code != http.StatusOK || fake.lastRemove != "kma" {
 		t.Fatalf("DELETE → code=%d remove=%q", rec.Code, fake.lastRemove)
+	}
+}
+
+// extUI(D32) — GET /api/extensions/{name}/ui: sys:services manifest ui 블록 + ui 참조 슬롯 HGETALL
+// 1-hop 단일 fetch. Supervisor gRPC 미경유(fake 무호출)·env 비노출.
+func TestExtUI(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis: %v", err)
+	}
+	defer mr.Close()
+	GlobalRedis = &RedisService{client: redis.NewClient(&redis.Options{Addr: mr.Addr()})}
+	s := extTestServer(&fakeSupervisorClient{err: status.Error(codes.Internal, "must not be called")})
+
+	// running 확장 manifest(ui 선언, page 가 current·forecast 두 슬롯 참조) — Supervisor RegisterService 형상
+	manifest := `{"name":"kma","ui":{"title":{"ko":"날씨"},"home_widget":{"widget":"stat","slot":"current","fields":[{"key":"temp","unit":"°C"}]},"page":[{"widget":"stat","slot":"current"},{"widget":"text","slot":"forecast","template":"1시간 후 {temp_1h}°C"}]},"context_contributions":[]}`
+	mr.HSet("omnihub:sys:services", "kma", manifest)
+	// 슬롯 Hash = JSON_PER_FIELD(relay PublishState 형상). forecast 는 미발행(빈 객체 기대).
+	mr.HSet("omnihub:state:ext:kma:current", "temp", "23.5", "pty_condition", `"맑음"`)
+
+	rec := httptest.NewRecorder()
+	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/kma/ui", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET ui → %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Name  string                                `json:"name"`
+		UI    map[string]any                        `json:"ui"`
+		Slots map[string]map[string]json.RawMessage `json:"slots"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("response parse: %v", err)
+	}
+	if out.Name != "kma" || out.UI["title"] == nil {
+		t.Fatalf("ui passthrough missing: %+v", out.UI)
+	}
+	if string(out.Slots["current"]["temp"]) != "23.5" || string(out.Slots["current"]["pty_condition"]) != `"맑음"` {
+		t.Fatalf("slot fields wrong: %+v", out.Slots["current"])
+	}
+	if fc, ok := out.Slots["forecast"]; !ok || len(fc) != 0 {
+		t.Fatalf("unpublished slot must be empty object, got %+v", out.Slots)
+	}
+
+	// ui 미선언 확장 → 404
+	mr.HSet("omnihub:sys:services", "plain", `{"name":"plain","tools":[]}`)
+	rec = httptest.NewRecorder()
+	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/plain/ui", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("no-ui extension → %d, want 404", rec.Code)
+	}
+
+	// 미등록(미실행) 확장 → 404
+	rec = httptest.NewRecorder()
+	s.handleExtensionItem(rec, extAuthed(httptest.NewRequest(http.MethodGet, "/api/extensions/ghost/ui", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("not-running extension → %d, want 404", rec.Code)
 	}
 }

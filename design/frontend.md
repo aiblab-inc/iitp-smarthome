@@ -136,9 +136,13 @@ OmniHub 프런트엔드는 신뢰 수준·인증 경로·역할이 다른 **3종
 수신 (확장 라이프사이클 상태 변경 푸시 — 대시보드, §11-5):
   { "type": "extensions_changed", "name": "kma", "extension": { /* sys:extensions[name] 스냅샷: catalog/desired/actual/status/config_version */ } }
   { "type": "extensions_changed", "name": "kma", "removed": true }   // Remove(deprovision) 시
+
+수신 (확장 상태 데이터 갱신 신호 — 확장 전용 UI, §11-5 D32):
+  { "type": "ext_state_changed", "name": "kma" }   // signal-only(payload 없음) — Gateway가 event:ext:{name}:* PSUBSCRIBE 중계.
+                                                   // /ext/{name}·홈 위젯이 GET /api/extensions/{name}/ui 를 refetch (rules_updated 동형)
 ```
 
-> Gateway→대시보드 WS 푸시 전체: `chat`·`automation_suggestion`·`device_state`·`unassigned_changed`(§10-A)·`commissioning_result`(§10-B)·`extensions_changed`(§11-5).
+> Gateway→대시보드 WS 푸시 전체: `chat`·`automation_suggestion`·`device_state`·`unassigned_changed`(§10-A)·`commissioning_result`(§10-B)·`extensions_changed`(§11-5)·`ext_state_changed`(§11-5 D32).
 
 ---
 
@@ -406,6 +410,18 @@ S2S client **등록·자격은 전적으로 `SEED_FILE` bootstrap 전담**이다
 *   **공용 월패드 비노출**은 유지 — 확장 키 입력은 강인증 admin 웹 전용.
 *   **실시간 상태 갱신 = WS `extensions_changed`**(§3). enable/disable/provision/remove 등 라이프사이클 변경 시 Supervisor 발행 → Gateway가 `sys:extensions[name]` 1-hop 스냅샷을 동봉해 전 대시보드로 푸시(`extension-lifecycle.md §8.4`, `services/gateway/extensions.go`). 확장 설정 화면은 이 이벤트를 구독해 목록·상태(actual running/stopped·`config_version`)를 라운드트립 없이 동기화한다(`removed:true` → 항목 제거).
 
+#### 5-ui) 확장 전용 UI — 사용자 표면 (D32, 2026-07-16 확정 · ✅ 구현 2026-07-17, 라이브 E2E 이연)
+
+> **구현**: `@omnihub/ui` `extUI.tsx`(위젯 4종 렌더러·`formatExtTemplate`·`ExtPageView`) + `wsRouter onExtState` · web `ExtUIContext.tsx`(**발견** = `GET /api/extensions` running 필터 → 확장별 `GET /api/extensions/{name}/ui` 프로브(404=미선언 제외), **라이브** = `extensions_changed`→재발견·`ext_state_changed`→해당 확장 단건 refetch — 내비·홈 위젯·풀페이지가 공유하는 단일 소스) · `routes/ExtensionPage.tsx`(`/ext/:name`, 미가용 시 폴백 안내) · `components/ExtGlanceRow.tsx`(홈 기기 패널 상단 스트립, 카드 클릭=풀페이지) · Shell 내비 동적 진입점 · `app.css` `.extui-*`/`.ext-glance-*`. 백엔드 = gateway `extUI`+`startExtStateChangedConsumer`(extensions.go), supervisor `validateExtUI`(manifest_validate.go). 검증 = go test·vitest·3종 tsc+build 전건 통과.
+
+admin 설정 표면(위 5), 불변)과 별개로, 확장이 manifest `ui` 블록(`extension-contract.md §3.1`)을 선언하면 **일반 세대원용 전용 화면**이 생긴다. 방식 = **선언적 UI**: 확장은 위젯 스키마만 선언하고 렌더 코드는 전부 1st-party `@omnihub/ui` 렌더러(확장 공급 마크업/JS 금지 — 수동 entry JSON 경로의 미검증 이미지와 결합 시 SPA origin 토큰 탈취 표면, §11-5 ① trust 경고와 같은 위협 축).
+
+*   **표면 2개**: ① **풀페이지 라우트 `/ext/{name}`**(resident — 인증 셸 라우트) = `ui.page[]` 위젯 세로 스택. ② **홈 2-pane glance 위젯**(`ui.home_widget` 선언 시, 위젯 1개) — 카드 클릭 시 `/ext/{name}` 이동. 상단 내비에 **enabled+ui 선언 확장의 진입점**(disabled/removed = 미노출, 직접 URL 접근 = 폴백 안내).
+*   **위젯 4종(MVP)** = `text`·`stat`·`list`·`chart`(슬롯 내 배열 한정 — 서버 시계열 이력 없음). unknown 타입 = `text` 폴백(graceful degrade). 규격 정본 = `extension-contract.md §3.1 ui`.
+*   **데이터 = `GET /api/extensions/{name}/ui`**(resident) 단일 fetch — 응답 `{ui, slots:{<slot>:{…}}}` = manifest ui 블록 + 슬롯별 `state:ext:{name}:{slot}` `HGETALL` 1-hop. **`GetConfig` 미사용**(env 자격증명 비노출 — 최소권한). 라이브 갱신 = **WS `ext_state_changed {name}` signal-only**(§3) → 열린 화면 refetch. Gateway가 `event:ext:*` PSUBSCRIBE 로 중계(확장 top-level `events[]` "구독만·무파싱 상태 갱신 신호" 의미 정합, `rules_updated`→`automation_rules_changed` 동형 패턴).
+*   **read-only 불변식**: 확장 UI 에서 확장 툴 직접 실행 금지 — enable=무승격 인가의 전제("확장은 결과적 행위를 직접 못 일으킴", `extension-lifecycle.md §4`) 보존. 액션은 chat→Agent 툴 경로로 유도(chat-centric IA 정합). 이 불변식을 깨는 UI 액션 도입 시 enable 인가 재검토 필수.
+*   정본 = DESIGN.md D32(결정 이력) · `extension-contract.md §3.1`(ui 스키마) · 본 절(웹 표면·데이터 경로).
+
 ### 6) Agent Chat 콘솔 — 웹의 중심 IA (chat-centric, 2026-06-20 확정)
 데스크톱 사용자의 **자연어 제어 = 에이전트 시스템 핵심 가치**이므로, 웹은 chat을 곁다리 패널이 아니라 **정보구조의 중심 스파인**으로 둔다(GitHub Copilot Chat·Linear 어시스턴트 계열). 월패드의 "대시보드 우선 + 좌측 chat 열"(§2)과 달리, 웹 홈은 **대화 흐름 자체가 제어판**이다 — 답이 텍스트로만 오지 않고, 기기 카드·자동화 제안이 **대화에 인라인 액션 카드**로 박혀 즉시 재조작된다(공유 chat WS 프로토콜 §3 재사용).
 *   **인증 = 개인 OAuth 세션 신원 그대로**(월패드와의 결정적 차이). 월패드 chat은 공용 단말이라 **발화자 식별용 PIN 위임**(`auth.md §2.9`, §4)을 거치지만, **웹은 이미 aib-auth Browser SDK 개인 로그인 세션**이므로 PIN 위임이 불요하다 — 로그인 사용자 신원이 곧 발화자다. OTT 발급(`POST /idp/auth/ott/issue`)도 autoGrant·PIN 경유 없이 **본인 세션 JWT**로 직접 수행한다.
@@ -510,6 +526,7 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
     /devices                 └ 배치 (기본): 도면 backdrop + 핀 드래그·자동배정·라벨수정·미할당 등록 (resident; 기존 공간/평면도 위에 배정만 — 평면도 미작성 시 그리드 폴백·"관리자에게 평면도 요청" 힌트)
     /devices/list            └ 목록: 기기 배정/라벨/삭제 — 평면도 불요(폴백). 배정·라벨=resident, **삭제=critical 승급**(생체/elevate 인터셉터 §11-3, resident가 승급으로 수행)
   /profile                 본인 프로필·민감정보(§9-B Revealed)·메신저 ID self-assert·계정·보안(비밀번호·MFA·Passkey·PIN, aib-auth 위임)  [U6·U7·U12]
+  /ext/{name}              확장 전용 UI 풀페이지 (resident — ui.page[] 선언적 렌더, enabled+ui 선언 확장만·read-only)  [§11-5-ui D32]
 
   (관리 — admin:* 게이트, 표/폼 중심)
   /admin/household         주소·타임존  [M2]
@@ -521,14 +538,14 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
   /admin/system            시스템 상태·진단(admin 상세, read-only) — 코어 서비스 헬스·확장 actual/config_version·S2S client 목록(M8)·내 WS 상태
 ```
 
-**상단 내비**: `홈 | 자동화 | 기기 | 프로필`(전부 **resident 가시**) + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·**공간**(`/admin/spaces`, M3 공간·평면도 구조)·members·extensions·system. **🟢 드롭다운 구현 완료 2026-07-04**: `Shell.tsx` nav-dd(hover/focus-within 개폐, 캐럿 aria-hidden 으로 접근성 이름 '관리' 보존) + 메뉴 정본 `adminMenu.ts` 를 /admin 인덱스와 공유 — admin 하위 화면 어디서든 동급 메뉴 즉시 이동. 인덱스의 개발용 모듈 코드(M2 등) 표기 제거) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
+**상단 내비**: `홈 | 자동화 | 기기 | 프로필`(전부 **resident 가시**) + **enabled+`ui` 선언 확장의 `/ext/{name}` 진입점**(동적, §11-5-ui D32 — disabled/removed 시 미노출) + `관리▾`(admin:* 보유 시만 노출, 하위 admin 라우트 드롭다운 — household·**공간**(`/admin/spaces`, M3 공간·평면도 구조)·members·extensions·system. **🟢 드롭다운 구현 완료 2026-07-04**: `Shell.tsx` nav-dd(hover/focus-within 개폐, 캐럿 aria-hidden 으로 접근성 이름 '관리' 보존) + 메뉴 정본 `adminMenu.ts` 를 /admin 인덱스와 공유 — admin 하위 화면 어디서든 동급 메뉴 즉시 이동. 인덱스의 개발용 모듈 코드(M2 등) 표기 제거) + 우측에 **서비스 헬스 pill(overall, 거주자 가시)·WS 연결상태 인디케이터·계정 메뉴**. U8 날씨=홈 헤더, U9 미할당 배지·U10 커미셔닝 토스트=셸 전역 WS 소비.
 
 > **★ 기기 배정/배치 = resident 분리, 공간 구조 = admin 큐레이션 (2026-06-30 확정 · ✅ 웹 구현 2026-06-30).**
 > **구현**: `routes/Devices.tsx` 신설(`/devices`·`/devices/list` — 배치=PinPlacement·목록=기기 배정/라벨/삭제, resident NavLink) + `SpacesAdmin.tsx` 축소(공간 목록 CRUD·평면도 구조만, admin) + `Shell.tsx` 기기 탭 + `app.tsx` 라우트 + AdminHome 인덱스 정리. tsc·vite build·컨테이너 라이브(`/devices` 200) 검증. 분리 원리 ↓. `/admin/spaces`(구 M3+M4 통합)가 `admin:*` 드롭다운에 묶여 있어, **API는 resident인데 메뉴는 admin**이라 비-admin 거주자가 자기 권한의 기기 배정/배치에 메뉴로 못 닿던 비대칭을 해소한다. 분리 원리: **resident = 기존 공간/평면도 위에 기기를 배정·배치**(`/devices`, 누구나 가시 — `PUT /api/devices/{node}/{ep}`·placement = resident, **삭제만 critical 승급**), **admin = 방(공간)·평면도 구조를 큐레이트**(`/admin/spaces` — 공간 CRUD·방 작도). 모바일 §12-3 A(커미셔닝 직후 즉시 배정, resident)와 일관. **공간 CRUD = nav만 admin 상향한 의도적 "stricter-nav" (2026-06-30 확정 — 옵션 나).** 공간 생성/이름변경의 **API scope는 `omnihub:resident` 유지**(svc-gateway 라우트표·DESIGN §22 거주자 행 무변경 — cascade 없음); 메뉴만 `관리▾`(admin:*)에 두어 **공간 구조 큐레이션을 admin 책임으로** 운영한다. 더 엄격한 UI 게이트가 더 느슨한 API 위에 얹히는 건 보안 손상이 없으며(stricter UI 허용), resident scope 헤드룸은 setup 마법사·잠재 자동화가 소비. (기기 배정/배치는 nav·API 모두 resident로 정합 — 비대칭 해소 대상은 기기뿐이었다.)
 
 **⌘K 커맨드 팔레트 (2026-06-20 확정)**: 셸 전역 단축키. **chat과 역할 분담** — 팔레트=*정밀·결정적(deterministic)* 명령(라우트 점프·특정 기기 즉시 토글·설정 점프, LLM 미경유 즉시 실행), chat=*자연어·모호/복합 의도*(LLM 경유 대화). 명령 레지스트리 + 퍼지 검색은 `@omnihub/ui` 공유 컴포넌트로 두어 월패드/모바일이 선택적 재사용한다. (scope 게이팅 동일 — 팔레트가 노출하는 명령도 보유 scope로 필터.)
 
-**전역 WS 이벤트 레인 (2026-06-20 확정)**: native push 미도입(§12-4)이라 웹 in-app 알림이 유일한 실시간 창구이므로, **셸이 단일 `/ws` 연결을 소유·관리**하고(라우트별 재연결·재핸드셰이크 낭비 방지) 수신 이벤트를 라우트/컴포넌트로 분배한다. 알림성 이벤트는 **셸 전역 토스트 레인**(우상단 토스트 + 종 아이콘에 누적 이력)으로 통합 표출한다 — 라우트를 떠나도 알림이 보존된다. 이벤트별 처리: `commissioning_result`→성공/실패 토스트, `unassigned_changed`→미할당 배지(U9), `device_state`→홈 2-pane 양방향 동기(§11-6), `extensions_changed`→확장 설정 화면 동기(§11-5). (자동화 제안은 셸 토스트가 아니라 **chat 턴 in-band 카드**로 처리 — §11-6 ④ 확정 2026-06-30. 구 `automation_suggestion`→토스트 항목 대체. proactive 푸시는 후속 재검토.) 주기 재인증(§3, ~15분 OTT)도 셸이 단일 관리한다.
+**전역 WS 이벤트 레인 (2026-06-20 확정)**: native push 미도입(§12-4)이라 웹 in-app 알림이 유일한 실시간 창구이므로, **셸이 단일 `/ws` 연결을 소유·관리**하고(라우트별 재연결·재핸드셰이크 낭비 방지) 수신 이벤트를 라우트/컴포넌트로 분배한다. 알림성 이벤트는 **셸 전역 토스트 레인**(우상단 토스트 + 종 아이콘에 누적 이력)으로 통합 표출한다 — 라우트를 떠나도 알림이 보존된다. 이벤트별 처리: `commissioning_result`→성공/실패 토스트, `unassigned_changed`→미할당 배지(U9), `device_state`→홈 2-pane 양방향 동기(§11-6), `extensions_changed`→확장 설정 화면 동기(§11-5), `ext_state_changed`→확장 전용 UI(`/ext/{name}`·홈 위젯) refetch(§11-5-ui, 토스트 아님 — silent 동기). (자동화 제안은 셸 토스트가 아니라 **chat 턴 in-band 카드**로 처리 — §11-6 ④ 확정 2026-06-30. 구 `automation_suggestion`→토스트 항목 대체. proactive 푸시는 후속 재검토.) 주기 재인증(§3, ~15분 OTT)도 셸이 단일 관리한다.
 
 > **✅ 셸 전역 토스트 레인 구현 완료(2026-06-30).** 3계층: **(전송)** `@omnihub/ui wsRouter`에 `onNotify` 추가 + `commissioning_result` 명시 라우팅(구 fall-through→chat 누수 차단), `WSContext`가 노출. **(상태)** `components/toast.tsx`를 per-route 로컬 hook→**전역 `ToastProvider`**(WSProvider 안·Shell 위, 라우트 전환 보존)로 승격 — `active[]`(자동소멸: info 3s·success 4s, **err=sticky 수동닫기**) + `history[]`(🔔 종, cap 50, 열면 read) + `unread`. **종 = "놓친 이벤트"만**: `err`(항상) + WS 알림(`push(...,persist=true)`)만 이력·unread 에 적재하고, 자기 작업 확인(일시 info/success)은 viewport 한정(자기 클릭 echo 로 종 오염 방지). **(UI)** Shell이 WS→toast 브리지(commissioning_result 성공/실패)·우상단 `<ToastViewport>`·내비 `<NotificationBell>` 소유. **출처 = WS 알림(현 commissioning_result 1종) + 명령형 `push(kind,text,persist?)`**(전 셸 내부 화면의 작업 실패·확인 통일). 마이그레이션: 구 로컬 `useToasts`/`ToastRail` 소비처(Spaces·Extensions·Household·Members·Profile) + SpacesAdmin 내부 로컬 토스트 2곳 + Automation 작업 에러를 전역 `push`로 전환. **인라인 유지(설계)**: Login·setup(셸/Provider 밖) · 화면 전체 로드 게이팅 에러(예 Household·System 섹션 — 토스트화 시 빈 화면) · 폼 사전검증(formErr 등 필드 인접). 검증=tsc·vite build 통과(라이브 E2E 이연).
 

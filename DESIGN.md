@@ -1564,3 +1564,20 @@ D29 대화 이력은 **사용자↔agent chat 대화만** 포함한다 — 자�
 | 3 | admin 웹 "메신저 연동" | 기존 확장 관리 표면 재사용(env_schema 구동 토큰 입력·validated→enable·회전=disable→provision→enable) — `frontend.md §11-5` 델타 | ⬜ |
 | 4 | 바인딩(②) | **무변경** — §2.3 self-assert + 기동 시 역색인 소급 재구성으로 이미 성립 | ✅ |
 
+---
+
+## D32 — 확장 전용 UI 웹 표현 (Extension Declarative UI) 🚧
+
+> **설계 확정(2026-07-16, 트랙 1~3) · 구현 ✅(트랙 4, 2026-07-17 — 라이브 E2E 이연).** 확장 서비스가 서비스 전용 화면(날씨 대시보드·입차 현황 등)을 frontend web 에 표현한다. 현행 갭: 확장 데이터(`state:ext:{name}:{slot}` Hash)는 Agent 프롬프트로만 소비되고 웹 노출 API 가 없어, 사용자는 chat 질의로만 접근 가능.
+>
+> **결정 = 선언적 UI(풀 `ui_schema`)**: 확장은 manifest 에 `ui_schema`(위젯 타입·slot 데이터 바인딩)를 **선언만** 하고, 렌더 코드는 전부 1st-party `@omnihub/ui` 렌더러가 소유 — env_schema→config 폼·manifest→enable 표시·format_template→프롬프트 렌더와 동형("확장은 데이터+스키마만 선언, 실행 코드는 1st-party" 철학의 UI 연장). **기각 = 확장 공급 UI 코드**(iframe·remote bundle·module federation): 수동 entry JSON 경로(미검증 이미지 허용, `frontend.md §11-5 ①`)와 결합 시 SPA origin 세션 토큰·critical 승격 탈취 표면이 되고, "Gateway=유일 웹 엣지·확장=ext-net 격리(브라우저가 이름조차 못 댐)" 불변식(`extension-lifecycle.md §7.3`·auth.md §4)을 위반. sandbox iframe 완화도 자산 전달·버저닝·CSP 복잡도가 단일세대 규모에 과도.
+>
+> **불변식: read-only 표시 한정** — 확장 UI 에서 확장 툴 직접 실행 금지. enable=무승격 인가의 전제("확장이 자기 툴로 결과적 행위를 직접 일으키지 못함", `extension-lifecycle.md §4`)를 보존한다. 액션은 기존 chat→Agent 툴 경로로 유도(chat-centric IA 정합). 이 불변식을 깨는 UI 액션 도입 시 enable 인가 재검토 필수.
+
+| # | 트랙 | 내용 | 상태 |
+|---|---|---|---|
+| 1 | 표면 위치 | **✅ 사용자 라우트 + 홈 위젯(2026-07-16)**: 전용 풀페이지 라우트 `/ext/{name}`(resident) 신설 + `ui_schema` 가 선언하면 홈 2-pane 에 glance 위젯 카드 노출. 상단 내비에 enabled 확장 진입점(disabled/removed 확장은 미노출·라우트 폴백). admin 상세(§11-5)는 운영 표면으로 불변 | ✅ |
+| 2 | `ui_schema` 규격 | **✅ 골격 확정(2026-07-16)**: manifest 최상위 `ui` 블록 = `title{en,ko}`·`icon`(1st-party 아이콘 키, 미존재=제네릭 폴백)·`home_widget`(선택, 위젯 1개 — 홈 glance 카드)·`page[]`(풀페이지 위젯 세로 스택). **위젯 4종 = `text`(format_template 동형 템플릿)·`stat`(수치 카드, fields+unit)·`list`(배열 필드)·`chart`(슬롯 내 배열 데이터 한정 — 확장 슬롯은 whole-snapshot REPLACE Hash 라 서버 시계열 이력 없음, 이력 차트는 이력 저장 인프라와 함께 forward-spec)**. 바인딩 = `context_contributions[].slot` 참조만(자유 URL·임의 데이터소스 없음 — `state:ext` 격리 내). 검증 2단 = Supervisor `catalogFromStruct` 구조·slot 존재 검증(느슨) + 렌더러 unknown 위젯 타입 텍스트 폴백(graceful — 렌더러가 카탈로그보다 뒤처져도 안 깨짐). 상세 규격 정본 = `extension-contract.md`(manifest)·`frontend.md`(렌더러) 이관 예정 | ✅ |
+| 3 | 데이터 경로 | **✅ 확정(2026-07-16)**: `GET /api/extensions/{name}/ui`(resident) 신설 — 응답 `{ui, slots:{<slot>:{…}}}` = manifest ui 블록 + 슬롯별 `HGETALL` 1-hop 단일 fetch(페이지·홈 위젯 공용). **`GetConfig` 미사용**(env 자격증명 노출 회피 — 최소권한). 라이브 갱신 = Gateway `event:ext:*` PSUBSCRIBE → WS `ext_state_changed {name}` **signal-only** → 열린 화면 refetch(`rules_updated`→`automation_rules_changed` 동형; 확장 top-level `events[]` "구독만·무파싱 상태 갱신 신호" 의미 정합) | ✅ |
+| 4 | 렌더러·구현 | **✅ 구현 2026-07-17 (라이브 E2E 이연)**: Supervisor `validateExtUI`(구조·slot 존재 검증 + **seed↔게이트 정합 회귀 테스트 신설**(`seed_validate_test.go` — smoke.json manifest.name 드리프트 발견·정정)) · Gateway `extUI` 핸들러+`startExtStateChangedConsumer`(PSUBSCRIBE `event:ext:*`) · `@omnihub/ui` `extUI.tsx`(위젯 4종+unknown text 폴백·`formatExtTemplate`)+`wsRouter onExtState` · web `ExtUIContext`(발견=목록 running 필터→확장별 `/ui` 프로브, 라이브=extensions_changed 재발견+ext_state_changed 단건 refetch, 단일 소스)+`/ext/:name` 라우트+`ExtGlanceRow` 홈 스트립+Shell 동적 내비 · KMA seed `ui` 블록. 검증=supervisor·gateway go test 전건, ui vitest 23, web·wallpad·mobile tsc+build 전건 통과 | ✅ |
+

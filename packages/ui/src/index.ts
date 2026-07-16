@@ -10,3 +10,4 @@ export * from './Door2D';
 export * from './FloorplanView';
 export * from './ThreeDLayout';
 export * from './wsRouter';
+export * from './extUI';

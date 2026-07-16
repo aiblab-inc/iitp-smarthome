@@ -122,4 +122,21 @@ describe('createWSRouter 라우팅(F3)', () => {
     expect(ext.mock.calls[0][0]).toMatchObject({ type: 'extensions_changed', name: 'kma', removed: true });
     router.close();
   });
+
+  // D32: 확장 상태 갱신 신호는 전용 레인(onExtState)으로만 — chat 폴백·라이프사이클 레인 미수신.
+  it('ext_state_changed → onExtState 전용 핸들러로 라우팅', () => {
+    const { router, inject } = setup();
+    const extState = vi.fn();
+    const ext = vi.fn();
+    const chat = vi.fn();
+    router.onExtState(extState);
+    router.onExtensions(ext);
+    router.onChat(chat);
+    inject({ type: 'ext_state_changed', name: 'kma' });
+    expect(extState).toHaveBeenCalledTimes(1);
+    expect(extState.mock.calls[0][0]).toMatchObject({ type: 'ext_state_changed', name: 'kma' });
+    expect(ext).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+    router.close();
+  });
 });

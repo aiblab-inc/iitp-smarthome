@@ -687,3 +687,46 @@ button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
 .cmd-row .modal-input { flex: 1; min-width: 80px; margin: 0; }
 .cmd-row .modal-input.ep { flex: 0 0 64px; min-width: 64px; }
 .cmd-row select { padding: 7px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); color: var(--text); }
+
+/* ── 확장 전용 UI(D32, §11-5-ui) — /ext/{name} 풀페이지 + 홈 glance 위젯 + 공유 위젯 렌더러 ── */
+.ext-page { max-width: 860px; margin: 0 auto; padding: 20px; }
+.ext-page-head h1 { font-size: 1.3rem; margin: 0 0 16px; }
+.ext-page-fallback { color: var(--text-dim); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+.ext-page-fallback a { color: var(--accent); }
+.extui-page { display: flex; flex-direction: column; gap: 12px; }
+.extui-widget-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+
+.extui-text { margin: 0; color: var(--text); line-height: 1.6; }
+.extui-empty { margin: 0; color: var(--text-dim); font-size: 0.85rem; }
+
+.extui-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+.extui-stat { display: flex; flex-direction: column; gap: 2px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+.extui-stat-label { color: var(--text-dim); font-size: 0.75rem; }
+.extui-stat-value { color: var(--text); font-size: 1.25rem; font-weight: 600; }
+.extui-stat-unit { color: var(--text-dim); font-size: 0.8rem; font-weight: 400; margin-left: 3px; }
+
+.extui-list { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.extui-list th { text-align: left; color: var(--text-dim); font-weight: 500; font-size: 0.78rem; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.extui-list td { padding: 7px 10px; border-bottom: 1px solid var(--border); color: var(--text); }
+.extui-list tbody tr:last-child td { border-bottom: none; }
+
+/* 단일 시리즈 라인 — 2px 라인·recessive 축·텍스트는 텍스트 토큰(시리즈색 미사용) */
+.extui-chart { width: 100%; height: auto; display: block; }
+.extui-chart-axis { stroke: var(--border); stroke-width: 1; }
+.extui-chart-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.extui-chart-dot { fill: var(--accent); }
+.extui-chart-label { fill: var(--text); font-size: 11px; font-weight: 600; }
+.extui-chart-tick { fill: var(--text-dim); font-size: 10px; }
+
+.extui-fallback { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 0.86rem; }
+.extui-fallback div { display: contents; }
+.extui-fallback dt { color: var(--text-dim); }
+.extui-fallback dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+
+.ext-glance-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.ext-glance-card { flex: 1 1 200px; min-width: 180px; text-align: left; cursor: pointer; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: inherit; font: inherit; }
+.ext-glance-card:hover { border-color: var(--accent); }
+.ext-glance-title { display: block; color: var(--text-dim); font-size: 0.78rem; margin-bottom: 8px; }
+.ext-glance-card .extui-stats { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; }
+.ext-glance-card .extui-stat { background: var(--surface-2); padding: 8px 10px; }
+.ext-glance-card .extui-stat-value { font-size: 1.05rem; }

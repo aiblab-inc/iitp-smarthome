@@ -18,6 +18,8 @@ import { SpacesAdmin } from './routes/SpacesAdmin';
 import { HouseholdAdmin } from './routes/HouseholdAdmin';
 import { SystemAdmin } from './routes/SystemAdmin';
 import { ExtensionsAdmin } from './routes/ExtensionsAdmin';
+import { ExtensionPage } from './routes/ExtensionPage';
+import { ExtUIProvider } from './ExtUIContext';
 import { MembersAdmin } from './routes/MembersAdmin';
 import { StepUpModal } from './components/StepUpModal';
 import './app.css';
@@ -84,7 +86,10 @@ function AuthedLayout() {
   return (
     <WSProvider>
       <ToastProvider>
-        <Shell />
+        {/* 확장 전용 UI 단일 소스(D32) — 내비 진입점(Shell)·홈 위젯·/ext/{name} 이 공유 */}
+        <ExtUIProvider>
+          <Shell />
+        </ExtUIProvider>
       </ToastProvider>
     </WSProvider>
   );
@@ -105,6 +110,7 @@ function App() {
               <Route path="/devices" element={<Devices />} />
               <Route path="/devices/:mode" element={<Devices />} />
               <Route path="/profile" element={<Profile />} />
+              <Route path="/ext/:name" element={<ExtensionPage />} />
               <Route path="/admin/household" element={<HouseholdAdmin />} />
               <Route path="/admin/system" element={<SystemAdmin />} />
               <Route path="/admin/extensions" element={<ExtensionsAdmin />} />

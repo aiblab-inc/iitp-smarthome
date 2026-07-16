@@ -431,6 +431,9 @@ func main() {
 	// 8.6 확장 라이프사이클 상태 변경 → 대시보드 WS 푸시(sys:extensions 1-hop 직독, extension-lifecycle §8.4)
 	startExtensionsChangedConsumer(ctx)
 
+	// 8.7 확장 상태 데이터 갱신 신호 → 대시보드 WS signal-only 푸시(D32 확장 전용 UI, frontend.md §11-5-ui)
+	startExtStateChangedConsumer(ctx)
+
 	// 9. Self-heartbeat (sys:health:gateway) — 멀티 리더 liveness 모델
 	hbStop := health.StartHeartbeat(ctx, GlobalRedis.client, "gateway", log)
 

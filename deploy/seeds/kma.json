@@ -35,7 +35,39 @@
           "format_template": "1시간 후: {forecast_1h} {temp_1h}°C, 3시간 후: {forecast_3h} {temp_3h}°C, 6시간 후: {forecast_6h} {temp_6h}°C",
           "events": ["forecast_updated"]
         }
-      ]
+      ],
+      "ui": {
+        "title": { "en": "Weather", "ko": "날씨" },
+        "icon": "weather",
+        "home_widget": {
+          "widget": "stat",
+          "slot": "current",
+          "fields": [
+            { "key": "temp", "label": { "en": "Temp", "ko": "기온" }, "unit": "°C" },
+            { "key": "humidityPct", "label": { "en": "Humidity", "ko": "습도" }, "unit": "%" },
+            { "key": "pty_condition", "label": { "en": "Precip", "ko": "강수" } }
+          ]
+        },
+        "page": [
+          {
+            "widget": "stat",
+            "slot": "current",
+            "fields": [
+              { "key": "temp", "label": { "en": "Temp", "ko": "기온" }, "unit": "°C" },
+              { "key": "feelsLikeC", "label": { "en": "Feels like", "ko": "체감" }, "unit": "°C" },
+              { "key": "humidityPct", "label": { "en": "Humidity", "ko": "습도" }, "unit": "%" },
+              { "key": "precipitationMm", "label": { "en": "Precipitation", "ko": "강수량" }, "unit": "mm" },
+              { "key": "wind_mps", "label": { "en": "Wind", "ko": "풍속" }, "unit": "m/s" },
+              { "key": "pty_condition", "label": { "en": "Condition", "ko": "강수형태" } }
+            ]
+          },
+          {
+            "widget": "text",
+            "slot": "forecast",
+            "template": "1시간 후: {forecast_1h} {temp_1h}°C · 3시간 후: {forecast_3h} {temp_3h}°C · 6시간 후: {forecast_6h} {temp_6h}°C"
+          }
+        ]
+      }
     }
   },
   "env": {

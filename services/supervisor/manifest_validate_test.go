@@ -61,6 +61,69 @@ func TestValidateExtManifest(t *testing.T) {
 	}
 }
 
+// manifest.ui(D32 확장 전용 웹 UI 선언) — 느슨 검증: 구조·slot 존재만 강제, widget 타입 값은
+// 자유(unknown 타입 = 렌더러 text 폴백). 바인딩은 context_contributions 선언 slot 참조만.
+func TestValidateExtManifestUI(t *testing.T) {
+	base := func(ui map[string]any) map[string]any {
+		return map[string]any{
+			"context_contributions": []any{map[string]any{
+				"section_title": "실황", "format_template": "기온 {temp}", "slot": "current",
+			}},
+			"ui": ui,
+		}
+	}
+	// 정상: title + page(선언 slot 참조), unknown widget 타입도 통과(렌더러 폴백 전제)
+	if err := validateExtManifest(base(map[string]any{
+		"title":       map[string]any{"ko": "날씨"},
+		"icon":        "weather",
+		"home_widget": map[string]any{"widget": "stat", "slot": "current"},
+		"page": []any{
+			map[string]any{"widget": "stat", "slot": "current"},
+			map[string]any{"widget": "hologram_v9", "slot": "current"}, // unknown 타입 허용
+		},
+	})); err != nil {
+		t.Fatalf("valid ui rejected: %v", err)
+	}
+	// title 누락/공백 거부
+	if err := validateExtManifest(base(map[string]any{
+		"page": []any{map[string]any{"widget": "stat", "slot": "current"}},
+	})); err == nil {
+		t.Fatal("ui.title missing must be rejected")
+	}
+	// page 비배열·빈 배열 거부
+	if err := validateExtManifest(base(map[string]any{
+		"title": map[string]any{"ko": "날씨"}, "page": []any{},
+	})); err == nil {
+		t.Fatal("ui.page empty must be rejected")
+	}
+	// 미선언 slot 바인딩 거부(자유 데이터소스 차단)
+	if err := validateExtManifest(base(map[string]any{
+		"title": map[string]any{"ko": "날씨"},
+		"page":  []any{map[string]any{"widget": "stat", "slot": "ghost"}},
+	})); err == nil {
+		t.Fatal("ui widget binding to undeclared slot must be rejected")
+	}
+	// widget 타입 누락 거부
+	if err := validateExtManifest(base(map[string]any{
+		"title": map[string]any{"ko": "날씨"},
+		"page":  []any{map[string]any{"slot": "current"}},
+	})); err == nil {
+		t.Fatal("ui widget without widget type must be rejected")
+	}
+	// home_widget 도 동일 검증(미선언 slot 거부)
+	if err := validateExtManifest(base(map[string]any{
+		"title":       map[string]any{"ko": "날씨"},
+		"home_widget": map[string]any{"widget": "stat", "slot": "ghost"},
+		"page":        []any{map[string]any{"widget": "stat", "slot": "current"}},
+	})); err == nil {
+		t.Fatal("home_widget binding to undeclared slot must be rejected")
+	}
+	// ui 자체가 없으면(전용 화면 없는 확장) 통과
+	if err := validateExtManifest(map[string]any{"tools": []any{}}); err != nil {
+		t.Fatalf("manifest without ui should pass: %v", err)
+	}
+}
+
 // manifest.name / manifest.version 는 entry.name/version 의 중복 — 선언 금지(name 은 Supervisor 가
 // entry.name 에서 주입·덮어씀, version 은 미사용). 게이트가 입력에서 거부해 중복·footgun 차단.
 func TestValidateExtManifestRejectsNameVersion(t *testing.T) {

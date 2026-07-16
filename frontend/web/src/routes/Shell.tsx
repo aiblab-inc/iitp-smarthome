@@ -5,6 +5,8 @@ import { useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useWS } from '../WSContext';
+import { useExtUI } from '../ExtUIContext';
+import { extLabel } from '@omnihub/ui';
 import { ADMIN_MENU } from '../adminMenu';
 import { ElevationBadge } from '../components/ElevationBadge';
 import { ToastViewport, NotificationBell, useToasts } from '../components/toast';
@@ -12,6 +14,8 @@ import { ToastViewport, NotificationBell, useToasts } from '../components/toast'
 export function Shell() {
   const { user, isAdmin, logout } = useAuth();
   const { onNotify } = useWS();
+  // enabled(running)+ui 선언 확장의 동적 내비 진입점(D32 §11-5-ui) — disabled/removed 는 자동 미노출.
+  const { entries: extEntries } = useExtUI();
   const { push } = useToasts();
   const navigate = useNavigate();
 
@@ -40,6 +44,9 @@ export function Shell() {
             <NavLink to="/automation">자동화</NavLink>
             <NavLink to="/devices">기기</NavLink>
             <NavLink to="/profile">프로필</NavLink>
+            {extEntries.map((e) => (
+              <NavLink key={e.name} to={`/ext/${encodeURIComponent(e.name)}`}>{extLabel(e.ui.title, e.name)}</NavLink>
+            ))}
             {isAdmin && (
               // 관리▾ 드롭다운(frontend.md §11-7) — 어느 admin 하위 화면에서든 동급 메뉴로 즉시 이동.
               // hover/focus-within 개폐(데스크톱 고정 §11-7 전제), '관리' 링크 자체는 /admin 인덱스.
