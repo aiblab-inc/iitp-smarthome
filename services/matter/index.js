@@ -9,7 +9,7 @@ import { createLogger, runWithTrace } from 'omnihub-shared-js';
 import { Environment, RuntimeService, Logger, LogLevel, LogFormat } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
 import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
-import { ClusterId, EndpointNumber, ManualPairingCodeCodec, NodeId } from '@matter/main/types';
+import { ClusterId, EndpointNumber, ManualPairingCodeCodec, QrPairingCodeCodec, NodeId } from '@matter/main/types';
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
 import { backfillColdStartState } from './backfill.js';
@@ -941,7 +941,22 @@ const matterServiceHandlers = {
     (async () => {
       const TIMEOUT_MS = 60_000;
       try {
-        const { shortDiscriminator, passcode } = ManualPairingCodeCodec.decode(pairing_code);
+        // QR 코드("MT:…")와 11/21자리 매뉴얼 코드를 모두 수용.
+        // - QR 은 full 12-bit discriminator → longDiscriminator
+        // - 매뉴얼 은 4-bit short discriminator → shortDiscriminator
+        // 앱이 스캔값을 변환 없이 그대로 전달할 수 있게 함(모바일 UX).
+        const code = pairing_code.trim();
+        let identifierData, passcode;
+        if (code.startsWith('MT:')) {
+          const decoded = QrPairingCodeCodec.decode(code);  // QrCodeData[] (다중 페이로드 가능)
+          const qr = decoded[0];
+          identifierData = { longDiscriminator: qr.discriminator };
+          passcode = qr.passcode;
+        } else {
+          const manual = ManualPairingCodeCodec.decode(code);
+          identifierData = { shortDiscriminator: manual.shortDiscriminator };
+          passcode = manual.passcode;
+        }
 
         const matterNodeId = await Promise.race([
           controller.commissionNode({
@@ -950,7 +965,7 @@ const matterServiceHandlers = {
               regulatoryCountryCode: REGULATORY_COUNTRY,
             },
             discovery: {
-              identifierData: { shortDiscriminator },
+              identifierData,
               discoveryCapabilities: { ble: !DISABLE_BLE },
             },
             passcode,
