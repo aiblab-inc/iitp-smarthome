@@ -675,6 +675,8 @@ type CommissioningResultMsg struct {
 	Success bool   `json:"success"`
 	NodeID  string `json:"node_id,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// POST /api/devices/commission 의 202 body 값과 매칭 — 동시 요청 상관관계(DM2 §1-1).
+	CommissionID string `json:"commission_id,omitempty"`
 }
 
 type wsFrame struct {

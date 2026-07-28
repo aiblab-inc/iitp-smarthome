@@ -114,7 +114,8 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 |---|---|---|---|
 | `GET` | `/api/devices` | `omnihub:resident` (거주자) | 전체 기기 목록 (할당 + 미할당) |
 | `POST` | `/api/devices/control` | `omnihub:resident` (거주자) | 단일 기기 수동 제어 — Gateway가 `MatterService.InvokeCommand` **직접 호출**(Agent 미경유, `caller="user"` 주입 — flow-device-event.md §2, D21-11). Agent(LLM) 다운 시에도 동작. **Matter↓ 시: 헬스 선검사 없이 gRPC 호출 실패(`UNAVAILABLE`)→정제 `503`으로 매핑**(호출 실패가 곧 게이트, TOCTOU 회피·기계 게이팅=Agent only 유지; dead=즉시, hung=deadline까지 대기 — D23-6 X3 §8.4) |
-| `POST` | `/api/devices/commission` | `omnihub:resident` (거주자) | 신규 기기 커미셔닝 시작. **2026-06-22 critical→resident 하향**(느린·재시도 커미셔닝 vs 5분 승급 토큰 만료 — auth.md §2.5 개정) |
+| `POST` | `/api/devices/commission` | `omnihub:resident` (거주자) | 신규 기기 커미셔닝 시작 → `202 { commission_id, status }`. body = **credential 2종 택1**(필드 존재로 분기): iOS `{pairing_code}` / Android `{passcode, ip, port, vendor_id?, product_id?}`. **2026-06-22 critical→resident 하향**(느린·재시도 커미셔닝 vs 5분 승급 토큰 만료 — auth.md §2.5 개정) |
+| `GET` | `/api/devices/commission/{commission_id}` | `omnihub:resident` (거주자) | 커미셔닝 진행 상태 조회 → `{commission_id, status: "pending"\|"ready"\|"failed", node_id?, error?}`. **REST 단독으로 실패를 관측하는 유일 경로**(WS 미사용 클라이언트=모바일 전제, 2026-07-28 신설) |
 | `PUT` | `/api/devices/{node_id}/{ep}` | `omnihub:resident` (거주자) | 기기 레이블/공간 **부분 갱신**(partial, 2026-06-29) — body `{label?, space_id?}` 둘 다 선택(포인터로 미제공 구분), 미제공 필드는 기존 등록값 유지·둘 다 누락=400·빈 label=400. `{label}`=이름만(공간 미지정이어도 제어 가능)·`{space_id}`=이동(이름 유지, `""`=미지정)·둘 다=온보딩. label·space_id 독립 운영(병합은 핸들러, `AssignDeviceTx` 무변경) |
 | `DELETE` | `/api/devices/{node_id}` | `omnihub:critical` (critical) | 기기 삭제 |
 | `POST` | `/api/devices/{node_id}/guest-access` | `omnihub:critical` (critical) | DoorLock 게스트 시간한정 PIN 발급 → `MatterService.GrantGuestAccess`. 응답 PIN을 UI 표시 (D23-1 M7, 인가 G1) |
@@ -324,19 +325,37 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 ## 기기 커미셔닝 흐름
 
 ```
-POST /api/devices/commission { pairing_code }
-  → MatterService.Commission(CommissionRequest) gRPC 호출
-  → CommissionResponse.ok = true (즉시 ACK)
-  → HTTP 202 Accepted 반환 ("commissioning_started" — 결과 아님)
+POST /api/devices/commission
+  body = credential 2종 택1 (필드 존재로 분기 — 정본 svc-matter DM2 §1):
+      iOS     { "pairing_code": "MT:…" | "3497-011-2332" }
+      Android { "passcode": 20202021, "ip": "fd12::abcd", "port": 5540,
+                "vendor_id": 65521, "product_id": 32769 }        # vid/pid 는 선택
+  → 두 그룹이 동시 존재하거나 둘 다 부재 → 400
+  → 진행 중(pending) 커미셔닝이 있으면 → 409 (단일 in-flight)
+  → Gateway 가 commission_id(UUID) 생성
+  → MatterService.Commission(CommissionRequest{commission_id, credential}) gRPC 호출
+  → CommissionResponse.ok = true (즉시 ACK — Matter 가 pending 기록 후 반환)
+  → HTTP 202 { "commission_id":"…", "status":"commissioning_started" }   # 결과 아님
 
-비동기 결과 → 사용자 통지:
-  Gateway: Redis SUBSCRIBE omnihub:event:device:commissioning_result
-  → CommissioningResultEvent → 전 WS 클라이언트로 push(각 연결 send 채널 경유 — G3 동시쓰기 규약):
-      { "type":"commissioning_result", "success":true,  "node_id":"..." }   # 성공
-      { "type":"commissioning_result", "success":false, "reason":"..." }    # 실패
+최종 판정 → 두 경로 (동등한 진실, 클라이언트가 택1):
+  ① REST 폴링 (WS 미사용 클라이언트 = 모바일)
+     GET /api/devices/commission/{commission_id}
+     → { "commission_id":"…", "status":"pending"|"ready"|"failed",
+         "node_id":"…", "error":{"code":"…","message":"…"} }
+     → 404: 미지의 id 또는 TTL(10분) 만료
+     Gateway 는 omnihub:state:device:commission:{id} 를 읽기만 한다(writer = Matter).
+
+  ② WS push (웹·월패드)
+     Gateway: Redis SUBSCRIBE omnihub:event:device:commissioning_result
+     → CommissioningResultEvent → 전 WS 클라이언트로 push(각 연결 send 채널 경유 — G3 동시쓰기 규약):
+         { "type":"commissioning_result", "success":true,  "node_id":"…", "commission_id":"…" }
+         { "type":"commissioning_result", "success":false, "reason":"…",  "commission_id":"…" }
+
   성공 시 신규 기기는 Matter 가 이미 omnihub:state:device:unassigned 에 HSET +
   omnihub:event:device:catalog 발행 → 브라우저는 GET /api/devices 로 확인.
 ```
+
+> **응답 의미론 (2026-07-28 확정):** `202` 는 **작업 접수**이며 성공이 아니다. 모바일 클라이언트가 `2xx`를 최종 성공으로 취급하면 커미셔닝 실패 시에도 OS 에 성공을 통지하게 되므로, OS 통지(Android `sendCommissioningComplete()` / iOS extension 정상 반환)는 반드시 `status:"ready"` 확인 후에만 호출한다. 권장 폴링 2~3초 간격·상한 90초(Play Services 2분 예산 내, Matter 내부 타임아웃 60초 — svc-matter DM2).
 
 > **구현 메모:** Gateway 가 `commissioning_result` 를 구독해 WS 로 직접 push 한다(`main.go`). 성공/실패(특히 실패 사유)가 이 경로로만 사용자에게 도달한다. 과거 설계의 `unassigned_new` 간접 경로(`HSetUnassignedDevice`/`PublishUnassignedNew`)는 Matter 의 unassigned HSET + catalog 발행과 중복이라 **제거**됐다.
 

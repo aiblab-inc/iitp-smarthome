@@ -9,10 +9,11 @@ import { createLogger, runWithTrace } from 'omnihub-shared-js';
 import { Environment, RuntimeService, Logger, LogLevel, LogFormat } from '@matter/main';
 import * as AllClusters from '@matter/main/clusters';
 import { BasicInformationCluster, GeneralCommissioning, DoorLock } from '@matter/main/clusters';
-import { ClusterId, EndpointNumber, ManualPairingCodeCodec, QrPairingCodeCodec, NodeId } from '@matter/main/types';
+import { ClusterId, EndpointNumber, NodeId } from '@matter/main/types';
 import { CommissioningController } from '@project-chip/matter.js';
 import { NodeStates } from '@project-chip/matter.js/device';
 import { backfillColdStartState } from './backfill.js';
+import { buildCommissionPlan } from './commission-plan.js';
 import { normalizeAttrValue } from './normalize.js';
 import { makeKeyedSerializer } from './serialize.js';
 
@@ -373,11 +374,63 @@ async function publishMatterEvent(nodeId, ep, cl, eventName, ev) {
   log.debug('matter_event published', { nodeId, ep, cl, matter_event: eventName });
 }
 
-async function publishCommissioningResult(success, nodeId, reason) {
+async function publishCommissioningResult(success, nodeId, reason, commissionId = '') {
   const buf = CommissioningResultEvent.encode(
-    CommissioningResultEvent.create({ success, node_id: nodeId, reason }),
+    CommissioningResultEvent.create({
+      success, node_id: nodeId, reason, commission_id: commissionId,
+    }),
   ).finish();
   await redis.publish('omnihub:event:device:commissioning_result', buf);
+}
+
+// ── 커미셔닝 진행 상태 (svc-matter DM2 §1-1) ──────────────────────────────────
+// writer = Matter(커미셔닝 생명주기 소유자). Gateway 는 GET /api/devices/commission/{id}
+// 로 읽기만 한다. TTL 10분 — 만료 후 조회는 404.
+const COMMISSION_STATE_TTL_S = 600;
+const commissionStateKey = id => `omnihub:state:device:commission:${id}`;
+
+async function setCommissionState(commissionId, state) {
+  if (!commissionId) return;  // 상관관계 미지정 호출(구 클라이언트) 방어 — 커미셔닝 자체는 진행
+  await redis.set(
+    commissionStateKey(commissionId), JSON.stringify(state), 'EX', COMMISSION_STATE_TTL_S,
+  );
+}
+
+// knownAddress 가 있으면 matter.js 는 discovery 를 통째로 건너뛰고 그 주소로 직행한다
+// (MatterController.commission — identifierData 무시). 대신 **폴백이 없으므로** IP 가
+// stale/도달불가일 때의 mDNS 재시도는 여기서 직접 2차 호출로 구현한다.
+async function runCommission(plan, reqLog) {
+  const commissioning = {
+    regulatoryLocation: GeneralCommissioning.RegulatoryLocationType.IndoorOutdoor,
+    regulatoryCountryCode: REGULATORY_COUNTRY,
+  };
+
+  if (plan.knownAddress) {
+    try {
+      return await controller.commissionNode({
+        commissioning,
+        discovery: {
+          identifierData: plan.identifierData,
+          knownAddress: plan.knownAddress,
+          discoveryCapabilities: { ble: plan.ble },
+        },
+        passcode: plan.passcode,
+      });
+    } catch (err) {
+      reqLog.warn('Known-address commissioning failed; falling back to mDNS discovery', {
+        ip: plan.knownAddress.ip, port: plan.knownAddress.port, reason: err.message,
+      });
+    }
+  }
+
+  return await controller.commissionNode({
+    commissioning,
+    discovery: {
+      identifierData: plan.identifierData,
+      discoveryCapabilities: { ble: plan.ble },
+    },
+    passcode: plan.passcode,
+  });
 }
 
 // M1: cluster_meta(cl 단위 전역) 발행 — 커미셔닝/기동 시 노드 보유 cl 전량 idempotent UPSERT.
@@ -930,51 +983,37 @@ const matterServiceHandlers = {
     }
   },
 
-  // DM2: 즉시 ACK, 실제 결과는 Redis Pub/Sub 비동기 수신
-  Commission: (call, callback) => {
+  // DM2: 즉시 ACK, 실제 결과는 Redis Pub/Sub 비동기 수신 + state:device:commission:{id}
+  Commission: async (call, callback) => {
     const reqLog = traceLog(call);
-    const { pairing_code } = call.request;
-    reqLog.debug('gRPC Commission requested');
+    const { commission_id: commissionId, credential } = call.request;
+    reqLog.debug('gRPC Commission requested', { commissionId, credential });
+
+    // pending 기록은 **ACK 이전**(svc-matter DM2 §1-1 순서 불변식) — 202 를 받은 클라이언트가
+    // 즉시 폴링해도 404 레이스가 나지 않게 한다. 기록 실패는 상태 조회·409 판정을 통째로
+    // 무력화하므로 커미셔닝을 시작하지 않고 ok:false 로 거절한다.
+    try {
+      await setCommissionState(commissionId, { status: 'pending' });
+    } catch (err) {
+      reqLog.error('Commission state write failed; refusing to start', { commissionId, reason: err.message });
+      return callback(null, { ok: false });
+    }
 
     callback(null, { ok: true }); // 즉시 ACK
 
     (async () => {
       const TIMEOUT_MS = 60_000;
       try {
-        // QR 코드("MT:…")와 11/21자리 매뉴얼 코드를 모두 수용.
-        // - QR 은 full 12-bit discriminator → longDiscriminator
-        // - 매뉴얼 은 4-bit short discriminator → shortDiscriminator
-        // 앱이 스캔값을 변환 없이 그대로 전달할 수 있게 함(모바일 UX).
-        const code = pairing_code.trim();
-        let identifierData, passcode;
-        if (code.startsWith('MT:')) {
-          const decoded = QrPairingCodeCodec.decode(code);  // QrCodeData[] (다중 페이로드 가능)
-          const qr = decoded[0];
-          identifierData = { longDiscriminator: qr.discriminator };
-          passcode = qr.passcode;
-        } else {
-          const manual = ManualPairingCodeCodec.decode(code);
-          identifierData = { shortDiscriminator: manual.shortDiscriminator };
-          passcode = manual.passcode;
-        }
-
+        // credential 종류 분기(iOS pairing_code / Android on_network) + 실행.
+        // 60초 예산은 knownAddress 1차 + mDNS 2차 시도를 합쳐 적용한다.
+        const plan = buildCommissionPlan(call.request, { ble: !DISABLE_BLE });
         const matterNodeId = await Promise.race([
-          controller.commissionNode({
-            commissioning: {
-              regulatoryLocation: GeneralCommissioning.RegulatoryLocationType.IndoorOutdoor,
-              regulatoryCountryCode: REGULATORY_COUNTRY,
-            },
-            discovery: {
-              identifierData,
-              discoveryCapabilities: { ble: !DISABLE_BLE },
-            },
-            passcode,
-          }),
+          runCommission(plan, reqLog),
           new Promise((_, rej) => setTimeout(() => rej(new Error('TIMEOUT')), TIMEOUT_MS)),
         ]);
 
         const nodeId = toOmniNodeId(matterNodeId);
-        reqLog.info('Commissioning succeeded', { nodeId, event: 'device.commissioned' });
+        reqLog.info('Commissioning succeeded', { nodeId, commissionId, event: 'device.commissioned' });
 
         const node = await controller.getNode(matterNodeId);
         setupNodeSubscription(node, matterNodeId);
@@ -983,7 +1022,10 @@ const matterServiceHandlers = {
         // publishCommissioningResult 미발행으로 호출자가 pub/sub 결과를 무한 대기 + 구독 누수.
         if (!node.initialized) await Promise.race([node.events.initialized, timeout(COMMAND_TIMEOUT_MS, 'initialized')]);
 
-        await publishCommissioningResult(true, nodeId, '');
+        // 상태 키를 먼저 확정한 뒤 발행 — 이벤트를 본 소비자가 조회했을 때 stale pending 을
+        // 보지 않게 하는 순서(성공 경로의 read-after-notify 정합).
+        await setCommissionState(commissionId, { status: 'ready', node_id: nodeId }).catch(() => {});
+        await publishCommissioningResult(true, nodeId, '', commissionId);
 
         await hsetClusterMeta(node);  // M1: cluster_meta 발행
         const catalog = await buildCatalog(node, nodeId);
@@ -991,8 +1033,9 @@ const matterServiceHandlers = {
         await redis.publish('omnihub:event:device:catalog', JSON.stringify(catalog));
 
       } catch (err) {
-        reqLog.error('Commissioning failed', { reason: err.message, event: 'device.commission_failed' });
-        await publishCommissioningResult(false, '', err.message).catch(() => {});
+        reqLog.error('Commissioning failed', { reason: err.message, commissionId, event: 'device.commission_failed' });
+        await setCommissionState(commissionId, { status: 'failed', reason: err.message }).catch(() => {});
+        await publishCommissioningResult(false, '', err.message, commissionId).catch(() => {});
       }
     })();
   },

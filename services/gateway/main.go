@@ -60,6 +60,9 @@ type GatewayServer struct {
 	devicesCache     responseCache
 	s2sClient        *AuthS2SClient
 	presenceMu       sync.Map // userID → *sync.Mutex (writePresence read-modify-publish 직렬화, 세대 규모라 무한증가 무관)
+
+	// 단일 in-flight 커미셔닝 잠금(svc-matter DM2 §1-1). commissioning_result 구독자가 해제한다.
+	commissionInflight commissionGate
 }
 
 func main() {
@@ -202,6 +205,10 @@ func main() {
 	http.HandleFunc("/api/devices", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/", loggingMiddleware(cors(server.handleDevices)))
 	http.HandleFunc("/api/devices/commission", loggingMiddleware(cors(server.handleCommission)))
+	// 커미셔닝 진행 상태 조회 — ServeMux 최장 접두사 우선이라 위 정확일치·`/api/devices/` 와 무충돌.
+	http.HandleFunc("/api/devices/commission/", loggingMiddleware(cors(func(w http.ResponseWriter, r *http.Request) {
+		server.handleCommissionStatus(w, r, strings.TrimPrefix(r.URL.Path, "/api/devices/commission/"))
+	})))
 	http.HandleFunc("/api/devices/control", loggingMiddleware(cors(server.handleControl)))
 	http.HandleFunc("/api/floorplan", loggingMiddleware(cors(server.handleFloorplan)))   // GET/PUT/DELETE geometry JSON (§13-6)
 	http.HandleFunc("/api/placements", loggingMiddleware(cors(server.handlePlacements))) // GET 전체 핀 좌표(resident, geometry와 분리된 read §13-6)
@@ -295,17 +302,20 @@ func main() {
 					log.Warn("Failed to decode CommissioningResultEvent, skipping broadcast", "err", err)
 					continue
 				}
-				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason, "event", commissionEvent(evt.Success))
+				log.Info("Commissioning result received", "success", evt.Success, "node_id", evt.NodeId, "reason", evt.Reason, "commission_id", evt.CommissionId, "event", commissionEvent(evt.Success))
+				// 성공·실패 무관하게 단일 in-flight 잠금 해제 — 다음 커미셔닝이 409 없이 진행되게 한다.
+				server.commissionInflight.release(evt.CommissionId)
 				// 커미셔닝 성공 시 미할당 기기 목록이 바뀌므로 devicesCache 무효화 — 60s TTL 동안
 				// GET /api/devices 가 stale(신규 노드 미반영)을 서빙하는 것을 막는다(node_removed 8.2와 대칭).
 				if evt.Success {
 					server.devicesCache.invalidate()
 				}
 				b, _ := json.Marshal(CommissioningResultMsg{
-					Type:    "commissioning_result",
-					Success: evt.Success,
-					NodeID:  evt.NodeId,
-					Reason:  evt.Reason,
+					Type:         "commissioning_result",
+					Success:      evt.Success,
+					NodeID:       evt.NodeId,
+					Reason:       evt.Reason,
+					CommissionID: evt.CommissionId,
 				})
 				broadcastToAll(b)
 			}

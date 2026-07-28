@@ -62,15 +62,27 @@ console.log(\`\${devices.length}개 기기를 \${gwUrl}에 커미셔닝합니다
 for (const dev of devices) {
   const label = \`[\${dev.space.padEnd(8)}] \${dev.label.padEnd(10)} (\${dev.pairing_code})\`;
   process.stdout.write(\`\${label} ... \`);
-  try {
-    const r = await fetch(\`\${gwUrl}/api/devices/commission\`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': \`Bearer \${token}\` },
-      body: JSON.stringify({ pairing_code: dev.pairing_code }),
-    });
-    console.log(r.ok ? 'OK' : \`FAIL (\${r.status})\`);
-  } catch (e) {
-    console.log(\`ERROR: \${e.message}\`);
+  // Gateway 는 커미셔닝을 한 번에 하나만 허용하고 진행 중이면 409 를 낸다(svc-matter DM2 §1-1).
+  // 고정 지연으로는 앞 기기의 완료를 보장할 수 없으므로 409 면 잠금이 풀릴 때까지 재시도한다
+  // (matter 내부 타임아웃 60초 + 여유 = 90초 상한).
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    try {
+      const r = await fetch(\`\${gwUrl}/api/devices/commission\`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': \`Bearer \${token}\` },
+        body: JSON.stringify({ pairing_code: dev.pairing_code }),
+      });
+      if (r.status === 409 && Date.now() < deadline) {
+        process.stdout.write('.');
+        await new Promise(res => setTimeout(res, 3000));
+        continue;
+      }
+      console.log(r.ok ? 'OK' : \`FAIL (\${r.status})\`);
+    } catch (e) {
+      console.log(\`ERROR: \${e.message}\`);
+    }
+    break;
   }
   await new Promise(r => setTimeout(r, delay * 1000));
 }

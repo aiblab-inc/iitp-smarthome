@@ -146,7 +146,7 @@ graph TD
 *   **[member-profiles.md](design/member-profiles.md)**: 가족 구성원 프로필 설계 — 레이어별 정보 항목, 저장소 소유권 분리, aib-auth 동적 프로필 연동 방안
 *   **[features.md](design/features.md)**: 스마트홈 특화 자동화 시나리오(에코세이버, 리마인더 등) 카탈로그
 *   **[presence.md](design/presence.md)** (D23-2 G2 — ✅ 확정): 재실 판정 분석·근거·옵션 레이어 — HA `device_tracker` 참조모델, exit 분석, 옵션 1/2/3 트레이드오프·스캐너 사이드카 윤곽. **결정=옵션 1(앱 BSSID 자가보고+TTL)**, 정본 스펙은 svc-gateway 재실 §
-*   **[mobile.md](design/mobile.md)** (고려사항 레이어): 개인 모바일 앱(Capacitor) 네이티브 측 고려사항 정리 — ① Matter 커미셔닝(BLE/PASE/OpCred = **플랫폼 SDK 프로비저닝 + matter.js IP 세컨드 어드민**, Model B 기각 근거) ② presence 네이티브 빌드(BSSID 읽기·iOS 백그라운드 wake·토큰 보안저장) ③ Capacitor 웹↔네이티브 능력 분할. 정본 스펙은 svc-matter §98·svc-gateway 재실 §·frontend.md §12
+*   **[mobile.md](design/mobile.md)** (고려사항 레이어): 개인 모바일 앱(Capacitor) 네이티브 측 고려사항 정리 — ① Matter 커미셔닝(BLE/PASE/OpCred = **플랫폼 SDK 프로비저닝 + matter.js IP 세컨드 어드민**, Model B 기각 근거 · **플랫폼별 credential 2종은 svc-matter DM2 §1 정본**) ② presence 네이티브 빌드(BSSID 읽기·iOS 백그라운드 wake·토큰 보안저장) ③ Capacitor 웹↔네이티브 능력 분할. 정본 스펙은 svc-matter §98·svc-gateway 재실 §·frontend.md §12
 *   **[automation-predictive.md](design/archive/automation-predictive.md)** (아카이브): 시계열 패턴 분석 기반 능동형 자동화 제안 파이프라인 설계 (post-MVP)
 *   **[flow-scheduling.md](design/flow-scheduling.md)** (D14): 예약 및 크론 자동화 3대 등록 경로 및 생명 주기 흐름 설계
 *   **[automation-engine.md](design/automation-engine.md)** (D15): 200ms Debounce, 60s Cooldown 기반 반응/시간형 자동화 조율 엔진 설계
@@ -697,6 +697,8 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 ### DM2 — Commissioning 및 Multi-Admin 양방향 흐름
 *   Gateway `POST /devices/commission` 요청 시, Gateway가 `MatterService.Commission` gRPC를 호출합니다. (최초 기기 등록과 타 플랫폼으로부터 공유받은 기기 등록 모두 대칭적으로 동일한 이 gRPC 경로를 타고 네이티브 작동)
+*   **플랫폼별 credential 2종 (2026-07-28 확정)**: 모바일 OS 가 네트워크 프로비저닝 후 앱에 넘기는 값이 플랫폼별로 다르므로, 요청 body 는 **필드 존재로 분기**하는 2종 택1이다 — iOS `{pairing_code}`(불투명 onboarding payload) / Android `{passcode, ip, port, vendor_id?, product_id?}`. Android(Play Services)는 **discriminator 를 주지 않아** pairing code 로 표현이 불가능하며, matter.js `discovery.knownAddress` 로 매핑된다. 구 설계의 "앱이 commissioning window 를 열어 임시 pairing code 를 얻는다"는 전제는 **폐기**(플랫폼이 credential 을 직접 건네줌). 정본 = `svc-matter.md DM2 §1`·`ipc-contracts.md`.
+*   **`commission_id` 상관관계 + 단일 in-flight (2026-07-28 확정)**: Gateway 가 UUID 를 발급해 `202 {commission_id}` 로 반환하고, `CommissioningResultEvent`·WS 메시지가 이를 반향한다. Matter 가 `state:device:commission:{id}`(TTL 10분, writer-owns)에 진행 상태를 쓰고 Gateway 가 `GET /api/devices/commission/{id}` 로 노출 — **REST 단독으로 실패를 관측하는 유일 경로**(WS 미사용 모바일 전제). 진행 중 커미셔닝이 있으면 신규 요청은 `409`(단일 in-flight). `202` 는 접수이지 성공이 아니라는 것이 응답 의미론 불변식이다.
 *   기기 탐색 및 페어링 완료 결과는 Redis Pub/Sub `omnihub:event:device:commissioning_result` 채널로 비동기 전파됩니다.
 *   **페어링 타임아웃 및 실패 감지 (자체 통제)**: Matter Service는 페어링 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다. 시간 초과 또는 실패 시 Matter Service가 직접 세션을 끊고 `success = false, reason = "TIMEOUT"` 에러 이벤트를 Redis로 즉각 발행하여 Gateway/Agent가 명확히 인지하도록 처리합니다.
 *   **타 플랫폼 기기 전파 (Open Multi-Admin)**: OmniHub에 이미 연동된 기기를 Apple/Google Home으로 공유하기 위해 Gateway가 `OpenCommissioningWindow(node_id, 300)` gRPC를 호출하면, Matter Service가 페어링 모드를 열어 생성된 일회용 수동 코드/QR 스트링을 UI에 표출해 줍니다.

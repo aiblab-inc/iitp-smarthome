@@ -4,17 +4,57 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	pbMatter "github.com/aiblab/govproject/iitp-smarthome/nextomnihome/packages/proto/matter"
 
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+// maxSetupPasscode is the Matter setup passcode upper bound (0x5F5E0FE).
+const maxSetupPasscode = 99_999_998
+
+// commissionGateTTL 은 결과 이벤트가 끝내 도착하지 않는 경우(Matter 프로세스 소실 등)의
+// 안전판이다. Matter 내부 커미셔닝 타임아웃 60초(DM2) + 여유.
+const commissionGateTTL = 90 * time.Second
+
+// commissionGate enforces the single in-flight commissioning invariant (svc-matter DM2 §1-1).
+// 인메모리인 이유: Gateway 는 세대당 단일 인스턴스이고, 재시작 시 잠금이 풀리는 편(fail-open)이
+// 유령 잠금으로 커미셔닝이 영구 차단되는 것보다 안전하다.
+type commissionGate struct {
+	mu       sync.Mutex
+	id       string
+	deadline time.Time
+}
+
+// acquire 는 선점 성공 시 ("", true), 이미 진행 중이면 (점유 중인 id, false) 를 돌려준다.
+func (g *commissionGate) acquire(id string) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.id != "" && time.Now().Before(g.deadline) {
+		return g.id, false
+	}
+	g.id, g.deadline = id, time.Now().Add(commissionGateTTL)
+	return "", true
+}
+
+// release 는 해당 id 가 여전히 점유 중일 때만 해제한다 — TTL 만료 후 다른 요청이 재선점한
+// 잠금을 늦게 도착한 이전 결과가 푸는 것을 막는다.
+func (g *commissionGate) release(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.id == id {
+		g.id, g.deadline = "", time.Time{}
+	}
+}
 
 // handleDevices retrieves unified list (Assigned SQLite + Unassigned Redis) and performs allocations
 func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +227,23 @@ func (s *GatewayServer) handleDevices(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleCommission acts as an edge proxy to trigger Matter commissioning asynchronously (DM2)
+// commissionErr renders the canonical JSON error envelope for the commissioning routes
+// (svc-gateway 기기 커미셔닝 흐름). 모바일 클라이언트가 본문 없는 http.Error 를 파싱하지
+// 못해 2xx/비2xx 판정만으로 성공을 오인하는 것을 막으려 오류도 항상 JSON 으로 낸다.
+func commissionErr(w http.ResponseWriter, code int, errCode, msg string) {
+	jsonResponse(w, code, map[string]any{
+		"success": false,
+		"error":   map[string]string{"code": errCode, "message": msg},
+	})
+}
+
+// handleCommission acts as an edge proxy to trigger Matter commissioning asynchronously (DM2).
+//
+// 요청 body 는 **플랫폼별 credential 2종 택1**이며 필드 존재로 분기한다(정본 svc-matter DM2 §1):
+//   - iOS(MatterSupport)     : {"pairing_code": "MT:…"}      — 불투명 onboarding payload
+//   - Android(Play Services) : {"passcode":N,"ip":"…","port":N} — discriminator 없음
+//
+// 두 그룹이 동시에 오거나 둘 다 없으면 400. 문자열 모양 추측 분기는 쓰지 않는다.
 func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -203,15 +259,37 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 
 	var body struct {
 		PairingCode string `json:"pairing_code"`
+		Passcode    uint32 `json:"passcode"`
+		IP          string `json:"ip"`
+		Port        uint32 `json:"port"`
+		VendorID    uint32 `json:"vendor_id"`
+		ProductID   uint32 `json:"product_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PairingCode == "" {
-		http.Error(w, "Bad Request: pairing_code is required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		commissionErr(w, http.StatusBadRequest, "invalid_json", "Request body is not valid JSON.")
+		return
+	}
+
+	req, errCode, errMsg := buildCommissionRequest(body.PairingCode, body.Passcode, body.IP, body.Port, body.VendorID, body.ProductID)
+	if req == nil {
+		commissionErr(w, http.StatusBadRequest, errCode, errMsg)
 		return
 	}
 
 	if s.matterClient == nil {
 		log.Error("Matter gRPC client was not initialized")
-		http.Error(w, "Matter Service unavailable: connection failed during gateway startup", http.StatusServiceUnavailable)
+		commissionErr(w, http.StatusServiceUnavailable, "matter_unavailable",
+			"Matter Service unavailable: connection failed during gateway startup.")
+		return
+	}
+
+	// 단일 in-flight 강제(svc-matter DM2 §1-1 안 1). IP 없는 mDNS 폴백 경로는 복수
+	// commissionable 기기 환경에서 대상을 오선택할 수 있고, 세대 단위 시스템이라 동시
+	// 커미셔닝 수요 자체가 없다. 선점 실패 = 409.
+	req.CommissionId = uuid.NewString()
+	if prev, ok := s.commissionInflight.acquire(req.CommissionId); !ok {
+		commissionErr(w, http.StatusConflict, "commissioning_in_progress",
+			fmt.Sprintf("Another commissioning is already in progress (commission_id=%s).", prev))
 		return
 	}
 
@@ -219,24 +297,142 @@ func (s *GatewayServer) handleCommission(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	resp, err := s.matterClient.Commission(ctx, &pbMatter.CommissionRequest{PairingCode: body.PairingCode})
+	resp, err := s.matterClient.Commission(ctx, req)
 	if err != nil {
+		s.commissionInflight.release(req.CommissionId)
 		log.Error("MatterService.Commission gRPC call failed", "err", err, "event", "device.commission_failed")
-		http.Error(w, fmt.Sprintf("Matter Commission call failed: %v", err), http.StatusBadGateway)
+		commissionErr(w, http.StatusBadGateway, "matter_call_failed",
+			fmt.Sprintf("Matter Commission call failed: %v", err))
 		return
 	}
 
 	if !resp.Ok {
-		http.Error(w, "Commission command rejected by Matter Controller", http.StatusInternalServerError)
+		s.commissionInflight.release(req.CommissionId)
+		commissionErr(w, http.StatusInternalServerError, "matter_rejected",
+			"Commission command rejected by Matter Controller.")
 		return
 	}
 
-	// Return 202 Accepted (DM2)
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status":  "commissioning_started",
-		"details": "Commissioning initiated. Results will propagate asynchronously via Redis Pub/Sub events.",
+	// 202 Accepted — **접수이지 성공이 아니다**(DM2). 최종 판정은
+	// GET /api/devices/commission/{commission_id} 또는 WS commissioning_result.
+	jsonResponse(w, http.StatusAccepted, map[string]string{
+		"commission_id": req.CommissionId,
+		"status":        "commissioning_started",
+		"details":       "Commissioning initiated. Poll GET /api/devices/commission/{commission_id} or await the commissioning_result WS event for the final outcome.",
 	})
+}
+
+// buildCommissionRequest validates the credential pair and maps it onto the proto oneof.
+// req==nil 이면 (errCode, errMsg) 가 채워진 400 사유다.
+func buildCommissionRequest(pairingCode string, passcode uint32, ip string, port, vendorID, productID uint32) (*pbMatter.CommissionRequest, string, string) {
+	pairingCode = strings.TrimSpace(pairingCode)
+	hasCode := pairingCode != ""
+	// passcode 단독으로 Android 경로를 식별한다 — ip/port 는 생략 가능(서버 mDNS 폴백).
+	hasOnNetwork := passcode != 0
+
+	switch {
+	case hasCode && hasOnNetwork:
+		return nil, "ambiguous_credential",
+			"Provide either pairing_code (iOS) or passcode+ip+port (Android), not both."
+	case !hasCode && !hasOnNetwork:
+		return nil, "missing_credential",
+			"One credential is required: pairing_code (iOS) or passcode+ip+port (Android)."
+	case hasCode:
+		return &pbMatter.CommissionRequest{
+			Credential: &pbMatter.CommissionRequest_PairingCode{PairingCode: pairingCode},
+		}, "", ""
+	}
+
+	// Android 경로 — Matter setup passcode 범위 검증(1..99,999,998 = 0x5F5E0FE).
+	// 원문 passcode 는 로그·오류 본문에 남기지 않는다.
+	if passcode > maxSetupPasscode {
+		return nil, "invalid_passcode", "passcode is out of the valid Matter range (1..99999998)."
+	}
+	ip = strings.TrimSpace(ip)
+	// zone suffix(fe80::1%30)는 단말 내부 interface index 라 서버에서 재사용 불가.
+	// link-local 도 마찬가지로 서버에서 라우팅할 수 없다 — 둘 다 거절해 앱 계약을 강제한다.
+	if ip != "" {
+		if strings.Contains(ip, "%") {
+			return nil, "invalid_ip", "ip must not carry an IPv6 zone suffix (e.g. %30); strip it on the client."
+		}
+		parsed := net.ParseIP(ip)
+		if parsed == nil {
+			return nil, "invalid_ip", "ip is not a valid IP literal."
+		}
+		if parsed.IsLinkLocalUnicast() {
+			return nil, "invalid_ip", "link-local addresses (fe80::/10) are not reachable from the Matter controller; omit ip instead."
+		}
+	}
+	if (ip == "") != (port == 0) {
+		return nil, "invalid_address", "ip and port must be provided together, or both omitted (mDNS fallback)."
+	}
+	if port > 65535 {
+		return nil, "invalid_port", "port is out of range."
+	}
+
+	return &pbMatter.CommissionRequest{
+		Credential: &pbMatter.CommissionRequest_OnNetwork{OnNetwork: &pbMatter.OnNetworkAddr{
+			Passcode:  passcode,
+			Ip:        ip,
+			Port:      port,
+			VendorId:  vendorID,
+			ProductId: productID,
+		}},
+	}, "", ""
+}
+
+// handleCommissionStatus serves GET /api/devices/commission/{commission_id}.
+//
+// **REST 단독으로 커미셔닝 실패를 관측하는 유일 경로**다(WS 를 쓰지 않는 모바일 전제).
+// 상태 키의 writer 는 Matter Service 이며 Gateway 는 읽기만 한다(writer-owns, DM2 §1-1).
+func (s *GatewayServer) handleCommissionStatus(w http.ResponseWriter, r *http.Request, commissionID string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
+		return
+	}
+	if commissionID == "" {
+		commissionErr(w, http.StatusBadRequest, "missing_commission_id", "commission_id path segment is required.")
+		return
+	}
+	if GlobalRedis == nil || GlobalRedis.client == nil {
+		commissionErr(w, http.StatusServiceUnavailable, "redis_unavailable", "Commissioning state store is unavailable.")
+		return
+	}
+
+	raw, err := GlobalRedis.client.Get(r.Context(), "omnihub:state:device:commission:"+commissionID).Result()
+	if err != nil {
+		// redis.Nil 및 그 외 오류 모두 404 — 미지의 id 와 TTL(10분) 만료를 구분하지 않는다.
+		commissionErr(w, http.StatusNotFound, "unknown_commission_id",
+			"No commissioning found for this id (unknown or expired).")
+		return
+	}
+
+	var state struct {
+		Status string `json:"status"`
+		NodeID string `json:"node_id,omitempty"`
+		Reason string `json:"reason,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		log.Error("Malformed commissioning state payload", "commission_id", commissionID, "err", err)
+		commissionErr(w, http.StatusInternalServerError, "malformed_state", "Commissioning state payload is malformed.")
+		return
+	}
+
+	out := map[string]any{
+		"commission_id": commissionID,
+		"status":        state.Status,
+		"success":       state.Status == "ready",
+	}
+	if state.NodeID != "" {
+		out["node_id"] = state.NodeID
+	}
+	if state.Status == "failed" {
+		out["error"] = map[string]string{"code": "commissioning_failed", "message": state.Reason}
+	}
+	jsonResponse(w, http.StatusOK, out)
 }
 
 // handleControl routes a manual single-device control command directly to Matter

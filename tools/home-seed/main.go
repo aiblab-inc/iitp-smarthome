@@ -447,6 +447,27 @@ func p4bFloorplan(api, token string, fp *seedFloorplan, nameToID map[string]stri
 	return centroid
 }
 
+// commissionWithRetry — Gateway 는 커미셔닝을 **한 번에 하나만** 허용하고 진행 중이면 409 를 낸다
+// (svc-matter DM2 §1-1). 정상 경로에선 pollNewUnassigned 가 앞 기기의 완료를 보장하지만, 앞 기기가
+// **실패**하면 matter 내부 타임아웃(60초)까지 잠금이 유지되는 반면 폴링은 30초에 포기하므로 다음
+// 기기가 409 를 맞는다. 시드가 그 한 대 때문에 통째로 깨지지 않도록 잠금 해제를 기다렸다 재시도한다.
+func commissionWithRetry(api, token, pairingCode, label string) int {
+	const (
+		retryInterval = 3 * time.Second
+		maxWait       = 90 * time.Second // matter 60초 타임아웃 + 여유
+	)
+	deadline := time.Now().Add(maxWait)
+	for {
+		st := call(http.MethodPost, api+"/devices/commission", token,
+			map[string]any{"pairing_code": pairingCode}, nil)
+		if st != http.StatusConflict || time.Now().After(deadline) {
+			return st
+		}
+		log.Info("P8 another commissioning in flight — waiting", "label", label)
+		time.Sleep(retryInterval)
+	}
+}
+
 // p8Matter — sim 기기를 기기별 직렬로 커미셔닝하고 시드 공간에 할당 + 평면도 centroid 에 배치(순수 REST 폴링 상관).
 func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string]string, centroid map[string][2]float64) {
 	var sims []simDevice
@@ -466,8 +487,7 @@ func p8Matter(simURL, api, token string, spaces []seedSpace, nameToID map[string
 		spaceID := simSpaceToID(sd.Space, spaces, nameToID)
 
 		before := unassignedNodeSet(api, token)
-		st := call(http.MethodPost, api+"/devices/commission", token,
-			map[string]any{"pairing_code": sd.PairingCode}, nil)
+		st := commissionWithRetry(api, token, sd.PairingCode, sd.Label)
 		if st != http.StatusAccepted {
 			log.Warn("P8 commission not accepted", "label", sd.Label, "status", st)
 			continue

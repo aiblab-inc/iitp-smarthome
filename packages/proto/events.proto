@@ -72,9 +72,10 @@ message NodeRemovedEvent { string node_id = 1; }
 
 // omnihub:event:device:commissioning_result
 message CommissioningResultEvent {
-  bool   success = 1;
-  string node_id = 2;
-  string reason  = 3;
+  bool   success       = 1;
+  string node_id       = 2;
+  string reason        = 3;
+  string commission_id = 4;  // CommissionRequest 반향 — 동시 요청 상관관계(2026-07-28)
 }
 
 // omnihub:event:home:profile_updated

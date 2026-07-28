@@ -95,16 +95,35 @@ Gateway가 기기 등록 및 타 플랫폼 공유 요청을 처리하는 흐름�
 - **최초 등록 및 타 플랫폼(Apple/Google) 공유 기기 연동**은 모두 완전히 동일한 gRPC 단일 API 경로를 타고 대칭적으로 네이티브 작동합니다.
 - 사용자가 Apple/Google Home 앱에서 [기기 공유]를 눌러 획득한 임시 페어링 코드를 OmniHub UI에 입력하면, Gateway가 동일하게 `MatterService.Commission`을 호출하여 세컨드 어드민(Second Admin)으로 정밀 안착을 완성합니다.
 
-> **OmniHub 모바일 앱 직접 프로비저닝 (2026-06-18 확정):** 사용자가 별도 Apple/Google Home 앱을 거치지 않도록, **OmniHub 모바일 앱이 플랫폼 Matter 커미셔닝 API(iOS MatterSupport / Android Home Mobile SDK)로 신규 기기의 네트워크 설정(BLE → Wi-Fi/Thread 프로비저닝)을 직접 처리**한다. 프로비저닝 후 기기에 **commissioning window**를 열어 임시 pairing code를 얻고, **동일 `POST /api/devices/commission { pairing_code }` 경로**로 Gateway에 넘긴다 → matter.js가 **IP로 세컨드 어드민 커미셔닝**. **matter.js는 IP 전용을 유지**(§83 `MATTER_DISABLE_BLE`)하며, BLE/네트워크 프로비저닝은 앱/플랫폼이 담당하므로 §83의 "BLE 신규 Wi-Fi/Thread 기기 커미셔닝 불가" 한계가 **앱 경유로 해소**된다. 커미셔닝은 **`omnihub:resident`**(2026-06-22 critical→resident 하향, svc-gateway 라우트표·auth.md §2.5)라 모바일은 **별도 critical 승급 없이** 수행한다(BLE/네트워크 프로비저닝은 네이티브 담당, 인가 승급은 불요). 결과는 `commissioning_result` WS 푸시(frontend §10). 플랫폼 Matter 커미셔닝 API 구체 통합은 구현 시 확인.
+> **OmniHub 모바일 앱 직접 프로비저닝 (2026-06-18 확정):** 사용자가 별도 Apple/Google Home 앱을 거치지 않도록, **OmniHub 모바일 앱이 플랫폼 Matter 커미셔닝 API(iOS MatterSupport / Android Home Mobile SDK)로 신규 기기의 네트워크 설정(BLE → Wi-Fi/Thread 프로비저닝)을 직접 처리**한다. 프로비저닝 후 플랫폼이 앱에 넘긴 credential 을 **`POST /api/devices/commission` 경로**로 Gateway에 전달한다 → matter.js가 **IP로 세컨드 어드민 커미셔닝**. **matter.js는 IP 전용을 유지**(§83 `MATTER_DISABLE_BLE`)하며, BLE/네트워크 프로비저닝은 앱/플랫폼이 담당하므로 §83의 "BLE 신규 Wi-Fi/Thread 기기 커미셔닝 불가" 한계가 **앱 경유로 해소**된다. 커미셔닝은 **`omnihub:resident`**(2026-06-22 critical→resident 하향, svc-gateway 라우트표·auth.md §2.5)라 모바일은 **별도 critical 승급 없이** 수행한다(BLE/네트워크 프로비저닝은 네이티브 담당, 인가 승급은 불요). 결과는 `commissioning_result` WS 푸시(frontend §10).
+
+> **⚠️ 플랫폼 credential 계약 정정 (2026-07-28 확정 — 구 "앱이 window 개방" 서술 폐기):** 위 문단의 구 서술은 *"프로비저닝 후 앱이 기기에 commissioning window 를 열어 임시 pairing code 를 얻는다"* 였다. **이는 사실과 다르다.** iOS MatterSupport 와 Android Play Services 모두 **3P 에코시스템 위임을 위해 플랫폼이 credential 을 직접 앱에 건네준다** — 앱이 window 를 열 필요가 없다. 따라서 구 §47 "플랫폼 SDK 가 window 개방·코드 추출을 허용하는가" 리스크는 **해소가 아니라 애초에 성립하지 않는 전제**였다. 대신 **플랫폼별로 credential 의 *종류* 자체가 다르다**는 것이 진짜 설계 축이다.
+>
+> | 플랫폼 | 앱이 OS 에서 받는 값 | 서버 전달 형태 |
+> |---|---|---|
+> | **iOS** (`MatterSupport`) | `commissionDevice(in:onboardingPayload:commissioningID:)` 의 `onboardingPayload` — 기기 원본 setup payload 문자열 | `pairing_code` (불투명 문자열, 그대로 전달) |
+> | **Android** (Play Services `CommissioningService`) | `onCommissioningRequested(metadata)` — `passcode`(정수) · `networkLocation.{ipAddress, port}` · `deviceDescriptor.{vendorId, productId, deviceType}` | `passcode` + `ip` + `port` (+ 선택 `vendor_id`/`product_id`) |
+>
+> **Android 는 discriminator 를 주지 않는다.** 매뉴얼 페어링 코드는 `discriminator + passcode + Verhoeff 체크디짓`(21자리면 VID/PID 추가)의 합성물이라 **passcode 만으로 조립이 불가능**하다. 즉 Android credential 은 `pairing_code` 필드로 **표현 자체가 불가능**하며, 별도 필드군이 강제된다. Play Services multi-admin 문서(*"Your commissioner gets called after the Google fabric is added to the device, then the Matter commissioning window is re-opened"*)와 Google 공식 샘플앱(`AppCommissioningService.kt` → `awaitEstablishPaseConnection(deviceId, ip, port, passcode)` — discriminator 미사용)이 근거다.
+>
+> **matter.js 대응 (0.17.1 실측):** Android 경로는 `discovery.knownAddress = { ip, port }` 로 1:1 매핑된다. `MatterController.commission()` 은 `knownAddress` 가 있으면 **discovery 를 건너뛰고** 그 주소로 직접 PASE→NOC 를 수행하며, 이때 `identifierData` 는 무시된다(=discriminator 불요). 단 **폴백이 없다** — IP 도달 실패 시 mDNS 재시도는 서버가 직접 2차 호출로 구현한다(`identifierData: {vendorId, productId}` → 없으면 `{}`).
+>
+> **IP 제약:** link-local(`fe80::/10`)·IPv6 zone suffix(`%30`)는 **앱이 제거·생략**한다. zone id 는 단말 내부 interface index 라 다른 호스트인 서버에서 재사용 불가. 사용할 IP 가 없으면 앱은 주소를 생략하고 서버 mDNS 폴백에 맡긴다.
 
 ```
-Gateway: POST /devices/commission { pairing_code }
-  → MatterService.Commission(CommissionRequest) gRPC
-  → matter.js 기기 탐색 및 페어링 수행
-  → 완료 시 Redis PUBLISH:
-      omnihub:event:device:commissioning_result
-      → CommissioningResultEvent { success, node_id, reason }
-  → 동시에:
+Gateway: POST /devices/commission (credential = pairing_code | passcode+ip+port)
+  → Gateway 가 commission_id(UUID) 생성
+  → MatterService.Commission(CommissionRequest{ commission_id, credential }) gRPC
+  → Matter: SET omnihub:state:device:commission:{id} = {status:"pending"} (TTL 10m)
+  → Matter: 즉시 ACK 반환 (CommissionResponse.ok)
+  → Gateway: HTTP 202 { commission_id, status:"commissioning_started" }
+
+  → matter.js 기기 탐색 및 페어링 수행 (최대 60초)
+  → 완료 시:
+      SET omnihub:state:device:commission:{id} = {status:"ready"|"failed", node_id, reason}
+      Redis PUBLISH omnihub:event:device:commissioning_result
+      → CommissioningResultEvent { success, node_id, reason, commission_id }
+  → 성공 시 동시에:
       Redis HSET omnihub:state:device:unassigned [node_id] [catalog_json]
       Redis PUBLISH omnihub:event:device:catalog
       → CatalogEvent { node_id, info, availability, endpoints[] }
@@ -119,6 +138,17 @@ assign_device 완료 시:
     - Matter Service는 페어링(`matter.js` Commissioning) 시작 시 최대 **60초**의 strict한 내부 타임아웃 타이머를 구동합니다.
     - 60초 이내에 페어링 프로토콜이 성공하지 못하거나 기기 오류가 발생하면 즉시 세션을 강제 중단하고 Redis `omnihub:event:device:commissioning_result` 채널로 `success = false`, `reason = "TIMEOUT"` (혹은 구체적인 예외 사유)를 `PUBLISH`합니다.
     - 이를 통해 타 서비스(Gateway/Agent)는 개별 타이머 관리 없이 Matter Service의 명시적 비동기 이벤트를 일관되게 신뢰하여 사용자 UI에 즉각 피드백을 전달합니다.
+
+### 1-1. commission_id 상관관계 및 단일 in-flight (2026-07-28 확정)
+
+**문제:** 구 계약은 `CommissioningResultEvent` 에 요청 식별자가 없어 ① 동시 커미셔닝 시 어느 요청의 결과인지 매칭 불가 ② REST 만으로는 **실패를 관측할 방법이 아예 없었다**(WS 구독이 유일 경로 — svc-gateway 커미셔닝 §). 모바일은 WS 레인 없이 동작하므로 실패 판정이 불가능했다.
+
+- **`commission_id`**: Gateway 가 요청 시 UUID 생성 → `CommissionRequest` 로 전달 → `CommissioningResultEvent` 와 WS 메시지에 반향. 202 응답 body 로도 반환한다.
+- **상태 키 `omnihub:state:device:commission:{commission_id}`** (TTL 10분, **writer = Matter Service** — 커미셔닝 생명주기 소유자, DM5.2 writer-owns 와 동일 원칙). 값 = `{status: "pending"|"ready"|"failed", node_id?, reason?}`. Gateway 는 **읽기 전용**이며 `GET /api/devices/commission/{id}` 로 노출한다.
+- **pending 기록은 ACK 이전**에 수행한다. 202 를 받은 클라이언트가 즉시 폴링해도 404 레이스가 발생하지 않게 하는 순서 불변식이다.
+- **단일 in-flight 강제**: 진행 중(`pending`) 커미셔닝이 있으면 신규 요청을 **거부**한다(Gateway `409 Conflict`). 근거 — ⓐ IP 없는 mDNS 폴백 경로는 복수 commissionable 기기 환경에서 대상 오선택 위험이 실재하고 ⓑ 세대 단위 시스템이라 동시 커미셔닝 수요가 없다. `knownAddress` 경로만 병렬 허용하는 선택적 완화안은 복잡도 대비 이득이 없어 기각했다.
+
+> **응답 의미론 불변식:** `202` 는 **작업 접수**이며 성공이 아니다. 최종 판정은 `GET /api/devices/commission/{id}` 의 `status` 또는 WS `commissioning_result` 로만 내린다. 모바일 OS 통지(Android `sendCommissioningComplete()` / iOS extension 정상 반환)는 `status:"ready"` 확인 후에만 호출한다.
 
 ### 2. OmniHub 등록 기기를 타 플랫폼으로 전파 (Open Multi-Admin)
 - 사용자가 OmniHub UI에서 타 플랫폼 연동용 페어링 창을 요청할 때 가동됩니다.

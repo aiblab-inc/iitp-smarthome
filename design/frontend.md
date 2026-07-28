@@ -360,11 +360,13 @@ stateDiagram-v2
     ```json
     {
       "type": "commissioning_result",
-      "ok": true,
+      "success": true,
       "node_id": "node-0003",
-      "error": ""
+      "reason": "",
+      "commission_id": "01J8…"
     }
     ```
+    > **⚠️ 필드명 정정(2026-07-28):** 본 절은 오래도록 `ok`/`error` 로 표기했으나 **구현은 처음부터 `success`/`reason`**이다(`ws_hub.go CommissioningResultMsg` · `events.proto CommissioningResultEvent`). 코드 정본 원칙(커밋 `7202462`)에 따라 문서를 실제 wire 형식으로 정렬한다. 아래 서술의 `ok === true` 는 `success === true` 로 읽는다. `commission_id` 는 2026-07-28 가산 — 요청 상관관계용이며 `POST /api/devices/commission` 의 `202` body 값과 매칭한다(정본 `svc-matter.md DM2 §1-1`).
 *   **프론트엔드 동작 및 UI 갱신**:
     1.  **성공 시 (`ok === true`)**:
         *   현재 활성화되어 있던 "기기 추가 진행중" 오버레이 모달을 자동으로 닫습니다.
@@ -796,11 +798,16 @@ chat 중심 + 2-pane 홈이 확정되면서 셸은 **얇은 상단 내비**로 �
 *   **커미셔닝 UI 상태머신 (2026-06-21 확정, 제어 탭 `[+ 기기 추가]`, ⚠️ 2026-06-30 critical 단계 제거 정정)**:
     ```
     [IDLE]→[NATIVE_PROVISION] OS 커미셔닝 시트(BLE 탐색·QR 스캔·Wi-Fi/Thread 자격, 플랫폼 UI 주도)
-         실패/취소→에러 / 성공→commissioning window 개방·pairing code
-      →[BACKEND_COMMISSION] POST /api/devices/commission{pairing_code}→matter.js IP 세컨드어드민(202)
-      →[WAITING] WS commissioning_result 대기(matter.js 60s 타임아웃 DM2)
-         ├[SUCCESS] 토스트+기기목록 refetch → ★즉시 배정 프롬프트
-         └[FAILURE] 에러+재시도 (TIMEOUT/DELIVERY_FAILED)
+         실패/취소→에러 / 성공→플랫폼이 credential 을 앱에 전달
+                              (iOS = onboardingPayload 문자열 / Android = passcode+ip+port)
+      →[BACKEND_COMMISSION] POST /api/devices/commission → 202 {commission_id}
+                              body = iOS {pairing_code} | Android {passcode,ip,port}
+                              → matter.js IP 세컨드어드민 (409 = 다른 커미셔닝 진행 중)
+      →[WAITING] 결과 대기(matter.js 60s 타임아웃 DM2) — ★202는 성공이 아님
+         · 웹·월패드: WS commissioning_result (commission_id 매칭)
+         · 모바일    : GET /api/devices/commission/{id} 폴링(2~3s, 상한 90s)
+         ├[SUCCESS] status:"ready" → 토스트+기기목록 refetch → ★즉시 배정 프롬프트
+         └[FAILURE] status:"failed" → 에러+재시도 (TIMEOUT/DELIVERY_FAILED)
     ```
     *   **⚠️ critical 승급 단계 제거(2026-06-30 정정)**: 구 상태머신(2026-06-21)은 `[ELEVATE] Passkey→critical`로 시작했으나, **2026-06-22 커미셔닝 critical→`omnihub:resident` 하향**(DESIGN.md G1·§384, auth.md §2.5, 본 §12-6 흐름1)을 반영하지 못한 stale 잔존이었다. 커미셔닝은 거주자 baseline로 수행되므로 별도 승급 없이 `[IDLE]→[NATIVE_PROVISION]`으로 직행한다. (critical 유지 op(DELETE 기기·게스트 PIN 등)는 **비밀번호 재입력 승급** — §12-1.)
     *   **두 페이즈·두 실패원 분리**: 네이티브 프로비저닝(BLE/네트워크 — OS 시트 처리·표시) vs 백엔드 커미셔닝(matter.js IP — "OmniHub 등록 중…" 60s). 사용자 표시=`스캔→프로비저닝(OS)→등록 중→완료`.
@@ -835,7 +842,7 @@ WebView: 웹 UI(제어·대화·슬림 설정 §12-5) ── 포그라운드 상
    ↕ (모든 레이어 동일) Gateway REST/WS
 ```
 
-*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK) 호출 ② 네이티브가 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ commissioning window 개방→임시 pairing code→JS 반환 ④ 웹 UI→`POST /api/devices/commission {pairing_code}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B)→토스트·기기목록 refetch. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
+*   **흐름 1 — Matter 커미셔닝**(제어 탭 `[+ 기기 추가]`, 정본 `svc-matter.md §95`·DM2): ① (커미셔닝=`omnihub:resident`, **critical 승급 불요** — 2026-06-22 하향, auth.md §2.5) 웹 UI→**네이티브 Matter 플러그인**(iOS MatterSupport / Android Home Mobile SDK) 호출 ② 네이티브가 **BLE 탐색·QR 스캔·Wi-Fi/Thread 프로비저닝**(matter.js는 IP 전용 `MATTER_DISABLE_BLE`이라 못 하는 BLE 네트워크 설정을 네이티브가 담당) ③ **플랫폼이 credential 을 앱에 전달**(iOS=`onboardingPayload` 문자열 / Android=`passcode`+`ip`+`port`, **앱이 window 를 여는 게 아님** — 2026-07-28 정정, 정본 `svc-matter.md DM2 §1`)→JS 반환 ④ 웹 UI→`POST /api/devices/commission`(credential 2종 택1, 필드 존재로 분기)→`202 {commission_id}`→matter.js가 **IP 세컨드어드민 커미셔닝**(`MatterService.Commission`) ⑤ 결과=WS `commissioning_result`(§10-B, `commission_id` 매칭)→토스트·기기목록 refetch. 모바일은 WS 대신 `GET /api/devices/commission/{id}` 폴링. **역할 분리**: 네이티브=BLE/프로비저닝 · 백엔드 matter.js=IP 패브릭 컨트롤러 · 웹 UI=버튼+표시. 기존 REST 경로 그대로 재사용(월패드·웹도 동일 WS 결과 소비).
 *   **흐름 2 — presence**(백그라운드 자율, 설정 ⚙이 설정 UI, §12-2·DESIGN D21-7): **WebView가 잠들어도 동작해야** 하므로 네이티브 백그라운드가 자율 수행. ① 설정(⚙): 위치 권한+기기 등록(홈 WiFi·현재 BSSID 동봉)→`POST /api/presence/device/register`(인증)→Gateway가 장수명 **presence 토큰**(`X-Presence-Token`) 발급 ② **네이티브 플러그인이 백그라운드에서** 현재 BSSID 감지→홈 BSSID 집합 로컬 매칭+지오펜스 wake→매칭 시 주기 `POST /api/presence/heartbeat`(Tyk keyless+`X-Presence-Token`, **WebView·세션 무관·재로그인 없음**) ③ Gateway 단일 writer→`state:home:presence`+`presence_updated` ④ 웹 UI(설정 ⚙)는 **상태 표시·권한 관리만**. 신원=토큰 바인딩(위치/BSSID 신원 미포함). (G2 ✅ 옵션 1 확정 — BSSID 집합 조립 A, §12-2.)
 *   **경계 요약**: 포그라운드 하드웨어(커미셔닝)=웹이 Promise로 플러그인 호출→결과 JS+WS / 백그라운드 자율(presence)=네이티브가 자기 토큰으로 독립→웹은 설정·표시 / 모든 레이어가 동일 Gateway REST·WS에 붙어 **WS 푸시로 UI·네이티브가 한 상태 공유**. 제어·chat·설정 UI=공유 `@omnihub/ui`, 커미셔닝·presence=모바일 전용 플러그인(§11-11; 생체/Passkey 플러그인 없음 — critical=비밀번호 재입력 §12-1).
 

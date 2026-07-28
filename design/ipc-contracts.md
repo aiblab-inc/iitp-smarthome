@@ -111,7 +111,24 @@ service MatterService {
   rpc RevokeGuestAccess(RevokeGuestAccessRequest) returns (RevokeGuestAccessResponse); // D23-1 M7
 }
 
-message CommissionRequest  { string pairing_code = 1; }
+// 플랫폼별 credential 2종 (정본 svc-matter DM2 §1) — oneof 로 명시 분기.
+// iOS(MatterSupport)는 불투명 onboarding payload, Android(Play Services)는 이미
+// 분해된 (passcode, 주소) 쌍을 준다. Android 는 discriminator 를 주지 않으므로
+// pairing_code 로 표현 자체가 불가능하다.
+message CommissionRequest {
+  string commission_id = 3;            // Gateway 생성 UUID — 결과 상관관계
+  oneof credential {
+    string        pairing_code = 1;    // iOS: "MT:…" QR 또는 11/21자리 매뉴얼 코드
+    OnNetworkAddr on_network   = 2;    // Android: Play Services 위임
+  }
+}
+message OnNetworkAddr {
+  uint32 passcode   = 1;  // 1..99,999,998 (Matter 금지 패턴 제외)
+  string ip         = 2;  // link-local(fe80::/10)·zone suffix 금지 — 앱이 필터
+  uint32 port       = 3;  // matter.js knownAddress 는 port 필수
+  uint32 vendor_id  = 4;  // 선택 — IP 실패 시 mDNS 폴백 필터
+  uint32 product_id = 5;  // 선택
+}
 message CommissionResponse { bool ok = 1; }  // 결과는 Redis Pub/Sub으로 비동기 수신
 
 message InvokeCommandRequest {
@@ -538,9 +555,10 @@ message NodeRemovedEvent { string node_id = 1; }
 
 // omnihub:event:device:commissioning_result
 message CommissioningResultEvent {
-  bool   success = 1;
-  string node_id = 2;
-  string reason  = 3;
+  bool   success       = 1;
+  string node_id       = 2;
+  string reason        = 3;
+  string commission_id = 4;  // CommissionRequest 반향 — 동시 요청 상관관계(2026-07-28)
 }
 
 // omnihub:event:home:profile_updated

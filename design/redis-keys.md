@@ -93,6 +93,7 @@ omnihub:{kind}:{domain}:{detail}
 | `state:device:unassigned` | Hash {node→catalog} | JSON_PER_FIELD | `unassigned_devices`(dict {node→catalog}) | REPLACE | Matter | — |
 | `state:device:cluster_meta` | Hash {cl→meta_json} | JSON_PER_FIELD | `cluster_meta` | REPLACE | Matter | — (HGET by cl) |
 | `state:device:guest_credential` | Hash {key→{node,ep,user_index,guest_name,end_ts}} | JSON_PER_FIELD | — | UPSERT/HDEL | Matter | 게스트 시간한정 출입(D23-1 M7). **PIN 평문 제외**. 회수·UI·만료 sweep 출처(svc-matter DM5.3) |
+| `state:device:commission:{commission_id}` | String(JSON) `{status,node_id?,reason?}` | JSON | — | REPLACE | Matter | 커미셔닝 진행 상태(2026-07-28, svc-matter DM2 §1-1). `status ∈ {pending, ready, failed}` · **TTL 10분** · pending 기록은 gRPC ACK **이전**(폴링 404 레이스 차단) · Gateway 는 `GET /api/devices/commission/{id}` 로 **읽기만** · 단일 in-flight(409) 판정 근거 |
 | `event:device:attribute_changed` | event | — | — | — | Matter | — |
 | `event:device:availability` | event | — | — | — | Matter | 가용상태 정규화 3-상태(D23-1 M4: `online`/`offline`/`sleeping`) → Agent(HomeContext 격리·offline 차단/sleeping 큐 허용). `state:device:attr`의 `availability` 필드와 동시 갱신 |
 | `event:device:matter_event` | event | — | — | — | Matter | Matter 프로토콜 Event 전량 패스스루(D23-1 M2) → Agent(`evt:` 트리거·DuckDB 적재). 상태 키 갱신 없음(PUBLISH only) |

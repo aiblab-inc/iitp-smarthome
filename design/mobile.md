@@ -22,7 +22,9 @@
 | 플랫폼 fabric OpCred 발급 | **플랫폼 커미셔너** | Apple Home / Google Home fabric의 NOC |
 | **OmniHub fabric OpCred 발급** | **matter.js (서버, IP 경유)** | ⟵ **OmniHub의 신원 발급은 폰이 아니라 서버가 한다** |
 
-흐름: 모바일 앱이 플랫폼 SDK로 BLE→네트워크 프로비저닝을 마치면, 기기에 **commissioning window**를 열어 임시 pairing code를 얻고, **동일 `POST /api/devices/commission { pairing_code }` 경로**로 Gateway에 넘긴다 → matter.js가 **IP로 세컨드 어드민 커미셔닝**(자기 fabric의 NOC 발급). **matter.js는 IP 전용 유지**(`MATTER_DISABLE_BLE=true`, §83), BLE/네트워크 프로비저닝은 앱/플랫폼이 전담하므로 §83의 "신규 Wi-Fi/Thread 기기 커미셔닝 불가" 한계가 **앱 경유로 해소**된다.
+흐름: 모바일 앱이 플랫폼 SDK로 BLE→네트워크 프로비저닝을 마치면, **플랫폼이 앱에 넘겨준 credential**을 `POST /api/devices/commission` 으로 Gateway에 넘긴다 → matter.js가 **IP로 세컨드 어드민 커미셔닝**(자기 fabric의 NOC 발급). **matter.js는 IP 전용 유지**(`MATTER_DISABLE_BLE=true`, §83), BLE/네트워크 프로비저닝은 앱/플랫폼이 전담하므로 §83의 "신규 Wi-Fi/Thread 기기 커미셔닝 불가" 한계가 **앱 경유로 해소**된다.
+
+> **⚠️ 2026-07-28 정정 — 구 "앱이 window 를 열어 임시 pairing code 를 얻는다" 서술 폐기.** 실제로는 iOS·Android 모두 **플랫폼이 3P 에코시스템 위임을 위해 credential 을 직접 앱에 건네준다**(Android 는 Play Services 가 window 재개방까지 대신 수행). 앱이 window 를 열 필요가 없다. 또한 **credential 의 종류가 플랫폼별로 다르다** — iOS 는 불투명 payload 문자열, Android 는 `passcode`(정수)+`ip`+`port` 이며 **Android 는 discriminator 를 주지 않아 pairing code 로 표현 불가**하다. 계약·근거 정본 = `svc-matter.md DM2 §1`(플랫폼 credential 계약 정정 노트).
 
 → **사용자가 명명한 "Operational Credential Provisioning"은 OmniHub 측에서 matter.js(서버)가 IP로 수행**한다. 폰이 OmniHub의 NOC를 직접 발급하지 않는다.
 
@@ -36,15 +38,16 @@
 
 ### 1.3 네이티브 측 구현 고려사항
 
-- **iOS = MatterSupport 프레임워크**: `MatterAddDeviceRequest` + `MatterAddDeviceExtension`. OS 커미셔너가 BLE·PASE·네트워크 프로비저닝을 수행하고 기기를 **Apple Home fabric**에 안착. 우리는 이후 **commissioning window 개방 → pairing code 추출** 경로만 필요(OmniHub fabric 합류는 matter.js가 IP로).
-- **Android = Home Mobile SDK(GPS)**: `CommissioningClient` + `CommissioningService`. Play Services 커미셔너가 BLE+PASE+네트워크 프로비저닝을 **Google Home fabric**에 수행. 동일하게 window→pairing code 추출만 필요.
-- **Capacitor 커스텀 플러그인 필요**: 위 플랫폼 API는 웹뷰에서 직접 못 부른다 → **네이티브 커스텀 플러그인**으로 감싸 웹(`@omnihub/ui` 커미셔닝 UI)에서 호출하고, 결과 pairing code를 받아 Gateway로 POST.
+- **iOS = MatterSupport 프레임워크**: `MatterAddDeviceRequest` + `MatterAddDeviceExtension`. OS 커미셔너가 BLE·PASE·네트워크 프로비저닝을 수행한 뒤, extension 의 `commissionDevice(in:onboardingPayload:commissioningID:)` 로 **원본 onboarding payload 문자열을 그대로 앱에 전달**한다. 앱은 그 값을 변환 없이 `{pairing_code}` 로 POST 한다(OmniHub fabric 합류는 matter.js가 IP로). **✅ 라이브 검증 완료** — `MT:` QR 경로 실기기 성공(커밋 `bd22e9e`).
+- **Android = Home Mobile SDK(Play Services)**: `CommissioningClient` + `CommissioningService`. Play Services 커미셔너가 BLE+PASE+네트워크 프로비저닝을 수행하고 **Google Home fabric 합류 후 commissioning window 를 재개방**한 다음, `onCommissioningRequested(metadata)` 로 앱에 넘긴다. 가용 값 = `passcode`(long) · `networkLocation.{ipAddress, port}` · `deviceDescriptor.{vendorId, productId, deviceType}`. **discriminator 는 없다** → `{passcode, ip, port}` 필드군으로 POST(정본 `svc-matter.md DM2 §1`). 앱 책임: link-local(`fe80::/10`) 제외 + IPv6 zone suffix(`%30`) 제거, 사용 가능한 IP 가 없으면 주소 생략(서버 mDNS 폴백).
+- **Capacitor 커스텀 플러그인 필요**: 위 플랫폼 API는 웹뷰에서 직접 못 부른다 → **네이티브 커스텀 플러그인**으로 감싸 웹(`@omnihub/ui` 커미셔닝 UI)에서 호출하고, 결과 credential 을 받아 Gateway로 POST.
 - **인가**: 커미셔닝은 **`omnihub:resident`**(2026-06-22 critical→resident 하향, `auth.md §2.5`)라 모바일은 **별도 critical 승급 없이** 수행한다(BLE/네트워크 프로비저닝은 네이티브 담당, 인가 승급 불요).
-- **결과 수신**: `commissioning_result`는 WS 푸시(`frontend.md §10`). 모바일도 전역 WS 레인에서 토스트 수신.
+- **결과 수신**: 모바일은 **`GET /api/devices/commission/{commission_id}` 폴링이 정본**이다(2026-07-28). `POST` 의 `202` 는 접수일 뿐이므로, OS 통지(`sendCommissioningComplete()` / extension 정상 반환)는 `status:"ready"` 확인 후에만 호출한다. 권장 2~3초 간격·상한 90초. WS `commissioning_result` 푸시(`frontend.md §10`)는 웹·월패드 경로이며 모바일에서는 선택(토스트용).
 
 ### 1.4 ⚠️ 구현 시 확인할 열린 항목 (에스컬레이션 대상 아님)
 
-- **플랫폼 SDK가 "window 개방 + pairing code 추출"을 신뢰성 있게 허용하는가**: A의 세컨드 어드민 경로는 각 플랫폼 SDK가 커미셔닝 직후 우리 앱에 commissioning window 개방/페어링 코드 획득을 열어준다는 전제에 의존한다. `svc-matter.md §98`이 이미 "플랫폼 Matter 커미셔닝 API 구체 통합은 구현 시 확인"으로 표기 — **구현 시점 리스크로 등록**(설계 차단 아님). iOS/Android 각각 multi-admin/share 플로우 가용성 실측 필요.
+- ~~**플랫폼 SDK가 "window 개방 + pairing code 추출"을 신뢰성 있게 허용하는가**~~ → **✅ 종결(2026-07-28) — 리스크 자체가 오전제였음.** 플랫폼이 credential 을 직접 앱에 건네주므로 앱이 window 를 열 필요가 없다(iOS = onboarding payload 전달, Android = Play Services 가 window 재개방 후 passcode+IP+port 전달). 근거 = Google multi-admin 문서·공식 샘플앱 `AppCommissioningService.kt`(discriminator 미사용 `awaitEstablishPaseConnection(ip, port, passcode)`) · Apple `MatterAddDeviceExtensionRequestHandler`. iOS 는 실기기 라이브 검증 완료. 계약 정본 = `svc-matter.md DM2 §1`.
+- **Android 경로 실기기 검증 미완**: 계약·서버 구현은 확정됐으나 Play Services → 우리 서버 왕복은 실단말 미검증이다. 특히 ⓐ Play Services 가 보고하는 IP 가 서버에서 라우팅 가능한 대역인지(link-local 비율) ⓑ 재개방 window 의 유효 시간이 서버 커미셔닝 60초 예산과 맞는지 실측 필요. **구현 시점 리스크로 등록**(설계 차단 아님).
 
 ---
 
