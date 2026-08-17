@@ -23,7 +23,7 @@
 
 | 항목 | 준비 | 비고 |
 |---|---|---|
-| LLM 엔드포인트 | 호스트 **ollama** + `gemma4:latest` pull | `LLM_BASE_URL=http://host.docker.internal:11434/v1` (CLAUDE.md 기본 LLM) |
+| LLM 엔드포인트 | 호스트 **LM Studio** + `qwen/qwen3.5-9b` 로드(서버 on) | `LLM_BASE_URL=http://host.docker.internal:1234/v1` · `LLM_REASONING_EFFORT=none` (CLAUDE.md 기본 LLM — 2026-07-17 Ollama→LM Studio, §P14). 타 OpenAI 호환 백엔드면 URL·모델명만 교체 |
 | Matter 기기 | **`matter-sim`** (`MATTER_SIM_SPACES=living`) | 페어링 코드 HTTP `:5600` 조회. 데이터 준비 불요(sim 자가 제공) |
 | 신원 | **Gateway 검증엔 실 aib-auth+Tyk 필수**(mock 신원 우회 폐지, 2026-06-24) | Matter/Agent/Frontend 단독 검증은 인증 불요 |
 

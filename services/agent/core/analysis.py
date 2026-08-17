@@ -17,8 +17,12 @@ class AnalysisGraph:
     """사용자 대화 이력에서 반복 패턴을 분석하여 자동화 제안을 생성하는 배치 분석 그래프"""
 
     def __init__(self):
-        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-        model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
+        # 폴백 = 확정 규격 핀 — agent_core 와 동일(LM Studio 서빙 qwen3.5 9B MLX)
+        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:1234/v1")
+        model = os.getenv("LLM_MODEL", "qwen/qwen3.5-9b")
+        # 하이브리드 추론 제어 — agent_core 와 동일 정책(LLM_REASONING_EFFORT, 빈값=미전송)
+        reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
+        llm_extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         self._llm = ChatOpenAI(
             base_url=base_url,
             api_key="none",
@@ -27,6 +31,7 @@ class AnalysisGraph:
             # 폭주 생성·스톨 백스톱 — agent_core 와 동일 정책(§P13 운영 리스크)
             max_tokens=int(os.getenv("LLM_MAX_TOKENS", "2048")),
             timeout=float(os.getenv("LLM_REQUEST_TIMEOUT", "180")),
+            **llm_extra,
         )
 
     async def analyze(

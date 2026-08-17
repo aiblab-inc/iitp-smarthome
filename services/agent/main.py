@@ -1390,7 +1390,7 @@ async def warmup_llm(agent_core):
         return
     attempts = int(os.getenv("LLM_WARMUP_ATTEMPTS", "10"))
     delay = float(os.getenv("LLM_WARMUP_RETRY_SEC", "6"))
-    model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
+    model = os.getenv("LLM_MODEL", "qwen/qwen3.5-9b")   # 폴백 = 확정 규격 핀(agent_core 와 동일)
     for i in range(1, attempts + 1):
         try:
             t0 = time.monotonic()

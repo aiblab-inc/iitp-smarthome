@@ -2,6 +2,7 @@
 
 > 목적: 프롬프트 트랙(P1~P13, `plan-agent-prompt-tuning.md`) 적용 후 **기본 LLM 구성 선정**.
 > 결론(사용자 확정): **`qwen3.5:9b-mlx` + `LLM_PROMPT_LANG=en`** 으로 교체(`73a8180`).
+> ⚠️ **스냅샷 문서(2026-07-05 시점).** 본문의 모델 표기·수치는 **Ollama 서빙 + thinking on** 기준이다. 이후 2026-07-17 에 서빙 백엔드가 LM Studio 로 바뀌고 thinking 이 오프(`LLM_REASONING_EFFORT=none`)로 핀되며 지연 기준선이 이동했다 → 현행 정본 = `plan-agent-prompt-tuning.md` **§P14**(같은 하네스로 재검증, 라운드 평균 3~4×↓). 모델 자체는 변경 없음.
 > 하네스 = `tools/agent-bench/ab_orchestrate.sh` + 드라이버 4종(`ab_run.py`·`ph_run.py`·`ladder_run.py`·`l5_run.py`) — 런별로 agent 를 env 교체 재기동(warmup 대기) → 발화 구동 → **행동 자동판정** + `metric.stage` 지연 분해 저장. 원자료 = `tools/agent-bench/{ab,ph,ladder,l5}_results/`(미커밋, 하네스로 재생성 가능).
 
 ---

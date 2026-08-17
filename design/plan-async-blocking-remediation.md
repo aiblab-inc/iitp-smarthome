@@ -1,5 +1,14 @@
 # Agent async 블로킹 I/O 일괄 해소 — 구현 플랜
 
+> ## ✅ 구현 완료 — 이 플랜은 종결됐다 (상태 확인 2026-08-17)
+>
+> **아래 체크박스는 미체크로 남아 있으나, 목표 상태는 코드에서 이미 달성됐다.** 실행 당시 문서만 갱신되지 않은 것으로 판단한다.
+>
+> - **완료 판정 정본 = 회귀 가드** `services/agent/test_no_blocking_io_in_async.py` — `KNOWN_PENDING == set()` 이고 통과한다. 이 가드의 계약이 "현재 위반 == `KNOWN_PENDING` 정확 일치"이므로, 통과 = **`async def` 본문의 미래핑 blocking I/O 현재 0건**. 소스 주석도 "Task 7 완료 — 빈 집합. 이제 순수 회귀 가드: 신규 async 위반 0 영구 강제."
+> - **체크박스는 의도적으로 미체크 유지** — 단계별(Step 단위) 실행 증적을 사후 재확인하지 않았으므로, 하지 않은 검증을 표시로 주장하지 않는다. 개별 스텝의 이행 여부가 필요하면 git 이력에서 확인할 것.
+> - **이 문서의 남은 값** = ① 변환 모양 3종(A/B/C)과 DB 쓰기 동시성 정책의 근거 ② 향후 유사 트랙의 템플릿. 신규 async 위반이 생기면 가드가 즉시 실패시키므로 **재개(re-open)는 불필요**하다.
+> - 설계 정본 측 상태 = `design/svc-agent.md` §"기존 잠재 버그 — async 함수 내 동기 I/O"(동일 정정 배너 게시).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: `superpowers:subagent-driven-development`(권장) 또는 `superpowers:executing-plans`로 태스크 단위 구현. 스텝은 체크박스(`- [ ]`)로 추적.
 
 **Goal:** `services/agent`의 `async def` 함수 안에서 미래핑 호출되는 동기 blocking I/O 24곳(B1~B24)을 `asyncio.to_thread`로 일괄 비블로킹화하고, 회귀를 정적 가드로 영구 차단한다.

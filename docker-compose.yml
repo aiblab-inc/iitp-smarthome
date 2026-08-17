@@ -169,8 +169,8 @@ services:
       OMNIHUB_AGENT_GRPC: "agent:50052"
       OMNIHUB_GATEWAY_GRPC: "gateway:50051"
       OMNIHUB_MATTER_GRPC: "matter:50053"
-      LLM_BASE_URL: "http://host.docker.internal:11434/v1"
-      LLM_MODEL: "${LLM_MODEL:-qwen3.5:9b-mlx}"        # 기본 모델(2026-07-05 프롬프트 트랙 벤치로 교체: 표준+약국+사다리 정확·무토큰폴백 0·합산 최속권 — plan-agent-prompt-tuning §P12)
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://host.docker.internal:1234/v1}"  # LM Studio (MLX 엔진, 2026-07-17 Ollama→LM Studio 전환)
+      LLM_MODEL: "${LLM_MODEL:-qwen/qwen3.5-9b}"       # 기본 모델 = qwen3.5 9B MLX(2026-07-05 프롬프트 트랙 벤치로 채택 — plan-agent-prompt-tuning §P12), LM Studio 식별자
       # LLM 기동 워밍업(백엔드-무관 프리로드) — 첫 발화 콜드 로드 방지. 상주(keep_alive)는 백엔드 소관.
       # 클라우드·항상-웜 백엔드에선 LLM_WARMUP=0 으로 끈다(재시작마다 유료 호출 낭비 방지).
       LLM_WARMUP: "${LLM_WARMUP:-1}"                    # 0/false=비활성
@@ -179,6 +179,9 @@ services:
       # §P13 폭주 생성·스톨 백스톱 — max_tokens=끝없는 생성 캡, timeout=청크 간 read 캡(초)
       LLM_MAX_TOKENS: "${LLM_MAX_TOKENS:-2048}"
       LLM_REQUEST_TIMEOUT: "${LLM_REQUEST_TIMEOUT:-180}"
+      # qwen3.5 하이브리드 추론(thinking) 제어 — none=오프(정형 턴 지연 최소화·max_tokens 잠식 방지).
+      # none|low|medium|high, 빈값=파라미터 미전송(백엔드 기본=on). LM Studio 전환(2026-07-17)과 세트.
+      LLM_REASONING_EFFORT: "${LLM_REASONING_EFFORT:-none}"
       # P12(plan-agent-prompt-tuning) — 시스템 프롬프트 정적부 언어 스위치(ko|en, core/prompts.py).
       # 기본 = en(2026-07-05, qwen3.5 채택과 세트: qwen 은 en 에서 지연↓ + L5 능력경계 거절 통과 —
       # ko 는 사다리 L5 우회 실측). 사용자 응답은 양 변형 모두 한국어 강제.

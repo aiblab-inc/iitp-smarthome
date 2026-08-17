@@ -7,7 +7,7 @@
 
 ## 전제
 
-- 스택 기동 + **host Ollama**(agent `LLM_BASE_URL=host.docker.internal:11434`, 기본 `gemma4:26b-mlx`).
+- 스택 기동 + **host LM Studio**(agent `LLM_BASE_URL=host.docker.internal:1234`, 기본 `qwen/qwen3.5-9b` · `LLM_REASONING_EFFORT=none` — 2026-07-17 Ollama→LM Studio 전환, `plan-agent-prompt-tuning.md` §P14).
 - **커미셔닝은 home-seed에 위임** — 드라이버 실행 전에 반드시 선행.
 
 ## 실행

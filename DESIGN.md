@@ -606,9 +606,10 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 ## D10 — LLM 인프라 및 다중 백엔드 설계 ✅
 
-*   세부 드라이버 추상화 및 백엔드(Ollama, vLLM, SGLang RadixAttention) 설정 정책은 기존 규격과 동일합니다.
+*   세부 드라이버 추상화 및 백엔드(**LM Studio**(현행 운영 핀) / Ollama / vLLM / SGLang RadixAttention) 설정 정책은 기존 규격과 동일합니다.
 *   **격리 경계 강화**: 외부 LLM 호환 엔진(HTTP/TCP)과의 통신은 오직 `AgentService` 내부 드라이버 내에서만 로컬 루프백(`127.0.0.1`)으로 제한되며, 타 서비스는 오직 `core-net` 격리된 gRPC(TCP `agent:50052`)를 통해서만 대화합니다.
-*   **기본 LLM 모델 락인(Lock-in)**: 에이전트 서비스가 이용하는 기본 LLM 모델은 `qwen3.5:9b-mlx`(+ 시스템 프롬프트 정적부 `LLM_PROMPT_LANG=en`)로 고정하며, `LLM_MODEL` 환경 변수가 누락되었을 때의 Fallback 값으로 지정합니다. (2026-07-05 교체 — 구 gemma4:latest→gemma4:26b-mlx→현행. 근거 = 표준 3발화·약국 ext·난이도 사다리 3종 벤치 종합: 전건 정확·무토큰 폴백 0·합산 최속권, 정본 `design/plan-agent-prompt-tuning.md` §P12. ⚠️ qwen 은 ko 프롬프트에서 L5 능력경계 우회 실측 — en 세트 유지)
+*   **기본 LLM 모델 락인(Lock-in)**: 에이전트 서비스가 이용하는 기본 LLM 모델은 **qwen3.5 9B MLX**(+ 시스템 프롬프트 정적부 `LLM_PROMPT_LANG=en` + 하이브리드 thinking 오프 `LLM_REASONING_EFFORT=none`)로 고정하며, `LLM_MODEL` 환경 변수가 누락되었을 때의 Fallback 값으로 지정합니다. (2026-07-05 모델 교체 — 구 gemma4:latest→gemma4:26b-mlx→현행. 근거 = 표준 3발화·약국 ext·난이도 사다리 3종 벤치 종합: 전건 정확·무토큰 폴백 0·합산 최속권, 정본 `design/plan-agent-prompt-tuning.md` §P12. ⚠️ qwen 은 ko 프롬프트에서 L5 능력경계 우회 실측 — en 세트 유지)
+    *   **2026-07-17 서빙 백엔드 교체(§P14)**: Ollama → **LM Studio**(동일 qwen3.5 9B MLX). 이에 따라 Fallback 값 표기도 LM Studio 식별자 `qwen/qwen3.5-9b`, 엔드포인트 `:1234/v1` 로 갱신. thinking 오프는 `reasoning_effort` 파라미터만 유효(`chat_template_kwargs`·`/no_think` 무동작 실측) — 재검증 = ab 1런 + 난이도 사다리 3런, 판정 축 전건 유지·라운드 평균 지연 3~4×↓. 정본 = `design/plan-agent-prompt-tuning.md` §P14
 *   **최종 에이전트 아키텍처 확정 (단일 7B LLM + Fast-Path Bypass)**: 
     *   로컬 GPU 자원(VRAM 8GB~12GB) 보호 및 CCTV NVENC 인코딩 프로세스와의 안정적 공존을 위해 **단일 고성능 LLM(7B, gemma4:latest) 기반의 LangGraph 아키텍처(옵션 1)**를 최종 기둥으로 삼습니다. (상시 VRAM 점유 약 5.5GB 이하)
     *   단일 7B 모델 통과에 따른 단순 물리 제어 명령 지연(1.2s~1.8s)을 원천 차단하기 위해, Gateway 진입로 또는 Agent 초입 레이어에 **초경량 정규표현식(Regex)/딕셔너리 기반 Fast-Path Bypass Parser**를 통합합니다.

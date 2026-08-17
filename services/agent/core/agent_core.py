@@ -526,16 +526,23 @@ class AgentCore:
         self.service_health: Dict[str, bool] = {}
 
         # Configure LLM Client
-        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-        model = os.getenv("LLM_MODEL", "qwen3.5:9b-mlx")
+        # 폴백 = 확정 규격 핀(DESIGN.md 기본 LLM 모델 락인) — LM Studio 서빙 qwen3.5 9B MLX.
+        base_url = os.getenv("LLM_BASE_URL", "http://127.0.0.1:1234/v1")
+        model = os.getenv("LLM_MODEL", "qwen/qwen3.5-9b")
         # 폭주 생성 백스톱(plan-agent-prompt-tuning §P13 운영 리스크, 라이브 실측 2026-07-05):
         # max_tokens = 흐르는 폭주(끝없는 생성) 캡 · timeout = 스톨 스트림(httpx read=청크 간) 캡.
         # 정상 턴은 수백 토큰·수십 초라 여유폭 큼 — 병리적 생성만 자른다. 둘은 상보적이며,
         # 취소 전파(_llm_node async 화)와 함께 단일 러너 LLM 서버의 무한 점유를 3중 차단.
         max_tokens = int(os.getenv("LLM_MAX_TOKENS", "2048"))
         request_timeout = float(os.getenv("LLM_REQUEST_TIMEOUT", "180"))
+        # 하이브리드 추론(thinking) 제어 — OpenAI 호환 reasoning_effort(none|low|medium|high).
+        # LM Studio 실측: none=추론 완전 오프(reasoning_content 0토큰). 빈값=파라미터 미전송(백엔드 기본).
+        # chat_template_kwargs·/no_think 는 LM Studio qwen3.5 에서 무동작 — reasoning_effort 가 유일 경로.
+        reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
+        llm_extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         log.info("Initializing LangChain ChatOpenAI client", base_url=base_url, model=model,
-                 max_tokens=max_tokens, request_timeout=request_timeout)
+                 max_tokens=max_tokens, request_timeout=request_timeout,
+                 reasoning_effort=reasoning_effort or None)
         self.llm = ChatOpenAI(
             base_url=base_url,
             api_key="none",
@@ -543,6 +550,7 @@ class AgentCore:
             temperature=0.1,
             max_tokens=max_tokens,
             timeout=request_timeout,
+            **llm_extra,
         )
         self.llm_auto = ChatOpenAI(
             base_url=base_url,
@@ -551,6 +559,7 @@ class AgentCore:
             temperature=0.0,
             max_tokens=max_tokens,
             timeout=request_timeout,
+            **llm_extra,
         )
 
         # 기동 시 self_heal로 이미 로드된 extension 도구 사전 등록

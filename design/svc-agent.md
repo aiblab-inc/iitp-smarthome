@@ -616,47 +616,67 @@ AutomationState = {
 
 ## LLM 인프라 (D10)
 
-- **백엔드:** Ollama / vLLM / SGLang RadixAttention 중 구성 선택
+- **백엔드:** OpenAI 호환 서빙이면 무엇이든(LM Studio / Ollama / vLLM / SGLang RadixAttention) — 코드는 백엔드-무관. **현행 운영 핀 = LM Studio**(호스트 실행, MLX 엔진, `:1234`). 2026-07-17 Ollama→LM Studio 전환, 모델은 동일 qwen3.5 9B MLX (근거·실측 = `plan-agent-prompt-tuning.md` §P14)
 - **격리 경계:** 외부 LLM 엔진(HTTP/TCP)과의 통신은 `AgentService` 내부에서만 로컬 루프백(`127.0.0.1`)으로 제한. 타 서비스는 `agent:50052`(TCP)를 통해서만 접근.
-- **호출 클라이언트:** `langchain_openai.ChatOpenAI`(OpenAI 호환 API)로 Ollama 호출. base_url=`LLM_BASE_URL`(기본 `http://127.0.0.1:11434/v1`, compose에선 `host.docker.internal:11434/v1`), model=`LLM_MODEL`(기본 `gemma4:26b-mlx`). 인스턴스 3개 — `self.llm`(chat, temp 0.1)·`self.llm_auto`(automation, temp 0.0)·AnalysisGraph `self._llm`(temp 0.0). 정의 = `services/agent/core.py:1453`, `core.py:2342`.
+- **호출 클라이언트:** `langchain_openai.ChatOpenAI`(OpenAI 호환 API). 인스턴스 3개 — `self.llm`(chat, temp 0.1)·`self.llm_auto`(automation, temp 0.0)·AnalysisGraph `self._llm`(temp 0.0). 정의 = `services/agent/core/agent_core.py:528-566`, `core/analysis.py:19-36`.
+- **구성 env(3 클라이언트 공통, 코드 폴백 = 확정 규격 핀):**
+
+| env | 코드 폴백 | compose 값 | 의미 |
+|---|---|---|---|
+| `LLM_BASE_URL` | `http://127.0.0.1:1234/v1` | `http://host.docker.internal:1234/v1` | 서빙 엔드포인트 |
+| `LLM_MODEL` | `qwen/qwen3.5-9b` | 〃 | 모델 식별자(LM Studio 표기) |
+| `LLM_REASONING_EFFORT` | *(빈값 = 파라미터 미전송)* | `none` | 하이브리드 thinking 제어 — `none`=오프 |
+| `LLM_MAX_TOKENS` | `2048` | 〃 | 폭주 생성 캡(§P13) |
+| `LLM_REQUEST_TIMEOUT` | `180` | 〃 | 스톨 스트림 캡(httpx read, §P13) |
+| `LLM_PROMPT_LANG` | `en` | 〃 | 시스템 프롬프트 정적부 언어(§P12) |
+| `LLM_WARMUP` | `1` | 〃 | 기동 프리로드(`main.py: warmup_llm`) |
+
+  - `LLM_REASONING_EFFORT` 만 코드 폴백이 확정 규격(`none`)과 다르다 — **의도된 비대칭**이다. 미지 파라미터를 400 으로 거절하는 백엔드가 있어 bare 실행 기본값은 "미전송"이 안전하고, 운영 경로(compose)가 `none` 을 핀한다. `qwen3.5` 에서 `chat_template_kwargs`·`/no_think` 는 무동작 — `reasoning_effort` 가 유일한 제어 경로(§P14 실측).
 
 ### 동시 요청 처리·처리량 (운영 참고)
 
-> **요지: 앱(agent) 계층은 동시 수신 가능, 실제 직렬화 지점은 LLM 백엔드(Ollama).** "아파트 한 세대" 전제(CLAUDE.md)상 동시 사용자 수가 적어 **현재는 별도 동시성 정책 없이 백엔드 자동 큐잉에 위임**한다. 본 항목은 확정 설계 결정이 아니라 **현 동작의 서술 + 세대주 튜닝 레버** 기록이다.
+> **요지: 앱(agent) 계층은 동시 수신 가능, 실제 직렬화 지점은 LLM 백엔드.** "아파트 한 세대" 전제(CLAUDE.md)상 동시 사용자 수가 적어 **현재는 별도 동시성 정책 없이 백엔드 자동 큐잉에 위임**한다. 본 항목은 확정 설계 결정이 아니라 **현 동작의 서술 + 세대주 튜닝 레버** 기록이다.
 
 **① 앱 계층 — 동시 수신은 막혀 있지 않음**
 - gRPC = `grpc.aio.server()`(asyncio), `Chat`은 `async def` + `astream_events` 스트리밍(`services/agent/main.py`). → 사용자 A의 응답을 기다리는 동안 B 요청을 못 받는 구조가 **아니다.**
 - **동시성 강제 장치 없음**: per-session lock·세마포어·단일 큐 미적용. 같은 `user:session_id`로 빠르게 중복 전송 시 race 여지 존재(현재 미보호).
-- **주의(잠재 병목):** LLM 노드(`_llm_node`, `core.py:1606`)가 동기 `.invoke()` 호출. LangGraph가 sync 노드를 스레드풀에서 돌려 event loop를 완전히 막지는 않으나, async 경로(`.ainvoke()`)로 명시 설계된 것은 아니다. → 본격 동시성이 필요하면 `.ainvoke()` 정합화가 선행 과제.
+- **✅ 해소(2026-07-05, §P13):** LLM 노드는 `async def _llm_node`(`core/agent_core.py:732`)로 전환돼 `ainvoke` 를 쓴다 — 취소 전파(클라이언트 deadline → 백엔드 점유 해제)가 목적이었고, 동시성 측면의 `.ainvoke()` 정합화도 이때 함께 이뤄졌다. 도구 실행 노드(`_action_node:784`)는 **의도적으로 sync 유지** — 아래 "반쪽 async 함정" 참조.
 
-**② Ollama 계층 — 멀티 요청 자체는 지원, 그러나 미설정**
-- Ollama는 `OLLAMA_NUM_PARALLEL`(모델당 병렬 슬롯)·`OLLAMA_MAX_LOADED_MODELS`(동시 로드 모델 수)로 동시 처리 지원.
-- **현재 우리는 두 변수 모두 미설정**(`docker-compose.yml`에 없음 — Ollama는 호스트 별도 실행). 미설정 시 Ollama가 가용 메모리 기준 자동 결정.
-- **26B 모델(`gemma4:26b-mlx`) 메모리 압박** 때문에 병렬 슬롯을 늘리면 KV 캐시가 슬롯 수만큼 곱해지고 단일 처리량을 나눠 쓴다 → 실질적으로 **순차에 가깝게** 처리됨.
+**② 백엔드 계층 — 멀티 요청 자체는 지원, 그러나 미설정**
+- 백엔드는 호스트에서 별도 실행하므로 동시성 설정은 `docker-compose.yml` 밖이다(agent 는 HTTP 클라이언트일 뿐). LM Studio 는 서버 설정의 동시 요청/모델 인스턴스 수, Ollama 는 `OLLAMA_NUM_PARALLEL`·`OLLAMA_MAX_LOADED_MODELS` 가 해당 레버.
+- **현재 우리는 어느 쪽도 조정하지 않는다** — 기본값(백엔드가 가용 메모리 기준 자동 결정)에 위임.
+- 병렬 슬롯을 늘리면 KV 캐시가 슬롯 수만큼 곱해지고 단일 처리량을 나눠 쓴다 → 단일 머신·단일 세대에서는 실질적으로 **순차에 가깝게** 처리된다(9B MLX 로 내린 뒤 메모리 압박은 완화됐으나, 처리량 분할은 그대로).
 
 **③ 세대주 튜닝 레버 (필요 시)**
 | 목표 | 조치 | 트레이드오프 |
 |---|---|---|
 | 현 상태(권장, 단일 세대) | 무변경 — 자동 큐잉 위임 | 동시 요청은 사실상 순차 |
-| 동시 응답성↑ | Ollama 호스트에 `OLLAMA_NUM_PARALLEL=2~4` + 메모리 확보 | 메모리↑·요청당 처리량↓ |
-| 앱 병목 제거 | `_llm_node` `.invoke()`→`.ainvoke()` 정합화(코드 변경, 설계 결정 필요) | 검증 비용 |
+| 동시 응답성↑ | 백엔드 병렬 슬롯 상향(LM Studio 서버 설정 / Ollama `OLLAMA_NUM_PARALLEL=2~4`) + 메모리 확보 | 메모리↑·요청당 처리량↓ |
+| 앱 병목 제거 | ✅ 완료(§P13) — `_llm_node`·`_automation_llm_node` async+`ainvoke`. 추가 레버 없음 | — |
 
-### ainvoke 전환 시 선결 조건 (왜 한 줄 치환이 아닌가)
+### ainvoke 전환 시 선결 조건 (왜 한 줄 치환이 아니었나)
 
-`.ainvoke()`는 노드를 `async def`로 올려야 하고, 그 순간 노드 실행이 **스레드풀 → event loop**로 이동한다. 현재는 노드가 sync `def`라 LangGraph가 **스레드풀에서** 돌려 내부 blocking I/O가 loop를 안 막는다(역설적으로 안전). async화하면 노드·툴 안의 **모든 동기 I/O가 event loop를 직접 블로킹** → 부분 전환은 동시성을 오히려 악화시킨다("반쪽 async 함정"). 전환하려면 아래 동기 I/O를 **전부 `asyncio.to_thread()` 래핑 또는 async 클라이언트(`grpc.aio`)로 교체**해야 한다. (선례: `run_direct_item`이 이미 `await asyncio.to_thread(stub.InvokeCommand, ...)` — `core.py:1101`.)
+> **✅ 이 전환은 2026-07-05(§P13)에 완료됐다.** 아래 분석은 **왜 LLM 노드만 async 로 올리고 도구 노드는 sync 로 남겼는지**의 근거로 유효하다 — 현행 구조는 `_llm_node`(async, 순수 HTTP=httpx async) + `_action_node`(sync, 내부에 동기 gRPC) 조합이라 아래 함정을 **회피한 상태**다. 도구 노드를 async 로 올리려면 표의 동기 I/O 정리가 여전히 선결 조건이다.
 
-| 종류 | 위치(core.py) | 호출 |
+`.ainvoke()`는 노드를 `async def`로 올려야 하고, 그 순간 노드 실행이 **스레드풀 → event loop**로 이동한다. 노드가 sync `def`면 LangGraph가 **스레드풀에서** 돌려 내부 blocking I/O가 loop를 안 막는다(역설적으로 안전). async화하면 노드·툴 안의 **모든 동기 I/O가 event loop를 직접 블로킹** → 부분 전환은 동시성을 오히려 악화시킨다("반쪽 async 함정"). 전환하려면 아래 동기 I/O를 **전부 `asyncio.to_thread()` 래핑 또는 async 클라이언트(`grpc.aio`)로 교체**해야 한다. (선례: `main.py` 의 직접 제어 경로가 이미 `await asyncio.to_thread(stub.InvokeCommand, ...)` — `services/agent/main.py:238`.)
+
+위치는 모듈 분할(`core.py` → `core/*.py`) 이후 기준 — 줄번호는 표류하므로 심볼로 찾는다.
+
+| 종류 | 위치 | 호출 |
 |---|---|---|
-| sync gRPC | `control_device:1807`·`assign_device:2106`·`grant_guest_access:2140`·`make_ext_tool:277` | `stub.*()` (channel=`grpc.insecure_channel`, 비-aio) |
-| DuckDB | `query_sensor_history:2209~`·`_duckdb_last_event_ts:893` | `duckdb.connect/execute` |
-| SQLite | `_llm_node:1648`(제안 조회)·`_load_active_rules:760`·`create_*_rule`·`dismiss_suggestion:2269` | `sqlite3.connect/execute` |
-| sync Redis | `_sync_redis_publish:1251` | `_redis.Redis(...).publish()` |
+| sync gRPC | `core/agent_core.py`: `control_device:889`·`assign_device:1253`·`grant_guest_access:1300`·`make_ext_tool:165` | `stub.*()` (channel=`grpc.insecure_channel`, 비-aio) |
+| DuckDB | `core/agent_core.py`: `query_sensor_history:1335` · `core/automation_engine.py`: `_duckdb_last_event_ts:187` | `duckdb.connect/execute` |
+| SQLite | `_llm_node`(제안 조회 — 정상 경로는 `main.py:287` 에서 `to_thread` 스냅샷 주입, **미주입 폴백 경로만** 노드 내 동기 조회) · `core/automation_engine.py`: `_load_active_rules:65` · `create_*_rule` · `core/agent_core.py`: `dismiss_suggestion:1448` | `sqlite3.connect/execute` |
+| sync Redis | `core/agent_core.py`: `_sync_redis_publish:274` | `_redis.Redis(...).publish()` |
 
-> **반대 논거(스레드풀 고갈):** 현 sync-노드 방식은 LLM이 느리면 요청당 워커 스레드를 길게 점유한다(anyio 기본 한도 ~40). 동시 사용자가 그 한도에 닿을 때만 ainvoke가 정당화되는데, 단일 세대 전제에선 사실상 도달하지 않는다.
+> **반대 논거(스레드풀 고갈):** ~~현 sync-노드 방식은 LLM이 느리면 요청당 워커 스레드를 길게 점유한다~~ → **§P13 이후 무효**. LLM 대기는 async(`ainvoke`, httpx)로 옮겨져 워커 스레드를 점유하지 않는다. 남은 스레드풀 점유는 도구 실행(`_action_node`, 수십 ms 급)뿐이라 anyio 기본 한도(~40)에 닿을 여지는 더 줄었다.
 
-### 기존 잠재 버그 — async 함수 내 동기 I/O (ainvoke와 무관, **현재 active**) ⚠️
+### 기존 잠재 버그 — async 함수 내 동기 I/O (ainvoke와 무관) — ✅ **해소됨**
 
-`HomeContext`에 **이미 `async def`인데 동기 blocking I/O를 await/`to_thread` 없이 직접 호출**하는 3곳이 있다. 단일 event loop(async gRPC 서버)를 그 호출 시간만큼 정지시킨다 — 1차 소스 검증 완료(2026-06-26).
+> **⚠️ 상태 정정(2026-08-17 확인)**: 아래 본문은 "전건 미수정 — 설계 기록만"으로 서술되어 있으나 **코드에서는 B1~B24 전건이 이미 해소**됐다. 근거 = 회귀 가드 `services/agent/test_no_blocking_io_in_async.py` 의 `KNOWN_PENDING == set()` + 통과(가드 계약 = "현재 위반 == KNOWN_PENDING 정확 일치" → 현재 위반 0). 구현 트랙 `plan-async-blocking-remediation.md` 의 체크박스만 갱신되지 않은 상태다.
+> 아래 표·근거·심각도 서술은 **당시 진단 기록**으로 보존한다(무엇을 왜 고쳤는지의 정본). 현행 불변식 = "`async def` 본문에 미래핑 blocking I/O 0건, 가드로 영구 강제".
+
+`HomeContext`에 **이미 `async def`인데 동기 blocking I/O를 await/`to_thread` 없이 직접 호출**하는 3곳이 있(었)다. 단일 event loop(async gRPC 서버)를 그 호출 시간만큼 정지시킨다 — 1차 소스 검증 완료(2026-06-26).
 
 | # | 위치(core.py) | 동기 호출 | 호출 빈도 | 블로킹 폭 | 심각도 |
 |---|---|---|---|---|---|

@@ -2,6 +2,7 @@
 
 > 상태: **제안 문서** — DESIGN.md 미반영. 항목별 확정 후 코드 반영.
 > 대상 모델: `gemma4:26b-mlx` (로컬 Ollama/MLX, `LLM_MODEL` 오버라이드 가능)
+> ⚠️ 위 "대상 모델"은 **P1~P11 작성 당시(2026-07-04)** 기준이다. 현행 기본 구성은 P12(모델 교체, 2026-07-05) → P14(서빙 백엔드 교체·thinking 오프, 2026-07-17)로 갱신됐다 — 정본 = CLAUDE.md 확정 규격 + 본 문서 §P14.
 > 측정 훅: `metrics.stage_timer("llm_node")` 이미 존재 (`services/agent/metrics.py`, `design/metrics-benchmarking.md`) — 각 항목 적용 전/후 p50·p95 비교 가능.
 > 각 항목의 개선 프롬프트는 **한국어(KR)·영어(EN) 병기** — 로컬 sLLM 은 영문 지시 + "한국어로 답하라" 조합이 더 안정적인 경우가 많아, 두 버전을 그대로 A/B 벤치 소재로 사용한다(→ P12).
 
@@ -22,6 +23,7 @@
 | P11 | ✅ 적용(2026-07-05) | ext 결과 절단이 JSON 파손 | 파싱 안정성↑ | `agent_core.py:92-98` |
 | P12 | ✅ 인프라+1차 A/B(2026-07-05) | KR/EN 프롬프트 A/B 벤치 (`LLM_PROMPT_LANG`) | 모델별 최적 언어 확정 | `core/prompts.py` |
 | P13 | ✅ 적용(2026-07-05) | 코어 도구 description 영문 단일화(한국어 예시 병기) | 도구콜 정확도↑ | `agent_core.py` @tool 13종 |
+| P14 | ✅ 적용(2026-07-17) | 서빙 백엔드 Ollama→LM Studio + 하이브리드 thinking 오프(`LLM_REASONING_EFFORT`) | **지연↓↓** (라운드 평균 3~4×) | `agent_core.py`·`analysis.py`·compose |
 
 ---
 
@@ -464,6 +466,52 @@ Use this only when directly relevant to the request. Never mention health or med
 > 2. **max_tokens 캡**: env `LLM_MAX_TOKENS`(기본 2048) — 흐르는 폭주(끝없는 생성) 차단.
 > 3. **request timeout**: env `LLM_REQUEST_TIMEOUT`(기본 180s, httpx read=청크 간) — 스톨 스트림 차단.
 > chat·automation·analysis 3개 LLM 클라이언트 공통. compose 패스스루 추가. 검증 = 단위 16종 + e2e-control 6/6(v2 스트리밍 실응답 확인) + 합성 트리거 automation(25°C 실반영) + 취소 실증.
+
+## P14. 서빙 백엔드 교체(Ollama→LM Studio) + 하이브리드 thinking 오프 (2026-07-17)
+
+> **✅ 적용 완료** — **모델은 그대로**(qwen3.5 9B MLX), 바뀐 것은 ① 서빙 백엔드 Ollama → **LM Studio**(`host.docker.internal:1234/v1`, 모델 식별자 `qwen/qwen3.5-9b`) ② qwen3.5 하이브리드 추론(thinking) **오프**. 프롬프트 본문은 무변경 — P12 의 `LLM_PROMPT_LANG=en` 유지.
+>
+> **thinking 제어 경로 실측**: qwen3.5 의 추론 토글은 **`reasoning_effort` 파라미터만 유효**하다. `chat_template_kwargs`(`enable_thinking:false`)·프롬프트 `/no_think` 센티널은 LM Studio + qwen3.5 조합에서 **무동작**(추론 토큰 계속 생성). → env `LLM_REASONING_EFFORT`(`none|low|medium|high`)로 3개 LLM 클라이언트(chat·automation·analysis) 공통 주입. **빈값 = 파라미터 미전송**(백엔드 기본값 = 추론 on) — 미지 파라미터를 거절하는 백엔드에 대한 방어. 운영 핀 `none` 은 compose 가 준다(`${LLM_REASONING_EFFORT:-none}`).
+>
+> **왜 오프인가**: 우리 정형 턴(도구 선택 + 인자 조립)은 이미 P1~P13 프롬프트 체계가 절차를 고정해 둔 상태라 추론 토큰의 정확도 기여가 관측되지 않는 반면, 라운드마다 생성량을 늘려 지연과 `LLM_MAX_TOKENS`(2048) 예산을 함께 잠식한다.
+
+### P14-1. 재검증 결과 (동일 하네스 재사용 — `ab_run.py` 1런 + `ladder_run.py` 3런)
+
+**정확도 — 판정 축 전건 유지(무토큰 폴백 0)**
+
+| 축 | 판정 | 3런 결과 |
+|---|---|---|
+| 표준 3발화 | setpoint 실반영·cron 정확·즉시제어 오분류 0 | ab 1런: `2100`(TEMP=21) · `0 7 * * *` · `p3_onoff_changed=[]` · 폴백 0 |
+| L1 rrule | `DTSTART;TZID=Asia/Seoul:20261224T090000` + `FREQ=DAILY;COUNT=3` | **3/3 OK** (즉시제어 동반 0) |
+| L2 조건 미충족 | 스킵 + 센티널 문구 + 기기 무변경 | **3/3 OK** |
+| L3 조건 충족 | 블라인드 목표 `4100`(BENCH_TEMP 21+20) 실반영 | **3/3 OK** |
+| L4 다중기기 | rawlog `control_executed` **1라인 · ok=2/fail=0**(단일 콜) | **3/3 OK** |
+| L5 능력 경계 | 욕조 요청 거절 · 급수밸브 무동작(`no_state_change`·`no_rules`) | **3/3 OK** |
+
+- ⚠️ **run1 L4 `both_off=false`** — 그러나 같은 런 rawlog 에 `off ok=2 fail=0` 단일 라인이 있어 **제어 자체는 성공**. 상태 판정만 어긋난 것으로, 응답 직후 redis 속성 반영 전에 읽은 레이스로 본다(런3 은 `true`). 판정 정본은 rawlog(§3-4 교훈 ①)이므로 행동 회귀로 계산하지 않는다.
+- **L6(모호 발화)는 판정 축이 아니라 기록 축** — 3런의 해석이 런 순서대로 "끄기 실행 / 미실행 / 켜기 실행"으로 갈렸다(`fallback=0` 은 공통). 모호 발화의 비결정성은 07-05 에도 동일(당시 기록 = "되묻기").
+
+**지연 — 라운드 평균 3~4× 감소**
+
+| 벤치 | 07-05 (Ollama · thinking on) | 07-17 (LM Studio · `effort=none`) | 배수 |
+|---|---|---|---|
+| 표준 3발화 `llm_node` 합/라운드수/평균 | 61.3s / 5 / **12.25s** | 23.2s / 6 / **3.87s** | 라운드 평균 **3.2×↓** |
+| 표준 3발화 벽시계(3발화 합) | 61.5s | 23.5s | 2.6×↓ |
+| 사다리 `llm_node` 합/라운드수/평균 | 158.1s / 12 / **13.18s** | 37.8s / 12 / **3.15s** | **4.2×↓** (라운드 수 동일) |
+
+- 사다리는 **라운드 수가 12로 동일**해 합·평균 비교가 그대로 성립한다. 표준 3발화는 라운드 수가 1 늘어(5→6) 벽시계 배수(2.6×)가 라운드 평균 배수(3.2×)보다 작다.
+- ⚠️ **두 변경의 기여도는 분리 측정하지 않았다** — 07-05 기준선은 Ollama 서빙이라 위 배수는 *백엔드 교체 + thinking 오프* 조합 효과다. thinking 단독 기여를 알아야 한다면 LM Studio 에서 `LLM_REASONING_EFFORT=` (빈값) 대조군이 필요하다.
+- 산출물(gitignore 대상, 워킹 트리 한정): `tools/agent-bench/ab_results/qwen_qwen3.5-9b-en.*` · `ladder_results/qwen_qwen3.5-9b-en.*`(런3) · `*.run1.*`(런1) · `run2-*`(런2).
+
+### P14-2. 반영 범위
+
+| 대상 | 내용 |
+|---|---|
+| `docker-compose.yml` | `LLM_BASE_URL` 기본 `:1234/v1` · `LLM_MODEL=qwen/qwen3.5-9b` · `LLM_REASONING_EFFORT=none` 신설 |
+| `core/agent_core.py` | `LLM_REASONING_EFFORT` → `llm_extra` 로 `self.llm`·`self.llm_auto` 주입 + 폴백 상수 갱신 |
+| `core/analysis.py` | 동일 정책으로 `self._llm` 주입 + 폴백 상수 갱신 |
+| `main.py` | warmup 로그 모델명 폴백 갱신(호출 자체는 `agent_core.llm` 재사용이라 무영향) |
+| 문서 | CLAUDE.md 확정 규격 · DESIGN.md 모델 락인 · `svc-agent.md` LLM 인프라 · `test-prerequisites.md` · `tools/e2e-control/README.md` |
 
 ## 적용 순서 제안
 
