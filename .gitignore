@@ -31,8 +31,6 @@ yarn-error.log*
 packages/proto/**/*_pb2.py
 packages/proto/**/*_pb2_grpc.py
 packages/proto/**/*_pb2.pyi
-packages/proto/**/*.js
-packages/proto/**/*.d.ts
 !packages/proto/**/*.proto
 
 # =============================================================================

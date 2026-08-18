@@ -29,6 +29,18 @@
 | 프론트엔드 | 정본 = `frontend/web`(React Router SPA) + `frontend/wallpad`·`frontend/mobile` + 공유 `packages/ui`(워크스페이스). 점검·디버깅 기준 = 운영 SPA + 공유 logger 구조화 로그(구 Gateway `/debug`·`debug.html` WS 콘솔은 2026-06-29 제거 — innerHTML XSS 표면). 구 `services/frontend`는 제거됨 |
 | ext-tools Kakao | 라이브 운영 전제(운영자 제공): `KAKAO_REST_API_KEY`(카카오 developers REST 키, `.env`·미커밋) + 세대 주소(`PUT /api/household` → `state:home:household.address`). 부재 시 코드·단위검증만, 라이브 E2E 이연 |
 
+## 새 워크트리 부트스트랩
+
+생성 코드(`*.pb.go`·`*_pb2.py`)와 시크릿은 git 미추적이라 `git worktree` 체크아웃은 **빈 상태로 출발**한다. 새 워크트리에서 처음 작업할 때 순서대로:
+
+1. `cp <메인 체크아웃>/.env .env` · `cp <메인 체크아웃>/.npmrc .npmrc` — 미커밋 시크릿(`KAKAO_REST_API_KEY`·S2S·GitLab npm deploy token). 누락 시 각각 geocode 무동작 · `docker compose build`(web) 실패.
+2. `cp <메인 체크아웃>/deploy/auth/keys/*.pem deploy/auth/keys/` — **JWT 서명 키쌍**. `*.pem` 은 미커밋인데 Tyk 앱 정의(`deploy/tyk-apps/omnihub-gateway.json` 의 `jwt_source`)에는 그 공개키가 **커밋되어 있다**. 누락 시 auth-server 가 새 키쌍을 자동 생성 → 서명/검증 불일치 → 모든 인증 API 가 **Tyk 단계에서 403 `Key not authorized`**(`crypto/rsa: verification error`). gateway 로그에는 흔적이 남지 않아 오진하기 쉽다 — Tyk 로그를 볼 것. 키를 교체하면 기존 토큰은 무효이므로 **재로그인** 필요.
+3. `uv sync` — Python 워크스페이스 + `grpcio-tools`(`.venv` 는 워크트리에 상속되지 않는다).
+4. `./generate.sh` — Go `*.pb.go`(빌드·`go test` 필수) + Python `*_pb2.py`(pytest·IDE용).
+5. `docker compose up -d --build`.
+
+**Docker 이미지는 호스트 생성물에 비의존**이다 — Python 이미지(agent·ext-tools·messenger·extensions/kma)는 각자 `protogen` 스테이지가 `packages/proto` 에서 스텁을 직접 생성한다. 4번을 건너뛰어도 이미지는 정합하며, 과거처럼 "빌드 성공 → 런타임 `ImportError` 크래시 루프"가 재발하지 않는다. Go 는 스텁 부재 시 빌드 단계에서 즉시 실패한다(무증상 없음). matter(Node)는 `.proto` 원본을 런타임 로드하므로 생성 대상이 아니다.
+
 ## 로깅 규격
 
 공유 logger 패키지 필수 (`log.Printf`/`print()`/`console.log` 직접 사용 금지).

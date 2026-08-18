@@ -20,13 +20,19 @@ check_cmd protoc          "brew install protobuf"
 check_cmd protoc-gen-go   "go install google.golang.org/protobuf/cmd/protoc-gen-go@latest"
 check_cmd protoc-gen-go-grpc "go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest"
 
-# 프로젝트 루트 venv의 Python 우선 사용
-PYTHON="${REPO_ROOT}/.venv/bin/python3"
-if [[ ! -x "$PYTHON" ]]; then
-  PYTHON="python3"
+# Python 해석 — 워크트리마다 .venv 가 있으리라 가정하지 않는다(git worktree 는 .venv 미상속:
+# 과거 이 폴백이 시스템 python3 로 떨어져 grpc_tools 부재 → Go 생성 전에 스크립트 전체가 중단됐다).
+#   1) 이 체크아웃의 .venv  2) uv(프로젝트 환경 자동 동기)  3) 시스템 python3
+PYTHON=("${REPO_ROOT}/.venv/bin/python3")
+if [[ ! -x "${PYTHON[0]}" ]]; then
+  if command -v uv &>/dev/null; then
+    PYTHON=(uv run --project "$REPO_ROOT" python)
+  else
+    PYTHON=(python3)
+  fi
 fi
 
-if ! "$PYTHON" -c "import grpc_tools.protoc" 2>/dev/null; then
+if ! "${PYTHON[@]}" -c "import grpc_tools.protoc" 2>/dev/null; then
   echo "[ERROR] grpcio-tools 가 설치되어 있지 않습니다." >&2
   echo "        설치 방법: uv sync  (또는 uv pip install grpcio-tools)" >&2
   exit 1
@@ -54,7 +60,7 @@ echo "[go]  완료"
 mkdir -p "$PY_OUT_DIR"
 
 echo "[py]  grpc_tools.protoc 실행 중..."
-"$PYTHON" -m grpc_tools.protoc \
+"${PYTHON[@]}" -m grpc_tools.protoc \
   --proto_path="$PROTO_DIR" \
   --python_out="$PY_OUT_DIR" \
   --grpc_python_out="$PY_OUT_DIR" \

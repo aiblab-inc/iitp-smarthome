@@ -612,6 +612,7 @@ dependencies = [
     { name = "langgraph-checkpoint-sqlite" },
     { name = "omnihub-shared" },
     { name = "protobuf" },
+    { name = "pytz" },
     { name = "redis" },
 ]
 
@@ -625,6 +626,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", specifier = ">=2.0.0" },
     { name = "omnihub-shared", editable = "packages/shared-py" },
     { name = "protobuf", specifier = ">=4.25.0" },
+    { name = "pytz", specifier = ">=2024.1" },
     { name = "redis", specifier = ">=5.0.0" },
 ]
 
@@ -633,20 +635,22 @@ name = "omnihub-kma"
 version = "0.0.0.dev0"
 source = { editable = "extensions/kma" }
 dependencies = [
+    { name = "grpcio" },
     { name = "httpx" },
     { name = "omnihub-shared" },
+    { name = "protobuf" },
     { name = "pytz" },
     { name = "pyyaml" },
-    { name = "redis" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "grpcio", specifier = ">=1.60.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "omnihub-shared", editable = "packages/shared-py" },
+    { name = "protobuf", specifier = ">=5.0.0" },
     { name = "pytz", specifier = ">=2024.0" },
     { name = "pyyaml", specifier = ">=6.0.0" },
-    { name = "redis", specifier = ">=5.0.0" },
 ]
 
 [[package]]
