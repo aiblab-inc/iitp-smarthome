@@ -34,12 +34,18 @@
 생성 코드(`*.pb.go`·`*_pb2.py`)와 시크릿은 git 미추적이라 `git worktree` 체크아웃은 **빈 상태로 출발**한다. 새 워크트리에서 처음 작업할 때 순서대로:
 
 1. `cp <메인 체크아웃>/.env .env` · `cp <메인 체크아웃>/.npmrc .npmrc` — 미커밋 시크릿(`KAKAO_REST_API_KEY`·S2S·GitLab npm deploy token). 누락 시 각각 geocode 무동작 · `docker compose build`(web) 실패.
-2. `cp <메인 체크아웃>/deploy/auth/keys/*.pem deploy/auth/keys/` — **JWT 서명 키쌍**. `*.pem` 은 미커밋인데 Tyk 앱 정의(`deploy/tyk-apps/omnihub-gateway.json` 의 `jwt_source`)에는 그 공개키가 **커밋되어 있다**. 누락 시 auth-server 가 새 키쌍을 자동 생성 → 서명/검증 불일치 → 모든 인증 API 가 **Tyk 단계에서 403 `Key not authorized`**(`crypto/rsa: verification error`). gateway 로그에는 흔적이 남지 않아 오진하기 쉽다 — Tyk 로그를 볼 것. 키를 교체하면 기존 토큰은 무효이므로 **재로그인** 필요.
+2. JWT 서명 키쌍(`deploy/auth/keys/*.pem`)은 **복사 불요** — 부재 시 auth-server 가 자동 생성하고, Tyk 의 검증 공개키(`jwt_source`)는 `tyk-apps-render` 가 그 `public.pem` 에서 매 기동 렌더한다(아래 §). 다른 스택과 세션을 공유하려는 경우에만 키를 복사한다(교체 시 기존 토큰 무효 → **재로그인**).
 3. `uv sync` — Python 워크스페이스 + `grpcio-tools`(`.venv` 는 워크트리에 상속되지 않는다).
 4. `./generate.sh` — Go `*.pb.go`(빌드·`go test` 필수) + Python `*_pb2.py`(pytest·IDE용).
 5. `docker compose up -d --build`.
 
 **Docker 이미지는 호스트 생성물에 비의존**이다 — Python 이미지(agent·ext-tools·messenger·extensions/kma)는 각자 `protogen` 스테이지가 `packages/proto` 에서 스텁을 직접 생성한다. 4번을 건너뛰어도 이미지는 정합하며, 과거처럼 "빌드 성공 → 런타임 `ImportError` 크래시 루프"가 재발하지 않는다. Go 는 스텁 부재 시 빌드 단계에서 즉시 실패한다(무증상 없음). matter(Node)는 `.proto` 원본을 런타임 로드하므로 생성 대상이 아니다.
+
+**Tyk 앱 정의는 렌더 산출물이다** — `deploy/tyk-apps/` 는 **템플릿**이고, `tyk-apps-render`(일회성 컨테이너)가 `omnihub-gateway.json.tmpl` 의 `@FROM_PUBLIC_PEM@` 를 `deploy/auth/keys/public.pem` 의 base64 로 치환해 명명 볼륨 `tyk-apps` 에 쓴다. Tyk 는 그 볼륨만 읽는다. 과거엔 공개키가 앱 정의에 **커밋**돼 있고 짝인 `*.pem` 은 미커밋이라, 새 환경에서 키가 자동 생성되면 서명/검증이 어긋나 전 API 가 Tyk 단계에서 `403 Key not authorized`(gateway 로그 무흔적)로 죽었다(2026-08-18 실사고). 이제 그 불일치 상태 자체가 표현 불가능하다.
+
+- **수정 지점 = 템플릿**. 볼륨의 렌더 산출물(`_generated` 필드로 표시)을 고치면 다음 렌더에 덮어써진다.
+- **반영 = 2단계**(실측): `docker compose up -d`(렌더 재실행 — 일회성 컨테이너는 `restart` 로 재실행되지 않는다) **+** `docker compose restart tyk`(뜬 상태의 Tyk 는 `up -d` 로 재기동되지 않아 메모리의 옛 스펙을 그대로 쓴다).
+- 전제 = Tyk·auth-server 가 같은 호스트에서 키 디렉터리를 공유. 다중 호스트 배포는 JWKS 가 정답이나 aib-auth 미제공(2026-08-18 확인).
 
 ## 로깅 규격
 

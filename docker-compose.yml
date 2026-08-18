@@ -91,17 +91,51 @@ services:
       start_period: 15s
     networks: [auth-net]
 
+  # Tyk 앱 정의 렌더 — JWT 검증 공개키를 auth-server 의 public.pem 에서 **파생**시킨다.
+  # 과거엔 omnihub-gateway.json 에 공개키(base64)가 커밋돼 있었는데 짝인 *.pem 은 미커밋이라,
+  # 새 환경에서 auth-server 가 키를 자동 생성하면 서명/검증이 어긋나 전 API 가 Tyk 단계에서
+  # 403 "Key not authorized" 로 죽었다(gateway 로그 무흔적 → 오진 유발, 2026-08-18 실사고).
+  # 이제 두 값이 어긋날 수 있는 상태 자체가 없다(키를 지우고 재생성시켜도 자동 정합 — 실측).
+  # ⚠️ Tyk 이미지에는 셸이 없어(ENTRYPOINT=tyk 바이너리) 엔트리포인트 래핑이 불가 → 별도 일회성 컨테이너.
+  # ⚠️ 앱 정의·키를 바꾼 뒤 반영은 **두 단계**(실측):
+  #    `docker compose up -d`      → 렌더 재실행(일회성 컨테이너는 restart 로는 재실행되지 않는다)
+  #    `docker compose restart tyk` → Tyk 가 새 정의를 읽음(뜬 상태의 tyk 는 up -d 로 재기동되지 않아
+  #                                   메모리의 옛 스펙을 그대로 쓴다). `up -d --force-recreate tyk` 도 가능.
+  # ⚠️ 수정 지점은 **템플릿**(deploy/tyk-apps/) — 볼륨의 렌더 산출물을 고치면 다음 렌더에 덮어써진다.
+  tyk-apps-render:
+    image: alpine:3.20
+    volumes:
+      - ./deploy/tyk-apps:/src:ro        # 템플릿(커밋 대상)
+      - ./deploy/auth/keys:/keys:ro      # 공개키 정본
+      - tyk-apps:/out                    # 렌더 산출물 — tyk 가 읽는 실체
+    # busybox base64 는 76자마다 줄바꿈하므로 tr 로 한 줄화(JSON 문자열에 개행 불가).
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        rm -f /out/*.json
+        cp /src/*.json /out/ 2>/dev/null || true
+        KEY=$$(base64 /keys/public.pem | tr -d '\n')
+        sed "s#@FROM_PUBLIC_PEM@#$$KEY#" /src/omnihub-gateway.json.tmpl > /out/omnihub-gateway.json
+        grep -q '@FROM_PUBLIC_PEM@' /out/omnihub-gateway.json && { echo "render failed: placeholder remains"; exit 1; } || true
+        echo "tyk-apps rendered ($$(ls /out | wc -l) files, jwt_source from public.pem)"
+    depends_on:
+      auth-server: { condition: service_healthy }   # 키 생성 완료 보장(부팅 시 기록)
+    networks: [auth-net]
+
   tyk:
     restart: unless-stopped
     image: tykio/tyk-gateway:v5.8.14
     ports: ["8080:8080"]   # 외부 진입점
     volumes:
       - ./deploy/tyk/tyk.conf:/opt/tyk-gateway/tyk.conf:ro
-      - ./deploy/tyk-apps:/opt/tyk-gateway/apps:ro          # ← 컨테이너 변형(gateway:8080 타깃)
+      - tyk-apps:/opt/tyk-gateway/apps:ro                   # ← 렌더 산출물(위 tyk-apps-render)
       - ./deploy/tyk/policies:/opt/tyk-gateway/policies:ro
     depends_on:
       auth-redis: { condition: service_healthy }
       auth-server: { condition: service_healthy }
+      tyk-apps-render: { condition: service_completed_successfully }
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [auth-net]   # gateway 도 auth-net 에 있어 Tyk→gateway 도달
 
@@ -364,6 +398,7 @@ secrets:
     file: ./.npmrc
 
 volumes:
+  tyk-apps:        # Tyk 앱 정의 렌더 산출물(tyk-apps-render → tyk). 생성물이므로 백업 대상 아님
   dev-auth-db:
   gateway-data:
   agent-data:

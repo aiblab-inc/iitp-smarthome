@@ -24,7 +24,11 @@ Tyk Gateway가 `auth-server`의 JWKS 엔드포인트(`/idp/auth/.well-known/jwks
 
 > **Tyk ingress 토폴로지(정본 = `svc-gateway.md` "Tyk Ingress 라우팅 토폴로지").** aib-auth(IdP)는 별도 top-level 프리픽스 **`/idp/*`** 로 분리돼 gateway `/api/*`와 disjoint다(2026-06-22). 따라서 브라우저용 aib-auth 경로는 전부 `/idp/...`(`/idp/auth/login`·`/idp/auth/token`·`/idp/admin/users/...`·`/idp/auth/.well-known/jwks.json`)이며, gateway가 auth-server를 부르는 **S2S 백채널은 Tyk 미경유 직결**(`AUTH_SERVER_URL`+`/auth/*`·`/setup/status`·`/internal/*`, `/idp` 프리픽스 없음)이다.
 >
-> ⚠️ **JWKS 폴링 vs 정적 키 정합(2026-06-22 발견 — 미해소).** 위 "JWKS 실시간 폴링" 서술과 달리 현 배포 설정(`deploy/tyk-apps/omnihub-gateway.json`)의 `jwt_source`는 **정적 base64 PEM 공개키가 박혀 있다**(라이브 JWKS URL 아님). 키 회전 시 수동 갱신 필요 → 설계 문서와 배포 설정 불일치. 라이브 JWKS 전환 시 URL=`/idp/auth/.well-known/jwks.json`. **별도 정정 트랙으로 처리(이번 라우팅 재설계 범위 밖).**
+> ⚠️ **JWKS 폴링 vs 정적 키 정합(2026-06-22 발견 → 2026-08-18 부분 해소).** 위 "JWKS 실시간 폴링" 서술과 달리 `jwt_source`는 **정적 base64 PEM 공개키**다(라이브 JWKS URL 아님).
+>
+> - **해소된 것 — 수동 갱신·불일치 위험 제거.** 앱 정의를 템플릿화(`deploy/tyk-apps/omnihub-gateway.json.tmpl` 의 `@FROM_PUBLIC_PEM@`)하고, 일회성 컨테이너 `tyk-apps-render` 가 매 기동 `deploy/auth/keys/public.pem` 에서 base64 를 렌더해 명명 볼륨 `tyk-apps` 에 쓴다(Tyk 는 그 볼륨만 읽음). 공개키가 **커밋된 상수에서 파생 산출물로 강등**되어, 서명키와 검증키가 어긋난 상태 자체가 표현 불가능하다. 계기 = 2026-08-18 실사고(미커밋 `*.pem` 이 새 워크트리에서 자동 재생성 → 커밋된 `jwt_source` 와 불일치 → 전 인증 API 가 Tyk 단계 `403 Key not authorized`, gateway 로그 무흔적). 실측 검증: 키를 삭제해 auth-server 가 새 키쌍을 만들게 한 뒤 커밋 파일 무수정으로 전 경로 200.
+> - **남은 것 — 여전히 JWKS 아님.** 렌더는 **Tyk·auth-server 가 같은 호스트에서 키 디렉터리를 공유**한다는 전제 위에서만 성립한다. 다중 호스트 배포의 정답은 라이브 JWKS(`/idp/auth/.well-known/jwks.json`)이나 **aib-auth 가 해당 엔드포인트를 제공하지 않는다**(2026-08-18 확인: `/.well-known/jwks.json`·`/api/.well-known/jwks.json`·`/jwks.json` 모두 404). 전환은 aib-auth 측 기능 선행 필요.
+> - 운영 주의: 템플릿·키 변경 반영은 **2단계** — `up -d`(렌더 재실행) + `restart tyk`(스펙 재적재). 정본 = `CLAUDE.md` 「새 워크트리 부트스트랩」.
 
 ### 1.2 위조 헤더 제거 및 신뢰 헤더 주입
 

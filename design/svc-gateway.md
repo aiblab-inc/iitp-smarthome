@@ -47,6 +47,8 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 
 모든 외부 진입은 Tyk를 거치며, **첫 세그먼트로 타겟이 결정되는 disjoint 네임스페이스**다. gateway와 aib-auth(외부 IdP)가 `/api/` 네임스페이스를 공유하던 구조(longest-prefix 의존·`/api/setup/status` zigzag)를 폐기하고, aib-auth를 별도 top-level 프리픽스 **`/idp`** 로 분리했다.
 
+> **앱 정의의 출처(2026-08-18)**: 이 표의 실체인 Tyk 앱 JSON 은 `deploy/tyk-apps/` 를 **템플릿**으로 삼아 일회성 컨테이너 `tyk-apps-render` 가 명명 볼륨 `tyk-apps` 로 렌더한 산출물이다(Tyk 는 그 볼륨만 마운트). 렌더가 하는 일은 `omnihub-gateway.json.tmpl` 의 `@FROM_PUBLIC_PEM@` → `deploy/auth/keys/public.pem` 의 base64 치환 하나 — JWT 검증 공개키를 서명키에서 파생시켜 불일치를 구조적으로 제거한다(배경·운영 절차 = `auth.md §1.1` 주석 · `CLAUDE.md` 「새 워크트리 부트스트랩」).
+
 | listen_path | → target | Tyk 인증 | strip | 비고 |
 |---|---|---|---|---|
 | `/idp/*` | `auth-server:3000/` | **keyless** | true | aib-auth(IdP) 전용 단일 앱. `/idp/auth/*`·`/idp/admin/*`·`/idp/setup/*` → auth-server `/auth/*`·`/admin/*`·`/setup/*`. 토큰 발급·검증자 자신이라 keyless(auth-server 내부가 Bearer 자체 강제). 구 `auth-service`·`auth-admin`·`auth-setup` 3앱 대체 |
