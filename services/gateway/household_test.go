@@ -308,3 +308,75 @@ func TestHousehold_MethodNotAllowed(t *testing.T) {
 		t.Errorf("expected 405, got %d", rec.Result().StatusCode)
 	}
 }
+
+// decodeHouseholdPut reads the PUT 응답 본문(JSON) into a map.
+func decodeHouseholdPut(t *testing.T, rec *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	if rec.Result().StatusCode != http.StatusOK {
+		t.Fatalf("PUT got %d (%s)", rec.Result().StatusCode, rec.Body.String())
+	}
+	var out map[string]string
+	if err := json.NewDecoder(rec.Result().Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out
+}
+
+// TestHousehold_GeocodeOutcomeReported verifies the PUT 응답이 파생 결과를 `geocode` 로
+// 알린다 — 조용한 반쪽 성공(주소는 저장됐는데 lat/lon 은 없음) 방지가 목적이다.
+// 저장 자체는 어느 결과에서도 성공해야 한다(비차단).
+func TestHousehold_GeocodeOutcomeReported(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		server, done := newHouseholdServer(t)
+		defer done()
+		restore := stubKakao(t, kakaoPangyoResp)
+		defer restore()
+
+		rec := httptest.NewRecorder()
+		server.handleHousehold(rec, householdPUT(`{"address":"경기도 성남시 수정구 창업로 43"}`))
+		if got := decodeHouseholdPut(t, rec)["geocode"]; got != geocodeOK {
+			t.Errorf("geocode=%q, want %q", got, geocodeOK)
+		}
+	})
+
+	t.Run("skipped_no_key", func(t *testing.T) {
+		server, done := newHouseholdServer(t)
+		defer done()
+		// 키 미설정(newHouseholdServer 기본) → 호출 자체를 시도하지 않는다.
+		rec := httptest.NewRecorder()
+		server.handleHousehold(rec, householdPUT(`{"address":"서울시 강남구"}`))
+		body := decodeHouseholdPut(t, rec)
+		if got := body["geocode"]; got != geocodeSkippedNoKey {
+			t.Errorf("geocode=%q, want %q", got, geocodeSkippedNoKey)
+		}
+		// 저장은 정상이어야 한다(안내는 비차단).
+		hh, _ := GetHouseholdSnapshot(context.Background(), server)
+		if hh["address"] != "서울시 강남구" {
+			t.Errorf("address not saved on degrade: %q", hh["address"])
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		server, done := newHouseholdServer(t)
+		defer done()
+		// 키는 있으나 Kakao 가 미매칭 응답 → 파생 실패.
+		restore := stubKakao(t, `{"documents":[],"meta":{"total_count":0}}`)
+		defer restore()
+
+		rec := httptest.NewRecorder()
+		server.handleHousehold(rec, householdPUT(`{"address":"없는주소"}`))
+		if got := decodeHouseholdPut(t, rec)["geocode"]; got != geocodeFailed {
+			t.Errorf("geocode=%q, want %q", got, geocodeFailed)
+		}
+	})
+
+	t.Run("주소 미제출이면 필드 부재", func(t *testing.T) {
+		server, done := newHouseholdServer(t)
+		defer done()
+		rec := httptest.NewRecorder()
+		server.handleHousehold(rec, householdPUT(`{"locale":"en"}`))
+		if got, ok := decodeHouseholdPut(t, rec)["geocode"]; ok {
+			t.Errorf("geocode should be absent without an address, got %q", got)
+		}
+	})
+}

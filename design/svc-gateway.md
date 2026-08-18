@@ -85,7 +85,7 @@ Go의 Goroutine과 Channel 네트워크 서빙 구조를 채택하여 프로세�
 |---|---|---|---|
 | `GET` | `/api/setup/status` | **keyless** | first-run 감지 — aib-auth `/idp/setup/status`(admin 존재) + 자체 household(주소·공간) 복합 집계 → `{configured, missing:[admin\|address\|spaces], core}`(resumable, D19 §4). gateway `/api/*`(JWT)의 keyless carve-out. **aib-auth가 `/idp/setup/`로 분리돼 구 `/api/setup/` zigzag 소멸**(D26 #7 해소 — Tyk 토폴로지 표). **비게이팅 `core` health 동봉**: keyless라 **coarse `{overall}`만**(`coreHealthSummary` 공유·best-effort·nil-safe `unknown`). first-run 클라이언트가 1콜로 설정+가동 동시 파악. `configured`는 health에 미영향(온보딩 ≠ 가동). ⚠️ per-service/확장 열거(상세 `{services}`)는 **resident-gated `/api/health/services`에만**(무인증 정보노출 차단, 보안리뷰 2026-06-21) |
 | `GET` | `/api/household` | `omnihub:resident` (거주자) | 세대 설정 조회(폼 prefill) — `GetHouseholdSnapshot` wrap, 확장 필드 + 파생 lat/lon 반환 (D19 §5) |
-| `PUT` | `/api/household` | `omnihub:resident` (거주자) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용). HSET `state:home:household` + `household_updated` 발행(아래 §) |
+| `PUT` | `/api/household` | `omnihub:resident` (거주자) | 세대명·주소·타임존·**locale** 수용, **address 변경 시 lat/lon Kakao 서버 파생**(클라 미수용) → 결과를 응답 `geocode`(`ok`\|`skipped_no_key`\|`failed`)로 회신(비차단 안내용). HSET `state:home:household` + `household_updated` 발행(아래 §) |
 
 ### 공간 관리
 
@@ -295,6 +295,8 @@ Gateway가 SQLite 데이터를 변경하면 즉시 Redis 캐시에 미러링한�
 ### 세대 정보 변경 시 (PUT /api/household — Go Logic)
 *   gateway.db `household`(k/v 테이블, db-schema §2.6)에 제공 필드별 UPSERT(`household_name`·`address`·`timezone`·`locale` 키별 `ON CONFLICT(k) DO UPDATE`; tz·locale 기본값은 `DO NOTHING` set-if-missing) 후, **`address` 변경 시 Kakao 지오코딩으로 `lat`/`lon` 서버 파생**(클라 미수용·read-only, D19 §5).
 *   Redis 해시 `omnihub:state:home:household`에 전체 필드(`{household_name, address, lat, lon, timezone, locale}`)를 쓰기(`HSET`)한다.
+*   **파생 결과 회신(2026-08-18)**: 응답에 `geocode` = `ok` | `skipped_no_key` | `failed` 를 실어 클라가 **비차단 안내**를 띄우게 한다(저장 성공과 독립 — 어느 값이든 200). **주소를 제출한 요청에만** 실린다(미제출이면 필드 부재). 동시에 파생 실패는 `event:"household.geocode_failed"` + `reason` = `no_key` | `lookup_failed` 로 남긴다(키 부재 케이스 포함 — 과거엔 키가 없으면 로그조차 없었다).
+    *   ⚠️ **degrade 는 조용해선 안 된다**: `setup/status` 의 `configured` 는 `address` 존재만 보므로, 파생 실패를 알리지 않으면 세대가 lat/lon 없이 "설정 완료"로 판정되고 날씨 격자·ext-tools "근처" 검색이 한참 뒤 원인불명으로 깨진다. 소비처 = web `setup` 스텝3 배너 · `/admin/household` 토스트(persist, 종 이력), 문구 정본 = `frontend/web/src/geocodeNotice.ts`.
 *   이어서 `omnihub:event:home:household_updated` 채널로 발행한다(D23-3 S2) — **scheduler**가 타임존 재로드·타이머 Location 재초기화, **weather**가 주소 재도출(§952). HSET+PUBLISH는 MULTI/EXEC 원자 적용(G8).
 
 ### 공간 변경 시 (Go Logic)

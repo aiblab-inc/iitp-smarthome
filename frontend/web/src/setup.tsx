@@ -4,6 +4,7 @@ import { authClient, setupClient } from './auth';
 import { apiGet, apiPost, apiPut } from './api';
 import { addRoom, renameRoom, deleteRoom, resizeRoom, roomDimensions } from './floorplanOps';
 import { planSpaceReconcile } from './spaceReconcile';
+import { geocodeNotice } from './geocodeNotice';
 
 // 임시 비밀번호 생성(8자+ 보장) — 관리자가 가족에 직접 핸드오프, 세대원이 /프로필에서 변경(설계 §11-12·§11-13).
 function genTempPassword(): string {
@@ -92,6 +93,8 @@ export function SetupWizard() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true); // Start as loading to check status first
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // 비차단 안내(저장은 성공했으나 부수 파생이 실패한 경우 등) — errorMsg 와 달리 흐름을 막지 않는다.
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
   // Step 1: Admin account — username(로그인 아이디, 불변)과 name(표시이름)은 별개 필드(v0.17.0).
   const [adminEmail, setAdminEmail] = useState('');
@@ -278,6 +281,7 @@ export function SetupWizard() {
 
   const handleNext = async () => {
     setErrorMsg(null);
+    setNoticeMsg(null);
     setLoading(true);
 
     try {
@@ -314,12 +318,15 @@ export function SetupWizard() {
         if (!householdName || !address) {
           throw new Error('세대 이름과 주소를 입력해 주세요.');
         }
-        await apiPut('/api/household', {
+        // 응답의 `geocode` = 주소→lat/lon 서버 파생 결과. 실패해도 저장은 성공이므로
+        // 흐름을 막지 않고 안내만 띄운다(조용한 반쪽 성공 방지 — geocodeNotice 주석 참조).
+        const saved = await apiPut<{ geocode?: string }>('/api/household', {
           household_name: householdName,
           address,
           timezone,
           locale
         });
+        setNoticeMsg(geocodeNotice(saved?.geocode));
 
         setStep(4);
       } 
@@ -478,6 +485,12 @@ export function SetupWizard() {
       {errorMsg && (
         <div style={{ color: 'var(--error)', background: 'rgba(239,68,68,0.1)', padding: '10px 16px', borderRadius: '10px', fontSize: '0.85rem', border: '1px solid rgba(239,68,68,0.2)' }}>
           ⚠️ {errorMsg}
+        </div>
+      )}
+
+      {noticeMsg && (
+        <div style={{ color: 'var(--warning, #b45309)', background: 'rgba(245,158,11,0.1)', padding: '10px 16px', borderRadius: '10px', fontSize: '0.85rem', border: '1px solid rgba(245,158,11,0.25)' }}>
+          ℹ️ {noticeMsg}
         </div>
       )}
 

@@ -4,6 +4,7 @@
 // lat/lon 은 서버가 주소→Kakao 파생 read-only). not critical. WS 미구동 → 저장 후 refetch(②).
 import { useEffect, useState } from 'react';
 import { apiGet, apiPut } from '../api';
+import { geocodeNotice } from '../geocodeNotice';
 import { useToasts } from '../components/toast';
 
 // 백엔드 GET 응답 = map[string]string(미설정 키 부재, 빈 세대 `{}`). lat/lon 은 파생·read-only.
@@ -53,13 +54,17 @@ export function HouseholdAdmin() {
   const save = async () => {
     setSaving(true);
     try {
-      await apiPut('/api/household', {
+      const saved = await apiPut<{ geocode?: string }>('/api/household', {
         household_name: householdName.trim(),
         address: address.trim(),
         timezone,
         locale,
       });
-      push('info', '세대 설정 저장됨');
+      // 좌표 파생 실패는 저장 실패가 아니다 — 안내만 띄우되 놓치지 않도록 종 이력에 남긴다
+      // (persist=true). 문구 자체가 "저장되었지만 …" 이라 성공 토스트를 겸한다.
+      const notice = geocodeNotice(saved?.geocode);
+      if (notice) push('info', notice, true);
+      else push('info', '세대 설정 저장됨');
       await load();
     } catch {
       push('err', '저장 실패');

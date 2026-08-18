@@ -20,6 +20,12 @@ const (
 	// tz·locale set 불변식 → setup 완료조건이 address만 봐도 충분(D19 §4·#7).
 	householdDefaultTimezone = "Asia/Seoul"
 	householdDefaultLocale   = "ko"
+
+	// PUT /api/household 응답의 `geocode` 값 — 주소→lat/lon 파생 결과를 클라에 알린다
+	// (저장 자체는 어느 값이든 성공: 비차단 안내용). 주소 미제출 시 필드 자체가 부재.
+	geocodeOK           = "ok"             // 파생 성공 — lat/lon 갱신됨
+	geocodeSkippedNoKey = "skipped_no_key" // KAKAO_REST_API_KEY 미설정 — 시도 안 함
+	geocodeFailed       = "failed"         // 호출/미매칭 실패 — 이전 lat/lon 유지
 )
 
 // GetHouseholdSnapshot reads all household kv rows from gateway.db (X2 재미러 출처).
@@ -75,6 +81,7 @@ func (s *GatewayServer) handleHouseholdGet(w http.ResponseWriter, r *http.Reques
 // SQLite durable 기록 후 state:home:household HSET + household_updated PUBLISH를
 // 단일 Redis 트랜잭션(TxPipeline = MULTI/EXEC)으로 원자 적용한다(G8). Redis 실패 시 DB 롤백.
 // 주소 제공 시 lat/lon 을 Kakao 주소검색으로 서버 파생한다(GAP A 선택지 A, best-effort).
+// 파생 결과는 응답 `geocode`(ok|skipped_no_key|failed)로 알린다 — 저장 성공과 독립(비차단).
 func (s *GatewayServer) handleHouseholdPut(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorize(w, r, "omnihub:resident"); !ok {
 		return
@@ -114,12 +121,25 @@ func (s *GatewayServer) handleHouseholdPut(w http.ResponseWriter, r *http.Reques
 	// 주소 제공 시 lat/lon 서버 파생 (GAP A 선택지 A — Kakao 주소검색, best-effort).
 	// 클라는 lat/lon 을 보내지 않는다(서버 파생 read-only). 키 부재·미매칭·네트워크
 	// 실패는 graceful degrade(주소·tz·locale 저장엔 영향 없음). 주소 변경 시 갱신.
-	if body.Address != "" && GlobalConfig != nil && GlobalConfig.KakaoRESTKey != "" {
-		if lat, lon, ok := geocodeAddress(ctx, GlobalConfig.KakaoRESTKey, body.Address); ok {
+	//
+	// ⚠️ degrade 는 **조용해선 안 된다**: 파생 실패를 알리지 않으면 세대가 lat/lon 없이
+	// "설정 완료"로 판정되고(`setup/status` 는 address 존재만 본다) 날씨·"근처" 검색이
+	// 한참 뒤 원인불명으로 깨진다. 결과를 응답 `geocode` 로 실어 클라가 비차단 안내를
+	// 띄우게 하고, 운영 질의를 위해 `event` 태그를 남긴다(키 부재 케이스 포함).
+	geocodeResult := ""
+	if body.Address != "" {
+		if GlobalConfig == nil || GlobalConfig.KakaoRESTKey == "" {
+			geocodeResult = geocodeSkippedNoKey
+			log.Warn("household lat/lon 파생 생략 — KAKAO_REST_API_KEY 미설정",
+				"event", "household.geocode_failed", "reason", "no_key")
+		} else if lat, lon, ok := geocodeAddress(ctx, GlobalConfig.KakaoRESTKey, body.Address); ok {
 			fields["lat"] = lat
 			fields["lon"] = lon
+			geocodeResult = geocodeOK
 		} else {
-			log.Warn("household geocode 실패 — lat/lon 파생 생략(degrade)", "address_len", len(body.Address))
+			geocodeResult = geocodeFailed
+			log.Warn("household geocode 실패 — lat/lon 파생 생략(degrade)",
+				"event", "household.geocode_failed", "reason", "lookup_failed", "address_len", len(body.Address))
 		}
 	}
 
@@ -173,5 +193,10 @@ func (s *GatewayServer) handleHouseholdPut(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]string{"status": "household updated"})
+	// `geocode` 는 주소를 제출한 요청에만 실린다(주소 미제출 = 파생 시도 자체가 없음).
+	resp := map[string]string{"status": "household updated"}
+	if geocodeResult != "" {
+		resp["geocode"] = geocodeResult
+	}
+	jsonResponse(w, http.StatusOK, resp)
 }
