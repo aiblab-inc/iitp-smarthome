@@ -518,8 +518,9 @@ async function setNodeAvailability(node, nodeId, nodeState) {
     await onNodeOnline(node, nodeId).catch(e => log.warn('onNodeOnline failed', { nodeId, err: e.message }));
     // D30 M1 — 후발 접속 노드 콜드스타트 백필: 부팅·redis 유실 시점에 노드가 미접속이었으면
     // reMirror 백필이 빈손으로 끝난다 → online 전이마다 재시도. ep별 cl:* 존재 skip 가드(ⓑ)로
-    // 평시 재접속 blip 엔 read 0·publish 0 (hkeys 조회만). 초기 상태 선기록(구 primeNodeState)도
-    // 본 경로가 대체한다 — 커미셔닝 직후 첫 online 전이에서 cl:* 부재 → 전 스칼라 attr 백필.
+    // 평시 재접속 blip 엔 read 0·publish 0 (hkeys 조회만).
+    // ⚠️ 본 경로는 **전이(에지)** 에서만 돈다 — 커미셔닝은 완료 시점에 이미 Connected 라 에지가
+    // 없다. 커미셔닝 직후 초기값은 Commission 핸들러가 직접 호출해 채운다(2026-08-21).
     runColdStartBackfill(node, nodeId)
       .catch(e => log.warn('on-online cold-start backfill failed', { nodeId, err: e.message }));
   }
@@ -767,10 +768,17 @@ async function buildCatalog(node, nodeId) {
   return { node_id: nodeId, info, availability: 'online', endpoints };
 }
 
-// 초기 상태 선기록(구 primeNodeState)은 D30 M1 로 폐기 — setNodeAvailability 의 online 전이
-// backfillColdStartState 가 대체한다(skip 가드 멱등·triggered_by='backfill'·전 스칼라 attr 포섭).
-// 구 prime 은 ①skip 가드 없음(평시 재시작 재발행) ②triggered_by='device'(콜드스타트 자동화
-// 오발화 구멍) ③PRIME 서브셋 한계(ColorControl 누락)로 제거.
+// 초기 상태 선기록(구 primeNodeState)은 D30 M1 로 폐기 — backfillColdStartState 가 대체한다
+// (skip 가드 멱등·triggered_by='backfill'·전 스칼라 attr 포섭). 구 prime 은 ①skip 가드 없음
+// (평시 재시작 재발행) ②triggered_by='device'(콜드스타트 자동화 오발화 구멍) ③PRIME 서브셋
+// 한계(ColorControl 누락)로 제거.
+//
+// ⚠️ 대체의 **호출 지점**은 3곳 전부 필요하다 — 백필 자체는 setNodeAvailability(online 전이)
+// 안에 있는데 그건 에지 트리거라, 전이가 없는 진입로는 따로 불러줘야 한다:
+//   ① reMirrorOwnedState(redis 재연결)  ② stateChanged online 전이(부팅 복원·후발 접속)
+//   ③ Commission 성공 직후 ← D30 M1 당시 누락. 커미셔닝은 끝난 순간 이미 Connected 라
+//      stateChanged 가 뜨지 않아 availability·cl:* 가 둘 다 비었다(2026-08-21 실사고:
+//      시드 15대 전원 미기록, 값이 보이던 5대는 순전히 시뮬레이터의 주기적 변경 리포트).
 
 // ── Node Subscription 설정 (DM2.1, DM4) ──────────────────────────────────────
 // 구독 등록된 nodeId 집합 — setupNodeSubscription 멱등 가드. 부팅 루프와 Commission(동시·재호출 포함)이
@@ -1031,6 +1039,17 @@ const matterServiceHandlers = {
         const catalog = await buildCatalog(node, nodeId);
         await redis.hset('omnihub:state:device:unassigned', nodeId, JSON.stringify(catalog));
         await redis.publish('omnihub:event:device:catalog', JSON.stringify(catalog));
+
+        // 커미셔닝 직후 초기 상태 기록 — availability + 전 스칼라 attr 백필(위 §"초기 상태 선기록" ③).
+        // stateChanged 는 전이에서만 뜨는데 커미셔닝 완료 시점의 노드는 이미 Connected 라 에지가
+        // 없다 → 여기서 현재 connectionState 로 한 번 밀어넣어야 두 상태가 채워진다. 없으면 기기가
+        // 스스로 값을 바꿀 때까지 프론트가 "상태 정보 없음"으로 남는다(조명·콘센트·도어락처럼
+        // 자발적 변화가 없는 기기는 영영).
+        // 멱등: 뒤이어 실제 전이가 겹쳐도 availability 는 무변화 미발행, 백필은 cl:* skip 가드(ⓑ)와
+        // 노드당 in-flight 래퍼가 중복 read·publish 를 막는다. catalog 발행 뒤에 두어, 소비자가
+        // 기기를 알기 전에 attr 이벤트가 먼저 도착하는 순서 역전을 피한다.
+        await enqueueNodeAvailability(node, nodeId, node.connectionState)
+          .catch(e => reqLog.warn('post-commission availability/backfill failed', { nodeId, err: e.message }));
 
       } catch (err) {
         reqLog.error('Commissioning failed', { reason: err.message, commissionId, event: 'device.commission_failed' });
