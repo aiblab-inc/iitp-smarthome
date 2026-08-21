@@ -81,3 +81,40 @@ describe('createDeviceStore', () => {
     expect(cb).not.toHaveBeenCalled();
   });
 });
+
+describe('PENDING 스냅샷 — §8 조작 잠금의 관측 지점', () => {
+  it('pending 없으면 항상 같은 빈 집합(identity 안정 — useSyncExternalStore 무한 리렌더 방지)', () => {
+    const s = createDeviceStore();
+    const a = s.getPending();
+    s.applyServer('n', 1, 6, 'onOff', true);      // pending 과 무관한 확정
+    expect(s.getPending()).toBe(a);
+    expect(a.size).toBe(0);
+  });
+
+  it('optimistic 이 키를 pending 에 넣고, 서버 확정이 뺀다', () => {
+    const s = createDeviceStore();
+    s.optimistic('n', 1, 8, 'currentLevel', 128, 2000);
+    expect(s.getPending().has('n:1:8:currentLevel')).toBe(true);
+    s.applyServer('n', 1, 8, 'currentLevel', 128);
+    expect(s.getPending().has('n:1:8:currentLevel')).toBe(false);
+  });
+
+  it('롤백 타임아웃도 pending 을 비운다', () => {
+    vi.useFakeTimers();
+    const s = createDeviceStore();
+    s.optimistic('n', 1, 8, 'currentLevel', 128, 2000);
+    expect(s.getPending().size).toBe(1);
+    vi.advanceTimersByTime(2000);
+    expect(s.getPending().size).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('pending 이 바뀌면 구독자가 통지받는다(잠금 UI 갱신)', () => {
+    const s = createDeviceStore();
+    let hits = 0;
+    s.subscribe(() => { hits += 1; });
+    s.optimistic('n', 1, 8, 'currentLevel', 128, 2000);
+    expect(hits).toBeGreaterThan(0);
+    expect(s.getPending().size).toBe(1);
+  });
+});

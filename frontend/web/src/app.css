@@ -536,6 +536,52 @@ button.btn-cta { border: none; cursor: pointer; font-size: 0.9rem; }
   display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-content: start;
 }
 .device-empty { color: var(--text-dim); font-size: 0.88rem; grid-column: 1 / -1; padding: 24px 0; text-align: center; }
+
+/* 복합 기기 상세(§11-6) — 카드 슬롯(클릭 진입점) + 모달 셸. 간단 기기(cl 6 뿐)는 slot 만 있고
+   openable 이 아니라 커서·호버가 붙지 않는다. 카드 자체는 무변경(월패드 공유 컴포넌트). */
+.dev-card-slot { display: block; }
+.dev-card-slot.openable { cursor: pointer; border-radius: 10px; }
+.dev-card-slot.openable:hover .dev-card { border-color: var(--accent); }
+.dev-card-slot.openable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.dev-modal-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55); padding: 24px;
+}
+.dev-modal {
+  width: min(380px, 100%); max-height: 80vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+.dev-modal:focus { outline: none; }
+.dev-modal-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 14px 16px; border-bottom: 1px solid var(--border);
+}
+.dev-modal-title { font-weight: 600; }
+.dev-modal-close {
+  margin-left: auto; background: none; border: none; color: var(--text-dim);
+  cursor: pointer; font-size: 0.95rem; line-height: 1; padding: 4px;
+}
+.dev-modal-close:hover { color: var(--text); }
+
+.dev-detail { padding: 8px 16px 16px; display: flex; flex-direction: column; }
+.dev-detail-cap + .dev-detail-cap { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+.dev-detail-row { display: flex; flex-direction: column; gap: 8px; }
+.dev-detail-head { display: flex; align-items: baseline; gap: 8px; }
+.dev-detail-label { color: var(--text-dim); font-size: 0.85rem; }
+.dev-detail-val { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dev-detail-meta { display: flex; gap: 12px; color: var(--text-dim); font-size: 0.8rem; margin-top: 8px; }
+.dev-detail-hint { color: var(--text-dim); font-size: 0.78rem; margin-top: 6px; }
+.dev-detail input[type='range'] { width: 100%; accent-color: var(--accent); }
+.dev-detail input[type='range']:disabled { opacity: 0.45; cursor: progress; }
+.dev-detail-stepper, .dev-detail-choice { display: flex; gap: 8px; }
+.dev-detail-stepper button, .dev-detail-choice button {
+  flex: 1; padding: 8px 10px; border-radius: 8px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-size: 0.9rem;
+}
+.dev-detail-choice button.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+.dev-detail-stepper button:disabled, .dev-detail-choice button:disabled { opacity: 0.45; cursor: progress; }
 .dev-card {
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
   display: flex; flex-direction: column; gap: 8px;

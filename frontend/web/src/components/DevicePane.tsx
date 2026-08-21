@@ -2,10 +2,11 @@
 // 미할당(commissioned-but-unassigned) 기기는 "미할당" 탭으로 포함(§11 M4 배정 전 가시화).
 // 평면도 = 패널 내 [그리드|평면도] 뷰 토글(§11-6 확정 2026-06-29) — 평면도 존재 시에만 토글 노출(없으면 그리드 폴백).
 import { useEffect, useMemo, useState } from 'react';
-import { useDeviceStore, FloorplanView, unassignedToCard, buildDevicePins, type CartesianData, type FloorplanPin, type Placement, type UnassignedItem } from '@omnihub/ui';
+import { useDeviceStore, useDevicePending, hasDetail, FloorplanView, unassignedToCard, buildDevicePins, type ControlIntent, type CartesianData, type FloorplanPin, type Placement, type UnassignedItem } from '@omnihub/ui';
 import { apiGet } from '../api';
 import { useWS } from '../WSContext';
 import { DeviceCard, type AssignedDevice } from './DeviceCard';
+import { DeviceDetailModal } from './DeviceDetailModal';
 
 interface Space { id: string; name: string; }
 
@@ -16,6 +17,9 @@ const FP_PIN_RADIUS = 0.24;
 export function DevicePane() {
   const ws = useWS();
   const states = useDeviceStore(ws.store);
+  const pending = useDevicePending(ws.store);
+  // 상세를 연 기기(복합 기기만). 카드는 개요, 조작은 열어서 — §11-6 2단 구조.
+  const [detail, setDetail] = useState<AssignedDevice | null>(null);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [devices, setDevices] = useState<AssignedDevice[]>([]);
   const [unassigned, setUnassigned] = useState<AssignedDevice[]>([]);
@@ -79,10 +83,30 @@ export function DevicePane() {
     ws.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: 6, command: on ? 'on' : 'off' });
   };
 
+  // 상세 컨트롤 발사 — 낙관 투영(공유 intent 가 실어 온다) 후 전송. 투영이 비면 전송만 한다
+  // (setpointRaiseLower 처럼 현재값을 모르면 낙관을 만들 수 없는 상대 명령).
+  const onControl = (d: AssignedDevice, intent: ControlIntent) => {
+    for (const o of intent.optimistic) {
+      ws.store.optimistic(d.node_id, d.endpoint_id, o.cl, o.attribute, o.value, 2000, () => {
+        setError(`${d.label || d.node_id} 응답 없음 — 이전 상태로 복원`);
+        setTimeout(() => setError(null), 3000);
+      });
+    }
+    ws.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: intent.cl, command: intent.command, value: intent.value });
+  };
+
+  // 카드 클릭 = 복합 기기면 상세 열기. 토글 버튼 클릭은 제외(카드 내부 위젯이 우선).
+  const onCardClick = (d: AssignedDevice, e: React.MouseEvent | React.KeyboardEvent) => {
+    if ((e.target as HTMLElement).closest('.dev-toggle')) return;
+    if (hasDetail(d, states)) setDetail(d);
+  };
+
   // 핀 클릭 = 간단기기 on/off 토글(현재 상태 반전). 방 클릭 = 그리드로 전환 + 해당 공간 탭 선택.
   const onPinClick = (pin: FloorplanPin) => {
     const d = devices.find((x) => x.node_id === pin.node_id && x.endpoint_id === pin.ep);
-    if (d) onToggle(d, !(pin.on === true));
+    if (!d) return;
+    if (hasDetail(d, states)) setDetail(d);       // 복합기기 = 카드 오픈
+    else onToggle(d, !(pin.on === true));          // 간단기기 = 토글
   };
   const onRoomClick = (spaceId: string) => { setActiveTab(spaceId); setMode('grid'); };
 
@@ -130,14 +154,36 @@ export function DevicePane() {
                 {currentTab === UNASSIGNED ? '미할당 기기가 없습니다' : '이 공간에 등록된 기기가 없습니다'}
               </div>
             ) : (
-              shown.map((d) => (
-                <DeviceCard key={`${d.node_id}:${d.endpoint_id}`} device={d} states={states} onToggle={onToggle} />
-              ))
+              shown.map((d) => {
+                const openable = hasDetail(d, states);
+                return (
+                  <div
+                    key={`${d.node_id}:${d.endpoint_id}`}
+                    className={`dev-card-slot${openable ? ' openable' : ''}`}
+                    role={openable ? 'button' : undefined}
+                    tabIndex={openable ? 0 : undefined}
+                    aria-label={openable ? `${d.label || d.node_id} 상세 열기` : undefined}
+                    onClick={(e) => onCardClick(d, e)}
+                    onKeyDown={(e) => { if (openable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onCardClick(d, e); } }}
+                  >
+                    <DeviceCard device={d} states={states} onToggle={onToggle} />
+                  </div>
+                );
+              })
             )}
           </div>
         </>
       )}
       {error && <div className="device-error">{error}</div>}
+      {detail && (
+        <DeviceDetailModal
+          device={detail}
+          states={states}
+          pending={pending}
+          onControl={onControl}
+          onClose={() => setDetail(null)}
+        />
+      )}
     </div>
   );
 }

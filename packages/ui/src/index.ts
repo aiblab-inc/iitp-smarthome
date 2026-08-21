@@ -5,6 +5,8 @@ export * from './deviceMapping';
 export * from './DeviceIcon';
 export * from './deviceCanon';
 export * from './DeviceCardView';
+export * from './deviceCapabilities';
+export * from './DeviceDetailView';
 export * from './chat';
 export * from './Door2D';
 export * from './FloorplanView';
