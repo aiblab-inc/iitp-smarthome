@@ -1,7 +1,7 @@
 // frontend/wallpad/src/components/ChatDrawer.tsx
 // chat 호출 드로어(§2-1 상태머신) — CLOSED→AUTH(이름+PIN)→ACTIVE. 무활동 3분·닫기·만료 시 클리어+종료.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChatLog, ChatComposer, type ChatEntry, type WSChatMsg, type WSRouter } from '@omnihub/ui';
+import { ChatLog, ChatComposer, PinPad, PIN_MIN, type ChatEntry, type WSChatMsg, type WSRouter } from '@omnihub/ui';
 import { fetchMembers, openChatSession, PinError, type Member } from '../chatSession';
 
 const IDLE_MS = 3 * 60 * 1000; // 무활동 3분(§2-1 A)
@@ -125,21 +125,18 @@ export function ChatDrawer({ open, onClose }: { open: boolean; onClose: () => vo
             {selected && (
               <>
                 <div className="wp-auth-label">PIN 입력 (4~6자리)</div>
-                <input
-                  className="wp-pin"
-                  type="password"
-                  inputMode="numeric"
-                  autoFocus
+                {/* 네이티브 input 미사용 — 월패드엔 키보드가 없고, input 이 있으면 탭 시 OS
+                    가상 키보드가 뜬다(구 구현의 autoFocus 는 열자마자 띄웠다). 자릿수 표시와
+                    키 입력 전부 PinPad 가 담당한다. */}
+                <PinPad
                   value={pin}
-                  maxLength={6}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void submitPin(); }}
+                  onChange={(next) => { setPin(next); setAuthError(null); }}
                   disabled={phase === 'connecting'}
                 />
                 <button
                   className="wp-pin-submit"
                   onClick={() => void submitPin()}
-                  disabled={phase === 'connecting' || pin.length < 4}
+                  disabled={phase === 'connecting' || pin.length < PIN_MIN}
                 >
                   {phase === 'connecting' ? '확인 중…' : '확인'}
                 </button>

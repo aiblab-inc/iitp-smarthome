@@ -68,7 +68,23 @@ body { background: var(--wp-bg); color: var(--wp-fg); font-family: system-ui, sa
 .wp-member-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .wp-member { background: var(--wp-card); color: var(--wp-fg); border: 1px solid #2a2e37; border-radius: 10px; padding: 10px 16px; font-size: 16px; cursor: pointer; }
 .wp-member.active { border-color: var(--wp-accent); color: var(--wp-accent); }
-.wp-pin { font-size: 22px; letter-spacing: 8px; text-align: center; padding: 12px; border-radius: 10px; border: 1px solid #2a2e37; background: var(--wp-card); color: var(--wp-fg); }
+/* 구 .wp-pin(네이티브 input) 제거 — 키보드 없는 공용 단말이라 PinPad 로 대체(§2-1). */
+.pinpad { display: flex; flex-direction: column; gap: 16px; }
+.pinpad-dots { display: flex; justify-content: center; gap: 14px; padding: 6px 0; }
+.pinpad-dot {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid #3a3e47; background: transparent; transition: background .12s, border-color .12s;
+}
+.pinpad-dot.filled { background: var(--wp-accent); border-color: var(--wp-accent); }
+.pinpad-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.pinpad-key {
+  min-height: 64px; font-size: 26px; font-weight: 600;
+  background: var(--wp-card); color: var(--wp-fg); border: 1px solid #2a2e37; border-radius: 14px;
+  cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.pinpad-key:active:not(:disabled) { background: #23262e; border-color: var(--wp-accent); }
+.pinpad-key.aux { font-size: 15px; font-weight: 500; opacity: .85; }
+.pinpad-key:disabled { opacity: .35; cursor: default; }
 .wp-pin-submit { background: var(--wp-accent); color: #fff; border: 0; border-radius: 10px; padding: 12px; font-size: 16px; cursor: pointer; }
 .wp-pin-submit:disabled { opacity: .5; cursor: default; }
 .wp-auth-error { color: #f5736a; font-size: 14px; }

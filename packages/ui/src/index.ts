@@ -7,6 +7,7 @@ export * from './deviceCanon';
 export * from './DeviceCardView';
 export * from './deviceCapabilities';
 export * from './DeviceDetailView';
+export * from './PinPad';
 export * from './chat';
 export * from './Door2D';
 export * from './FloorplanView';
