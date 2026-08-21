@@ -470,7 +470,7 @@ def make_tool(tool_def: dict, service_name: str) -> BaseTool:
 
 ### 클러스터·값 추출
 
-파서는 발화에서 수치(`\d+`)를 추출하여 `value` 필드로 전달하고, **action → cl** 단일 정본(`control_cl.ACTION_CL` — core 와 공유, D25 §25.5-c)으로 Matter 클러스터 ID를 결정한다. 기기 능력 게이트도 이 cl(예: `upOrOpen`→WindowCovering **258**)이 기기의 실제 cluster set 에 있는지로 검증한다(cat→단일 cl 가정 폐기 — 디밍 조명 등 멀티-cluster 누수 차단). 반환 페이로드: `{node_id, ep, cl, action, value, target_label}`.
+파서는 발화에서 수치(`\d+`)를 추출하여 `value` 필드로 전달하고, **action → cl** 단일 정본(`control_cl.ACTION_CL` — core 와 공유, D25 §25.5-c)으로 Matter 클러스터 ID를 결정한다. 기기 능력 게이트도 이 cl(예: `upOrOpen`→WindowCovering **258**)이 기기의 실제 cluster set 에 있는지로 검증한다(cat→단일 cl 가정 폐기 — 디밍 조명 등 멀티-cluster 누수 차단). 반환 페이로드: `{node_id, ep, cl, action, value, target_label}`. ⚠️ **`action` 은 matter.js 메서드명 그대로** `InvokeCommand.command` 에 실린다 — 도어락은 `lockDoor`/`unlockDoor`(구 `lock`/`unlock` 은 미존재 메서드라 바이패스·LLM 양 경로에서 늘 실패했다, 2026-08-21 정정). 어휘 정본·회귀 가드 = DESIGN.md D25 §25.5-c.
 
 ---
 

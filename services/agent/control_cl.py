@@ -14,7 +14,7 @@ ACTION_CL: dict[str, int] = {
     "setpointRaiseLower": 513,                              # Thermostat (상대 온도 증감 command)
     "moveToHue": 768, "moveToSaturation": 768,             # ColorControl (색상 hue·채도)
     "moveToColorTemperature": 768,                          # ColorControl (색온도)
-    "lock": 257, "unlock": 257,                             # DoorLock
+    "lockDoor": 257, "unlockDoor": 257,                     # DoorLock
     "open": 129, "close": 129,                              # Valve
     "upOrOpen": 258, "downOrClose": 258,                    # WindowCovering (전개/전폐)
     "stopMotion": 258, "goToLiftPercentage": 258,           # WindowCovering (정지·위치지정)
@@ -22,6 +22,9 @@ ACTION_CL: dict[str, int] = {
 }
 # ⚠️ action 키 = matter.js ClusterClient 메서드명(InvokeCommand command 필드로 그대로 전달).
 #    WindowCovering 정지 명령은 stopMotion (구 'stop' 은 matter.js 미존재 메서드 — 항상 실패했음).
+#    DoorLock 은 lockDoor/unlockDoor (구 'lock'/'unlock' 도 같은 부류의 미존재 메서드였다 —
+#    `Command 'unlock' not found on cluster 257` 실측 2026-08-21. LLM 경로·fast-path 양쪽에서
+#    도어락 제어가 늘 실패했다. 새 action 추가 시 matter.js 클러스터 메서드명을 반드시 대조할 것).
 #    OperationalState(96) 는 실제 stop() 메서드 보유 → 'stop' 은 96 전용.
 
 # ── 속성쓰기(WriteAttribute) action → (cl, attribute명) ──────────────────────────

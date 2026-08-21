@@ -895,7 +895,7 @@ class AgentCore:
         - action: command to execute —
                   'on' | 'off' | 'toggle' | 'moveToLevel' (brightness)
                   | 'moveToHue' | 'moveToSaturation' | 'moveToColorTemperature' (light color)
-                  | 'lock' | 'unlock' | 'open' | 'close'
+                  | 'lockDoor' | 'unlockDoor' | 'open' | 'close'
                   | 'upOrOpen' | 'downOrClose' | 'stopMotion' | 'goToLiftPercentage' (blinds)
                   | 'start' | 'pause' | 'resume' | 'stop' (appliance run: washer/dryer …)
                   | 'setCoolingSetpoint' | 'setHeatingSetpoint' | 'setThermostatMode' (HVAC absolute)

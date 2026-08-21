@@ -34,9 +34,9 @@ def test_movetocolortemperature_includes_mandatory_matter_fields():
 
 
 def test_argless_command_is_empty_struct():
-    # on/off/lock/open 등 무인자 명령 — 빈 Struct(필드 0)
+    # on/off/lockDoor/open 등 무인자 명령 — 빈 Struct(필드 0)
     assert len(dict(core._build_invoke_params("on", None))) == 0
-    assert len(dict(core._build_invoke_params("lock", None))) == 0
+    assert len(dict(core._build_invoke_params("lockDoor", None))) == 0
 
 
 def test_movetohue_includes_direction_and_mandatory_fields():
@@ -115,6 +115,44 @@ def test_windowcovering_stop_bugfix_and_operationalstate_stop():
     assert ACTION_CL.get("stop") == 96, "'stop' = OperationalState(96)"
 
 
+def test_doorlock_uses_matterjs_method_names():
+    # 회귀 가드: DoorLock 은 lockDoor/unlockDoor. 구 'lock'/'unlock' 은 matter.js 에 없는
+    # 메서드라 `Command 'unlock' not found on cluster 257` 로 **항상** 실패했다(실측 2026-08-21).
+    # stop→stopMotion 과 동일한 부류의 버그였고, LLM 경로·fast-path 양쪽이 같은 키를 쓴다.
+    assert ACTION_CL.get("lockDoor") == 257, "DoorLock 잠금 = lockDoor(257)"
+    assert ACTION_CL.get("unlockDoor") == 257, "DoorLock 해제 = unlockDoor(257)"
+    assert "lock" not in ACTION_CL and "unlock" not in ACTION_CL, "구 lock/unlock 키는 남아 있으면 안 됨"
+
+
+def test_action_vocabulary_is_single_sourced():
+    """ACTION_CL(라우터) · 도구 설명(LLM 어휘) · fast_path 설정(바이패스)이 같은 어휘를 써야 한다.
+
+    셋 중 하나만 어긋나면 그 경로만 조용히 죽는다 — 도어락이 정확히 그랬다. 어휘 생산자가
+    ACTION_CL 에 없는 action 을 방출하면 즉시 실패시킨다.
+    """
+    import json as _json
+    import os
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    known = set(ACTION_CL) | set(WRITE_ATTR)
+
+    # (a) fast_path 설정 — 방출 action 전건이 ACTION_CL 에 있어야 한다(fast-path 는 write 미지원).
+    with open(os.path.join(here, "fast_path_config.json"), encoding="utf-8") as f:
+        cfg = _json.load(f)
+    emitted = {a for verbs in cfg["action_verb_maps"].values() for a in verbs}
+    unknown = emitted - set(ACTION_CL)
+    assert not unknown, f"fast_path_config 가 미지의 action 방출: {sorted(unknown)}"
+
+    # (b) 도구 설명(LLM 에게 주는 어휘) — 인용된 action 이름이 전부 해소돼야 한다.
+    doc = core.AgentCore.__dict__.get("control_device")
+    src = open(os.path.join(here, "core", "agent_core.py"), encoding="utf-8").read()
+    action_line = re.search(r"- action: command to execute —(.*?)- value:", src, re.S)
+    assert action_line, "도구 설명의 action 목록을 찾지 못함 — 스캔 앵커 유실"
+    quoted = set(re.findall(r"'([A-Za-z][A-Za-z0-9]*)'", action_line.group(1)))
+    unknown_doc = quoted - known
+    assert not unknown_doc, f"도구 설명이 미지의 action 을 광고: {sorted(unknown_doc)}"
+
+
 def test_setpoint_raise_lower_is_invoke_not_write():
     # SetpointRaiseLower 는 command(InvokeCommand) — ACTION_CL 소속, WRITE_ATTR 아님
     assert ACTION_CL.get("setpointRaiseLower") == 513
@@ -144,6 +182,8 @@ if __name__ == "__main__":
         (test_invalid_mode_raises_valueerror, "미지원 mode 값 → ValueError"),
         (test_action_tables_key_spaces_disjoint, "ACTION_CL ∩ WRITE_ATTR = ∅"),
         (test_windowcovering_stop_bugfix_and_operationalstate_stop, "stop→stopMotion 버그픽스 · stop=OperationalState(96)"),
+        (test_doorlock_uses_matterjs_method_names, "lock/unlock→lockDoor/unlockDoor 버그픽스"),
+        (test_action_vocabulary_is_single_sourced, "action 어휘 단일 출처(ACTION_CL ⊇ fast_path·도구설명)"),
         (test_setpoint_raise_lower_is_invoke_not_write, "setpointRaiseLower = invoke(ACTION_CL) not write"),
         (test_write_attr_targets_expected_clusters, "WRITE_ATTR 클러스터·attribute 매핑"),
     ]

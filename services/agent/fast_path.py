@@ -60,7 +60,7 @@ class FastPathParser:
             },
             "action_verb_maps": {
                 "lighting": {"on": ["켜줘", "켜"], "off": ["꺼줘", "꺼"]},
-                "doorlock": {"lock": ["잠가줘", "닫아"], "unlock": ["열어줘", "열어"]},
+                "doorlock": {"lockDoor": ["잠가줘", "닫아"], "unlockDoor": ["열어줘", "열어"]},
                 "valve": {"open": ["열어줘", "열어"], "close": ["잠가줘", "닫아"]},
                 "blind": {"upOrOpen": ["올려줘", "올려"], "downOrClose": ["내려줘", "내려"]}
             }
