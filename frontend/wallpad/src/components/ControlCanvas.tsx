@@ -3,14 +3,15 @@
 // 평면도 존재 시 기본=평면도 + [평면도|그리드] 토글. 핀 클릭=on/off 토글, 방 클릭=그 공간 그리드.
 import { useMemo, useState } from 'react';
 import {
-  DeviceCardView, FloorplanView, deviceTypeToIcon,
-  type DeviceCardModel, type DeviceStateMap, type DeviceStore, type CartesianData, type FloorplanPin,
+  DeviceCardView, FloorplanView, deviceTypeToIcon, hasDetail, useDevicePending,
+  type ControlIntent, type DeviceCardModel, type DeviceStateMap, type DeviceStore, type CartesianData, type FloorplanPin,
 } from '@omnihub/ui';
+import { DeviceDetailSheet } from './DeviceDetailSheet';
 
 interface Placement { node_id: string; x: number; y: number; }
 
 export function ControlCanvas({
-  spaces, devices, states, store, floorplan, placements, onToggle,
+  spaces, devices, states, store, floorplan, placements, onToggle, onControl,
 }: {
   spaces: { id: string; name: string }[];
   devices: DeviceCardModel[];
@@ -19,8 +20,12 @@ export function ControlCanvas({
   floorplan: CartesianData | null;
   placements: Placement[];
   onToggle: (d: DeviceCardModel, on: boolean) => void;
+  onControl: (d: DeviceCardModel, intent: ControlIntent) => void;
 }) {
   const [active, setActive] = useState<string | null>(null);
+  const pending = useDevicePending(store);
+  // 상세를 연 기기(복합 기기만). 카드는 개요, 조작은 열어서 — §11-6 2단 구조.
+  const [detail, setDetail] = useState<DeviceCardModel | null>(null);
   // 평면도 1차(§2-1): 있으면 평면도 기본, 없으면 그리드.
   const [mode, setMode] = useState<'grid' | 'floorplan'>('floorplan');
   const current = active ?? spaces[0]?.id ?? null;
@@ -48,7 +53,15 @@ export function ControlCanvas({
 
   const onPinClick = (pin: FloorplanPin) => {
     const d = devices.find((x) => x.node_id === pin.node_id && x.endpoint_id === pin.ep);
-    if (d) onToggle(d, !(pin.on === true));
+    if (!d) return;
+    if (hasDetail(d, states)) setDetail(d);       // 복합기기 = 카드 오픈
+    else onToggle(d, !(pin.on === true));          // 간단기기 = 토글
+  };
+
+  // 카드 탭 = 복합 기기면 상세 열기. 토글 버튼 탭은 제외(카드 내부 위젯이 우선).
+  const onCardTap = (d: DeviceCardModel, e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.dev-toggle')) return;
+    if (hasDetail(d, states)) setDetail(d);
   };
   const onRoomClick = (spaceId: string) => { setActive(spaceId); setMode('grid'); };
 
@@ -88,11 +101,30 @@ export function ControlCanvas({
           {shown.length === 0 ? (
             <div className="wp-empty">이 공간에 등록된 기기가 없습니다</div>
           ) : (
-            shown.map((d) => (
-              <DeviceCardView key={`${d.node_id}:${d.endpoint_id}`} device={d} states={states} onToggle={onToggle} />
-            ))
+            shown.map((d) => {
+              const openable = hasDetail(d, states);
+              return (
+                <div
+                  key={`${d.node_id}:${d.endpoint_id}`}
+                  className={`wp-card-slot${openable ? ' openable' : ''}`}
+                  role={openable ? 'button' : undefined}
+                  onClick={(e) => onCardTap(d, e)}
+                >
+                  <DeviceCardView device={d} states={states} onToggle={onToggle} />
+                </div>
+              );
+            })
           )}
         </div>
+      )}
+      {detail && (
+        <DeviceDetailSheet
+          device={detail}
+          states={states}
+          pending={pending}
+          onControl={onControl}
+          onClose={() => setDetail(null)}
+        />
       )}
     </section>
   );

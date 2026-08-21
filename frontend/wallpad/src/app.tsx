@@ -1,7 +1,7 @@
 // frontend/wallpad/src/app.tsx (전체 교체 — prototype 폐기)
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createDeviceStore, useDeviceStore, type WSRouter, type CartesianData } from '@omnihub/ui';
+import { createDeviceStore, useDeviceStore, type ControlIntent, type WSRouter, type CartesianData } from '@omnihub/ui';
 import { createBaselineWS } from './wallpadWS';
 import { apiGet } from './wallpadAuth';
 import { Header } from './components/Header';
@@ -74,13 +74,25 @@ function App() {
     wsRef.current?.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: 6, command: on ? 'on' : 'off' });
   };
 
+  // 상세 컨트롤 발사 — 낙관 투영(공유 intent 가 실어 온다) 후 전송. 투영이 비면 전송만 한다
+  // (setpointRaiseLower 처럼 현재값을 모르면 낙관을 만들 수 없는 상대 명령).
+  const onDetailControl = (d: WallpadDevice, intent: ControlIntent) => {
+    for (const o of intent.optimistic) {
+      store.optimistic(d.node_id, d.endpoint_id, o.cl, o.attribute, o.value, 2000, () => {
+        setToast(`${d.label || d.node_id} 응답 없음 — 이전 상태로 복원`);
+        setTimeout(() => setToast(null), 3000);
+      });
+    }
+    wsRef.current?.sendControl({ node_id: d.node_id, ep: d.endpoint_id, cl: intent.cl, command: intent.command, value: intent.value });
+  };
+
   return (
     <div className="wp-shell">
       <Header weather={weather} unassignedCount={unassignedCount} onOpenChat={() => setChatOpen(true)} />
       {!connected && <div className="wp-banner">실시간 연결 중…</div>}
       {toast && <div className="wp-toast">{toast}</div>}
       <main className="wp-canvas">
-        <ControlCanvas spaces={spaces} devices={devices} states={states} store={store} floorplan={floorplan} placements={placements} onToggle={onControl} />
+        <ControlCanvas spaces={spaces} devices={devices} states={states} store={store} floorplan={floorplan} placements={placements} onToggle={onControl} onControl={onDetailControl} />
       </main>
       <ChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
