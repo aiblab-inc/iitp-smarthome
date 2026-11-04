@@ -1,0 +1,100 @@
+id	tag	utterance	초안_intent	multi	fits	borderline	검수(OK 또는 정정)
+a004	single_control_on	아이방 조명 켜줘	immediate_control	False	True	False	OK
+a008	single_control_off	아이방 불 꺼줘	immediate_control	False	True	False	OK
+a023	multi_device_control	집 나가니까 다 꺼줘	immediate_control	False	True	False	OK
+a027	state_query	지금 켜진 기기 뭐 있어?	query	False	True	False	OK
+a031	ambiguous_command	조명 좀 밝게 해줘	immediate_control	False	True	True	OK
+a032	ambiguous_command	온도 좀 낮춰줘	immediate_control	False	True	True	OK
+a033	out_of_scope	오늘 날씨 어때?	other	False	True	False	OK
+a036	invalid_or_no_device	화장실 불 켜줘	immediate_control	False	True	True	OK
+b039	guard_fn_condition	퇴근할 때 거실등 켜줘	create_automation	False	True	False	OK
+b040	guard_fn_condition	잠들면 안방등 꺼줘	create_automation	False	True	False	OK
+b052	guard_fn_condition	아이방 문 열리는 순간 알림 보내줘	create_automation	False	True	False	OK
+b053	guard_fn_condition	내가 집에 오는 순간 에어컨 켜놔	create_automation	False	True	False	OK
+b059	guard_fn_condition	일어날 때 안방등 천천히 켜줘	create_automation	False	True	False	OK
+b062	guard_fn_condition	창문 열릴 때 에어컨 꺼줘	create_automation	False	True	False	OK
+b063	guard_fn_condition	현관 도어락 열릴 때 거실등 켜줘	create_automation	False	True	False	OK
+b070	guard_fn_time	열 시에 불 꺼줘	create_automation	False	True	False	OK
+b076	guard_fn_time	모레 오후에 에어컨 켜놔	create_automation	False	True	False	OK
+b079	guard_fn_time	자정에 모든 불 꺼줘	create_automation	False	True	False	OK
+b080	guard_fn_time	밤 열한 시에 안방등 꺼줘	create_automation	False	True	False	OK
+b086	guard_fn_time	십 분 후에 주방등 꺼줘	create_automation	False	True	False	OK
+b103	guard_fp_immediate	방마다 에어컨 꺼줘	immediate_control	False	True	False	OK
+b110	guard_fp_immediate	나가면서 전부 꺼줘	immediate_control	False	True	True	OK
+b111	guard_fp_immediate	지금 켜져 있으면 안방등 꺼줘	immediate_control	False	True	True	OK
+b115	guard_fp_query	2시간째 에어컨 켜져 있어?	query	False	True	False	OK
+b118	guard_fp_query	현관에 움직임 감지된 적 있어?	query	False	True	False	OK
+b122	guard_fp_query	예약된 거 뭐 있어?	query	False	True	False	OK
+b124	guard_fp_query	아침 6시에 켜지는 거 있어?	query	False	True	False	OK
+b135	nonaction_form	어제 몇 시에 불 껐어?	query	False	True	False	OK
+b143	nonaction_form	에어컨은 몇 도가 적당해?	other	False	True	False	OK
+c159	natural_immediate	TV 켜	immediate_control	False	True	False	OK
+c168	natural_immediate	컴컴하다 불 켜줘	immediate_control	False	True	False	OK
+c172	natural_immediate	거실 불 50퍼로 해줘	immediate_control	False	True	False	OK
+c182	natural_immediate	거실 에어컨 온도 올려줘	immediate_control	False	True	False	OK
+c185	natural_immediate	거실 블라인드 내려줘	immediate_control	False	True	False	OK
+c194	natural_immediate	가스 밸브 열어줘	immediate_control	False	True	False	OK
+c198	natural_immediate	거실이랑 안방 불 다 꺼줘	immediate_control	False	True	False	OK
+c202	natural_immediate	영화 볼 거야 거실 불 꺼줘	immediate_control	False	True	False	OK
+c207	natural_immediate	안방 에어컨 한번 켜봐	immediate_control	False	True	False	OK
+c208	natural_immediate	아이방 불 좀 꺼봐	immediate_control	False	True	False	OK
+c209	natural_immediate	야 거실 불 꺼	immediate_control	False	True	False	OK
+c212	natural_immediate	에어컨 좀 틀어줘요 안방	immediate_control	False	True	False	OK
+c215	natural_immediate	주방 불 꺼도 돼 꺼줘	immediate_control	False	True	False	OK
+c216	natural_immediate	아이방 에어컨 꺼줘	immediate_control	False	True	False	OK
+c219	natural_immediate	거실 불 최대로	immediate_control	False	True	False	OK
+c221	natural_immediate	아이방 조명 절반으로	immediate_control	False	True	False	OK
+c224	natural_automation	매일 밤 11시에 모든 불 꺼줘	create_automation	False	True	False	OK
+c227	natural_automation	매주 금요일 저녁 8시에 거실 TV 켜줘	create_automation	False	True	False	OK
+c233	natural_automation	현관문이 열리면 거실 불 켜줘	create_automation	False	True	False	OK
+c247	natural_automation	외출 모드 규칙 만들어줘	create_automation	False	True	False	OK
+c251	natural_automation	매달 1일에 알려줘 필터 청소	create_automation	False	True	False	OK
+c252	natural_automation	7시에 안방등 켜지게 해줘	create_automation	False	True	False	OK
+c257	natural_automation	자동화 하나 수정해줘 8시로	create_automation	False	True	False	OK
+c260	natural_automation	문이 열려 있으면 10분 뒤에 알려줘	create_automation	False	True	False	OK
+c262	natural_automation	매일 해 질 때 거실등 켜줘	create_automation	False	True	False	OK
+c274	natural_query	현관문 잠겼어?	query	False	True	False	OK
+c278	natural_query	집에 누구 있어?	query	False	True	False	OK
+c282	natural_query	거실 에어컨 전원 상태 알려줘	query	False	True	False	OK
+c283	natural_query	지금 켜져 있는 조명 몇 개야?	query	False	True	False	OK
+c286	natural_query	이번 주 안방 평균 온도 어땠어?	query	False	True	False	OK
+c294	natural_query	오프라인인 기기 있어?	query	False	True	False	OK
+c296	natural_query	거실등 밝기가 얼마야?	query	False	True	False	OK
+c303	natural_query	오늘 에어컨 몇 시간 켜졌어?	query	False	True	False	OK
+c307	natural_other	내일 비 와?	other	False	True	False	OK
+c313	natural_other	고마워	other	False	True	False	OK
+c315	natural_other	심심해	other	False	True	False	OK
+c323	natural_other	택시 불러줘	other	False	True	False	OK
+c326	natural_other	영어로 번역해줘 안녕하세요	other	False	True	False	OK
+c328	natural_other	내일 일정 알려줘	other	False	True	False	OK
+c334	noisy_typo	거실등 꺼주세용	immediate_control	False	True	False	OK
+c337	noisy_typo	거실 불 켜주ㅓ	immediate_control	False	True	False	OK
+c339	noisy_stt	거실불켜줘	immediate_control	False	True	False	OK
+c345	noisy_stt	아이방 불 커줘	immediate_control	False	True	False	OK
+c346	noisy_stt	에어콘 켜줘 거실	immediate_control	False	True	False	OK
+c348	noisy_stt	거실 등 켜 줘	immediate_control	False	True	False	OK
+c350	noisy_stt	어 그 거실 불 좀 켜줘	immediate_control	False	True	False	OK
+c351	noisy_stt	음 안방 에어컨 좀 꺼줘	immediate_control	False	True	False	OK
+c352	noisy_stt	거실 불 거실 불 켜줘	immediate_control	False	True	False	OK
+c353	noisy_stt	안방 에어컨 이십사 도로 해줘	immediate_control	False	True	False	OK
+c354	noisy_stt	안방 에어컨 이십 사도로 해줘	immediate_control	False	True	False	OK
+c355	noisy_stt	거실 불 오십 퍼센트로 해줘	immediate_control	False	True	False	OK
+c356	noisy_stt	거실 라이트 켜줘	immediate_control	False	True	False	OK
+c360	noisy_stt	매일 아침 일곱시에 거실불켜줘	create_automation	False	True	False	OK
+c361	noisy_stt	퇴근 할때 거실 불 겨줘	create_automation	False	True	False	OK
+c362	noisy_stt	집에 오면 에어콘 켜줘	create_automation	False	True	False	OK
+c365	noisy_stt	안방 에어콘 꺼져있어	query	False	True	False	OK
+c368	noisy_stt	오늘 날시 어때?	other	False	True	False	OK
+c370	garbled	ㅁㄴㅇㄹ	other	False	False	False	OK
+d380	multi_immediate	거실등 켜고 에어컨 꺼줘	immediate_control	True	True	False	OK
+d382	multi_immediate	TV 켜고 거실 불 꺼줘	immediate_control	True	True	False	OK
+d389	multi_immediate	안방등 켜고 블라인드 올려줘	immediate_control	True	True	False	OK
+d394	multi_immediate	거실 에어컨 켜고 안방 에어컨 꺼줘	immediate_control	True	True	False	OK
+d400	multi_immediate	나 잘게 거실 불 끄고 안방 에어컨 25도로 켜줘	immediate_control	True	True	False	OK
+d419	single_hardneg	안방 에어컨이랑 거실 에어컨 둘 다 꺼줘	immediate_control	False	True	False	OK
+d421	single_hardneg	에어컨 켜고 싶은데 안방	immediate_control	False	True	False	OK
+d423	single_hardneg	거실이랑 안방 온도 알려줘	query	False	True	False	OK
+d425	single_hardneg	에어컨 온도를 24도로 하고 싶어	immediate_control	False	True	False	OK
+d429	single_hardneg	전부 다 꺼줘	immediate_control	False	True	False	OK
+d435	single_hardneg	매일 아침 7시랑 저녁 7시에 거실 불 켜줘	create_automation	False	True	False	OK
+d436	single_hardneg	집에 오면 거실이랑 주방 불 켜줘	create_automation	False	True	False	OK

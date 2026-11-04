@@ -1,0 +1,4 @@
+dataset frozen: 2026-11-04
+dataset.jsonl sha256: 1700cf95598fbb60d74e9130a3a6818d8841cba213c3215d8cce7f15f556280a
+review: review_sample.tsv 99건 전건 OK (사용자 검수, 정정 0건)
+test split 은 P3 1회 평가 전까지 열람·튜닝 금지. 수정이 필요하면 새 버전(dataset v2)으로 분기하고 이 파일을 갱신한다.
