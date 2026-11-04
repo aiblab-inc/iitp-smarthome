@@ -129,7 +129,7 @@ tools/decision-poc/
 | 단계 | 내용 | 산출 |
 |---|---|---|
 | P0 ✅ | 라벨 정의 확정 → 데이터셋 작성 → 사용자 검수 — **완료·동결(2026-11-04)**: 439건(노이즈 36 포함), 검수 99건 전건 OK, sha256 = `tools/decision-poc/datasets/FROZEN` | 동결 dataset |
-| P1 | arm별 서빙 smoke (`/v1/systemone` 응답·한국어 입력 수용) | 서빙 가능 여부표 |
+| P1 ✅ | arm별 서빙 smoke (`/v1/systemone` 응답·한국어 입력 수용) — **L1·L2·D1·K1·K2·B1 전건 완료(2026-11-05)**. 결과 = §11 | 서빙 가능 여부표 |
 | P2 | dev 런 → 보정 온도·임계값 | 보정 파라미터 |
 | P3 | test 런 (1회) | 지표표 |
 | P4 | 게이트 판정 + 리포트 (`design/` 결과 절) | 채택/기각 |
@@ -152,3 +152,32 @@ tools/decision-poc/
 - **d1 계열 라이선스(LFM Open License v1.0, 2026-11-04 원문 확인):** 연 매출 $10M **미만** 법인만 상업 이용 허용(§5, "$10M 이상"은 비허용 — 정확히 $10M은 모호), 초과 시 Liquid AI와 별도 상업 계약. 파생(파인튜닝) 모델에도 동일 적용, 재배포 시 라이선스 사본·변경 고지·NOTICE 유지(§4), 위반 시 자동 종료(§11). 온프렘 조항은 없고 "간접적 상업적 이익"도 상업 이용에 포함. → **매출 요건: 사용자 확인 "$10M 한참 미만"(2026-11-04) → 충족, D1 유지.** 단 소유 법인 매출 기준이므로 모회사·계열 합산 여부, 제품 배포 시 §4 의무(라이선스 사본·NOTICE·변경 고지)와 향후 매출 성장 시 재검토는 채택 시점에 법무 확인. 비상업·연구 한정 비영리 예외는 해당 없음.
 - Kev는 `pip install kev`가 무관한 PyPI 패키지 — **소스에서 설치**(README 경고).
 - test split 열람은 P3 1회로 제한(과적합 방지).
+
+## 11. P1 결과 — 서빙 smoke (2026-11-05)
+
+호스트: Apple M5 Pro·64GB 통합메모리. 4발화(거실 불 켜줘 / 퇴근할 때 거실등 켜줘 / 지금 거실 온도 몇 도야? / 오늘 날씨 어때?) × 2회전 — **정식 평가 아님**(우열 판단 불가), 서빙 가능성·한국어 수용·응답 형식·워밍업 후 지연 확인용. 스크립트 = `tools/decision-poc/smoke/`.
+
+| arm | 구동 | 한국어 수용 | 워밍업 후 지연 | smoke 정답(4) | 비고 |
+|---|---|---|---|---|---|
+| L1 Laya-multilingual (322M) | 호스트 venv, torch | ✅ | ~22ms | 2 | "퇴근할 때…"를 즉시 제어로 **0.98 확신 오분류** |
+| L2 Laya typed-decisions (421M) | 동일 | ✅ | ~43~224ms | 3 | 온도 질의를 `other` 로 오분류 |
+| D1 d1-3B (3.12B) | 호스트 venv, MPS fp16, `trust_remote_code` | ✅ | ~45~50ms | **4** | 결정적(동일 입력 동일 출력) |
+| K1 Kev-4B | 별도 venv(Py3.13·torch 2.8), MLX bf16, HTTP | ✅ | ~80ms | 3 | "퇴근할 때…" 즉시 제어로 오분류(0.75) |
+| K2 Kev-9B | 동일, MLX bf16 | ✅ | ~150ms | **4** | 서버 RSS 약 5.8GB(MLX 메탈 메모리는 별도 — G3 프로파일에서 정밀 측정) |
+| B1 qwen3.5-9b | LM Studio(Bionic 앱) **포트 1235**(agent 기본 1234 와 다름), `reasoning_effort=none`, temp 0 | ✅ | ~160~200ms(첫 호출 13s = JIT 로드) | **4** | 라벨 텍스트만 반환 — **확률·confidence 없음**(선택적 정확도·보정은 `logprobs` 지원 확인 필요, P2) |
+
+관찰(가설, 평가에서 확인): ① 한국어 입력은 5개 arm 모두 수용 — **P1 한국어 게이트 통과**. ② "퇴근할 때…"류 조건 규칙이 L1·K1 에서 즉시 제어로 높은 확신 오분류 → 현행 가드 구멍과 같은 유형이 모델에도 존재, 보정·임계값 평가(G1·G4)가 핵심. ③ 단일 동작 발화에 대한 `multi` noul 이 L1·D1 에서 0.3~0.6 으로 변별 약함.
+
+### 재현 pin
+- 데이터셋 sha256 = `tools/decision-poc/datasets/FROZEN`
+- Laya `0.4.22` (`laya.PINNED_REVISIONS`: multilingual `e4e9ddf2…`, typed-decisions `1a793eb5…`) · venv `tools/decision-poc/.venv`(Py3.12, torch 2.15, transformers 5.22.1)
+- d1-3B 스냅샷 `051bcc46…` (`trust_remote_code` 로 원격 코드 실행 — 평가 시 revision 고정 필수)
+- Kev 소스 `2074cc4`(Apache-2.0), 모델 `jaredpalmer/kev-4b@v1.0`=`6cfce5c2…`, `kev-9b@v1.0`=`db029f08…`, venv `third_party/kev/.venv`(Py3.13, torch 2.8, uv.lock 고정)
+- HF 캐시 약 49GB (`~/.cache/huggingface/hub`)
+
+### 추가 관찰(B1)
+- qwen3.5-9b 는 4/4 정답이며 지연이 Kev-9B(~150ms)와 동급 → "전용 결정 모델이 이길 이유"가 **정확도·보정·확신도 제공** 쪽으로 좁혀진다. 속도 우위만으로는 채택 근거가 되지 않는다.
+- B1 은 확률을 주지 않으므로 G4(오류율 5% 기준 coverage)를 비교하려면 LM Studio `logprobs` 로 라벨 토큰 확률을 얻을 수 있는지 P2 초입에 확인한다. 불가하면 B1 은 정확도·누출률·지연만 비교한다.
+- Laya `english` 체크포인트는 설계상 비교 대상이 아니므로 제외(다운로드 `.incomplete` 잔존 — 무시)
+
+**P1 종료(2026-11-05):** 6개 arm(L1·L2·D1·K1·K2·B1) 서빙·한국어 수용 확인. 다음 = P2(러너 `run_poc.py` + dev 런 → 보정 온도·임계값).

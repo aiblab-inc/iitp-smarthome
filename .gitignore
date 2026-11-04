@@ -142,3 +142,6 @@ tools/agent-bench/ab_results/
 tools/agent-bench/ph_results/
 tools/agent-bench/ladder_results/
 tools/agent-bench/l5_results/
+# 결정 모델 PoC — 외부 클론·실행 산출물(재현은 pin 으로)
+tools/decision-poc/third_party/
+tools/decision-poc/smoke/*.out
