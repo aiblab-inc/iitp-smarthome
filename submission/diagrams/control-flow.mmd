@@ -1,0 +1,21 @@
+sequenceDiagram
+  actor U as 사용자
+  participant T as Tyk
+  participant G as Gateway
+  participant A as Agent
+  participant M as Matter Hub
+  participant R as Redis
+  U->>T: 발화 (WSS, JWT)
+  T->>G: 신뢰 헤더 주입 후 전달
+  G->>A: Chat RPC (Server Streaming)
+  alt 정형 명령 (Fast-Path)
+    A->>M: 제어 요청 (무LLM)
+  else 모호 / 복합 발화
+    A->>A: LLM 추론 (chat_graph)
+    A->>M: control_device
+  end
+  M->>R: 속성 변경 발행 + 캐시 갱신
+  R-->>G: 변경 이벤트
+  G-->>U: 기기 상태 푸시 (WebSocket)
+  A-->>G: 응답 문장 스트리밍
+  G-->>U: 응답 전달

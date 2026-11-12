@@ -1,0 +1,22 @@
+graph LR
+  CLI["웹 · 월패드"]
+  MSGR["Telegram / Discord"]
+  EXT["확장 (KMA 등)"]
+  GW["Gateway"]
+  AG["Agent"]
+  MAT["Matter Hub"]
+  SUP["Supervisor"]
+  MSG["Messenger"]
+  SCH["Scheduler"]
+  RLY["relay"]
+  LLM["LM Studio"]
+  CLI -->|REST · WebSocket| GW
+  MSGR -->|S2S HTTP| MSG
+  GW -->|gRPC| AG
+  GW -->|gRPC| MAT
+  GW -->|gRPC| SUP
+  AG -->|gRPC| MAT
+  MSG -->|gRPC| AG
+  SCH -->|gRPC| AG
+  AG -->|HTTP| LLM
+  EXT -->|gRPC| RLY

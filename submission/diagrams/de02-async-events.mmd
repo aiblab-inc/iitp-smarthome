@@ -1,0 +1,10 @@
+graph LR
+  P1["Matter Hub"] -->|기기 이벤트| R[("Redis")]
+  P2["Scheduler"] -->|트리거 발화| R
+  P3["Agent"] -->|규칙 변경 · 알림| R
+  P4["Gateway"] -->|프로필 · 재실 · 접속| R
+  P5["relay"] -->|확장 상태 · 이벤트| R
+  R -->|기기 · 트리거 · 프로필 · 확장| C1["Agent"]
+  R -->|기기 · 확장 · 알림| C2["Gateway"]
+  R -->|알림 · 접속| C3["Messenger"]
+  R -->|규칙 · 세대 변경| C4["Scheduler"]

@@ -1,0 +1,6 @@
+graph TB
+  GW["Gateway"] --> G[("gateway.db")]
+  AG["Agent"] --> A[("agent.db")]
+  AG --> D[("agent.duckdb")]
+  MAT["Matter Hub"] --> M[("matter.db")]
+  SUP["Supervisor"] --> S[("supervisor.db")]

@@ -163,7 +163,7 @@ omnihub/
 │   ├── gateway/        # Go (Golang) · gRPC(TCP) 프록시 및 WebSocket 고동시성 브로드캐스터
 │   ├── matter/         # Node.js · matter.js · 기기 제어 (gRPC Matter Server, Redis Pub)
 │   ├── agent/          # Python · LangGraph · LLM 추론 (gRPC Agent Server, gRPC Client)
-│   ├── external-tools/ # Python · 외부 HTTP/MCP 어댑터 (gRPC Ext-Tools Server)
+│   ├── external-tools/ # Python · 외부 HTTP 어댑터 (gRPC Ext-Tools Server; MCP 어댑터는 구현 대상 제외)
 │   ├── scheduler/      # Go · 10초 주기 인메모리 맵 틱 폴링 기반 초경량 단일 스케줄러
 │   └── messenger/      # Python · Telegram·Discord 어댑터 (Redis Sub + gRPC Client)
 ├── extensions/         # 교체 가능한 도메인 확장 (D20 · Supervisor 관리 · relay 데이터 평면, Redis 직접접근 없음)
@@ -743,7 +743,9 @@ ext-net         : 확장 컨테이너 + relay·agent(듀얼홈) + 인터넷 NAT 
 
 ## D13 — External Tools 롱러닝 태스크 격리 및 job-proxy 연동 설계 ✅
 
-> ⚠️ **운영 차기 예정(Phase-2):** job-proxy 드라이버·CCTV/백업 도구·콜백 ingress·`tools:` 채널은 차기 운영 대상이다. **재사용 가능한 비동기 디스패치 원시(manifest `tools[].dispatch:async`)는 D23-5 E4에서 일반 계약으로 확정**됐고(job-proxy 비종속), 본 D13은 그 원시의 한 드라이버 사례다. 설계는 유지하되 구현·운영은 차기. 콜백 수신=ext-tools·내부 전용 원칙은 E5(`svc-ext-tools.md §10.4`).
+> ⚠️ **구현 대상에서 제외(2026-11-12 확정):** job-proxy 드라이버·CCTV/백업 도구·콜백 ingress·`tools:` 채널은 구현하지 않는다(설계만 유지). 이하 "차기 운영" 표현은 이 결정 이전의 서술이다.
+>
+> (이전 서술) job-proxy 드라이버·CCTV/백업 도구·콜백 ingress·`tools:` 채널은 차기 운영 대상이다. **재사용 가능한 비동기 디스패치 원시(manifest `tools[].dispatch:async`)는 D23-5 E4에서 일반 계약으로 확정**됐고(job-proxy 비종속), 본 D13은 그 원시의 한 드라이버 사례다. 설계는 유지하되 구현·운영은 차기. 콜백 수신=ext-tools·내부 전용 원칙은 E5(`svc-ext-tools.md §10.4`).
 
 LLM Agent가 CCTV 녹화본 요약 트랜스코딩(`cctv_transcode`), 대용량 시스템 백업 및 아카이빙(`system_backup`) 등 자원 소모가 크고 장시간 실행되는 도구를 트리거할 때, 이를 마이크로서비스 내부에서 동기 실행할 경우 마이크로서비스가 응답 불능에 빠지거나 gRPC 연결이 타임아웃됩니다.
 

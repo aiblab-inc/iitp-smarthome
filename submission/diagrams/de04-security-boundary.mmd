@@ -1,0 +1,9 @@
+graph LR
+  U["웹 · 월패드"] -->|HTTPS / WSS| TYK["Tyk<br/>JWT 검증 · 헤더 주입"]
+  TYK --> GW["Gateway<br/>인가 단일 지점"]
+  AUTH["aib-auth"] -.->|S2S 검증| GW
+  TYK --- AUTH
+  GW --> CORE["코어 서비스<br/>(core-net)"]
+  SUP["Supervisor"] --> EXT["확장 컨테이너<br/>(ext-net)"]
+  EXT -->|토큰 첨부| RLY["relay"]
+  RLY -->|키 도출 후 쓰기| CORE

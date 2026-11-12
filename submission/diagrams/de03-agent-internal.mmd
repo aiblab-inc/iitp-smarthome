@@ -1,0 +1,16 @@
+graph LR
+  IN["Gateway · Messenger<br/>Scheduler"] -->|gRPC| SRV["AgentService"]
+  SRV --> FP["Fast-Path 파서"]
+  SRV --> CG["chat_graph"]
+  EVT["Redis 이벤트"] --> AE["자동화 엔진"]
+  AE --> AG["automation_graph"]
+  BATCH["일 1회 배치"] --> AN["analysis_graph"]
+  FP --> TOOL["도구 / Matter 호출"]
+  CG --> TOOL
+  AG --> TOOL
+  CG --> LLM["LLM 서빙"]
+  AG --> LLM
+  AN --> LLM
+  HC["HomeContext"] -.-> CG
+  HC -.-> AG
+  EVT -.-> HC

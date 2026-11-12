@@ -1,0 +1,43 @@
+graph LR
+  subgraph CL["클라이언트"]
+    WEB["웹 · 월패드"]
+    TG["Telegram / Discord"]
+  end
+  subgraph AUTHN["auth-net"]
+    TYK["Tyk<br/>JWT 검증 · 헤더 주입"]
+  end
+  subgraph CORE["core-net (제어망)"]
+    GW["Gateway"]
+    AG["Agent<br/>LangGraph"]
+    MAT["Matter Hub"]
+    SCH["Scheduler"]
+    EXT["ext-tools"]
+    MSG["Messenger"]
+    SUP["Supervisor"]
+    RDS[("Redis")]
+    DB[("SQLite / DuckDB")]
+  end
+  subgraph EXTN["ext-net (확장망)"]
+    RLY["relay"]
+    KMA["확장 (KMA 등)"]
+  end
+  LLM["LM Studio<br/>qwen3.5 9B"]
+  DEV["Matter 기기"]
+
+  WEB -->|HTTPS / WSS| TYK --> GW
+  TG -->|S2S| MSG
+  GW <-->|gRPC| AG
+  MSG -->|gRPC| AG
+  AG -->|gRPC| MAT
+  AG -->|gRPC| EXT
+  AG -->|HTTP| LLM
+  MAT --> DEV
+  GW -->|gRPC| SUP
+  SUP -->|제어| KMA
+  KMA -->|gRPC| RLY
+  RLY -->|쓰기 중계| RDS
+  MAT -.->|이벤트| RDS
+  SCH -.->|이벤트| RDS
+  RDS -.->|구독| AG
+  RDS -.->|구독| GW
+  AG --- DB
