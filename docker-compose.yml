@@ -227,7 +227,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       omnihub-redis: { condition: service_healthy }
-    networks: [core-net]
+    networks: [core-net, ext-net]        # 듀얼홈 — ext-net: 확장 CallTool 직접 호출(extension-lifecycle.md §7.3). 확장 기동 전에도 ext-net 존재를 compose 가 보장(name 고정)
 
   # dev: core-net bridge + matter-sim(컨테이너 mDNS, OrbStack Linux VM 내부). macOS lo0는 mDNS 미지원이라 실 기기 불가.
   # prod(Linux): docker-compose.prod.yml override = network_mode: host(실 WiFi LAN mDNS+IPv6 link-local) — host와 bridge는 상호배타라
